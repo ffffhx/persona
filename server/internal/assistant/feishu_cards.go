@@ -47,6 +47,15 @@ const (
 
 // feishuInteraction: a new card (interaction.announced).
 func (s *Service) feishuInteraction(ix proto.Interaction) {
+	// A local unattended observer may resolve a Codex permission just after
+	// it appears. Delay only the automatic Feishu copy, then consult the same
+	// ended ledger that protects against resolution during card construction.
+	if ix.Kind == proto.IxPermission && ix.Agent == "codex" {
+		time.Sleep(4 * time.Second)
+		if s.interactionEnded(ix.ID) {
+			return
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if !s.feishuCardWanted(ctx, ix) {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -551,6 +552,41 @@ func TestFeishuCardRecordsAreTrimmedOnLoad(t *testing.T) {
 	b.mu.Unlock()
 	if n != botCardsKeep || old.MessageID != "" {
 		t.Fatalf("%d cards, old %+v", n, old)
+	}
+}
+
+func TestFeishuTransientCodexPermissions(t *testing.T) {
+	f, posts := feishuHub("ou_a", time.Now())
+	f.settings = &Settings{MachineID: "server", Main: "m1"}
+	s := newTestService(t, f)
+	permission := proto.Interaction{Agent: "codex", Kind: proto.IxPermission, MachineID: "server", SessionID: "m1", ToolName: "Bash"}
+	var posted sync.WaitGroup
+	for i := range 30 {
+		ix := permission
+		ix.ID = fmt.Sprintf("transient-%d", i)
+		posted.Go(func() { s.feishuInteraction(ix) })
+	}
+	permission.ID = "still-waiting"
+	posted.Go(func() { s.feishuInteraction(permission) })
+	question := proto.Interaction{ID: "question", Agent: "codex", MachineID: "server", SessionID: "m1", Kind: proto.IxQuestion}
+	s.feishuInteraction(question)
+
+	if len(*posts) != 1 {
+		t.Fatalf("immediate posts = %d, want only the question", len(*posts))
+	}
+	for i := range 30 {
+		ix := permission
+		ix.ID = fmt.Sprintf("transient-%d", i)
+		s.InteractionEnded(context.Background(), InteractionEnded{Interaction: ix})
+	}
+	posted.Wait()
+	if len(*posts) != 2 {
+		t.Fatalf("posts after grace period = %d, want question and outstanding permission", len(*posts))
+	}
+	s.InteractionEnded(context.Background(), InteractionEnded{Interaction: permission})
+	waitUntil(t, func() bool { f.mu.Lock(); defer f.mu.Unlock(); return len(*posts) == 3 })
+	if len(*posts) != 3 || (*posts)[2]["update"] != true {
+		t.Fatalf("outstanding card was not updated: %v", *posts)
 	}
 }
 
