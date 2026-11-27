@@ -1,5 +1,8 @@
+// @vitest-environment jsdom
 // A task's brief (#3822): on the plan card before "Start", on the task's page above its criteria, each criterion's
 // result where finished work is shown, the scope changes and who worked on it. The tests read zh-Hans, as the page does.
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { formatDate } from "../../i18n";
@@ -156,17 +159,32 @@ describe("what a finished task's result adds to its criteria (#3822)", () => {
     expect(resultExtras(todo)).toBeUndefined();
     expect(renderToStaticMarkup(<BriefResultExtras dropped={[]} alsoDone={[]} />)).toBe("");
   });
-  it("leaves the review box's own list as the one list of criteria", () => {
+  it("leaves the review box's own list as the one list of criteria when expanded", () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const expandHtml = (t: Todo): string => {
+      const host = document.createElement("div");
+      const root = createRoot(host);
+      try {
+        act(() => root.render(<ReviewChecklist todo={t} />));
+        const toggle = host.querySelector<HTMLButtonElement>('[data-testid="review-details-toggle"]');
+        expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+        act(() => toggle!.click());
+        return host.innerHTML;
+      } finally {
+        act(() => root.unmount());
+      }
+    };
     const supervision = { supervisor: "main", done_when: brief.done_when, state: "accepted" as const };
     const result = { at, todo_id: "todo_3", criteria, also_done: ["Removed a dead flag"] };
     const done: Todo = { ...todo, done_at: at, supervision, brief: { ...brief, result } };
-    const html = renderToStaticMarkup(<ReviewChecklist todo={done} />);
+    expect(renderToStaticMarkup(<ReviewChecklist todo={done} />)).not.toContain("验收标准");
+    const html = expandHtml(done);
     expect(html).toContain("验收标准");
     for (const c of brief.done_when!) expect(html.split(c).length - 1).toBe(1); // each criterion once
     // while the task is open, or without a result, the box is as it was
-    const open = renderToStaticMarkup(<ReviewChecklist todo={{ ...done, done_at: undefined }} />);
-    expect(open).toBe(renderToStaticMarkup(<ReviewChecklist todo={{ ...done, done_at: undefined, brief: undefined }} />));
-    expect(renderToStaticMarkup(<ReviewChecklist todo={{ ...done, brief }} />)).toBe(renderToStaticMarkup(<ReviewChecklist todo={{ ...done, brief: undefined }} />));
+    const open = expandHtml({ ...done, done_at: undefined });
+    expect(open).toBe(expandHtml({ ...done, done_at: undefined, brief: undefined }));
+    expect(expandHtml({ ...done, brief })).toBe(expandHtml({ ...done, brief: undefined }));
   });
   it("is the to-do's own result only", () => {
     const result = { at, todo_id: "todo_3", criteria };

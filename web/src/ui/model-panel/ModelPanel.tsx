@@ -443,6 +443,9 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
     if (row.kind === "typed") return { text: `${row.provider.name} · ${t("ui-modelpanel.use_typed_note")}` };
     if (row.kind === "preset") return { text: `${row.provider.name} · ${row.preset?.description || row.model.name}` };
     if (row.model.custom) return { text: `${row.provider.name} · ${t("ui-modelpanel.typed_before")}` };
+    if (!searching && row.kind === "model" && (row.model.id === "default" || row.model.providerDefault)) {
+      return { text: row.model.description || row.model.resolved || "", describes: true };
+    }
     if (!searching && row.kind === "model" && providers.some((p) => p.id !== row.provider.id && p.models?.some((m) => m.name === row.model.name))) return { text: row.provider.name };
     if (!searching && row.kind === "model") return { text: row.model.description ?? "", describes: true };
     return { text: row.provider.name };

@@ -372,7 +372,7 @@ export function pendingView(s: Session, listOf: (launcher: string) => ModelList)
 
 export function pillView(s: Session, e: ModelList): PillView {
   const row = currentModelRow(e.list?.models ?? [], s.model);
-  const model = row ? modelName(row) : s.model ? modelLabel(s.model) : undefined;
+  const model = row ? modelName(row, s.model) : s.model ? modelLabel(s.model) : undefined;
   const out: PillView = { engine: sessionEngine(s), provider: sessionLauncher(s), loading: e.list === undefined && Boolean(e.loading), failed: e.list === undefined && Boolean(e.error) };
   if (s.agent_label) out.engineLabel = s.agent_label;
   if (model) out.model = model;

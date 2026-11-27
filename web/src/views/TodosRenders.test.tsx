@@ -28,13 +28,13 @@ vi.mock("../lib/api", async (orig) => ({
 }));
 
 const renders = vi.hoisted(() => new Map<string, number>());
-vi.mock("./assistant/Supervision", async (orig) => {
-  const real = await orig<typeof import("./assistant/Supervision")>();
+vi.mock("./TodoAsk", async (orig) => {
+  const real = await orig<typeof import("./TodoAsk")>();
   return {
     ...real,
-    ReviewBadge: (props: Parameters<typeof real.ReviewBadge>[0]) => {
+    TodoAskLine: (props: Parameters<typeof real.TodoAskLine>[0]) => {
       renders.set(props.todo.id, (renders.get(props.todo.id) ?? 0) + 1);
-      return real.ReviewBadge(props);
+      return real.TodoAskLine(props);
     },
   };
 });
@@ -93,7 +93,7 @@ describe("todo rows on a sessions push", () => {
     expect(section?.textContent).toContain(t("assistant-tasks.pr_blocker_checks_failed"));
   });
 
-  it("refreshes N/M, evidence and reporter from a to-do update without waiting for a review", async () => {
+  it("hides supervision badges on list rows and folds criteria evidence under Details until expanded", async () => {
     const list = getState().todos.map((td) => ({ ...td, supervision: {
       supervisor: "main", done_when: ["Tests pass", "PR opened"],
       criteria: [{ criterion: "Tests pass", state: "pending" as const }, { criterion: "PR opened", state: "pending" as const }],
@@ -101,21 +101,25 @@ describe("todo rows on a sessions push", () => {
     api.mockImplementation(async (path) => path === "/todos" ? { todos: list } : {});
     await act(async () => { await refreshTodos(); });
     const row = () => [...host.querySelectorAll<HTMLElement>("[role=button]")].find((el) => el.textContent?.includes("修登录页"))!;
-    expect(row().querySelector('[data-testid="review-badge"]')?.textContent).toContain("0/2");
+    expect(row().querySelector('[data-testid="review-badge"]')).toBeNull();
     const updated = list.map((td) => td.id !== "tb" ? td : { ...td, supervision: { ...td.supervision, criteria: [
       { criterion: "Tests pass", state: "met" as const, evidence: "go test: PASS", at: now, by: "agent:m1/s2" },
       { criterion: "PR opened", state: "pending" as const },
     ] } });
     api.mockImplementation(async (path) => path === "/todos" ? { todos: updated } : {});
     await act(async () => { await refreshTodos(); });
-    expect(row().querySelector('[data-testid="review-badge"]')?.textContent).toContain("1/2");
+    expect(row().querySelector('[data-testid="review-badge"]')).toBeNull();
     expect(row().querySelector('[data-testid="criteria-summary"], details, summary, time')).toBeNull();
     expect(row().textContent).not.toContain("go test: PASS");
     expect(row().textContent).not.toContain("Agent · m1/s2");
     expect(host.querySelector('[aria-current="true"]')?.textContent).toContain("整理发布清单");
-    // The existing task navigation opens the existing review checklist; the row adds no criterion UI.
+    // Opening the task keeps supervision details collapsed by default; expanding Details shows all persisted evidence.
     await act(async () => { row().click(); });
     const detail = host.querySelector('[data-testid="review-checklist"]')!;
+    expect(detail.textContent).not.toContain("go test: PASS");
+    const toggle = detail.querySelector<HTMLButtonElement>('[data-testid="review-details-toggle"]')!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => { toggle.click(); });
     expect(detail.textContent).toContain("go test: PASS");
     expect(detail.textContent).toContain("agent:m1/s2");
     expect(detail.querySelector("time")?.dateTime).toBe(now);

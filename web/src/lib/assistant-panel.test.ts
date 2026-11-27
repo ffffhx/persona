@@ -88,7 +88,7 @@ describe("the setup a Persona chat's next message runs on", () => {
     const view = (c: AssistantChat) => assistantPillView(c, assistantSetup(c, info), info, listOf(assistantSetup(c, info).provider));
     expect(view(chat({ isMain: true }))).toMatchObject({ engine: "claude", provider: "claude", model: "Opus 5.5", effort: "medium" });
     expect(view(chat({ session: session({ model_pick: { launcher: "team-api" } }) }))).toMatchObject({ provider: "Team API", model: "sonnet 5.5" });
-    expect(view(chat({ session: session({ model_pick: { launcher: "claude" } }) })).model).toBe("Default (recommended)");
+    expect(view(chat({ session: session({ model_pick: { launcher: "claude" } }) })).model).toBe("Default · claude-opus-5-5");
     expect(view(chat({ session: session({ model_pick: { launcher: "codex", model: "gpt-5.5" } }) }))).toMatchObject({ engine: "codex", model: "5.5" });
   });
   it("treats an older node's Chinese default placeholder exactly like an empty launcher model", () => {
@@ -210,7 +210,7 @@ describe("a gateway provider's folded list (#10365)", () => {
     const rows = sections.flatMap((s) => s.rows);
     expect(rows.map((r) => [r.model.id, r.model.name, r.current])).toEqual([
       ["claude-opus-5-5", "Opus 5.5", true],
-      ["default", "Default (recommended)", false],
+      ["default", "Default · claude-opus-5-5", false],
       ["kiro/claude-opus-5-5", "Opus 5.5 (kiro)", false],
     ]);
     expect(assistantPickOf({ provider: "gateway-api", model: "kiro/claude-opus-5-5" }, gateway, state.current)).toEqual({ launcher: "gateway-api", model: "kiro/claude-opus-5-5" });

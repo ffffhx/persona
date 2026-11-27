@@ -48,7 +48,7 @@ describe("the providers of an Agent's chat", () => {
     const { providers } = sessionPanel(session(), launchers, lists({ gateway: { list: claudeList } }));
     const own = providers.find((p) => p.id === "gateway")!;
     expect(own.models).toEqual([
-      { id: "default", name: "Default (recommended)", resolved: "claude-opus-5-5", efforts: ALL, defaultEffort: "high" },
+      { id: "default", name: "Default · claude-opus-5-5", resolved: "claude-opus-5-5", efforts: ALL, defaultEffort: "high" },
       { id: "opus", name: "Opus 5.5", resolved: "claude-opus-5-5", efforts: ALL, defaultEffort: "high", description: "Most capable", context: 200000, price: { input: 4, output: 20, cache_read: 0.2 } },
       { id: "haiku", name: "Haiku 5.5", resolved: "claude-haiku-5-5", efforts: ["low", "high"] },
       // a typed ID's efforts aren't known: Claude Code takes any
@@ -168,7 +168,7 @@ describe("what the pill says", () => {
     expect(pillView(session({ model: undefined }), { loading: true }).model).toBeUndefined();
     expect(pillView(session(), { list: claudeList, loading: true }).loading).toBe(false);
     expect(pillView(session(), { error: "x" })).toMatchObject({ failed: true, model: "opus 5.5" });
-    expect(pillView(session({ model: undefined }), { list: claudeList }).model).toBe("Default (recommended)");
+    expect(pillView(session({ model: undefined }), { list: claudeList }).model).toBe("Default · claude-opus-5-5");
   });
 
   it("names ids briefly where no list does", () => {

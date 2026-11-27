@@ -132,6 +132,7 @@
   "review_ongoing": "督办中",
   "review_line": "验收",
   "review_title": "验收标准",
+  "review_details": "详情",
   "review_none": "派活时没写验收标准",
   "review_open": "还没验收",
   "review_unchecked": "验收后追加，未单独核对",

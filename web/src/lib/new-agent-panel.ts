@@ -6,7 +6,7 @@
 import { t } from "../i18n";
 import { agentId, providerAgent } from "./agent-kind";
 import {
-  ALL_EFFORTS, defaultModel, effortChoices, effortRule, followedBinding, launcherAgent, modelName, takesEffort, typedModelOffered, type AgentModel, type LauncherModels, type PickerTier,
+  ALL_EFFORTS, defaultModel, effortChoices, effortRule, followedBinding, launcherAgent, modelName, resolvedDefaultModel, takesEffort, typedModelOffered, type AgentModel, type LauncherModels, type PickerTier,
   type UnavailableLauncher,
 } from "./launcher-models";
 import { launcherBlock } from "./launcher-health";
@@ -56,6 +56,10 @@ function defaultRuns(l: Launcher | undefined, list: LauncherModels | null | unde
   if (list?.locked) return l?.model ? modelLabel(l.model) : "";
   if (followed.model) return modelTitle(list, followed.model);
   if (d?.resolved && list) return resolvedTitle(list.models, d);
+  if (d) {
+    const parsed = resolvedDefaultModel(d);
+    if (parsed) return parsed;
+  }
   if (d && d.id !== DEFAULT_ROW) return modelName(d);
   return !d && l?.model ? modelLabel(l.model) : "";
 }

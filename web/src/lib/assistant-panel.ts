@@ -21,10 +21,12 @@ import type { ModelPick } from "./types";
 
 /** A model of a launcher's list as the panel shows it: an ID typed before takes any of Claude Code's efforts (nobody
  *  knows which it has). */
-function panelModel(m: AgentModel, engine: string, catalogFast: boolean): PanelModel {
-  const out: PanelModel = { id: m.id, name: modelName(m), efforts: m.efforts ?? (m.custom && engine === "claude" ? ALL_EFFORTS : []) };
+function panelModel(m: AgentModel, engine: string, catalogFast: boolean, defaultFallback?: string): PanelModel {
+  const fallback = m.default || m.id === "default" ? defaultFallback : undefined;
+  const out: PanelModel = { id: m.id, name: modelName(m, fallback), efforts: m.efforts ?? (m.custom && engine === "claude" ? ALL_EFFORTS : []) };
   if (m.description) out.description = m.description;
-  if (m.resolved) out.resolved = m.resolved;
+  const resolved = m.resolved || fallback;
+  if (resolved) out.resolved = resolved;
   if (m.aliases?.length) out.aliases = m.aliases;
   if (m.default_effort) out.defaultEffort = m.default_effort;
   if (catalogFast && modelSupportsFast(m)) out.fast = true;
@@ -71,7 +73,7 @@ export function assistantPanel(setup: AssistantSetup, info: AssistantLaunchers |
       if (e.error) p.error = e.error;
       else p.loading = true;
     } else {
-      let models = (e.list?.models ?? []).map((m) => panelModel(m, kind, Boolean(o.starting)));
+      let models = (e.list?.models ?? []).map((m) => panelModel(m, kind, Boolean(o.starting), configured));
       // a launcher that fixes its own --model takes no model with a pick: what it runs by default, only
       if (e.list?.locked) models = models.filter((m) => m.id === defaultModel(e.list?.models ?? [])?.id);
       // no list to read (a direct API the computer can't ask, an older hub): the model it is configured with

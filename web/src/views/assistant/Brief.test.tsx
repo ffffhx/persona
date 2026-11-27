@@ -341,4 +341,21 @@ describe("a row's meta line", () => {
     const got = briefBody(item(body()))!;
     expect(got.waiting[0]).toEqual({ id: "ix1", title: "先发预发还是直接上线？", from: "来自 Agent「登录修复」", link: "https://hub.example/s/box/ag1", waited_s: 4800, nudged: true });
   });
+
+  it("folds verbose supervision process text into Details on conclusion cards without losing data", () => {
+    act(() => root.render(
+      <AcceptRow
+        stacked
+        row={{ id: "todo_sup", title: "改 Web 展示", outcome: "done", verdict: "已完成两处 Web 展示改动并上线", waited_s: 60, asked_at: ASKED }}
+        supervisionDetails={["督办：已验收，验收标准 3 条全部满足"]}
+      />,
+    ));
+    expect(host.textContent).toContain("已完成两处 Web 展示改动并上线");
+    expect(host.textContent).not.toContain("督办：已验收");
+    const toggle = host.querySelector<HTMLButtonElement>('[data-testid="brief-details-toggle"]')!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    act(() => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector('[data-testid="brief-details-body"]')?.textContent).toContain("督办：已验收，验收标准 3 条全部满足");
+  });
 });

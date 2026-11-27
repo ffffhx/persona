@@ -1646,7 +1646,7 @@ const TodoListItem = memo(function TodoListItem({
         {/* Status Line */}
         <div className="mt-1 flex min-w-0 items-center gap-1.5 text-[12px]" data-testid="todo-status-line">
           {open && <StatusMark state={dotState} size="sm" />}
-          <span className={cx("shrink-0 whitespace-nowrap font-medium", toneClass)}>{todoStatusLabel(todo, status)}</span>
+          <span className={cx("shrink-0 whitespace-nowrap font-medium", toneClass)}>{displayTodoStatus(todo, status)}</span>
           {!todo.done_at && activeCount > 0 && (
             <>
               <span className="text-ink-3">·</span>
@@ -1656,13 +1656,10 @@ const TodoListItem = memo(function TodoListItem({
           {!todo.done_at && activeCount === 0 && (
             <span className="truncate text-ink-3">· {t("todos.not_handed")}</span>
           )}
-          {(section ?? view.section) === "just_done" && onSeen ? (
+          {(section ?? view.section) === "just_done" && onSeen && (
             <span className="ml-auto flex shrink-0 items-center gap-1.5">
-              {!todo.done_at && <ReviewBadge todo={todo} />}
               <SeenButton onClick={() => onSeen(todo.id)} />
             </span>
-          ) : (
-            !todo.done_at && <ReviewBadge todo={todo} className="ml-auto" />
           )}
         </div>
 
@@ -1949,8 +1946,17 @@ const MARK: Record<CheckMark, { icon: "check" | "x" | "clock" | "minus"; classNa
   unchecked: { icon: "minus", className: "text-ink-3", label: () => t("assistant-tasks.review_unchecked") },
 };
 
-/** The task's criteria, each as its latest report or review found it, and what the supervisor said last. */
+/** Clean status label on the To-dos page: show Done instead of supervision "Accepted" wording. */
+function displayTodoStatus(todo: Todo, status: TodoStatus): string {
+  const shown = shownStatus(todo, status);
+  if (shown === "done" && todo.supervision?.state === "accepted") return TODO_STATUS_INFO.done.label;
+  return todoStatusLabel(todo, status);
+}
+
+/** The task's supervision details (criteria, evidence, review notes, auto-review), folded by default under "Details"
+ *  so the task page shows only the result and current status unless the user expands it. No data is removed. */
 export function ReviewChecklist({ todo, lookup }: { todo: Todo; lookup?: SessionLookup }) {
+  const [open, setOpen] = useState(false);
   const sup = todo.supervision;
   if (!sup) return null;
   const list = checklist(sup);
@@ -1959,47 +1965,61 @@ export function ReviewChecklist({ todo, lookup }: { todo: Todo; lookup?: Session
   // What this list cannot say of finished work (#3822): the criteria a scope change dropped, and what was done beyond the brief.
   const extras = todo.done_at ? resultExtras(todo) : undefined;
   return (
-    <section data-testid="review-checklist" className="mt-4 rounded-control bg-inset p-3.5 shadow-hairline">
-      <div className="flex items-center gap-2">
-        <span className="text-[12.5px] font-semibold text-ink-2">{t("assistant-tasks.review_title")}</span>
-        <ReviewBadge todo={todo} />
-        <span className="flex-1" />
-        {sup.expect_minutes ? <span className="text-[12px] text-ink-3">{t("assistant-tasks.review_expect", { minutes: sup.expect_minutes })}</span> : null}
-      </div>
-      {list.length === 0 ? (
-        <p className="mt-2 text-[12.5px] text-ink-3">{t("assistant-tasks.review_none")}</p>
-      ) : (
-        <ul className="mt-2 flex flex-col gap-1.5">
-          {list.map((c) => {
-            const m = MARK[c.mark];
-            return (
-              <li key={c.criterion} className="flex items-start gap-2 text-[13px]">
-                <span role="img" aria-label={m.label()} title={m.label()} className={cx("mt-0.5 shrink-0", m.className)}>
-                  <Icon name={m.icon} size={13} stroke={2.4} />
-                </span>
-                <span className="flex min-w-0 flex-col">
-                  <span className="text-ink">{c.criterion}</span>
-                  {c.evidence && <span className="text-[12px] text-ink-3 select-text">{c.evidence}</span>}
-                  {(c.at || c.by) && (
-                    <span className="flex flex-wrap gap-x-1.5 text-[11px] text-ink-3">
-                      {c.by && <span>{c.by}</span>}
-                      {c.at && <time dateTime={c.at} title={c.at}>{new Date(c.at).toLocaleString()}</time>}
+    <section data-testid="review-checklist" className="mt-4 rounded-control bg-inset px-3.5 py-2.5 shadow-hairline">
+      <button
+        type="button"
+        data-testid="review-details-toggle"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        className="touch-hit flex w-full min-w-0 items-center gap-1.5 text-left text-[12.5px] font-medium text-ink-2 hover:text-ink"
+      >
+        <Icon name="chevronRight" size={12} className="shrink-0 text-ink-3 transition-transform duration-200" style={{ transform: open ? "rotate(90deg)" : undefined }} />
+        <span>{t("assistant-tasks.review_details")}</span>
+      </button>
+      {open && (
+        <div data-testid="review-details-body" className="mt-2.5 border-t border-line pt-2.5">
+          <div className="flex items-center gap-2">
+            <span className="text-[12.5px] font-semibold text-ink-2">{t("assistant-tasks.review_title")}</span>
+            <ReviewBadge todo={todo} />
+            <span className="flex-1" />
+            {sup.expect_minutes ? <span className="text-[12px] text-ink-3">{t("assistant-tasks.review_expect", { minutes: sup.expect_minutes })}</span> : null}
+          </div>
+          {list.length === 0 ? (
+            <p className="mt-2 text-[12.5px] text-ink-3">{t("assistant-tasks.review_none")}</p>
+          ) : (
+            <ul className="mt-2 flex flex-col gap-1.5">
+              {list.map((c) => {
+                const m = MARK[c.mark];
+                return (
+                  <li key={c.criterion} className="flex items-start gap-2 text-[13px]">
+                    <span role="img" aria-label={m.label()} title={m.label()} className={cx("mt-0.5 shrink-0", m.className)}>
+                      <Icon name={m.icon} size={13} stroke={2.4} />
                     </span>
-                  )}
-                </span>
-              </li>
-            );
-          })}
-        </ul>
+                    <span className="flex min-w-0 flex-col">
+                      <span className="text-ink">{c.criterion}</span>
+                      {c.evidence && <span className="text-[12px] text-ink-3 select-text">{c.evidence}</span>}
+                      {(c.at || c.by) && (
+                        <span className="flex flex-wrap gap-x-1.5 text-[11px] text-ink-3">
+                          {c.by && <span>{c.by}</span>}
+                          {c.at && <time dateTime={c.at} title={c.at}>{new Date(c.at).toLocaleString()}</time>}
+                        </span>
+                      )}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {extras && (
+            <Suspense fallback={null}>
+              <BriefResultExtras dropped={extras.dropped} alsoDone={extras.alsoDone} />
+            </Suspense>
+          )}
+          {parked && <div data-testid="review-parked" className="mt-2 select-text"><TaskWaitInfo todo={todo} merges={openMergePRs(todo, Date.now())} expanded /></div>}
+          {review?.note && <p className="mt-2 text-[12.5px] leading-[1.6] text-ink-2 select-text">{t("assistant-tasks.review_note", { note: review.note })}</p>}
+          <AutoReviewResult sup={sup} />
+        </div>
       )}
-      {extras && (
-        <Suspense fallback={null}>
-          <BriefResultExtras dropped={extras.dropped} alsoDone={extras.alsoDone} />
-        </Suspense>
-      )}
-      {parked && <div data-testid="review-parked" className="mt-2 select-text"><TaskWaitInfo todo={todo} merges={openMergePRs(todo, Date.now())} expanded /></div>}
-      {review?.note && <p className="mt-2 text-[12.5px] leading-[1.6] text-ink-2 select-text">{t("assistant-tasks.review_note", { note: review.note })}</p>}
-      <AutoReviewResult sup={sup} />
     </section>
   );
 }
@@ -2195,7 +2215,7 @@ function TodoDetail({
       <div className="mt-2.5 flex flex-wrap items-center gap-2.5 text-[12.5px] text-ink-2">
         <span className={cx("inline-flex h-5.5 items-center gap-1.5 rounded-md px-2 text-[12px] font-semibold", toneClass)}>
           <StatusMark state={dotState} size="sm" />
-          {todoStatusLabel(todo, status)}
+          {displayTodoStatus(todo, status)}
         </span>
         <span className="text-ink-3">·</span>
         <span>{t("todos.agent_count", { count: activeAgents.length })}</span>
@@ -2227,13 +2247,13 @@ function TodoDetail({
           <TaskBriefPanel todo={todo} />
         </Suspense>
       )}
-      <ReviewChecklist todo={todo} lookup={lookup} />
+      <LatestReport key={`report:${todo.id}`} todo={todo} />
+      <ReviewChecklist key={`review:${todo.id}`} todo={todo} lookup={lookup} />
       {todo.brief && (
         <Suspense fallback={null}>
           <TaskBriefHistory todo={todo} />
         </Suspense>
       )}
-      <LatestReport todo={todo} />
 
       {/* Code task stages from the hub. Its PR link is not drawn again here: the repository links below are the one
           place a task's issues and PRs are shown (legacy ones included). */}

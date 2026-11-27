@@ -10,6 +10,8 @@ import { updateTodo } from "../../lib/todos";
 import { acceptBrief, briefBody, briefSetupPage, failedKey, handledLater, type BriefBody, type BriefRow, type FeedItem } from "../../lib/feed";
 import { shortDuration } from "../../lib/format";
 import { navigate } from "../../lib/router";
+import { stateName } from "../../lib/state-labels";
+import { isSupervisionText } from "../../lib/supervision";
 import { formatDate, t } from "../../i18n";
 import { Button, cx, toast } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
@@ -75,8 +77,9 @@ function acceptLabel(row: BriefRow): { label: string; title: string } {
   return { label: t("assistant-brief.accept"), title: t("assistant-brief.accept_row", { title: row.title }) };
 }
 
-export function AcceptRow({ row, stacked = false, admission, onBusyChange, blocked = false, secondary, hideTitle = false }: { row: BriefRow; stacked?: boolean; admission?: { current: boolean }; onBusyChange?: (busy: boolean) => void; blocked?: boolean; secondary?: ReactNode; hideTitle?: boolean }) {
+export function AcceptRow({ row, stacked = false, admission, onBusyChange, blocked = false, secondary, hideTitle = false, supervisionDetails }: { row: BriefRow; stacked?: boolean; admission?: { current: boolean }; onBusyChange?: (busy: boolean) => void; blocked?: boolean; secondary?: ReactNode; hideTitle?: boolean; supervisionDetails?: string[] }) {
   const [state, setState] = useState<Accepting>("idle");
+  const [detailsOpen, setDetailsOpen] = useState(false);
   // Admit either action synchronously, before React disables the other button.
   const ownAdmission = useRef(false);
   const admitted = admission ?? ownAdmission;
@@ -87,6 +90,17 @@ export function AcceptRow({ row, stacked = false, admission, onBusyChange, block
   const settled = state === "accepted" || state === "recorded" || state === "handled" || state === "finished";
   // A decision with nothing recommended can still be finished, but has nothing to take.
   const takes = !deciding || !!row.recommend;
+  const verdictChatter = isSupervisionText(row.verdict);
+  const detailChatter = isSupervisionText(row.detail);
+  const shownVerdict = verdictChatter
+    ? (row.outcome === "decide" ? stateName("needs_you") : row.outcome === "cannot" ? row.verdict : stateName("done"))
+    : row.verdict;
+  const shownDetail = detailChatter ? undefined : row.detail;
+  const foldedDetails = [
+    ...(verdictChatter && row.verdict && row.verdict !== shownVerdict ? [row.verdict] : []),
+    ...(detailChatter && row.detail ? [row.detail] : []),
+    ...(supervisionDetails ?? []),
+  ].filter((v, i, a) => Boolean(v.trim()) && a.indexOf(v) === i);
   const accept = () => {
     if (!row.asked_at || admitted.current || state !== "idle") return;
     admitted.current = true;
@@ -133,13 +147,32 @@ export function AcceptRow({ row, stacked = false, admission, onBusyChange, block
           follow after a larger gap, so the words and the actions read as two groups */}
       <div className={cx("min-w-0", stacked ? "flex w-full flex-col gap-1.5" : "flex-1 @max-md:w-full @max-md:flex-none")}>
         {!hideTitle && <div className={cx("font-medium [overflow-wrap:anywhere]", stacked ? "text-sm font-semibold" : "text-[13.5px]")}>{row.title}</div>}
-        {row.verdict && (
+        {shownVerdict && (
           <div className={cx("[overflow-wrap:anywhere]", stacked ? "text-sm leading-relaxed" : "text-[12.5px]")} data-brief-verdict={row.outcome ?? "deployed"}>
-            {row.verdict}
+            {shownVerdict}
           </div>
         )}
-        {row.detail && <div className="text-label text-ink-2 [overflow-wrap:anywhere]">{row.detail}</div>}
+        {shownDetail && <div className="text-label text-ink-2 [overflow-wrap:anywhere]">{shownDetail}</div>}
         {row.recommend && <div className="text-label text-ink-2 [overflow-wrap:anywhere]" data-brief-recommend>{t("assistant-brief.recommend", { option: row.recommend })}</div>}
+        {foldedDetails.length > 0 && (
+          <div className="flex flex-col gap-1">
+            <button
+              type="button"
+              data-testid="brief-details-toggle"
+              aria-expanded={detailsOpen}
+              onClick={() => setDetailsOpen((o) => !o)}
+              className="touch-hit inline-flex w-fit items-center gap-1 text-xs font-medium text-ink-3 hover:text-ink-2"
+            >
+              <Icon name="chevronRight" size={11} className="shrink-0 transition-transform duration-200" style={{ transform: detailsOpen ? "rotate(90deg)" : undefined }} />
+              {t("assistant-tasks.review_details")}
+            </button>
+            {detailsOpen && (
+              <div data-testid="brief-details-body" className="flex flex-col gap-1 rounded-control bg-inset px-2.5 py-2 text-xs leading-relaxed text-ink-2 select-text [overflow-wrap:anywhere]">
+                {foldedDetails.map((line, i) => <div key={i}>{line}</div>)}
+              </div>
+            )}
+          </div>
+        )}
         <div className={cx("text-label", stacked ? "text-ink-3" : "text-ink-2")} data-brief-meta>{meta(row)}</div>
       </div>
       <Button title={t("assistant-brief.open_row", { title: row.title })} onClick={() => openTask(row.id)}>

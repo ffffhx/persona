@@ -145,6 +145,7 @@
   "review_ongoing": "Supervised",
   "review_line": "Review",
   "review_title": "Done when",
+  "review_details": "Details",
   "review_none": "No criteria were given",
   "review_open": "Not reviewed yet",
   "review_unchecked": "Not checked separately: added after the task was accepted",

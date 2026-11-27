@@ -8,9 +8,10 @@ import { decisionLaterKey, decisionRound } from "../../lib/assistant-entries";
 import { askRow, later } from "../../lib/feed";
 import { defaultManager, MANAGER_HEADER, shownManager } from "../../lib/manager-choice";
 import { getState, putTodo, refreshTodos } from "../../lib/store";
-import { latestReview } from "../../lib/supervision";
+import { agentConclusionLine, conciseConclusionAsk, isSupervisionText, latestReview } from "../../lib/supervision";
 import { askOptions, openAsk, type Todo } from "../../lib/todos";
 import { Button, toast } from "../../ui/atoms";
+import { Icon } from "../../ui/icons";
 import { AcceptRow } from "./Brief";
 import { BriefingMark } from "./BriefingMark";
 import { DecisionRow } from "./DecisionRow";
@@ -27,6 +28,7 @@ export function TaskDecision({ todo, rowKey, hideTitle = false }: { todo: Todo; 
   const admission = useRef(false);
   const [busy, setBusy] = useState(false);
   const [dismissing, setDismissing] = useState(false);
+  const [legacyDetailsOpen, setLegacyDetailsOpen] = useState(false);
   const owner = credentialOwner();
   const manager = todo.manager || defaultManager();
   const selection = shownManager();
@@ -92,10 +94,31 @@ export function TaskDecision({ todo, rowKey, hideTitle = false }: { todo: Todo; 
   // (kept by the decision's round: what Always made is not said under the to-do's next decision)
   const rule = { id: todo.id + (ask?.asked_at ?? ""), suggestion: ask?.suggestion, headers: { [MANAGER_HEADER]: manager } };
   if (ask && askOptions(ask).length) return <><DecisionRow todo={todo} ask={ask} rowKey={rowKey} hideTitle={hideTitle} admission={admission} onBusyChange={setBusy} blocked={busy} footer={controls} /><RuleSuggestionLine of={rule} /></>;
+  const conclusion = ask ? conciseConclusionAsk(todo, ask) : undefined;
+  const legacyText = review?.reason || review?.note;
+  const legacyChatter = isSupervisionText(legacyText);
+  const legacySummary = legacyChatter ? agentConclusionLine(todo.supervision) : legacyText;
   return <><div data-needs-row={rowKey} className="flex min-w-0 flex-col gap-1.5 rounded-control bg-field px-3 py-2.5">
-    {ask ? <><AcceptRow stacked hideTitle={hideTitle} admission={admission} onBusyChange={setBusy} blocked={busy} secondary={<span data-decision-actions className="contents">{buttons}</span>} row={askRow(todo, ask)} />{ask.for_briefing && <BriefingMark />}</> : <>
+    {ask && conclusion ? <><AcceptRow stacked hideTitle={hideTitle} admission={admission} onBusyChange={setBusy} blocked={busy} secondary={<span data-decision-actions className="contents">{buttons}</span>} row={{ ...askRow(todo, ask), verdict: conclusion.verdict }} supervisionDetails={conclusion.supervisionDetails} />{ask.for_briefing && <BriefingMark />}</> : <>
       <div className="flex min-w-0 items-center gap-2 text-sm"><button type="button" onClick={open} className="min-w-0 flex-1 truncate text-left font-medium hover:underline">{todo.title}</button><span className="shrink-0 text-xs text-ink-2">{t("assistant-tasks.review_needs_user")}</span></div>
-      {(review?.reason || review?.note) && <p data-decision-legacy className="whitespace-pre-wrap text-sm select-text [overflow-wrap:anywhere]">{review.reason || review.note}</p>}
+      {legacySummary && <p data-decision-legacy className="whitespace-pre-wrap text-sm select-text [overflow-wrap:anywhere]">{legacySummary}</p>}
+      {legacyChatter && legacyText && (
+        <div className="flex flex-col gap-1">
+          <button
+            type="button"
+            data-testid="decision-details-toggle"
+            aria-expanded={legacyDetailsOpen}
+            onClick={() => setLegacyDetailsOpen((o) => !o)}
+            className="touch-hit inline-flex w-fit items-center gap-1 text-xs font-medium text-ink-3 hover:text-ink-2"
+          >
+            <Icon name="chevronRight" size={11} className="shrink-0 transition-transform duration-200" style={{ transform: legacyDetailsOpen ? "rotate(90deg)" : undefined }} />
+            {t("assistant-tasks.review_details")}
+          </button>
+          {legacyDetailsOpen && (
+            <p data-testid="decision-details-body" className="whitespace-pre-wrap rounded-control bg-inset px-2.5 py-2 text-xs text-ink-2 select-text [overflow-wrap:anywhere]">{legacyText}</p>
+          )}
+        </div>
+      )}
       {review?.recommend && <p className="text-xs text-ink-2">{t("assistant-brief.recommend", { option: review.recommend })}</p>}
       {review?.options?.length ? <ul className="text-xs text-ink-2">{review.options.map((option) => <li key={option.label}>{option.label}{option.leads_to ? t("assistant-decisionrow.leads_to", { leads: option.leads_to }) : ""}</li>)}</ul> : null}
       <p className="text-xs text-ink-2">{t("assistant-decisionrow.missing_options")}</p>

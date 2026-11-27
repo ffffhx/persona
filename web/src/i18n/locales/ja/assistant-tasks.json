@@ -132,6 +132,7 @@
   "review_ongoing": "監督中",
   "review_line": "検収",
   "review_title": "完了条件",
+  "review_details": "詳細",
   "review_none": "完了条件は未指定",
   "review_open": "未検収",
   "review_unchecked": "受け入れ後に追加、個別の確認なし",

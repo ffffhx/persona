@@ -225,4 +225,18 @@ describe("a to-do's page", () => {
     await drawList([todo({ ask: undefined })], "t1");
     expect(host.querySelector("[data-testid=todo-ask-panel]")).toBeNull();
   });
+
+  it("shows Agent conclusion instead of supervision process text by default and reveals original text under Details", async () => {
+    await drawList([todo({
+      ask: { outcome: "done", verdict: "✅ 做完了：督办已验收，验收标准 3 条全部满足", asked_at: ASKED },
+      supervision: { supervisor: "conv1", state: "accepted", progress: { kind: "done", text: "已修复展示并完成部署", line: "已修复展示并完成部署" } },
+    })], "t1");
+    const panel = host.querySelector<HTMLElement>("[data-testid=todo-ask-panel]")!;
+    expect(panel.textContent).toContain("已修复展示并完成部署");
+    expect(panel.textContent).not.toContain("督办已验收");
+    const toggle = panel.querySelector<HTMLButtonElement>('[data-testid="ask-details-toggle"]')!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    act(() => toggle.click());
+    expect(panel.querySelector('[data-testid="ask-details-body"]')?.textContent).toContain("督办已验收，验收标准 3 条全部满足");
+  });
 });
