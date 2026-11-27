@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { anchoredScroll, collapseMounted, followsAfterUnfold, followsAgain, FOLLOW_MARGIN, FOLLOW_STEP, isScrollbarPress, jumpLabel, leavesOnKey, leavesOnScrollbarDrag, leavesOnTouch, leavesOnWheel } from "./disclosure";
+import { anchoredScroll, collapseMounted, followsAfterUnfold, followsAgain, FOLLOW_MARGIN, FOLLOW_STEP, isPinnedGap, isScrollbarPress, jumpLabel, leavesOnKey, leavesOnScroll, leavesOnScrollbarDrag, leavesOnTouch, leavesOnWheel, PIN_THRESHOLD } from "./disclosure";
 
 // A 1000 px tall list in an 800 px view at the top of the window.
 const view = { clientHeight: 800, viewTop: 0 };
@@ -72,12 +72,37 @@ describe("following the end", () => {
   const view = { scrollHeight: 3000, clientHeight: 800 };
   const fits = { scrollHeight: 800, clientHeight: 800 };
 
-  it("picks up again at the end, or scrolling down within 100 px of it", () => {
-    expect(followsAgain({ gap: 8, delta: -20 })).toBe(true);
-    expect(followsAgain({ gap: 9, delta: -20 })).toBe(false);
-    expect(followsAgain({ gap: 99, delta: 5 })).toBe(true);
-    expect(followsAgain({ gap: 99, delta: 0 })).toBe(false);
-    expect(followsAgain({ gap: 100, delta: 50 })).toBe(false);
+  it("pins within 80 px and only re-pins when scrolling down into the 80 px zone", () => {
+    expect(PIN_THRESHOLD).toBe(80);
+    expect(isPinnedGap(0)).toBe(true);
+    expect(isPinnedGap(80)).toBe(true);
+    expect(isPinnedGap(81)).toBe(false);
+
+    // Scrolling up or staying still never re-pins, even within 8 px of the bottom.
+    expect(followsAgain({ gap: 0, delta: -2 })).toBe(false);
+    expect(followsAgain({ gap: 4, delta: -4 })).toBe(false);
+    expect(followsAgain({ gap: 8, delta: -20 })).toBe(false);
+    expect(followsAgain({ gap: 0, delta: 0 })).toBe(false);
+    expect(followsAgain({ gap: 80, delta: 0 })).toBe(false);
+
+    // Scrolling down into the 80 px zone re-pins; outside 80 px stays unpinned.
+    expect(followsAgain({ gap: 80, delta: 5 })).toBe(true);
+    expect(followsAgain({ gap: 0, delta: 10 })).toBe(true);
+    expect(followsAgain({ gap: 81, delta: 50 })).toBe(false);
+  });
+
+  it("unpins on scroll past 80 px or any upward scroll away from the bottom", () => {
+    expect(leavesOnScroll({ gap: 81, delta: 0 })).toBe(true);
+    expect(leavesOnScroll({ gap: 120, delta: -40 })).toBe(true);
+    // Upward scroll without pointerdown (e.g. native macOS overlay scrollbar drag) still unpins.
+    expect(leavesOnScroll({ gap: 20, delta: -10, dragging: false })).toBe(true);
+    // Within 80 px while scrolling down or steady stays pinned.
+    expect(leavesOnScroll({ gap: 80, delta: 0 })).toBe(false);
+    expect(leavesOnScroll({ gap: 40, delta: 10 })).toBe(false);
+    // Mid-flight follow rAF with a downward user scroll does not falsely unpin.
+    expect(leavesOnScroll({ gap: 150, delta: 20, followingPending: true })).toBe(false);
+    // Mid-flight follow rAF with an upward user scroll still unpins immediately.
+    expect(leavesOnScroll({ gap: 150, delta: -10, followingPending: true })).toBe(true);
   });
 
   it("the wheel going up leaves it; going down or sideways does not", () => {
