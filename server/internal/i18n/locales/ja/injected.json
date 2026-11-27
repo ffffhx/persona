@@ -1,5 +1,6 @@
 {
   "task_done": "タスク「{title}」が完了しました",
+  "task_cannot": "タスク「{title}」は完了できませんでした",
   "task_needs": "タスク「{title}」があなたを待っています",
   "task_interrupted": "タスク「{title}」が中断されました",
   "task_failed": "タスク「{title}」を開始できませんでした",

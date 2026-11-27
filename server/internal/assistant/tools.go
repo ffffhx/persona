@@ -988,12 +988,16 @@ func (s *Service) toolAskUser(ctx context.Context, machine, sessionID string, ar
 	if r.Dismiss || len(r.Answers) == 0 {
 		return "The user did not answer (dismissed or timed out). Don't go ahead with what you asked about; say what is waiting for them.", nil
 	}
+	recorded := s.recordAskUserDecisions(ctx, machine, sessionID, ix, r)
 	var b strings.Builder
 	b.WriteString("The user answered:\n")
 	for _, q := range a.Questions {
 		if ans, ok := r.Answers[q.Question]; ok {
 			fmt.Fprintf(&b, "- %s → %s\n", q.Question, ans)
 		}
+	}
+	if note := formatAskUserRecordedDecisions(recorded); note != "" {
+		b.WriteString(note)
 	}
 	return b.String(), nil
 }

@@ -133,6 +133,9 @@ type TaskReview struct {
 	OwnerResponse   string    `json:"owner_response,omitempty"`
 	OwnerResponseAt time.Time `json:"owner_response_at,omitzero"`
 	HoldReleased    bool      `json:"hold_released,omitempty"`
+	// MainToldAt: when this accepted review's brief conclusion was sent to the main conversation (conclusion_main.go):
+	// at most once per task.
+	MainToldAt time.Time `json:"main_told_at,omitzero"`
 }
 
 // OwnerWait is a judgment that a supervised task's stretch of work (begun at Work) stopped on the owner's decision:

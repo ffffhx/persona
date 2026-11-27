@@ -821,16 +821,16 @@ describe("model families", () => {
     });
     act(() => launcher("claude-max").click());
     expect([...document.body.querySelectorAll("[data-panel-family]")].map((f) => f.getAttribute("aria-label"))).toEqual(["Claude Fable", "Claude Opus"]);
-    expect(names()).toEqual(["Default (recommended)", "Fable 5.2", "Opus 5.5"]);
+    expect(names()).toEqual(["Default · claude-opus-5-5", "Fable 5.2", "Opus 5.5"]);
     expect(row("Opus 5.5").querySelector("[data-row-latest]")?.textContent).toBe("最新");
-    expect(row("Default (recommended)").querySelector("[data-row-latest]")).toBeNull();
+    expect(row("Default · claude-opus-5-5").querySelector("[data-row-latest]")).toBeNull();
 
     const opus = fold("opus");
     expect(opus.textContent).toBe("更早版本 · 2");
     expect(opus.getAttribute("aria-label")).toBe("Claude Opus：显示 2 个更早版本");
     expect(opus.getAttribute("aria-expanded")).toBe("false");
     act(() => opus.click());
-    expect(names()).toEqual(["Default (recommended)", "Fable 5.2", "Opus 5.5", "Opus 4.8", "Opus 4.7"]);
+    expect(names()).toEqual(["Default · claude-opus-5-5", "Fable 5.2", "Opus 5.5", "Opus 4.8", "Opus 4.7"]);
     expect(fold("opus").getAttribute("aria-expanded")).toBe("true");
     expect(fold("opus").textContent).toBe("收起更早版本");
     act(() => fold("opus").click());
@@ -850,12 +850,38 @@ describe("model families", () => {
         starting: true,
       },
     });
-    expect(names()).toEqual(["Default (recommended)", "Fable 5.2", "Opus 5.5", "Opus 4.7"]);
+    expect(names()).toEqual(["Default · claude-opus-5-5", "Fable 5.2", "Opus 5.5", "Opus 4.7"]);
     expect(fold("opus").textContent).toBe("更早版本 · 1");
     const now = row("Opus 4.7");
     expect(now.hasAttribute("data-current")).toBe(true);
     act(() => now.focus());
     await key(now, "ArrowUp");
     expect(document.activeElement).toBe(row("Opus 5.5"));
+  });
+
+  it("shows the active concrete model name directly on Default (recommended) and keeps its subtitle untruncated", async () => {
+    const gateway: PanelProvider = {
+      id: "gw",
+      name: "gw",
+      engine: "claude",
+      models: [
+        {
+          id: "default",
+          name: "Default (recommended)",
+          resolved: "deepseek-flash[1m]",
+          description: "Use the default model (currently deepseek-flash[1m]) · Best for everyday tasks",
+          efforts: [],
+        },
+      ],
+    };
+    await open({
+      providers: [gateway],
+      state: { current: { provider: "gw", model: "default" }, recommended: ["gw"] },
+    });
+    const defRow = row("Default · deepseek-flash[1m]");
+    expect(defRow).toBeTruthy();
+    expect(defRow.textContent).toContain("Default · deepseek-flash[1m]");
+    expect(defRow.textContent).toContain("Use the default model (currently deepseek-flash[1m])");
+    expect(defRow.innerHTML).not.toContain("max-w-[30ch]");
   });
 });

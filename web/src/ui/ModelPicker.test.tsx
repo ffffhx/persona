@@ -22,4 +22,13 @@ describe("模型选择项的显示名称", () => {
     expect(render("gpt-")).toContain("gpt-");
     expect(render("")).toContain("默认");
   });
+
+  it("shows the resolved model name on the Default option when known", () => {
+    const html = renderToStaticMarkup(<ModelPicker
+      models={{ status: "ready", list: { agent: "claude", models: [{ id: "default", name: "Default (recommended)", default: true, resolved: "deepseek-flash[1m]" }] } }}
+      model="" open custom query="" search={{ current: null }}
+      onToggle={() => {}} onQuery={() => {}} onPick={() => {}} onReload={() => {}} failedNote=""
+    />);
+    expect(html).toContain("Default · deepseek-flash[1m]");
+  });
 });

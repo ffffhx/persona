@@ -10,6 +10,7 @@
 // effort and speed only. Loaded with the panel, not with the composer.
 import { t } from "../i18n";
 import { agentId, agentName, providerAgent } from "./agent-kind";
+import { explicitLauncherModel } from "./compatibility";
 import { ALL_EFFORTS, defaultModel, launcherAgent, modelName, typedModelOffered, type AgentModel, type LauncherModels } from "./launcher-models";
 import { launcherBlock } from "./launcher-health";
 import { validModelId } from "./model-id";
@@ -33,10 +34,12 @@ function rowEfforts(engine: string, m: AgentModel, listed: boolean, current: boo
 }
 
 /** A row of the panel; `listed` false: the model the session runs, which its list doesn't name. */
-function panelModel(m: AgentModel, engine: string, current: boolean, s: Session, listed = true): PanelModel {
-  const out: PanelModel = { id: m.id, name: modelName(m), efforts: rowEfforts(engine, m, listed, current, s) };
+function panelModel(m: AgentModel, engine: string, current: boolean, s: Session, listed = true, defaultFallback?: string): PanelModel {
+  const fallback = m.default || m.id === "default" ? defaultFallback : undefined;
+  const out: PanelModel = { id: m.id, name: modelName(m, fallback), efforts: rowEfforts(engine, m, listed, current, s) };
   if (m.description) out.description = m.description;
-  if (m.resolved) out.resolved = m.resolved;
+  const resolved = m.resolved || fallback;
+  if (resolved) out.resolved = resolved;
   if (m.aliases?.length) out.aliases = m.aliases;
   if (m.default_effort && (!current || s.effort)) out.defaultEffort = m.default_effort;
   if (m.custom) out.custom = true;
@@ -115,7 +118,8 @@ export function sessionPanel(s: Session, launchers: Launcher[] | undefined, list
       // as the old popover's tabs did with no list
       if (mine && s.model) p.models = [panelModel({ id: s.model, name: modelLabel(s.model) }, kind, true, s, false)];
     } else {
-      let models = (e.list?.models ?? []).map((m) => panelModel(m, kind, mine && m === row, s));
+      const defaultFallback = explicitLauncherModel(launcher?.model) || (mine ? s.model : undefined);
+      let models = (e.list?.models ?? []).map((m) => panelModel(m, kind, mine && m === row, s, true, defaultFallback));
       // a launcher that fixes its own --model takes no model with a switch: its default entry, only
       if (other && e.list?.locked) models = models.filter((m) => m.id === defaultModel(e.list?.models ?? [])?.id);
       // the model it runs, when the list doesn't name it (a list that couldn't be read, an older hub, a model it lacks)

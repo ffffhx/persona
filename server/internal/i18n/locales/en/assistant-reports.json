@@ -113,5 +113,11 @@
   "decision_not_delivered": "The owner decided: {decision}. It is recorded, but it did not reach the agent ({error}) and was not resent: pass it on once the agent can take it",
   "not_met": "**Not met**: {list}",
   "not_met_sep": "; ",
-  "not_met_more": " and {n} more"
+  "not_met_more": " and {n} more",
+  "card_reply_option": "On the pending card for task “{title}” ({id}), I chose “{option}” (also sent to its Agent).",
+  "card_reply_option_undelivered": "On the pending card for task “{title}” ({id}), I chose “{option}” (no running Agent could receive it; decision recorded, please follow up here).",
+  "card_reply_response": "On the pending card for task “{title}” ({id}), I replied “{response}”.",
+  "card_reply_text": "On the pending card for task “{title}” ({id}), I replied: {text}",
+  "card_reply_conclusion": "On the conclusion card for task “{title}” ({id}), I clicked “Got it”.",
+  "card_reply_accept": "On the verification card for task “{title}” ({id}), I clicked “Accept”."
 }

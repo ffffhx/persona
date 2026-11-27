@@ -10,6 +10,40 @@ export interface SizeChange {
   now: number;
 }
 
+export interface ReadingAnchor {
+  el: Element;
+  offset: number;
+  scrollTop: number;
+}
+
+/** Picks the first visible block inside the chat scroller to anchor reading position while unpinned. */
+export function captureReadingAnchor(sc: HTMLElement): ReadingAnchor | null {
+  const box = sc.querySelector("[data-chat-content]") ?? sc.firstElementChild;
+  if (!box) return null;
+  const top = sc.getBoundingClientRect().top;
+  for (const raw of box.children) {
+    const el = raw.hasAttribute("data-line") ? raw.firstElementChild : raw;
+    if (!el) continue;
+    const r = el.getBoundingClientRect();
+    if (r.height <= 0 || r.bottom <= top + 1) continue;
+    if (el.hasAttribute("data-segment") && r.top < top - 1) {
+      for (const c of el.children) {
+        const cr = c.getBoundingClientRect();
+        if (cr.height > 0 && cr.bottom > top + 1) return { el: c, offset: cr.top - top, scrollTop: sc.scrollTop };
+      }
+    }
+    return { el, offset: r.top - top, scrollTop: sc.scrollTop };
+  }
+  return null;
+}
+
+/** Vertical drift of `anchor.el` while `sc.scrollTop` stayed unchanged; 0 if moved or sub-pixel. */
+export function anchorCompensation(anchor: ReadingAnchor | null, sc: HTMLElement): number {
+  if (!anchor?.el.isConnected || Math.abs(sc.scrollTop - anchor.scrollTop) >= 0.5) return 0;
+  const drift = anchor.el.getBoundingClientRect().top - sc.getBoundingClientRect().top - anchor.offset;
+  return Math.abs(drift) >= 0.5 ? drift : 0;
+}
+
 /** The exchanges among `entries` whose height changed since the last time (`heights`, kept up to date here; ChatView
  *  puts in the height each one had when it started being watched). One without a height there yet counts from its
  *  first size on. */

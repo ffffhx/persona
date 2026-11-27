@@ -123,7 +123,7 @@ export function assistantPillView(c: AssistantChat, setup: AssistantSetup, info:
     loading: e.list === undefined && Boolean(e.loading),
     failed: e.list === undefined && Boolean(e.error),
   };
-  const model = row ? modelName(row) : id ? modelLabel(id) : undefined;
+  const model = row ? modelName(row, id) : id ? modelLabel(id) : undefined;
   if (model) out.model = model;
   if (setup.effort) out.effort = setup.effort;
   if (setup.fast && (c.session || modelSupportsFast(row))) out.fast = true;

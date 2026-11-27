@@ -735,9 +735,10 @@ export type AskAnswer = { option: string } | { response: string };
  *  throws, since nothing was taken: the Agent's node refusing it (dialog_open: a dialog has its terminal, #7343) is 423
  *  with that code, or a 409 with it from a hub built between the two.
  *  `answer`: a decision's option or fixed response instead of its recommendation. */
-export async function acceptBrief(todoId: string, askedAt: string, answer?: AskAnswer): Promise<"accepted" | "recorded" | "handled"> {
+export async function acceptBrief(todoId: string, askedAt: string, answer?: AskAnswer, manager?: string): Promise<"accepted" | "recorded" | "handled"> {
   try {
-    const res = await api<{ delivered?: string }>(`/todos/${enc(todoId)}/accept`, { method: "POST", json: { asked_at: askedAt, ...answer } });
+    const headers = manager ? { [MANAGER_HEADER]: manager } : undefined;
+    const res = await api<{ delivered?: string }>(`/todos/${enc(todoId)}/accept`, { method: "POST", json: { asked_at: askedAt, ...answer }, ...(headers ? { headers } : {}) });
     void refreshTodos();
     return res.delivered === "none" ? "recorded" : "accepted";
   } catch (e) {
@@ -819,7 +820,8 @@ export async function sendRouted(conversation: string, text: string): Promise<bo
     return false;
   }
   const askedAt = typeof route === "object" ? route.askedAt : undefined;
-  const res = await api<{ item: FeedItem }>(`/assistant/conversations/${enc(conversation)}/route`, { method: "POST", json: { todo_id: todoId, text, ...(askedAt ? { asked_at: askedAt } : {}) } });
+  const headers = conversationHeaders(conversation);
+  const res = await api<{ item: FeedItem }>(`/assistant/conversations/${enc(conversation)}/route`, { method: "POST", json: { todo_id: todoId, text, ...(askedAt ? { asked_at: askedAt } : {}) }, ...(headers ? { headers } : {}) });
   if (st.routes[conversation] === route) setRoute(conversation, null);
   if (res.item) received([res.item]);
   if (askedAt) void refreshTodos();

@@ -240,8 +240,26 @@ export function defaultModel(models: AgentModel[]): AgentModel | undefined {
   return models.find((m) => m.default);
 }
 
-/** Display only: explicit aliases win; raw GPT ids lose the prefix and separate their variant words. */
-export function modelName(m: { id: string; name?: string }): string {
+const DEFAULT_ENTRY_NAME_RE = /^default(?:\s*\([^)]*\))?$/i;
+const CURRENTLY_MODEL_RE = /[(（](?:currently|当前)(?:\s*[:：]\s*|\s+)([^)）]+)[)）]/i;
+
+/** The concrete model a generic "Default (recommended)" entry resolves to, or "" when unknown. */
+export function resolvedDefaultModel(
+  m: { id: string; name?: string; resolved?: string; description?: string },
+  fallback?: string,
+): string {
+  const name = m.name?.trim() || "";
+  if (m.id !== "default" && !DEFAULT_ENTRY_NAME_RE.test(name)) return "";
+  const raw = m.resolved?.trim() || CURRENTLY_MODEL_RE.exec(m.description ?? "")?.[1]?.trim() || fallback?.trim() || "";
+  if (!raw || raw.toLowerCase() === "default") return "";
+  return raw.split("/").pop() || raw;
+}
+
+/** Display only: generic Default rows show their resolved concrete model ("Default · <model>"); explicit aliases win;
+ *  raw GPT ids lose the prefix and separate their variant words. */
+export function modelName(m: { id: string; name?: string; resolved?: string; description?: string }, fallback?: string): string {
+  const resolved = resolvedDefaultModel(m, fallback);
+  if (resolved) return `Default · ${resolved}`;
   const name = m.name?.trim() ? m.name : m.id;
   if (name.toLowerCase() !== m.id.toLowerCase()) return name;
   const gpt = /^gpt-([a-z0-9]+(?:\.[a-z0-9]+)*(?:-[a-z0-9]+(?:\.[a-z0-9]+)*)*)$/i.exec(name);
@@ -254,7 +272,7 @@ export function defaultDetail(models: AgentModel[], followed: ModelBinding): str
   if (followed.model) return followed.model;
   const d = defaultModel(models);
   if (!d) return "";
-  return d.resolved || (d.id === "default" ? "" : d.id);
+  return d.resolved || resolvedDefaultModel(d) || (d.id === "default" ? "" : d.id);
 }
 
 /** A row's second line: the concrete model, else the id when it says more than the name. */

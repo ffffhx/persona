@@ -43,12 +43,7 @@ func (s *Service) toolTaskDecided(ctx context.Context, machine, self string, arg
 	if !ok {
 		return "", fmt.Errorf("no task %q", a.TodoID)
 	}
-	supervisor := t.Origin
-	if t.Supervision != nil && t.Supervision.Supervisor != "" {
-		supervisor = t.Supervision.Supervisor
-	}
-	// The main conversation (where the owner talks), or the task's supervisor, as for task_scope.
-	if supervisor != self && !s.isMain(ctx, self) && !s.backgroundSupervises(ctx, self, t) {
+	if !s.canRecordTaskDecision(ctx, self, t) {
 		return "", fmt.Errorf("task %s is supervised by another conversation: record the owner's answer from the main conversation or its supervisor", t.ID)
 	}
 	var result acceptResult
@@ -81,6 +76,16 @@ func (s *Service) toolTaskDecided(ctx context.Context, machine, self string, arg
 		return fmt.Sprintf("Recorded: the owner chose %q for task %s's decision. The decision is answered (out of their Needs you); nothing was sent to its agent again.", a.Option, t.ID), nil
 	}
 	return fmt.Sprintf("Recorded: the owner chose %q for task %s's decision, and it went to the task's agent as their answer on the card would.", a.Option, t.ID), nil
+}
+
+// canRecordTaskDecision reports whether conversation self may record the owner's decision for task t:
+// the main conversation (where the owner talks), or the task's supervisor, as for task_scope.
+func (s *Service) canRecordTaskDecision(ctx context.Context, self string, t Todo) bool {
+	supervisor := t.Origin
+	if t.Supervision != nil && t.Supervision.Supervisor != "" {
+		supervisor = t.Supervision.Supervisor
+	}
+	return supervisor == self || s.isMain(ctx, self) || s.backgroundSupervises(ctx, self, t)
 }
 
 // decisionTold: the owner chose option label of task id's waiting decision in conversation (machine, session), which

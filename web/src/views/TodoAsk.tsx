@@ -11,6 +11,7 @@ import { conversationPage } from "../lib/conversation-page";
 import { navigate } from "../lib/router";
 import { stateName } from "../lib/state-labels";
 import { refreshTodos } from "../lib/store";
+import { agentConclusionLine, isSupervisionText } from "../lib/supervision";
 import { askTake, askTone, openAsk, type AskTake, type Todo, type TodoAsk } from "../lib/todos";
 import { Button, cx, toast } from "../ui/atoms";
 import { Icon, type IconName } from "../ui/icons";
@@ -50,7 +51,7 @@ function takenText(what: AskTake, taking: AskTaking): string {
  * "handled", and the to-dos are read again so its stale ask goes; a failure (the recommendation did not reach the agent,
  * the hub could not save) says why and leaves the button to try again. A newer round starts over.
  */
-export function useTakeAsk(todo: Pick<Todo, "id">, ask: TodoAsk): { taking: AskTaking; take: () => void } {
+export function useTakeAsk(todo: Pick<Todo, "id" | "manager">, ask: TodoAsk): { taking: AskTaking; take: () => void } {
   const [state, setState] = useState<{ round: string; taking: AskTaking }>({ round: "", taking: "idle" });
   const taking = state.round === ask.asked_at ? state.taking : "idle";
   const what = askTake(ask);
@@ -58,7 +59,7 @@ export function useTakeAsk(todo: Pick<Todo, "id">, ask: TodoAsk): { taking: AskT
     if (taking !== "idle" || !what) return;
     const round = ask.asked_at;
     setState({ round, taking: "busy" });
-    acceptBrief(todo.id, round).then(
+    acceptBrief(todo.id, round, undefined, todo.manager).then(
       (res) => {
         setState({ round, taking: res === "accepted" ? "taken" : res });
         toast(takenText(what, res === "accepted" ? "taken" : res), "ok");
@@ -81,17 +82,29 @@ export function TodoAskLine({ todo, className }: { todo: Todo; className?: strin
   return ask ? <AskLine todo={todo} ask={ask} className={className} /> : null;
 }
 
+/** Splits a task ask into a concise default conclusion line and any supervision process text to fold under Details. */
+function conciseAsk(todo: Pick<Todo, "supervision">, ask: TodoAsk): { line: string; folded?: string } {
+  const agentLine = agentConclusionLine(todo.supervision);
+  const chatter = isSupervisionText(ask.verdict);
+  if (chatter || (ask.outcome === "done" && agentLine && agentLine !== ask.verdict)) {
+    const line = agentLine || (ask.outcome === "decide" ? stateName("needs_you") : ask.outcome === "cannot" ? ask.verdict : stateName("done"));
+    return { line, folded: line !== ask.verdict ? ask.verdict : undefined };
+  }
+  return { line: ask.verdict };
+}
+
 function AskLine({ todo, ask, className }: { todo: Todo; ask: TodoAsk; className?: string }) {
   const { taking, take } = useTakeAsk(todo, ask);
   const what = askTake(ask);
   const tone = askTone(ask);
+  const { line } = conciseAsk(todo, ask);
   const recommend = ask.recommend ? t("assistant-brief.recommend", { option: ask.recommend }) : "";
   return (
     <div data-testid="todo-ask" data-ask={ask.outcome || "deployed"} className={cx("flex min-w-0 items-start gap-2 text-[12px]", className)}>
       {/* the verdict starts with its own mark (✅ ⛔ 🤔, as its Lark card says it): no icon beside it */}
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className={cx("truncate font-medium", TONE[tone])} title={ask.verdict}>
-          {ask.verdict}
+        <span className={cx("truncate font-medium", TONE[tone])} title={line}>
+          {line}
         </span>
         {recommend && (
           <span className="truncate text-ink-2" title={recommend}>
@@ -140,10 +153,12 @@ export function TodoAskPanel({ todo }: { todo: Todo }) {
 }
 
 function AskPanel({ todo, ask }: { todo: Todo; ask: TodoAsk }) {
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const { taking, take } = useTakeAsk(todo, ask);
   const what = askTake(ask);
   const tone = askTone(ask);
   const decide = ask.outcome === "decide";
+  const { line, folded } = conciseAsk(todo, ask);
   return (
     <section
       aria-label={stateName("needs_you")}
@@ -155,7 +170,26 @@ function AskPanel({ todo, ask }: { todo: Todo; ask: TodoAsk }) {
         <Icon name={ICON[tone]} size={13} stroke={2.2} className={TONE[tone]} />
         <span className="text-[12.5px] font-semibold text-ink-2">{stateName("needs_you")}</span>
       </div>
-      <p className={cx("mt-2 text-[13.5px] font-medium leading-[1.55] select-text [overflow-wrap:anywhere]", TONE[tone])}>{ask.verdict}</p>
+      <p className={cx("mt-2 text-[13.5px] font-medium leading-[1.55] select-text [overflow-wrap:anywhere]", TONE[tone])}>{line}</p>
+      {folded && (
+        <div className="mt-1.5">
+          <button
+            type="button"
+            data-testid="ask-details-toggle"
+            aria-expanded={detailsOpen}
+            onClick={() => setDetailsOpen((o) => !o)}
+            className="touch-hit inline-flex items-center gap-1 text-[12px] font-medium text-ink-3 hover:text-ink-2"
+          >
+            <Icon name="chevronRight" size={11} className="shrink-0 transition-transform duration-200" style={{ transform: detailsOpen ? "rotate(90deg)" : undefined }} />
+            {t("assistant-tasks.review_details")}
+          </button>
+          {detailsOpen && (
+            <p data-testid="ask-details-body" className="mt-1 text-[12.5px] leading-[1.55] text-ink-2 select-text [overflow-wrap:anywhere]">
+              {folded}
+            </p>
+          )}
+        </div>
+      )}
       {ask.recommend && <p className="mt-1 text-[13px] leading-[1.55] text-ink select-text [overflow-wrap:anywhere]">{t("assistant-brief.recommend", { option: ask.recommend })}</p>}
       {!what && <p className="mt-1 text-[12.5px] leading-[1.6] text-ink-3">{t("todos.ask_answer_hint")}</p>}
       {(what || (decide && todo.origin)) && (

@@ -1,5 +1,7 @@
 import { formatDate, t } from "../i18n";
-import type { Todo } from "./todos";
+import { plainMarkdown } from "./plain-markdown";
+import { stateName } from "./state-labels";
+import type { Todo, TodoAsk } from "./todos";
 
 // A task the main conversation supervises (#3124, docs/assistant/unified-entry.md "Supervision"): what done means, where its review
 // stands, and the reviews so far. Only such tasks carry `supervision`; an older hub sends none.
@@ -258,6 +260,58 @@ export function progressLine(sup: Supervision | undefined): string | undefined {
 export function reportText(sup: Supervision | undefined): string | undefined {
   const p = sup?.progress;
   return p?.detail?.trim() || p?.text?.trim() || undefined;
+}
+
+const SUPERVISION_TEXT_RE = /(?:督办[：:说明已]|已验收|验收标准|督办验收|判官核对|逐条核对|Supervisor:|Done when|監督メモ)/i;
+
+/** Whether `text` is verbose supervision process text rather than a concise Agent conclusion. */
+export function isSupervisionText(text: string | undefined): boolean {
+  return Boolean(text && SUPERVISION_TEXT_RE.test(text));
+}
+
+/** The Agent's one-sentence conclusion (its paraphrased line, else the first plain line of its report). */
+export function agentConclusionLine(sup: Supervision | undefined): string | undefined {
+  const p = sup?.progress;
+  if (!p) return undefined;
+  const line = p.line?.trim();
+  if (line) return line;
+  const raw = p.text?.trim() || p.detail?.trim() || "";
+  if (!raw) return undefined;
+  for (const part of raw.split(/\r?\n/)) {
+    const plain = plainMarkdown(part).trim();
+    if (plain) return plain;
+  }
+  return undefined;
+}
+
+/** Splits a todo's conclusion ask into a concise default conclusion line (Agent's one-sentence conclusion) and any
+ *  supervision process text to keep folded inside Details without deleting data. */
+export function conciseConclusionAsk(todo: Pick<Todo, "supervision" | "ask">, ask: TodoAsk): { verdict: string; supervisionDetails: string[] } {
+  const agentLine = agentConclusionLine(todo.supervision);
+  const chatter = isSupervisionText(ask.verdict);
+  const verdict = chatter || (ask.outcome === "done" && agentLine)
+    ? (agentLine || (ask.outcome === "decide" ? stateName("needs_you") : ask.outcome === "cannot" ? ask.verdict : stateName("done")))
+    : ask.verdict;
+  const supervisionDetails = supervisionProcessDetails(todo, verdict !== ask.verdict ? ask.verdict : undefined);
+  return { verdict, supervisionDetails };
+}
+
+/** Supervision process lines to fold inside a conclusion card's expandable Details drawer without deleting data. */
+export function supervisionProcessDetails(todo: Pick<Todo, "supervision" | "ask"> | undefined, replacedVerdict?: string): string[] {
+  const out: string[] = [];
+  const push = (s: string | undefined) => {
+    const trimmed = s?.trim();
+    if (trimmed && !out.includes(trimmed)) out.push(trimmed);
+  };
+  push(replacedVerdict);
+  const sup = todo?.supervision;
+  if (!sup) return out;
+  const review = latestReview(sup);
+  if (review?.note?.trim()) push(t("assistant-tasks.review_note", { note: review.note.trim() }));
+  const count = checkCount(sup);
+  const badge = reviewBadge({ done_at: undefined, decision_review: undefined, supervision: sup });
+  if (count && badge) push(`${badge.label} · ${count}`);
+  return out;
 }
 
 /** A report (on a card, or a feed item of kind "report") in a line. */

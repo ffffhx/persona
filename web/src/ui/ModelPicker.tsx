@@ -64,7 +64,9 @@ export function ModelPicker({ models, model, followed = {}, ownModel, open, onTo
     else if (rows[0]) onPick(rows[0].id);
     else if (typed) onPick(typed);
   };
-  const detail = picked ? (picked.custom ? t("ui-modelpicker.typed") : modelDetail(picked)) : unlisted ? (typing ? t("ui-modelpicker.typed") : t("ui-modelpicker.not_in_list")) : locked ? (ownModel ?? "") : defaultDetail(all, followed);
+  const defDetail = defaultDetail(all, followed);
+  const defaultTitle = defDetail ? `Default · ${defDetail}` : t("ui-modelpicker.default");
+  const detail = picked ? (picked.custom ? t("ui-modelpicker.typed") : modelDetail(picked)) : unlisted ? (typing ? t("ui-modelpicker.typed") : t("ui-modelpicker.not_in_list")) : locked ? (ownModel ?? "") : defDetail;
   const otherLabel = all.some((m) => !m.default && !m.custom) ? t("ui-modelpicker.other") : t("ui-modelpicker.enter_id");
   const typedRow = (m: AgentModel) => (
     <div key={m.id} className="flex items-center gap-0.5">
@@ -130,7 +132,7 @@ export function ModelPicker({ models, model, followed = {}, ownModel, open, onTo
             <IconButton icon="retry" label={t("ui-modelpicker.reload")} size={24} iconSize={12} disabled={loading} onClick={onReload} />
           </div>
           <div role="listbox" aria-label={t("ui-modelpicker.list_label")} className="max-h-[min(50vh,360px)] overflow-y-auto p-1">
-            {showDefault && <ModelRow name={t("ui-modelpicker.default")} detail={defaultDetail(all, followed)} note={defaultModel(all)?.description} selected={!picked && !unlisted} onPick={() => onPick("")} />}
+            {showDefault && <ModelRow name={defaultTitle} detail={defDetail ? undefined : defaultDetail(all, followed)} note={defaultModel(all)?.description} selected={!picked && !unlisted} onPick={() => onPick("")} />}
             {unlisted && !query.trim() && <ModelRow name={modelName({ id: unlisted })} note={typing ? t("ui-modelpicker.typed") : t("ui-modelpicker.current_unlisted")} selected onPick={() => onPick(unlisted)} mono />}
             {own.map((m) => (
               <ModelRow key={m.id} name={modelName(m)} detail={modelDetail(m)} note={m.description} selected={m === picked} onPick={() => onPick(m.id)} />

@@ -751,6 +751,21 @@ type TaskEnded struct {
 
 func RenderTaskEnded(n TaskEnded) string { return render("assistant/task_ended", n) }
 
+// TaskConclusion sends an accepted task's brief conclusion back to the main conversation when the background supervisor
+// or a leader conversation closed it: direction/source attribution, one-sentence result and key links (at most 5 lines),
+// without repeating the card's full text or criteria list.
+type TaskConclusion struct {
+	Direction string // direction / leader name (or main/background source label)
+	ByLeader  bool   // true when a leader conversation accepted it; false for the background supervisor
+	Title     string
+	Outcome   string // done | cannot
+	Reason    string
+	Link      string // PR or primary delivery link
+	TaskLink  string // task page link when distinct from Link
+}
+
+func RenderTaskConclusion(c TaskConclusion) string { return render("assistant/task_conclusion", c) }
+
 // AskTodoAnswer is the message to the conversation whose ask_user question became a to-do (#1617): the user's call on it
 // (Thread: said in the to-do's Lark topic), or that the to-do was closed without one (Dropped). The questions and choices
 // are escaped by the caller.
