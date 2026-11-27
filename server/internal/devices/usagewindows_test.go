@@ -91,11 +91,13 @@ func TestMergeUsageAccountsDropsResetStaleAndOld(t *testing.T) {
 	in := []proto.UsageAccount{
 		{Provider: "codex", Name: "reset", SampledAt: now, Windows: []proto.UsageWindow{uw("5h", 300, 99, now.Add(-time.Second))}},
 		{Provider: "codex", Name: "old", SampledAt: now.Add(-usageHubMaxAge - time.Hour), Windows: []proto.UsageWindow{uw("7d", 10080, 1, now.Add(time.Hour))}},
-		{Provider: "codex", Name: "stale", SampledAt: now.Add(-usageHubStaleAfter - time.Minute), Windows: []proto.UsageWindow{uw("7d", 10080, 80, now.Add(time.Hour))}},
+		{Provider: "codex", Name: "stale-short", SampledAt: now.Add(-usageHubStaleAfter - time.Minute), Windows: []proto.UsageWindow{uw("5h", 300, 80, now.Add(time.Hour))}},
+		{Provider: "codex", Name: "stale-long", SampledAt: now.Add(-usageHubLongWindowStaleAfter - time.Minute), Windows: []proto.UsageWindow{uw("7d", 10080, 80, now.Add(24*time.Hour))}},
+		{Provider: "agy", Name: "idle-7d", SampledAt: now.Add(-20 * time.Hour), Windows: []proto.UsageWindow{uw("7d", 10080, 25, now.Add(4*24*time.Hour))}},
 		{Provider: "claude", Name: "fresh", SampledAt: now, Windows: []proto.UsageWindow{uw("7d", 10080, 5, now.Add(time.Hour))}},
 	}
 	got := mergeUsageAccounts(in, now)
-	if len(got) != 2 || got[0].Name != "fresh" || got[1].Name != "stale" || !got[1].Stale {
+	if len(got) != 4 || got[0].Name != "idle-7d" || got[0].Stale || got[1].Name != "fresh" || got[1].Stale || !got[2].Stale || !got[3].Stale {
 		t.Fatalf("got %+v", got)
 	}
 	if got := mergeUsageAccounts(nil, now); got == nil || len(got) != 0 {
@@ -210,7 +212,8 @@ func TestMergeUsageAccountsSaysWhenEachTurnsStale(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	week := now.Add(3 * 24 * time.Hour)
 	in := []proto.UsageAccount{
-		{Provider: "codex", Name: "machine", SampledAt: now.Add(-10 * time.Minute), Local: true, Windows: []proto.UsageWindow{uw("7d", 10080, 10, week)}},
+		{Provider: "codex", Name: "machine-short", SampledAt: now.Add(-10 * time.Minute), Local: true, Windows: []proto.UsageWindow{uw("5h", 300, 10, now.Add(2*time.Hour)), uw("7d", 10080, 10, week)}},
+		{Provider: "codex", Name: "machine-7d", SampledAt: now.Add(-20 * time.Hour), Local: true, Windows: []proto.UsageWindow{uw("7d", 10080, 15, week.Add(2*time.Hour))}},
 		{Provider: "claude", Name: "gateway", SampledAt: now.Add(-time.Hour), Sources: []string{"Relay"}, Windows: []proto.UsageWindow{uw("7d", 10080, 20, week.Add(time.Hour))}},
 		{Provider: "kimi", Name: "flagged", SampledAt: now, Sources: []string{"Relay"}, Stale: true, Windows: []proto.UsageWindow{uw("7d", 10080, 30, week)}},
 	}
@@ -219,16 +222,17 @@ func TestMergeUsageAccountsSaysWhenEachTurnsStale(t *testing.T) {
 		got[a.Name] = a
 	}
 	for name, want := range map[string]time.Time{
-		"machine": now.Add(-10 * time.Minute).Add(usageHubStaleAfter),
-		"gateway": now.Add(-time.Hour).Add(usageGatewayStaleAfter),
-		"flagged": now.Add(usageGatewayStaleAfter),
+		"machine-short": now.Add(-10 * time.Minute).Add(usageHubStaleAfter),
+		"machine-7d":    now.Add(-20 * time.Hour).Add(usageHubLongWindowStaleAfter),
+		"gateway":       now.Add(-time.Hour).Add(usageGatewayStaleAfter),
+		"flagged":       now.Add(usageGatewayStaleAfter),
 	} {
 		a := got[name]
 		if a.StaleAt == nil || !a.StaleAt.Equal(want) {
 			t.Errorf("%s: stale_at %v, want %v", name, a.StaleAt, want)
 		}
 	}
-	if got["machine"].Stale || got["gateway"].Stale || !got["flagged"].Stale {
+	if got["machine-short"].Stale || got["machine-7d"].Stale || got["gateway"].Stale || !got["flagged"].Stale {
 		t.Errorf("stale now: %+v", got)
 	}
 }
@@ -361,21 +365,26 @@ func TestReadAgyQuotaBalancesAndMerge(t *testing.T) {
 	if err := os.MkdirAll(snapDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	payload := `{"version":1,"machines":{"hk22pr246r":{"machine_id":"hk22pr246r","machine_name":"HK22PR246R","reported_at":"` + now.UTC().Format(time.RFC3339) + `","balances":[{"id":"deepseek","provider":"claude","name":"DeepSeek","plan":"按量余额","available":true,"currency":"CNY","total":"66.37","granted":"0.00","topped_up":"66.37","updated_at":"` + now.UTC().Format(time.RFC3339) + `"}]}}}`
+	resets := now.Add(5 * 24 * time.Hour)
+	payload := `{"version":1,"machines":{"hk22pr246r":{"machine_id":"hk22pr246r","machine_name":"HK22PR246R","reported_at":"` + now.UTC().Format(time.RFC3339) + `","balances":[{"id":"deepseek","provider":"claude","name":"DeepSeek","plan":"按量余额","available":true,"currency":"CNY","total":"66.37","granted":"0.00","topped_up":"66.37","updated_at":"` + now.UTC().Format(time.RFC3339) + `"}],"codex_accounts":[{"id":"codex-local","provider":"codex","name":"Codex Prolite","plan":"prolite","updated_at":"` + now.UTC().Format(time.RFC3339) + `","windows":[{"label":"7d","minutes":10080,"used":6,"resets_at":"` + resets.UTC().Format(time.RFC3339) + `"}]}]}}}`
 	if err := os.WriteFile(filepath.Join(snapDir, "snapshot.json"), []byte(payload), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	extra := readAgyQuotaBalances(home, now)
-	if len(extra) != 1 || extra[0].Provider != "claude" || extra[0].Balance == nil || extra[0].Balance.Total != "66.37" {
-		t.Fatalf("unexpected balances: %+v", extra)
+	if len(extra) != 2 {
+		t.Fatalf("unexpected extras: %+v", extra)
 	}
+	// An older rollout sample for the same Codex account must merge with the fresher active probe and take the fresh values.
 	merged := mergeUsageAccounts(append([]proto.UsageAccount{
-		{Provider: "codex", Name: "Codex Prolite", SampledAt: now, Windows: []proto.UsageWindow{uw("7d", 10080, 5, now.Add(24*time.Hour))}},
+		{Provider: "codex", Name: "Codex Prolite", Plan: "prolite", SampledAt: now.Add(-23 * time.Hour), Local: true, Windows: []proto.UsageWindow{uw("7d", 10080, 5, resets)}},
 	}, extra...), now)
 	if len(merged) != 2 {
-		t.Fatalf("expected 2 merged accounts, got %+v", merged)
+		t.Fatalf("expected 2 merged accounts (deduped Codex + DeepSeek), got %+v", merged)
 	}
-	if merged[0].Name != "Codex Prolite" || merged[1].Name != "DeepSeek" || merged[1].Balance == nil || merged[1].ID == "" {
-		t.Fatalf("unexpected merge order or fields: %+v", merged)
+	if merged[0].Name != "Codex Prolite" || merged[0].Stale || merged[0].Windows[0].UsedPercent != 6 || !merged[0].SampledAt.Equal(now) {
+		t.Fatalf("expected fresh merged Codex Prolite with used=6%%, got %+v", merged[0])
+	}
+	if merged[1].Name != "DeepSeek" || merged[1].Balance == nil || merged[1].ID == "" {
+		t.Fatalf("unexpected DeepSeek entry: %+v", merged[1])
 	}
 }

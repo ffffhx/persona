@@ -27,10 +27,11 @@ import (
 // older than usageHubMaxAge. Moved from the hub as it was; the hub relays the route (devicewire.UsageRoutes).
 
 const (
-	usageHubFresh      = 30 * time.Second // the merged answer stands this long for every app reading it
-	usageHubAsk        = 8 * time.Second  // per machine
-	usageHubStaleAfter = 30 * time.Minute // a sample older than this is shown as stale
-	usageHubMaxAge     = 3 * 24 * time.Hour
+	usageHubFresh                = 30 * time.Second // the merged answer stands this long for every app reading it
+	usageHubAsk                  = 8 * time.Second  // per machine
+	usageHubStaleAfter           = 30 * time.Minute // short-window / active-poll samples older than this turn stale
+	usageHubLongWindowStaleAfter = 48 * time.Hour   // passive long-window-only (e.g. 7d) samples only update on use
+	usageHubMaxAge               = 3 * 24 * time.Hour
 )
 
 // usageSource is a machine as the aggregator sees it.
@@ -331,10 +332,7 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 		acct.Ref, acct.Origin = firstOf(members, func(m proto.UsageAccount) string { return m.Ref }), firstOf(members, func(m proto.UsageAccount) string { return m.Origin })
 		acct.ID = usageAccountID(acct)
 		gateway := len(newest.Sources) > 0 && !newest.Local
-		after := usageHubStaleAfter
-		if gateway {
-			after = usageGatewayStaleAfter
-		}
+		after := accountStaleAfter(acct, gateway)
 		// stale now (a gateway may say so itself), and when it will be if nothing newer comes (#1905)
 		acct.Stale = now.Sub(acct.SampledAt) > after || gateway && newest.Stale
 		staleAt := acct.SampledAt.Add(after)
@@ -450,8 +448,27 @@ func usageAccountID(a proto.UsageAccount) string {
 	return a.Provider + "-" + hex.EncodeToString(sum[:4])
 }
 
-// readAgyQuotaBalances reads non-secret prepaid balance entries (e.g. DeepSeek API balance) stored by the local
-// agyquota extension so pay-as-you-go accounts appear alongside subscription windows without touching credentials.
+// accountStaleAfter picks a window-appropriate stale threshold. Short windows (<24h) and active balance polls stay at
+// usageHubStaleAfter (30m); passive local accounts whose only live windows are >=24h (e.g. 7d weekly-only after the 5h
+// window reset or Codex weekly-only) use usageHubLongWindowStaleAfter (48h) so idle accounts are not flagged expired
+// after 30 minutes while their 7-day window still has days remaining.
+func accountStaleAfter(acct proto.UsageAccount, gateway bool) time.Duration {
+	if gateway {
+		return usageGatewayStaleAfter
+	}
+	if len(acct.Windows) == 0 {
+		return usageHubStaleAfter
+	}
+	for _, w := range acct.Windows {
+		if w.WindowMinutes > 0 && w.WindowMinutes < 24*60 {
+			return usageHubStaleAfter
+		}
+	}
+	return usageHubLongWindowStaleAfter
+}
+
+// readAgyQuotaBalances reads non-secret prepaid balance entries (e.g. DeepSeek API balance) and actively probed Codex
+// windows stored by the local agyquota extension so pay-as-you-go accounts and fresh Codex probes join usage.windows.
 func readAgyQuotaBalances(personaHome string, now time.Time) []proto.UsageAccount {
 	if strings.TrimSpace(personaHome) == "" {
 		return nil
@@ -477,6 +494,19 @@ func readAgyQuotaBalances(personaHome string, now time.Time) []proto.UsageAccoun
 				ToppedUp  string    `json:"topped_up"`
 				UpdatedAt time.Time `json:"updated_at"`
 			} `json:"balances"`
+			CodexAccounts []struct {
+				ID        string    `json:"id"`
+				Provider  string    `json:"provider"`
+				Name      string    `json:"name"`
+				Plan      string    `json:"plan"`
+				UpdatedAt time.Time `json:"updated_at"`
+				Windows   []struct {
+					Label    string     `json:"label"`
+					Minutes  int        `json:"minutes"`
+					Used     float64    `json:"used"`
+					ResetsAt *time.Time `json:"resets_at"`
+				} `json:"windows"`
+			} `json:"codex_accounts"`
 		} `json:"machines"`
 	}
 	if json.Unmarshal(data, &snap) != nil {
@@ -515,6 +545,45 @@ func readAgyQuotaBalances(personaHome string, now time.Time) []proto.UsageAccoun
 					Granted:   strings.TrimSpace(b.Granted),
 					ToppedUp:  strings.TrimSpace(b.ToppedUp),
 				},
+			})
+		}
+		for idx, c := range m.CodexAccounts {
+			sampled := c.UpdatedAt
+			if sampled.IsZero() {
+				sampled = m.ReportedAt
+			}
+			if sampled.IsZero() || now.Sub(sampled) > usageHubMaxAge {
+				continue
+			}
+			var wins []proto.UsageWindow
+			for _, w := range c.Windows {
+				if w.Minutes <= 0 || w.Used < 0 || w.Used > 100 {
+					continue
+				}
+				if w.ResetsAt != nil && !w.ResetsAt.After(now) {
+					continue
+				}
+				wins = append(wins, proto.UsageWindow{
+					Label:         cmp.Or(strings.TrimSpace(w.Label), proto.WindowLabel(w.Minutes)),
+					WindowMinutes: w.Minutes,
+					UsedPercent:   w.Used,
+					ResetsAt:      w.ResetsAt,
+				})
+			}
+			if len(wins) == 0 {
+				continue
+			}
+			provider := cmp.Or(strings.TrimSpace(c.Provider), "codex")
+			name := cmp.Or(strings.TrimSpace(c.Name), "Codex")
+			out = append(out, proto.UsageAccount{
+				Provider:  provider,
+				Name:      name,
+				Plan:      strings.TrimSpace(c.Plan),
+				Windows:   wins,
+				SampledAt: sampled.UTC(),
+				Local:     true,
+				Machines:  []string{machineName},
+				Origin:    fmt.Sprintf("agyquota-codex:%s/%s/%d", mid, cmp.Or(c.ID, name), idx),
 			})
 		}
 	}
