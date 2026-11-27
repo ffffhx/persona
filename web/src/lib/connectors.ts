@@ -229,6 +229,8 @@ const PROFILES = new Map<string, ConnectorProfile>([
   ["github", { brand: "github" }],
   ["lark", { brand: "lark" }],
   ["larkcli", { brand: "lark" }],
+  ["larkx", { brand: "lark" }],
+  ["larkagentx", { brand: "lark" }],
   [
     "telegram",
     {

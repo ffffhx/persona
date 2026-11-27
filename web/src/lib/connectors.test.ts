@@ -44,7 +44,7 @@ describe("连接器的状态", () => {
   });
 
   it("has a mark only for the connectors that have one; the rest draw the generic icon", () => {
-    expect(["github", "telegram", "lark", "larkcli"].map(connectorBrand)).toEqual(["github", "telegram", "lark", "lark"]);
+    expect(["github", "telegram", "lark", "larkcli", "larkx", "larkagentx"].map(connectorBrand)).toEqual(["github", "telegram", "lark", "lark", "lark", "lark"]);
     // an extension's connector draws the generic icon; a plugin's id may also be an Object.prototype name
     expect(["examplechat", "example", "constructor"].map(connectorBrand)).toEqual([undefined, undefined, undefined]);
   });

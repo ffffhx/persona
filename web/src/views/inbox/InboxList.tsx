@@ -2,7 +2,7 @@
 // "Section bar", #9053), filters by source and kind, search, then the section chosen; under All every section stacked,
 // Needs you (agents waiting on you first), In progress, FYI, Collapsed and Done, each opening / closing from its title.
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { agentDraft, agentWorking, conversationRoute, fromLine, interactionAsk, interactionTitle, isDone, isLark, itemKey, itemRoute, muteItem, sameItem, connectorSources, KIND_FILTERS, kindLabel, labelIsUrgent, mailAccounts, matches, reloadInbox, sections, sendReply, setAllDone, setDone, shortTime, TIERS, useInbox, waitingAgents, type InboxItem, type InboxMute, type SectionKey, doneWithHistory, loadOlderDone, loadDoneDays, loadDoneGroup } from "../../lib/inbox";
+import { agentDraft, agentWorking, conversationRoute, fromLine, interactionAsk, interactionTitle, isDone, isLark, itemKey, itemRoute, muteItem, normalizeInboxSource, sameItem, connectorSources, KIND_FILTERS, kindLabel, labelIsUrgent, mailAccounts, matches, reloadInbox, sections, sendReply, setAllDone, setDone, shortTime, TIERS, useInbox, waitingAgents, type InboxItem, type InboxMute, type SectionKey, doneWithHistory, loadOlderDone, loadDoneDays, loadDoneGroup } from "../../lib/inbox";
 import { lineSummary, markdownInSummary, withoutMarks } from "../../lib/inbox-markdown";
 import { repeatsSummary, interactionAgentTitle, listInboxMutes, muteLine, muteShortName, muteTitle, policyMenuTitle, unmuteInbox, BULK_CONFIRM_AT, bulkScope, bulkScopeName, mailShort } from "../../lib/inbox-page";
 import { nowText, rowMeta } from "../../lib/inbox-now";
@@ -46,11 +46,20 @@ import { InboxBar } from "./InboxBar";
 import { groupClear, type GroupClear } from "./group-clear";
 import { OfflineState, useShownOffline } from "../ManagerParts";
 
-function useStored(key: string): [string, (v: string) => void] {
-  const [v, setV] = useState(() => localStorage.getItem(key) ?? "");
+function useStored(key: string, normalize = (v: string) => v): [string, (v: string) => void] {
+  const [v, setV] = useState(() => {
+    const raw = localStorage.getItem(key) ?? "";
+    const next = normalize(raw);
+    if (next !== raw) {
+      if (next) localStorage.setItem(key, next);
+      else localStorage.removeItem(key);
+    }
+    return next;
+  });
   return [v, (x: string) => {
-    setV(x);
-    if (x) localStorage.setItem(key, x);
+    const next = normalize(x);
+    setV(next);
+    if (next) localStorage.setItem(key, next);
     else localStorage.removeItem(key);
   }];
 }
@@ -103,7 +112,7 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
   // The waiting agents come with the store, often after the items: painting the items first and then the agents over
   // them pushed every row down (a layout shift of 600px on a phone), so the list waits for both and paints once.
   const ready = loaded && storeLoaded;
-  const [source, setSource] = useStored("inbox.source");
+  const [source, setSource] = useStored("inbox.source", normalizeInboxSource);
   const [kind, setKind] = useStored("inbox.kind");
   // Needs you, FYI and Collapsed by source or by time (#2059), kept on this device; Done is always by time
   const [groupingSaved, setGrouping] = useStored("inbox.grouping");

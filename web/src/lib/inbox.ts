@@ -239,14 +239,26 @@ export function isDone(it: InboxItem): boolean {
   return Boolean(it.done_at);
 }
 
+const LARK_SOURCE_IDS = new Set(["lark", "larkcli", "larkx", "larkagentx"]);
+
 export function isLark(it: InboxItem): boolean {
   return it.source === "lark";
 }
 
-/** Lark in the filter chips and source groups: the Lark gateway's items and lark-cli's ("Lark · my messages") are one
- *  "Lark", so the list never shows two Lark sources side by side. */
+export function isLarkSourceId(id: string): boolean {
+  return LARK_SOURCE_IDS.has(id);
+}
+
+/** Canonicalizes a Lark connector id ("lark", "larkcli", "larkx"…) kept in `inbox.source` to "feishu", the single
+ *  Lark filter chip's key. */
+export function normalizeInboxSource(source: string): string {
+  return isLarkSourceId(source) ? "feishu" : source;
+}
+
+/** Lark in the filter chips and source groups: the Lark gateway's items, lark-cli's ("Lark · my messages") and
+ *  LarkAgentX's ("Lark (LarkAgentX)") are one "Lark", so the list never shows two Lark sources side by side. */
 export function isLarkSource(it: InboxItem): boolean {
-  return isLark(it) || it.source === "larkcli";
+  return isLarkSourceId(it.source);
 }
 
 /** The thread as people write it (example-org/example-repo#12), undefined when it is only an id. */
@@ -422,8 +434,9 @@ function hasText(fields: (string | undefined)[], query: string): boolean {
 }
 
 export function matches(it: InboxItem, f: InboxFilter): boolean {
-  if (f.source === "feishu" && !isLarkSource(it)) return false;
-  if (f.source && f.source !== "feishu" && it.account !== f.source && it.mail?.account_id !== f.source) return false;
+  const source = normalizeInboxSource(f.source);
+  if (source === "feishu" && !isLarkSource(it)) return false;
+  if (source && source !== "feishu" && it.account !== source && it.mail?.account_id !== source) return false;
   if (f.kind === "agent") return false; // only the waiting agents
   if (f.folder && !inFolderFilter(it, f.folder)) return false;
   if (f.kind) {
