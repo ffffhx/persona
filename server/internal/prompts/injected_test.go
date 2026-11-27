@@ -387,7 +387,7 @@ func TestParseInjectedLeaderDecision(t *testing.T) {
 	if strings.Contains(relayedLater, "用户在卡片上回答了") || !strings.Contains(relayedLater, "主对话转达了用户的回复") {
 		t.Fatalf("relayed ask_later must preserve provenance:\n%s", relayedLater)
 	}
-	if in := ParseInjected(relayedLater); in == nil || in.State != "ask_answered" || in.Title != "不改" {
+	if in := ParseInjected(relayedLater); in == nil || in.State != "ask_relayed" || in.Title != "不改" || in.Line != "主对话代答了：不改" {
 		t.Fatalf("ParseInjected(relayed ask_later) = %+v", in)
 	}
 }

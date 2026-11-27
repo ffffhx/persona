@@ -216,11 +216,12 @@ func errCode(err error) string {
 }
 
 // ConversationSent: how an app's message to one of the assistant's conversations went, as the hub sent it.
-func (s *Service) ConversationSent(_ context.Context, r ConversationSent) {
+func (s *Service) ConversationSent(ctx context.Context, r ConversationSent) {
 	outcome := outcomeFailed
 	switch r.Outcome {
 	case assistantwire.ConversationDelivered:
 		outcome = outcomeOK
+		s.recordOwnerDelivered(ctx, r.SessionID, time.Now())
 	case assistantwire.ConversationUnknown:
 		outcome = outcomeUnknown
 	}

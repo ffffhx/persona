@@ -21,7 +21,7 @@ const leaderDecisionTool = "leader_decision"
 
 // mainDecisionSendTimeout bounds the immediate delivery attempt into the main conversation before falling back to
 // the durable relay queue (relayOrQueue).
-const mainDecisionSendTimeout = 15 * time.Second
+const mainDecisionSendTimeout = 5 * time.Second
 
 // leaderDecisionDedupWindow is how long a leader's own conversation_send to the main conversation (or an automatic
 // leader_decision relay) suppresses a duplicate sync of the same decision in either direction.
@@ -29,6 +29,12 @@ const leaderDecisionDedupWindow = 15 * time.Minute
 
 // maxLeaderAskAnswerRunes bounds free-text replies passed through interaction_answer for a leader's ask_user.
 const maxLeaderAskAnswerRunes = 500
+
+const (
+	leaderSourceAsk       = "ask_user"
+	leaderSourceNeedsUser = "needs_user"
+	leaderSourceSend      = "conversation_send"
+)
 
 // leaderDedupStopTokens are high-frequency boilerplate / framing bigrams and words that must never drive
 // deduplication between unrelated messages from the same leader conversation.
@@ -46,6 +52,7 @@ var leaderDedupStopTokens = map[string]bool{
 
 type leaderMainRecord struct {
 	At        time.Time
+	Source    string
 	Text      string
 	Direction string
 	TodoID    string
@@ -56,7 +63,7 @@ type leaderMainRecord struct {
 
 type leaderDecisionBook struct {
 	mu          sync.Mutex
-	sentToMain  map[string][]leaderMainRecord // leaderID -> recent conversation_send to main
+	sentToMain  map[string][]leaderMainRecord // leaderID -> recent decision-like conversation_send to main
 	relayedMain map[string][]leaderMainRecord // leaderID -> recent auto-relays to main
 	relayedIDs  map[string]time.Time          // unique decision key -> relayed time
 }
@@ -87,10 +94,71 @@ func (b *leaderDecisionBook) pruneLocked(now time.Time) {
 	}
 }
 
-// recordLeaderMainSend notes that leader conversation from sent text to the main conversation via conversation_send.
-// Must only be called after the message is actually delivered or queued.
+// looksLikeAlertOrStatusNotice reports whether text looks like an operational incident, fault, error, failure, or
+// status notification (new fact) rather than a pure restatement of an already-relayed decision.
+func looksLikeAlertOrStatusNotice(text string) bool {
+	low := strings.ToLower(text)
+	for _, cue := range []string{
+		"🔔 任务", "没开起来", "故障", "告警", "降级", "报警", "宕机", "不可用", // i18n-ignore: incident notice cues
+		"异常", "报错", "失败", "超时", "磁盘", "备份", "封号", "被封", "挂了", "崩溃", "熔断", // i18n-ignore: incident notice cues
+		"rpc:", "error:", "failed", "timeout", "connection closed", "oom", "panic", "outage", "alert", "degraded",
+	} {
+		if strings.Contains(low, cue) {
+			return true
+		}
+	}
+	return false
+}
+
+// looksLikeExplicitChoice reports whether text explicitly presents options or asks the owner to pick between choices.
+func looksLikeExplicitChoice(text string) bool {
+	low := strings.ToLower(text)
+	for _, cue := range []string{
+		"还是", "要不要", "是否", "选哪", "请选择", "选一个", "选项", "待你决定", "待拍板", // i18n-ignore: decision choice cues
+		"请拍板", "请决定", "需要你拍板", "需要你决定", "方案a", "方案b", "方案 a", "方案 b", // i18n-ignore: decision choice cues
+	} {
+		if strings.Contains(low, cue) {
+			return true
+		}
+	}
+	return false
+}
+
+// looksLikeDecisionPrompt reports whether a manual conversation_send text is actually asking the owner to make a
+// decision (as opposed to a status update, progress report, risk supplement, or incident/failure alert).
+func looksLikeDecisionPrompt(text string) bool {
+	if looksLikeExplicitChoice(text) {
+		return true
+	}
+	low := strings.ToLower(text)
+	if strings.ContainsAny(text, "?？") { // i18n-ignore: question mark punctuation detection
+		return true
+	}
+	for _, cue := range []string{"请确认", "你定一下", "怎么选", "请指示"} { // i18n-ignore: decision prompt cues
+		if strings.Contains(low, cue) {
+			return true
+		}
+	}
+	return false
+}
+
+// isDecisionSendText reports whether a leader's manual conversation_send text is a decision request eligible for
+// two-way deduplication with automatic leader_decision relays. Non-decision facts, progress updates, and incident /
+// fault / alert / degradation / failure notices are never treated as duplicate decisions in either direction.
+func isDecisionSendText(text string) bool {
+	if !looksLikeDecisionPrompt(text) {
+		return false
+	}
+	if looksLikeAlertOrStatusNotice(text) && !looksLikeExplicitChoice(text) {
+		return false
+	}
+	return true
+}
+
+// recordLeaderMainSend notes that leader conversation from sent a decision-like text to the main conversation via
+// conversation_send. Must only be called after the message is actually delivered or queued.
 func (s *Service) recordLeaderMainSend(from, direction, text string, now time.Time) {
-	if from == "" || strings.TrimSpace(text) == "" {
+	if from == "" || strings.TrimSpace(text) == "" || !isDecisionSendText(text) {
 		return
 	}
 	b := &s.leaderDecisions
@@ -100,14 +168,14 @@ func (s *Service) recordLeaderMainSend(from, direction, text string, now time.Ti
 		b.sentToMain = map[string][]leaderMainRecord{}
 	}
 	b.pruneLocked(now)
-	b.sentToMain[from] = append(b.sentToMain[from], makeLeaderMainRecord(now, text, direction, "", "", ""))
+	b.sentToMain[from] = append(b.sentToMain[from], makeLeaderMainRecord(now, leaderSourceSend, text, direction, "", "", ""))
 }
 
 // alreadyRelayedLeaderDecision reports whether an automatic leader_decision relay already delivered/queued the same
-// decision from leader from to the main conversation recently, so a redundant conversation_send or follow-up ask_user
-// can be deduplicated.
+// decision from leader from to the main conversation recently, so a redundant manual conversation_send can be
+// deduplicated. Non-decision status/fault/alert/risk notices are never suppressed.
 func (s *Service) alreadyRelayedLeaderDecision(from, direction, todoID, ixID, summary, text string, now time.Time) bool {
-	if from == "" || strings.TrimSpace(summary+text) == "" {
+	if from == "" || strings.TrimSpace(summary+text) == "" || !isDecisionSendText(text) {
 		return false
 	}
 	probe := strings.TrimSpace(summary + "\n" + text)
@@ -124,8 +192,32 @@ func (s *Service) alreadyRelayedLeaderDecision(from, direction, todoID, ixID, su
 	return false
 }
 
-// leaderAlreadySentToMain reports whether leader from already sent a matching conversation_send to main recently
-// (either recorded in memory or currently waiting in main's relay queue).
+// alreadyRelayedNeedsUser reports whether a task_review(needs_user) decision from leader from was already auto-relayed
+// to main recently, preventing a redundant follow-up ask_user for that same task decision without ever suppressing
+// distinct independent ask_user cards (different interaction_ids).
+func (s *Service) alreadyRelayedNeedsUser(from, direction, todoID, summary, text string, now time.Time) bool {
+	if from == "" || strings.TrimSpace(summary+text) == "" {
+		return false
+	}
+	probe := strings.TrimSpace(summary + "\n" + text)
+	tokens := leaderDecisionTokens(probe, direction)
+	b := &s.leaderDecisions
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.pruneLocked(now)
+	for _, rec := range b.relayedMain[from] {
+		if rec.Source != leaderSourceNeedsUser {
+			continue
+		}
+		if leaderDecisionMatches(rec, direction, todoID, "", probe, tokens) {
+			return true
+		}
+	}
+	return false
+}
+
+// leaderAlreadySentToMain reports whether leader from already sent a matching decision-like conversation_send to main
+// recently (either recorded in memory or currently waiting in main's relay queue).
 func (s *Service) leaderAlreadySentToMain(mainID, from, direction, todoID, ixID, summary, fullText string, now time.Time) bool {
 	if from == "" {
 		return false
@@ -143,7 +235,7 @@ func (s *Service) leaderAlreadySentToMain(mainID, from, direction, todoID, ixID,
 	}
 	b.mu.Unlock()
 
-	// Also inspect queued conversation_send messages still waiting for main (covers restart boundary).
+	// Also inspect queued decision-like conversation_send messages still waiting for main (covers restart boundary).
 	if mainID != "" {
 		rb := &s.relays
 		rb.mu.Lock()
@@ -154,8 +246,8 @@ func (s *Service) leaderAlreadySentToMain(mainID, from, direction, todoID, ixID,
 		rb.mu.Unlock()
 		cutoff := now.Add(-leaderDecisionDedupWindow)
 		for _, m := range queued {
-			if m.Tool == "conversation_send" && m.From == from && !m.At.Before(cutoff) {
-				rec := makeLeaderMainRecord(m.At, m.Text, direction, "", "", "")
+			if m.Tool == "conversation_send" && m.From == from && !m.At.Before(cutoff) && isDecisionSendText(m.Text) {
+				rec := makeLeaderMainRecord(m.At, leaderSourceSend, m.Text, direction, "", "", "")
 				if leaderDecisionMatches(rec, direction, todoID, ixID, probe, tokens) {
 					return true
 				}
@@ -183,6 +275,16 @@ func (s *Service) claimLeaderDecisionKey(key string, now time.Time) bool {
 	return true
 }
 
+func (s *Service) releaseLeaderDecisionKey(key string) {
+	if key == "" {
+		return
+	}
+	b := &s.leaderDecisions
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.relayedIDs, key)
+}
+
 func (s *Service) recordLeaderAutoRelay(from string, rec leaderMainRecord) {
 	b := &s.leaderDecisions
 	b.mu.Lock()
@@ -194,10 +296,11 @@ func (s *Service) recordLeaderAutoRelay(from string, rec leaderMainRecord) {
 	b.relayedMain[from] = append(b.relayedMain[from], rec)
 }
 
-func makeLeaderMainRecord(at time.Time, text, direction, todoID, ixID, summary string) leaderMainRecord {
+func makeLeaderMainRecord(at time.Time, source, text, direction, todoID, ixID, summary string) leaderMainRecord {
 	combined := strings.TrimSpace(summary + "\n" + text)
 	return leaderMainRecord{
 		At:        at,
+		Source:    source,
 		Text:      text,
 		Direction: direction,
 		TodoID:    todoID,
@@ -207,11 +310,11 @@ func makeLeaderMainRecord(at time.Time, text, direction, todoID, ixID, summary s
 	}
 }
 
-// stripDirectionText removes direction label framing (e.g. "「AI 订阅与账号」") and raw todo/interaction IDs before
-// extracting substantive decision tokens so two unrelated messages from the same leader cannot match on direction name.
+// stripDirectionText removes direction label framing (e.g. "「AI 订阅与账号」") before extracting substantive decision
+// tokens so two unrelated messages from the same leader cannot match on direction name.
 func stripDirectionText(s, direction string) string {
 	if direction != "" {
-		s = strings.ReplaceAll(s, "「"+direction+"」", " ")
+		s = strings.ReplaceAll(s, "「"+direction+"」", " ") // i18n-ignore: strip CJK corner brackets around direction name
 		s = strings.ReplaceAll(s, direction, " ")
 	}
 	return s
@@ -234,11 +337,9 @@ func leaderDecisionTokens(s, direction string) map[string]bool {
 }
 
 func leaderDecisionMatches(rec leaderMainRecord, direction, todoID, ixID, probe string, probeTokens map[string]bool) bool {
-	// An interaction ID uniquely identifies one specific ask_user card.
-	if ixID != "" && (rec.IxID == ixID || strings.Contains(rec.Text, ixID)) {
-		return true
-	}
-	if rec.IxID != "" && strings.Contains(probe, rec.IxID) {
+	// Exact interaction ID match identifies the exact same ask_user card. Never match by substring in arbitrary text
+	// (a follow-up error or status notice mentioning an ix_ ID is a new fact, not a duplicate decision).
+	if ixID != "" && rec.IxID != "" && rec.IxID == ixID {
 		return true
 	}
 
@@ -257,25 +358,28 @@ func leaderDecisionMatches(rec leaderMainRecord, direction, todoID, ixID, probe 
 			inter++
 		}
 	}
+	// Symmetric Dice similarity prevents a short 3-token question (e.g. "整理周报？") from swallowing a much longer
+	// unrelated failure/status notification just because the task name appears inside the notification.
+	dice := float64(2*inter) / float64(len(recTokens)+len(probeTokens))
 
-	// Same task todoID is only a duplicate when the substantive decision content also overlaps (prevents swallowing
-	// progress reports, supplemental risk notes, or follow-up replies about the same task).
 	sameTodo := (todoID != "" && (rec.TodoID == todoID || strings.Contains(rec.Text, todoID))) ||
 		(rec.TodoID != "" && strings.Contains(probe, rec.TodoID))
 	if sameTodo {
-		if inter >= 2 {
+		if inter >= 3 && dice >= 0.45 {
 			return true
 		}
-		if core := normalizeDecisionCore(stripDirectionText(rec.Summary, dir)); utf8.RuneCountInString(core) >= 6 && len(leaderDecisionTokens(rec.Summary, dir)) >= 2 {
-			if strings.Contains(normalizeDecisionCore(stripDirectionText(probe, dir)), core) {
+		if core := normalizeDecisionCore(stripDirectionText(rec.Summary, dir)); utf8.RuneCountInString(core) >= 6 {
+			coreTokens := leaderDecisionTokens(rec.Summary, dir)
+			if len(coreTokens) >= 2 && strings.Contains(normalizeDecisionCore(stripDirectionText(probe, dir)), core) && dice >= 0.35 {
 				return true
 			}
 		}
 		return false
 	}
 
-	if core := normalizeDecisionCore(stripDirectionText(rec.Summary, dir)); utf8.RuneCountInString(core) >= 6 && len(leaderDecisionTokens(rec.Summary, dir)) >= 2 {
-		if strings.Contains(normalizeDecisionCore(stripDirectionText(probe, dir)), core) {
+	if core := normalizeDecisionCore(stripDirectionText(rec.Summary, dir)); utf8.RuneCountInString(core) >= 8 {
+		coreTokens := leaderDecisionTokens(rec.Summary, dir)
+		if len(coreTokens) >= 3 && strings.Contains(normalizeDecisionCore(stripDirectionText(probe, dir)), core) && dice >= 0.45 {
 			return true
 		}
 	}
@@ -283,11 +387,7 @@ func leaderDecisionMatches(rec leaderMainRecord, direction, todoID, ixID, probe 
 	if inter < 3 {
 		return false
 	}
-	smaller := min(len(recTokens), len(probeTokens))
-	if smaller <= 5 {
-		return float64(inter)/float64(smaller) >= 0.60
-	}
-	return float64(inter)/float64(smaller) >= 0.50
+	return dice >= 0.55
 }
 
 func normalizeDecisionCore(s string) string {
@@ -320,7 +420,34 @@ func isIrreversibleAsk(ix proto.Interaction) bool {
 	return false
 }
 
-// ownerSpokeAfter reports whether the owner sent a message in sessionID strictly after since.
+// recordOwnerDelivered records that an owner's message was confirmed delivered into sessionID (only called on
+// confirmed delivery, never pre-delivery on UserSpoke, never on failed/unknown delivery, and never on client_msg_id
+// replays).
+func (s *Service) recordOwnerDelivered(ctx context.Context, sessionID string, now time.Time) {
+	if sessionID == "" {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	b := &s.relays
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !s.relayLocked(ctx) {
+		return
+	}
+	if b.st.OwnerDelivered == nil {
+		b.st.OwnerDelivered = map[string]time.Time{}
+	}
+	ts := now.UTC()
+	if prev := b.st.OwnerDelivered[sessionID]; prev.After(ts) {
+		return
+	}
+	b.st.OwnerDelivered[sessionID] = ts
+	s.saveRelayLocked()
+}
+
+// ownerSpokeAfter reports whether an owner message was confirmed delivered into sessionID strictly after since.
 func (s *Service) ownerSpokeAfter(ctx context.Context, sessionID string, since time.Time) bool {
 	if sessionID == "" || since.IsZero() {
 		return false
@@ -331,8 +458,8 @@ func (s *Service) ownerSpokeAfter(ctx context.Context, sessionID string, since t
 	if !s.relayLocked(ctx) {
 		return false
 	}
-	spoke, ok := b.st.Spoke[sessionID]
-	return ok && spoke.After(since)
+	delivered, ok := b.st.OwnerDelivered[sessionID]
+	return ok && delivered.After(since)
 }
 
 // isRelayAnswer reports whether a message from -> to at now would be an answer on an active hop chain (e.g. a leader
@@ -351,8 +478,9 @@ func (s *Service) isRelayAnswer(from, to string, now time.Time) bool {
 	return answer
 }
 
-// leaderDecisionStale reports whether a queued leader_decision relay has already been resolved or closed while waiting
-// for the main conversation to become idle, so drainRelays can drop it instead of waking main with a stale prompt.
+// leaderDecisionStale reports whether a queued leader_decision relay has already been resolved or closed (or
+// superseded by a newer review round) while waiting for the main conversation to become idle, so drainRelays can drop
+// it instead of waking main with a stale prompt.
 func (s *Service) leaderDecisionStale(ctx context.Context, msg relayMsg) bool {
 	if msg.Tool != leaderDecisionTool || msg.From == "" {
 		return false
@@ -378,7 +506,18 @@ func (s *Service) leaderDecisionStale(ctx context.Context, msg relayMsg) bool {
 	if t.DoneAt != nil || t.Supervision == nil {
 		return true
 	}
-	return t.Supervision.state(t) != reviewNeedsUser
+	if t.Supervision.state(t) != reviewNeedsUser {
+		return true
+	}
+	if msg.State != "" {
+		for i := len(t.Supervision.Reviews) - 1; i >= 0; i-- {
+			if t.Supervision.Reviews[i].Verdict == reviewNeedsUser {
+				return t.Supervision.Reviews[i].At.UTC().Format(time.RFC3339Nano) != msg.State
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // leaderDirectionLabel returns the display name of leader conversation leaderID (falling back to project name or
@@ -406,7 +545,7 @@ func (s *Service) leaderDirectionLabel(ctx context.Context, leaderID, project st
 }
 
 // deliverLeaderAskToMain relays a leader conversation's ask_user question to the main conversation with direction
-// attribution, full option list, and direct-answer interaction metadata. Returns true if relayed/queued.
+// attribution, full option list, and direct-answer interaction metadata. Returns true if relayed or durably queued.
 func (s *Service) deliverLeaderAskToMain(ctx context.Context, leaderID string, ix proto.Interaction) bool {
 	cfg := s.settings(ctx)
 	if cfg.Main == "" || cfg.MachineID == "" || leaderID == "" || leaderID == cfg.Main || !s.isLeader(ctx, leaderID) {
@@ -463,11 +602,14 @@ func (s *Service) deliverLeaderAskToMain(ctx context.Context, leaderID string, i
 		s.logf("leader %s ask_user %s: skipped main relay (already sent via conversation_send)", short(leaderID), ix.ID)
 		return false
 	}
-	if s.alreadyRelayedLeaderDecision(leaderID, direction, todoID, ix.ID, summary, probe.String(), now) {
-		s.logf("leader %s ask_user %s: skipped main relay (already relayed to main)", short(leaderID), ix.ID)
+	// Only suppress against an already-relayed needs_user review (P1-1); independent ask_user cards with distinct
+	// interaction_ids always retain their own delivery eligibility (R1).
+	if s.alreadyRelayedNeedsUser(leaderID, direction, todoID, summary, probe.String(), now) {
+		s.logf("leader %s ask_user %s: skipped main relay (already relayed via needs_user)", short(leaderID), ix.ID)
 		return false
 	}
-	if !s.claimLeaderDecisionKey("ask:"+ix.ID, now) {
+	key := "ask:" + ix.ID
+	if !s.claimLeaderDecisionKey(key, now) {
 		return false
 	}
 	deadline := ""
@@ -491,8 +633,6 @@ func (s *Service) deliverLeaderAskToMain(ctx context.Context, leaderID string, i
 		Questions:     qs,
 		Deadline:      deadline,
 	})
-	// Index ONLY substantive content (probe), never the rendered template or direction framing.
-	s.recordLeaderAutoRelay(leaderID, makeLeaderMainRecord(now, probe.String(), direction, todoID, ix.ID, summary))
 	msg := relayMsg{
 		From:      ix.ID,
 		FromTitle: "「" + direction + "」· 待你决定", // i18n-ignore: queue label, as task notices'
@@ -502,13 +642,19 @@ func (s *Service) deliverLeaderAskToMain(ctx context.Context, leaderID string, i
 	}
 	dctx, cancel := context.WithTimeout(ctx, mainDecisionSendTimeout)
 	defer cancel()
-	s.relayOrQueue(dctx, cfg.Main, msg)
+	if !s.relayOrQueue(dctx, cfg.Main, msg) {
+		s.releaseLeaderDecisionKey(key)
+		return false
+	}
+	// Record ONLY after actual delivery or durable queueing, indexing substantive content (probe) only.
+	s.recordLeaderAutoRelay(leaderID, makeLeaderMainRecord(now, leaderSourceAsk, probe.String(), direction, todoID, ix.ID, summary))
 	return true
 }
 
 // claimMainLeaderDecision atomically records that task todoID's latest needs_user review is being relayed to the main
-// conversation; false if that review was already relayed.
-func (s *Service) claimMainLeaderDecision(ctx context.Context, todoID string) bool {
+// conversation; returns the review timestamp and true, or zero/false if that review was already relayed.
+func (s *Service) claimMainLeaderDecision(ctx context.Context, todoID string) (time.Time, bool) {
+	var reviewAt time.Time
 	_, changed, err := s.updateSupervision(ctx, todoID, func(v *Supervision) bool {
 		for i := len(v.Reviews) - 1; i >= 0; i-- {
 			if v.Reviews[i].Verdict == reviewNeedsUser {
@@ -516,6 +662,7 @@ func (s *Service) claimMainLeaderDecision(ctx context.Context, todoID string) bo
 					return false
 				}
 				v.Reviews[i].DecisionMainToldAt = time.Now().UTC()
+				reviewAt = v.Reviews[i].At
 				return true
 			}
 		}
@@ -523,9 +670,9 @@ func (s *Service) claimMainLeaderDecision(ctx context.Context, todoID string) bo
 	})
 	if err != nil {
 		s.logf("task %s: leader decision claim: %v", todoID, err)
-		return false
+		return time.Time{}, false
 	}
-	return changed
+	return reviewAt, changed
 }
 
 // deliverLeaderNeedsUserToMain relays a leader conversation's task_review(needs_user) decision to the main
@@ -566,7 +713,8 @@ func (s *Service) deliverLeaderNeedsUserToMain(ctx context.Context, leaderID str
 		s.logf("leader %s task %s needs_user: skipped main relay (already sent via conversation_send)", short(leaderID), t.ID)
 		return false
 	}
-	if !s.claimMainLeaderDecision(ctx, t.ID) {
+	reviewAt, claimed := s.claimMainLeaderDecision(ctx, t.ID)
+	if !claimed {
 		return false
 	}
 	deadline := ""
@@ -591,18 +739,25 @@ func (s *Service) deliverLeaderNeedsUserToMain(ctx context.Context, leaderID str
 		CostOfWaiting: clip(oneLine(in.Decision.CostOfWaiting), 160),
 		Deadline:      deadline,
 	})
-	// Index ONLY substantive content (probe), never the rendered template or direction framing.
-	s.recordLeaderAutoRelay(leaderID, makeLeaderMainRecord(now, probe.String(), direction, t.ID, "", summary))
+	roundState := ""
+	if !reviewAt.IsZero() {
+		roundState = reviewAt.UTC().Format(time.RFC3339Nano)
+	}
 	msg := relayMsg{
 		From:      t.ID,
 		FromTitle: "「" + direction + "」· 待你决定", // i18n-ignore: queue label, as task notices'
 		Tool:      leaderDecisionTool,
+		State:     roundState,
 		Text:      text,
 		At:        now.UTC(),
 	}
 	dctx, cancel := context.WithTimeout(ctx, mainDecisionSendTimeout)
 	defer cancel()
-	s.relayOrQueue(dctx, cfg.Main, msg)
+	if !s.relayOrQueue(dctx, cfg.Main, msg) {
+		return false
+	}
+	// Record ONLY after actual delivery or durable queueing, indexing substantive content (probe) only.
+	s.recordLeaderAutoRelay(leaderID, makeLeaderMainRecord(now, leaderSourceNeedsUser, probe.String(), direction, t.ID, "", summary))
 	return true
 }
 

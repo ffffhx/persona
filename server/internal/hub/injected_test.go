@@ -111,6 +111,18 @@ func TestWithInjectedAskLater(t *testing.T) {
 			t.Errorf("%s: %q, want %q", l, line, want)
 		}
 	}
+	relayed := prompts.RenderAskLater(prompts.AskLater{When: "11-13 12:48", Questions: []string{"要不要改名？"},
+		Answers: []prompts.AskTodoChoice{{Question: "要不要改名？", Choice: "乙"}}, RelayedByMain: true, Reason: "用户在主对话回复选乙"})
+	gotRelayed := h.withInjected([]proto.Item{{ID: "2", Role: "user", Kind: proto.KindText, Text: relayed}})
+	inRelayed := gotRelayed[0].Injected
+	if inRelayed == nil || inRelayed.Kind != proto.InjectedSystem || inRelayed.State != "ask_relayed" || inRelayed.Title != "乙" || inRelayed.Line != "主对话代答了：乙" {
+		t.Fatalf("ask_later relayed: %+v", inRelayed)
+	}
+	for l, want := range map[i18n.Lang]string{i18n.ZhHans: "主对话代答了：乙", i18n.En: "Relayed from main chat: 乙", i18n.Ja: "メインチャットから代理回答：乙"} {
+		if line := injectedLine(l, inRelayed); line != want {
+			t.Errorf("relayed %s: %q, want %q", l, line, want)
+		}
+	}
 	for state, want := range map[string]string{"ask_expired": "The question timed out unanswered", "ask_closed": "The question was closed without an answer"} {
 		if line := injectedLine(i18n.En, &proto.Injected{Kind: proto.InjectedSystem, State: state}); line != want {
 			t.Errorf("%s: %q, want %q", state, line, want)

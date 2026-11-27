@@ -286,6 +286,9 @@ type relayState struct {
 	Spawned map[string]spawnedConv `json:"spawned,omitempty"`
 	// Spoke: when the owner last sent each conversation a message, kept for ownerPresentFor (relay_presence.go).
 	Spoke map[string]time.Time `json:"spoke,omitempty"`
+	// OwnerDelivered: when an owner's message was confirmed delivered into each conversation (never set before
+	// delivery, on failed/unknown delivery, or on client_msg_id replays).
+	OwnerDelivered map[string]time.Time `json:"owner_delivered,omitempty"`
 }
 
 type relayBook struct {
@@ -1337,7 +1340,7 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 	if leaderToMain {
 		leaderDir = s.leaderDirectionLabel(ctx, self, "")
 		if quote == nil && !s.isRelayAnswer(self, c.SessionID, now) && s.alreadyRelayedLeaderDecision(self, leaderDir, "", "", "", a.Text, now) {
-			return "Already synced to 「主对话」 automatically for this decision (deduplicated; no duplicate message sent).", nil
+			return "Already synced to the main conversation automatically for this decision (deduplicated; no duplicate message sent).", nil
 		}
 	}
 	if quote != nil && quote.MessageID != "" && now.Sub(quote.At) <= relayHopMemory {

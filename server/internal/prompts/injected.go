@@ -232,6 +232,7 @@ func askLaterInjected(rest string) *proto.Injected {
 	for i, l := range lines {
 		switch {
 		case l == askAnswered || strings.HasPrefix(l, askRelayedPrefix):
+			relayed := strings.HasPrefix(l, askRelayedPrefix)
 			var answers []string
 			for _, l := range lines[i+1:] {
 				if strings.HasPrefix(l, "- ") {
@@ -248,6 +249,9 @@ func askLaterInjected(rest string) *proto.Injected {
 				}
 			}
 			title := clipRunes(strings.Join(answers, " · "), askAnswerCap)
+			if relayed {
+				return &proto.Injected{Kind: proto.InjectedSystem, State: "ask_relayed", Title: title, Line: "主对话代答了：" + title}
+			}
 			return &proto.Injected{Kind: proto.InjectedSystem, State: "ask_answered", Title: title, Line: "你回答了：" + title}
 		case strings.HasPrefix(l, askExpired), strings.HasPrefix(l, askSpoke):
 			return &proto.Injected{Kind: proto.InjectedSystem, State: "ask_expired", Line: "问题到时间了，卡片上没有回答"}

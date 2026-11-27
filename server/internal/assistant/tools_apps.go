@@ -454,7 +454,24 @@ func leaderAskAnswers(ix proto.Interaction, args json.RawMessage) (map[string]st
 		}
 		mapped[orig] = v
 	}
-	sanitize := func(s string) (string, error) {
+	// Recognize an offered option label BEFORE enforcing the 500-character free-text cap (P1-3), while still capping
+	// free text (including joined multi-select free text) to maxLeaderAskAnswerRunes (P0-2).
+	matchOffered := func(q proto.Question, raw string) (string, bool) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return "", false
+		}
+		for _, cand := range []string{trimmed, oneLine(trimmed)} {
+			resolved := optionLabel(q, cand)
+			for _, o := range q.Options {
+				if o.Label == resolved || strings.TrimSpace(o.Label) == resolved {
+					return o.Label, true
+				}
+			}
+		}
+		return "", false
+	}
+	sanitizeFreeText := func(s string) (string, error) {
 		s = oneLine(strings.TrimSpace(s))
 		if s == "" {
 			return "", errors.New("empty")
@@ -476,14 +493,18 @@ func leaderAskAnswers(ix proto.Interaction, args json.RawMessage) (map[string]st
 			if json.Unmarshal(v, &one) != nil {
 				return nil, fmt.Errorf("%q takes an option label, reply string, or an array of them", q.Question)
 			}
-			clean, err := sanitize(one)
-			if err != nil {
-				return nil, fmt.Errorf("%q: %v", q.Question, err)
-			}
 			if !q.MultiSelect {
-				answers[q.Question] = optionLabel(q, clean)
+				if lbl, ok := matchOffered(q, one); ok {
+					answers[q.Question] = lbl
+				} else {
+					clean, err := sanitizeFreeText(one)
+					if err != nil {
+						return nil, fmt.Errorf("%q: %v", q.Question, err)
+					}
+					answers[q.Question] = clean
+				}
 			} else {
-				many = []string{clean}
+				many = []string{one}
 			}
 		}
 		if many != nil {
@@ -491,20 +512,33 @@ func leaderAskAnswers(ix proto.Interaction, args json.RawMessage) (map[string]st
 				return nil, fmt.Errorf("%q takes one option; pick one of: %s", q.Question, optionLabels(q))
 			}
 			cleaned := make([]string, 0, len(many))
+			anyFreeText := false
 			for _, item := range many {
-				clean, err := sanitize(item)
+				if strings.TrimSpace(item) == "" {
+					continue
+				}
+				if lbl, ok := matchOffered(q, item); ok {
+					cleaned = append(cleaned, lbl)
+					continue
+				}
+				clean, err := sanitizeFreeText(item)
 				if err != nil {
 					if err.Error() == "empty" {
 						continue
 					}
 					return nil, fmt.Errorf("%q: %v", q.Question, err)
 				}
-				cleaned = append(cleaned, optionLabel(q, clean))
+				anyFreeText = true
+				cleaned = append(cleaned, clean)
 			}
 			if len(cleaned) == 0 {
 				return nil, fmt.Errorf("%q needs a non-empty answer", q.Question)
 			}
-			answers[q.Question] = strings.Join(cleaned, ", ")
+			joined := strings.Join(cleaned, ", ")
+			if anyFreeText && len([]rune(joined)) > maxLeaderAskAnswerRunes {
+				return nil, fmt.Errorf("%q: answer exceeds %d characters (summarize the owner's choice concisely)", q.Question, maxLeaderAskAnswerRunes)
+			}
+			answers[q.Question] = joined
 		}
 	}
 	return answers, nil

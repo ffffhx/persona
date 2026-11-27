@@ -192,7 +192,7 @@ func (s *Service) askLaterEnded(ctx context.Context, q *question, r proto.Resolu
 	s.questions.mu.Lock()
 	if q.telling || s.questions.m[ix.ID] != q {
 		s.questions.mu.Unlock()
-		return nil // being told, or told already
+		return errGone(ix.ID) // being told, or told already
 	}
 	q.telling = true
 	s.questions.mu.Unlock()

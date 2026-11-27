@@ -410,6 +410,11 @@ func (s *Service) undeliveredSend(ctx context.Context, id string) {
 		case err == nil:
 			s.dropKeptLocked(id, k.ID)
 			s.logf("undelivered: sent a kept message to %s after %d tries", short(id), k.Attempts)
+			deferDelivered := id
+			b.mu.Unlock()
+			s.recordOwnerDelivered(ctx, deferDelivered, time.Now())
+			changed = true
+			continue
 		case undeliveredGone(err):
 			s.updateKeptLocked(id, k.ID, func(m *keptMessage) {
 				m.State, m.TriedAt, m.Error = proto.UndeliveredFailed, time.Time{}, i18n.T(i18n.Lang(m.Lang), "assistant-undelivered.gone")
