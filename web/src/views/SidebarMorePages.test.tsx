@@ -50,7 +50,7 @@ describe("更多 in the sidebar", () => {
 
   it("holds the pages put away, folded, and opens to them", async () => {
     setPageShown("kb", false);
-    setPageShown("health", false);
+    setPageShown("routines", false);
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
     const more = moreButton()!;
