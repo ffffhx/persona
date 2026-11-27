@@ -65,18 +65,25 @@ export function collapseMounted(lazy: boolean, open: boolean, closing: boolean):
 // down, PageUp / ↑ / Home, dragging the scroll bar up. A scroll event alone never does (#1340: the chat's own pin whose
 // event lands after more content did sees the end far away). Back near the end, following picks up again.
 
-/** At most this far from the end is at the end: following again whichever way the reader scrolled. */
+/** Distance from the bottom (px) within which the chat is considered pinned to the latest end. */
+export const PIN_THRESHOLD = 80;
+/** At most this far from the end counts as exact bottom for handoff place snapshots. */
 export const REPIN_AT_BOTTOM = 8;
 /** Scrolling down within this far of the end follows again. */
-export const REPIN_NEAR = 100;
+export const REPIN_NEAR = PIN_THRESHOLD;
 /** A finger has to move this far before it counts as pulling the list. */
 export const TOUCH_INTENT = 8;
-/** A scroll bar drag moving the offset up by more than this leaves the end. */
+/** A scroll bar drag or scroll offset move up by more than this leaves the end. */
 export const SCROLLBAR_DEAD_ZONE = 2;
 /** Unfolding a card holds off following this long, the clicked row held where it was. */
 export const UNFOLD_PAUSE = 300;
 
 const UP_KEYS = new Set(["PageUp", "ArrowUp", "Home"]);
+
+/** Whether a distance from the bottom (`scrollHeight - scrollTop - clientHeight`) is within the pinned threshold. */
+export function isPinnedGap(gap: number): boolean {
+  return gap <= PIN_THRESHOLD;
+}
 
 /** Whether there is anything to scroll (a list that fits cannot leave its end). */
 const scrollable = (m: { scrollHeight: number; clientHeight: number }) => m.scrollHeight - m.clientHeight > 1;
@@ -105,11 +112,19 @@ export function leavesOnScrollbarDrag(m: { dragging: boolean; delta: number }): 
   return m.dragging && m.delta < -SCROLLBAR_DEAD_ZONE;
 }
 
-/** Whether a scroll event while not following brings following back: at the end, or scrolling down near it. (While
- *  following, a scroll event changes nothing: only the intents above leave.) */
+/** Whether a user-driven scroll event while pinned should unpin the view: moving past the 80 px bottom threshold,
+ *  dragging the scrollbar up, or scrolling upward away from the bottom (catches native overlay scrollbar drags and
+ *  trackpad momentum that do not fire pointerdown on the scroller). */
+export function leavesOnScroll(m: { gap: number; delta: number; dragging?: boolean; followingPending?: boolean }): boolean {
+  return (Boolean(m.dragging) && m.delta < -SCROLLBAR_DEAD_ZONE)
+    || (m.delta < -SCROLLBAR_DEAD_ZONE && m.gap > SCROLLBAR_DEAD_ZONE)
+    || (m.gap > PIN_THRESHOLD && !(m.followingPending && m.delta > 0));
+}
+
+/** Whether a scroll event while not following brings following back: only when scrolling down into the 80 px pinned
+ *  zone. Scrolling up or staying still (`delta <= 0`) never re-pins, even within a few pixels of the bottom. */
 export function followsAgain(m: { gap: number; delta: number }): boolean {
-  if (m.gap <= REPIN_AT_BOTTOM) return true;
-  return m.gap < REPIN_NEAR && m.delta > 0;
+  return m.delta > 0 && isPinnedGap(m.gap);
 }
 
 /** The pill while away from the end: "New messages" when something came in since leaving it, else "Jump to bottom". */
@@ -120,5 +135,5 @@ export function jumpLabel(newSince: boolean): string {
 /** After the pause an unfolded card holds following for: pick it up again only when the view was following, the
  *  reader did not move in the meantime, and the end is still near. */
 export function followsAfterUnfold(m: { wasAtEnd: boolean; readerMoved: boolean; gap: number }): boolean {
-  return m.wasAtEnd && !m.readerMoved && m.gap <= REPIN_NEAR;
+  return m.wasAtEnd && !m.readerMoved && isPinnedGap(m.gap);
 }
