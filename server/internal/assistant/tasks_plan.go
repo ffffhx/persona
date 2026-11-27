@@ -33,7 +33,8 @@ func (s *Service) toolTaskPlanFrom(ctx context.Context, machine, sessionID strin
 // which plans workers beneath that task only and starts them at once (task_leader.go).
 func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, args json.RawMessage, scope *leaderScope) (string, error) {
 	var a struct{ Tasks []PlanTask }
-	lead := "" // the leader conversation the main conversation hands the plan to (task_plan's supervisor, #3608)
+	var leads []string // leader conversations handed tasks in this plan (top-level or per-task supervisor, #3608)
+	allLead := false
 	if scope != nil {
 		tasks, err := scope.workerTasks(args)
 		if err != nil {
@@ -48,14 +49,26 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		if err := json.Unmarshal(args, &in); err != nil {
 			return "", fmt.Errorf("tasks: %v", err)
 		}
-		var err error
-		if lead, err = s.planSupervisor(ctx, sessionID, in.Supervisor); err != nil {
+		planLead, err := s.planSupervisor(ctx, sessionID, in.Supervisor)
+		if err != nil {
 			return "", err
 		}
-		for _, t := range in.Tasks {
+		allLead = len(in.Tasks) > 0
+		for i, t := range in.Tasks {
 			t.PlanTask.ReuseTodo = strings.TrimSpace(t.TodoID)
 			t.PlanTask.Parent = "" // the hub's, set only for a task leader's workers
-			t.PlanTask.Supervisor = lead
+			taskLead := planLead
+			if rawSup := strings.TrimSpace(t.PlanTask.Supervisor); rawSup != "" {
+				if taskLead, err = s.planSupervisor(ctx, sessionID, rawSup); err != nil {
+					return "", fmt.Errorf("task %d: %w", i+1, err)
+				}
+			}
+			t.PlanTask.Supervisor = taskLead
+			if taskLead == "" {
+				allLead = false
+			} else if !slices.Contains(leads, taskLead) {
+				leads = append(leads, taskLead)
+			}
 			a.Tasks = append(a.Tasks, t.PlanTask)
 		}
 	}
@@ -296,7 +309,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 			title, body = healthNotice(l)
 		}
 		s.push(ctx, Notification{Subtitle: machineName, DeviceID: here, SessionID: sessionID, Title: title, Body: body})
-		if lead != "" || s.isLeader(ctx, sessionID) {
+		if len(leads) > 0 || s.isLeader(ctx, sessionID) {
 			s.lreports.plansDue.Store(true)
 			s.directionsSoon() // a leader's plan waiting for Start is a decision for the owner (leader_reports.go)
 		}
@@ -320,8 +333,17 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 	b.WriteString("This is not confirmation that any agent started. Startup can still fail; the task cards and context snapshot show the outcome.")
 	background := s.backgroundOn(s.settings(ctx)) // who follows up a task no leader supervises (supervise_background.go)
 	switch {
-	case lead != "":
-		fmt.Fprintf(&b, " Leader conversation %s supervises them: their supervision messages go there, and it reviews them with task_review.", lead)
+	case len(leads) == 1 && allLead:
+		fmt.Fprintf(&b, " Leader conversation %s supervises them: their supervision messages go there, and it reviews them with task_review.", leads[0])
+	case len(leads) > 0:
+		fmt.Fprintf(&b, " Leader conversations supervise their assigned tasks (%s): their supervision messages go to each task's leader, and it reviews them with task_review.", strings.Join(leads, ", "))
+		if !allLead {
+			if background && s.isMain(ctx, sessionID) {
+				b.WriteString(" Unassigned tasks are followed up by the background supervisor.")
+			} else {
+				b.WriteString(" You supervise the unassigned tasks.")
+			}
+		}
 	case background && s.isBackground(ctx, sessionID):
 		b.WriteString(" You follow them up as the background supervisor: a supervision message comes when one needs you (review it with task_review).")
 	case background && s.isMain(ctx, sessionID):

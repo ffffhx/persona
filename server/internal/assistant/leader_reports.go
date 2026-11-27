@@ -213,13 +213,20 @@ func (s *Service) leaderReportsSync(ctx context.Context, now time.Time, stuckToo
 	}
 	for _, lp := range plans {
 		p := lp.plan
+		mixedMain := p.Conversation == cfg.Main && slices.ContainsFunc(p.Tasks, func(t PlanTask) bool { return t.Supervisor != lp.lead })
 		key := "plan|" + p.ID
+		if mixedMain {
+			key = "plan|" + p.ID + "|" + lp.lead
+		}
 		if _, done := told.Reviews[key]; done || p.CreatedAt.Before(told.Since) {
 			continue
 		}
 		told.Reviews[key] = now
 		titles := make([]string, 0, len(p.Tasks))
 		for _, t := range p.Tasks {
+			if mixedMain && t.Supervisor != lp.lead {
+				continue
+			}
 			titles = append(titles, clip(oneLine(t.Title), 60))
 		}
 		sum := sha256.Sum256([]byte(key))
@@ -279,12 +286,18 @@ func (s *Service) leaderPlans(ctx context.Context, main string, leads []string, 
 			continue
 		}
 		for _, p := range s.openPlans(ctx, conv, now.Add(-7*24*time.Hour)) {
-			lead := conv
-			if conv == main {
-				lead = p.Tasks[0].Supervisor
+			if conv != main {
+				if slices.Contains(leads, conv) {
+					out = append(out, leaderPlan{plan: p, lead: conv})
+				}
+				continue
 			}
-			if slices.Contains(leads, lead) {
-				out = append(out, leaderPlan{plan: p, lead: lead})
+			seen := map[string]bool{}
+			for _, t := range p.Tasks {
+				if lead := t.Supervisor; lead != "" && !seen[lead] && slices.Contains(leads, lead) {
+					seen[lead] = true
+					out = append(out, leaderPlan{plan: p, lead: lead})
+				}
 			}
 		}
 	}

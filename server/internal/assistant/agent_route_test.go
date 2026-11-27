@@ -189,6 +189,159 @@ func TestTaskPlanSupervisor(t *testing.T) {
 	}
 }
 
+// Per-task supervisor in tasks[i].supervisor works both standalone (without top-level supervisor) and when overriding
+// a top-level default or dispatching a mixed multi-leader batch; validation matches top-level supervisor.
+func TestTaskPlanPerTaskSupervisor(t *testing.T) {
+	s, f := newQuietService(t)
+	ctx := context.Background()
+	f.known["lead1"] = true
+	f.known["lead2"] = true
+	f.setSessions("server",
+		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+		proto.Session{SessionID: "lead1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+		proto.Session{SessionID: "lead2", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+		proto.Session{SessionID: "side2", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+	)
+	setSettings(t, s, func(v *Settings) { v.Leaders = []string{"lead1", "lead2"} })
+
+	mkTask := func(title, sup string) map[string]any {
+		task := map[string]any{
+			"title": title, "prompt": "核实 " + title, "machine": "box", "cwd": "/code/app",
+			"readonly": true, "why": "这个仓库在 box 上", "goal": title, "expect_minutes": 15,
+		}
+		if sup != "" {
+			task["supervisor"] = sup
+		}
+		return task
+	}
+	call := func(self, topSup string, tasks ...map[string]any) (string, error) {
+		args := map[string]any{"tasks": tasks}
+		if topSup != "" {
+			args["supervisor"] = topSup
+		}
+		raw, _ := json.Marshal(args)
+		return s.toolTaskPlan(ctx, self, raw)
+	}
+	todoByTitle := func(title string) Todo {
+		t.Helper()
+		for _, td := range s.todosOf(ctx, "*") {
+			if td.Title == title {
+				return td
+			}
+		}
+		t.Fatalf("todo %q not found", title)
+		return Todo{}
+	}
+
+	// Validation: side conversation and non-leader per-task supervisor are refused.
+	if _, err := call("side2", "", mkTask("侧对话越权", "lead1")); err == nil || !strings.Contains(err.Error(), "only the main conversation") {
+		t.Fatalf("side conversation per-task supervisor allowed: %v", err)
+	}
+	if _, err := call("conv1", "", mkTask("非主管", "side2")); err == nil || !strings.Contains(err.Error(), "not a leader") {
+		t.Fatalf("non-leader per-task supervisor allowed: %v", err)
+	}
+
+	// 1) Single task with per-task supervisor only (no top-level supervisor): must land under lead1.
+	res, err := call("conv1", "", mkTask("单任务指定主管", "lead1"))
+	if err != nil || !strings.Contains(res, "Leader conversation lead1 supervises them") {
+		t.Fatalf("per-task single leader: %s %v", res, err)
+	}
+	waitFor(t, "single task linked", func() bool {
+		for _, td := range s.todosOf(ctx, "*") {
+			if td.Title == "单任务指定主管" {
+				return td.Supervision != nil && td.Supervision.Supervisor == "lead1"
+			}
+		}
+		return false
+	})
+	single := todoByTitle("单任务指定主管")
+	if got := s.digestTo(s.settings(ctx), superviseSignal{Todo: single.ID, Kind: sigReview}); got != "lead1" {
+		t.Fatalf("digestTo = %q, want lead1", got)
+	}
+
+	// 2) Multi-task batch with two different per-task leaders in one call.
+	res, err = call("conv1", "", mkTask("批任务甲", "lead1"), mkTask("批任务乙", "lead2"))
+	if err != nil || !strings.Contains(res, "lead1") || !strings.Contains(res, "lead2") {
+		t.Fatalf("multi-leader batch: %s %v", res, err)
+	}
+	if v := todoByTitle("批任务甲").Supervision; v == nil || v.Supervisor != "lead1" {
+		t.Fatalf("批任务甲 supervision = %+v, want lead1", v)
+	}
+	if v := todoByTitle("批任务乙").Supervision; v == nil || v.Supervisor != "lead2" {
+		t.Fatalf("批任务乙 supervision = %+v, want lead2", v)
+	}
+
+	// 3) Top-level supervisor as default + per-task override + explicit main override.
+	res, err = call("conv1", "lead1", mkTask("继承顶层", ""), mkTask("覆盖主管", "lead2"), mkTask("显式主对话", "conv1"))
+	if err != nil {
+		t.Fatalf("top+override batch: %v", err)
+	}
+	if v := todoByTitle("继承顶层").Supervision; v == nil || v.Supervisor != "lead1" {
+		t.Fatalf("继承顶层 supervision = %+v, want lead1", v)
+	}
+	if v := todoByTitle("覆盖主管").Supervision; v == nil || v.Supervisor != "lead2" {
+		t.Fatalf("覆盖主管 supervision = %+v, want lead2", v)
+	}
+	if v := todoByTitle("显式主对话").Supervision; v == nil || v.Supervisor != "conv1" {
+		t.Fatalf("显式主对话 supervision = %+v, want conv1", v)
+	}
+
+	// 4) Mixed batch: one leader task + one unassigned task (no top-level supervisor).
+	res, err = call("conv1", "", mkTask("混合有主管", "lead2"), mkTask("混合无主管", ""))
+	if err != nil || !strings.Contains(res, "lead2") || !strings.Contains(res, "unassigned") {
+		t.Fatalf("mixed batch: %s %v", res, err)
+	}
+	if v := todoByTitle("混合有主管").Supervision; v == nil || v.Supervisor != "lead2" {
+		t.Fatalf("混合有主管 supervision = %+v, want lead2", v)
+	}
+	if v := todoByTitle("混合无主管").Supervision; v == nil || v.Supervisor != "conv1" {
+		t.Fatalf("混合无主管 supervision = %+v, want conv1", v)
+	}
+}
+
+// Mixed-leader waiting plans from the main conversation report each leader only its own tasks.
+func TestLeaderPlansMixedMainSupervisors(t *testing.T) {
+	st := &planMemStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}
+	e := newTodoEventEnv(t, st)
+	ctx := context.Background()
+	if err := e.s.ensureTodosLoaded(ctx); err != nil {
+		t.Fatal(err)
+	}
+	setSettings(t, e.s, func(v *Settings) { v.Main, v.Leaders = "conv_main", []string{"conv_lead_a", "conv_lead_b"} })
+	e.s.leaderReportsSync(ctx, time.Now(), false)
+
+	p := &TaskPlan{
+		ID:           "plan_mixed",
+		Conversation: "conv_main",
+		State:        planOpen,
+		CreatedAt:    time.Now().UTC(),
+		UpdatedAt:    time.Now().UTC(),
+		Tasks: []PlanTask{
+			{Title: "主对话自留任务", Supervisor: ""},
+			{Title: "主管A任务", Supervisor: "conv_lead_a"},
+			{Title: "主管B任务", Supervisor: "conv_lead_b"},
+		},
+	}
+	if err := e.s.savePlan(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	e.s.lreports.plansDue.Store(true)
+	got := e.reports(time.Now(), false)
+	if len(got) != 2 {
+		t.Fatalf("reports = %+v, want 2", got)
+	}
+	byLead := map[string]assistantwire.LeaderReportEvent{}
+	for _, r := range got {
+		byLead[r.Leader] = r
+	}
+	if r := byLead["conv_lead_a"]; !strings.Contains(r.Text, "主管A任务") || strings.Contains(r.Text, "主管B任务") || strings.Contains(r.Text, "主对话自留任务") {
+		t.Fatalf("lead A report = %+v", r)
+	}
+	if r := byLead["conv_lead_b"]; !strings.Contains(r.Text, "主管B任务") || strings.Contains(r.Text, "主管A任务") || strings.Contains(r.Text, "主对话自留任务") {
+		t.Fatalf("lead B report = %+v", r)
+	}
+}
+
 // A plan of a leader's waiting for the owner's Start is a decision report, told once (not again after a restart);
 // the main conversation's own plans, and started ones, are not reported.
 func TestLeaderPlanWaitingIsADecision(t *testing.T) {
