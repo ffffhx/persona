@@ -247,11 +247,11 @@ func matchAskUserDecisionOption(text string, options []DecisionOption) string {
 
 var recommendedSuffixes = []string{
 	"(recommended)",
-	"（recommended）",
-	"(推荐)",
-	"（推荐）",
+	"（recommended）", // i18n-ignore: input matching suffix
+	"(推荐)",          // i18n-ignore: input matching suffix
+	"（推荐）",          // i18n-ignore: input matching suffix
 	"[recommended]",
-	"[推荐]",
+	"[推荐]",          // i18n-ignore: input matching suffix
 }
 
 func normalizedOptionForms(raw string) []string {
@@ -328,10 +328,10 @@ func normalizeDecisionComparable(s string) string {
 }
 
 var genericDecisionOptions = map[string]bool{
-	"是": true, "否": true, "确认": true, "取消": true, "继续": true, "停止": true,
-	"同意": true, "拒绝": true, "好": true, "好的": true, "行": true, "不行": true,
-	"要": true, "不要": true, "可以": true, "不可以": true, "保留": true, "删除": true,
-	"跳过": true, "重试": true, "通过": true, "不通过": true, "执行": true, "放弃": true,
+	"是": true, "否": true, "确认": true, "取消": true, "继续": true, "停止": true, // i18n-ignore: input matching tokens
+	"同意": true, "拒绝": true, "好": true, "好的": true, "行": true, "不行": true, // i18n-ignore: input matching tokens
+	"要": true, "不要": true, "可以": true, "不可以": true, "保留": true, "删除": true, // i18n-ignore: input matching tokens
+	"跳过": true, "重试": true, "通过": true, "不通过": true, "执行": true, "放弃": true, // i18n-ignore: input matching tokens
 	"yes": true, "no": true, "ok": true, "okay": true, "confirm": true, "cancel": true,
 	"continue": true, "stop": true, "approve": true, "reject": true, "allow": true, "deny": true,
 	"skip": true, "retry": true, "keep": true, "delete": true, "proceed": true, "abort": true,
@@ -373,9 +373,9 @@ var boilerplateTokens = map[string]bool{
 	"this": true, "should": true, "would": true, "could": true, "please": true,
 	"confirm": true, "cancel": true, "continue": true, "proceed": true, "choose": true,
 	"option": true, "options": true, "decide": true, "decision": true, "want": true,
-	"是否": true, "还是": true, "确定": true, "确认": true, "继续": true, "取消": true,
-	"需要": true, "可以": true, "请问": true, "怎么": true, "如何": true, "选择": true,
-	"要不": true, "不要": true, "是否要": true, "要不要": true, "选哪": true, "哪个": true,
+	"是否": true, "还是": true, "确定": true, "确认": true, "继续": true, "取消": true, // i18n-ignore: input matching stop-words
+	"需要": true, "可以": true, "请问": true, "怎么": true, "如何": true, "选择": true, // i18n-ignore: input matching stop-words
+	"要不": true, "不要": true, "是否要": true, "要不要": true, "选哪": true, "哪个": true, // i18n-ignore: input matching stop-words
 }
 
 func isBoilerplateText(s string) bool {
