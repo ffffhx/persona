@@ -67,7 +67,8 @@ func conversationStarts(f *fakeHub) []map[string]any {
 
 // By default a task the main conversation hands out is followed up by the background supervisor: it is made on first
 // use, gets the supervision message in the leader's variant, and reviews the task. The task's ledger and origin stay
-// the main conversation's, which gets no message and no turn for the acceptance, only the entry in its feed.
+// the main conversation's; on acceptance, the main conversation gets the review entry in its feed plus one concise
+// conclusion message (never supervision messages).
 func TestBackgroundSupervisorFollowsUpTheMainConversationsTasks(t *testing.T) {
 	s, f, todo := newBackgroundService(t)
 	ctx := context.Background()
@@ -176,8 +177,9 @@ func TestBackgroundSupervisorFollowsUpTheMainConversationsTasks(t *testing.T) {
 		t.Fatalf("the snapshot's tasks: %+v", tasks)
 	}
 	settleService(t, s)
-	if got := f.noticesTo("conv1"); len(got) != 0 {
-		t.Fatalf("the acceptance took a turn of the main conversation: %q", got)
+	got := f.noticesTo("conv1")
+	if len(got) != 1 || !strings.Contains(got[0], "已合并，测试补了") || strings.Contains(got[0], "📋 督办") {
+		t.Fatalf("the main conversation should get one concise conclusion (no supervision): %q", got)
 	}
 }
 
