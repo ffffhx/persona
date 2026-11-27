@@ -170,6 +170,15 @@ export function formatBalanceAmount(b: Pick<UsageBalance, "currency">, amount: s
   return c ? `${amount} ${c}` : amount;
 }
 
+/** The windows the sidebar shows for one account: all live plan windows (e.g. 5h and 7d) in ascending length order,
+ *  falling back to per-model windows only when the account has no plan window. */
+export function sidebarWindows(a: UsageAccount): UsageWindow[] {
+  if (!a.windows.length) return [];
+  const plan = a.windows.filter((w) => !w.model);
+  const list = plan.length ? plan : a.windows;
+  return [...list].sort((x, y) => windowMinutes(x) - windowMinutes(y) || x.label.localeCompare(y.label));
+}
+
 /** The used percentage of an account's fullest window. A per-model allowance does not count while the plan's own windows
  *  are there: one model running out is not the account running out. Balance-only accounts return -1 so they sort after
  *  windowed accounts. */

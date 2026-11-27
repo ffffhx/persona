@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { initI18n } from "../i18n";
-import { countdown, fullest, liveAccounts, pace, planNote, resetLabel, sampleAge, sourceNames, topAccounts, windowKey, windowMinutes, type UsageAccount, type UsageWindow } from "./usage-windows";
+import { countdown, fullest, liveAccounts, pace, planNote, resetLabel, sampleAge, sidebarWindows, sourceNames, topAccounts, windowKey, windowMinutes, type UsageAccount, type UsageWindow } from "./usage-windows";
 
 const NOW = new Date(2026, 10, 5, 10, 0, 0).getTime(); // local time, so same-day checks do not depend on the zone
 const at = (ms: number) => new Date(NOW + ms).toISOString();
@@ -154,5 +154,12 @@ describe("accounts with several sources and per-model windows (#2595)", () => {
   });
   it("tells windows of one length apart by model", () => {
     expect(windowKey(win("7d", 10080, 1))).not.toBe(windowKey({ ...win("7d", 10080, 1), model: "Fable" }));
+  });
+  it("lists all plan windows in ascending duration order for the sidebar, falling back to model windows only when needed", () => {
+    const scoped = { ...win("7d", 10080, 100, 24 * H), model: "Fable" };
+    const unsorted = account({ windows: [win("7d", 10080, 49, 24 * H), win("5h", 300, 42, 2 * H), scoped] });
+    expect(sidebarWindows(unsorted).map((w) => w.label)).toEqual(["5h", "7d"]);
+    expect(sidebarWindows(account({ windows: [win("7d", 10080, 6, 24 * H)] })).map((w) => w.label)).toEqual(["7d"]);
+    expect(sidebarWindows(account({ windows: [scoped] })).map((w) => w.model)).toEqual(["Fable"]);
   });
 });

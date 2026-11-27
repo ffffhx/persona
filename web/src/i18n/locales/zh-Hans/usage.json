@@ -3,6 +3,7 @@
   "stale_title": "数据已过期",
   "stale_age": "已过期 · {age}",
   "remaining_short": "剩余 {percent}",
+  "remaining_compact": "剩 {percent}",
   "remaining_label": "{name} 剩余 {percent}（已用 {used}）",
   "window_remaining_label": "{name} {window} 剩余 {percent}（已用 {used}）",
   "window_model_remaining_label": "{name} {window}（{model}）：剩余 {percent}（已用 {used}）",

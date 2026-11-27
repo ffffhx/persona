@@ -30,19 +30,44 @@ describe("the sidebar's usage strip", () => {
     // all samples older than three days
     expect(renderToStaticMarkup(<UsageBars accounts={[account("a", 10, 10, { sampled_at: iso(-80 * H) })]} now={NOW} />)).toBe("");
   });
-  it("shows remaining HP bars with green/orange/red tones and clear remaining wording", () => {
-    const html = renderToStaticMarkup(<UsageBars accounts={[account("a", 10, 20), account("b", 85, 30), account("c", 50, 60)]} now={NOW} />);
-    expect(html.match(/role="progressbar"/g)).toHaveLength(3);
+  it("shows every live window with remaining HP bars, color rules, and reset times", () => {
+    const html = renderToStaticMarkup(<UsageBars accounts={[account("a", 10, 20), account("b", 85, 30), account("c", 42, 60)]} now={NOW} />);
+    expect(html.match(/role="progressbar"/g)).toHaveLength(6);
+    expect(html.match(/data-usage-window="5h"/g)).toHaveLength(3);
+    expect(html.match(/data-usage-window="7d"/g)).toHaveLength(3);
     expect(html).toContain("账号 b");
     expect(html).toContain("账号 c");
     expect(html).toContain("账号 a");
-    expect(html).toContain("剩余 15%");
-    expect(html).toContain("剩余 40%");
-    expect(html).toContain("剩余 80%");
+    expect(html).toContain("剩 15%");
+    expect(html).toContain("剩 70%");
+    expect(html).toContain("剩 58%");
+    expect(html).toContain("剩 40%");
+    expect(html).toContain("剩 90%");
+    expect(html).toContain("剩 80%");
+    expect(html).toContain("13:00 重置");
+    expect(html).toContain("2 天 3 小时后重置");
     expect(html).toMatch(/bg-red[^>]*style="width:15%/);
     expect(html).toMatch(/bg-orange[^>]*style="width:40%/);
+    expect(html).toMatch(/bg-green[^>]*style="width:58%/);
     expect(html).toMatch(/bg-green[^>]*style="width:80%/);
     expect(html).toContain('aria-expanded="false"');
+  });
+  it("renders only the single real window for single-window accounts without faking 5h", () => {
+    const codex: UsageAccount = {
+      id: "codex-prolite",
+      provider: "codex",
+      name: "Codex Prolite",
+      plan: "prolite",
+      sampled_at: iso(-12_000),
+      windows: [{ label: "7d", window_minutes: 10080, used_percent: 6, resets_at: iso(5 * 24 * H) }],
+    };
+    const html = renderToStaticMarkup(<UsageBars accounts={[codex]} now={NOW} />);
+    expect(html).toContain("Codex Prolite");
+    expect(html.match(/role="progressbar"/g)).toHaveLength(1);
+    expect(html.match(/data-usage-window="7d"/g)).toHaveLength(1);
+    expect(html).not.toContain('data-usage-window="5h"');
+    expect(html).toContain("剩 94%");
+    expect(html).toContain("5 天后重置");
   });
   it("shows pay-as-you-go balance accounts (DeepSeek) without faking percentages and satisfies provider check", () => {
     const ds: UsageAccount = {
@@ -58,10 +83,10 @@ describe("the sidebar's usage strip", () => {
     };
     const strip = renderToStaticMarkup(<UsageBars accounts={[account("a", 83, 83, { name: "AGY Pro", provider: "agy" }), ds]} now={NOW} />);
     expect(strip).toContain("AGY Pro");
-    expect(strip).toContain("剩余 17%");
+    expect(strip).toContain("剩 17%");
     expect(strip).toContain("DeepSeek");
     expect(strip).toContain("剩余 ¥66.37");
-    expect(strip.match(/role="progressbar"/g)).toHaveLength(1);
+    expect(strip.match(/role="progressbar"/g)).toHaveLength(2);
     const pop = renderToStaticMarkup(<UsagePopover accounts={[ds]} now={NOW} />);
     expect(pop).toContain("按量余额");
     expect(pop).toContain("剩余 ¥66.37");

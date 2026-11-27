@@ -3,6 +3,7 @@
   "stale_title": "データが古くなっています",
   "stale_age": "古いデータ · {age}",
   "remaining_short": "残り {percent}",
+  "remaining_compact": "残 {percent}",
   "remaining_label": "{name}：残り {percent}（使用済み {used}）",
   "window_remaining_label": "{name} {window}：残り {percent}（使用済み {used}）",
   "window_model_remaining_label": "{name} {window}（{model}）：残り {percent}（使用済み {used}）",

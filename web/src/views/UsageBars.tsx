@@ -3,8 +3,8 @@
 // behind an even pace. Hidden entirely while the hub has no data.
 import { type ComponentType, useEffect, useRef, useState } from "react";
 import { t as tr } from "../i18n";
-import { balanceTone, formatBalanceAmount, fullest, liveAccounts, remainingPercent, remainingTone, topAccounts, useUsageWindows, sourceNames, type RemainingTone, type UnconnectedProvider, type UsageAccount } from "../lib/usage-windows";
-import { cx } from "../ui/atoms";
+import { balanceTone, formatBalanceAmount, liveAccounts, remainingPercent, remainingTone, resetLabel, sidebarWindows, sourceNames, topAccounts, useUsageWindows, windowKey, type RemainingTone, type UnconnectedProvider, type UsageAccount } from "../lib/usage-windows";
+import { cx, useNow } from "../ui/atoms";
 import { lazyOverlay } from "./LazyOverlay";
 
 const UsagePopover = lazyOverlay<{ accounts: UsageAccount[]; unconnected?: readonly UnconnectedProvider[]; onClose: () => void }>(() => import("./UsagePopover").then((m) => m.UsagePopover));
@@ -32,9 +32,11 @@ export function Meter({ used, expected, label, tall }: { used: number; expected?
 const EMPTY_UNCONNECTED: readonly UnconnectedProvider[] = [];
 
 /** The sidebar's strip. `accounts` as the hub gave them; `unconnected` lists active providers without usage data yet. */
-export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Date.now() }: { accounts: UsageAccount[]; unconnected?: readonly UnconnectedProvider[]; now?: number }) {
+export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now: fixed }: { accounts: UsageAccount[]; unconnected?: readonly UnconnectedProvider[]; now?: number }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const tick = useNow(30_000, fixed === undefined);
+  const now = fixed ?? tick;
   const live = liveAccounts(accounts, now);
   const top = topAccounts(live, 4);
 
@@ -62,7 +64,7 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Dat
         aria-haspopup="dialog"
         aria-expanded={open}
         title={tr("usage.title")}
-        className="touch-hit flex w-full flex-col gap-1.5 rounded-control px-2.5 py-2 text-left shadow-hairline transition-colors hover:bg-hover"
+        className="touch-hit flex w-full flex-col gap-2 rounded-control px-2.5 py-2 text-left shadow-hairline transition-colors hover:bg-hover"
       >
         {top.map((a) => {
           const from = sourceNames(a);
@@ -79,16 +81,30 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Dat
               </span>
             );
           }
-          const used = fullest(a);
-          const rem = remainingPercent(used);
-          const tone = remainingTone(rem);
+          const wins = sidebarWindows(a);
           return (
-            <span key={a.id} className={cx("flex flex-col gap-1", a.stale && "opacity-60")} title={title || undefined}>
-              <span className="flex items-baseline gap-2">
-                <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink-3">{a.name}</span>
-                <span className={cx("shrink-0 text-[11.5px] tabular-nums", TONE_TEXT[tone])}>{tr("usage.remaining_short", { percent: shown(rem) })}</span>
+            <span key={a.id} data-usage-account={a.id} className={cx("flex flex-col gap-1", a.stale && "opacity-60")} title={title || undefined}>
+              <span className="truncate text-[11.5px] font-medium leading-tight text-ink-2">{a.name}</span>
+              <span className="flex flex-col gap-1">
+                {wins.map((w) => {
+                  const rem = remainingPercent(w.used_percent);
+                  const tone = remainingTone(rem);
+                  const reset = resetLabel(w.resets_at, now);
+                  const label = w.model
+                    ? tr("usage.window_model_remaining_label", { name: a.name, window: w.label, model: w.model, percent: shown(rem), used: shown(w.used_percent) })
+                    : tr("usage.window_remaining_label", { name: a.name, window: w.label, percent: shown(rem), used: shown(w.used_percent) });
+                  return (
+                    <span key={windowKey(w)} data-usage-window={w.label} className="flex flex-col gap-0.5">
+                      <span className="flex items-baseline gap-1.5 text-[11px] leading-tight">
+                        <span className="shrink-0 text-ink-3">{w.label}</span>
+                        <span className={cx("shrink-0 tabular-nums", TONE_TEXT[tone])}>{tr("usage.remaining_compact", { percent: shown(rem) })}</span>
+                        {reset && <span className="min-w-0 flex-1 truncate text-right text-[10.5px] text-ink-3">{reset}</span>}
+                      </span>
+                      <Meter used={w.used_percent} label={label} />
+                    </span>
+                  );
+                })}
               </span>
-              <Meter used={used} label={tr("usage.remaining_label", { name: a.name, percent: shown(rem), used: shown(used) })} />
             </span>
           );
         })}
