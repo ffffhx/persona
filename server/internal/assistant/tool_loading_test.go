@@ -22,7 +22,7 @@ func TestCoreToolsPinned(t *testing.T) {
 		"ask_user", "cancel_followup", "conversation_read", "conversation_send", "conversations_list", "interaction_answer",
 		"kb_get", "kb_list", "kb_search", "kb_update", "lark_chats", "lark_messages", "lark_search", "larkcli_chats",
 		"larkcli_messages", "larkcli_search", "list_followups", "machines_list", "model_profiles_list", "notify_user",
-		"persona_settings", "schedule_followup", "schedule_routine", "supervision_finish", "task_plan", "task_review",
+		"persona_settings", "schedule_followup", "schedule_routine", "supervision_finish", "task_decided", "task_plan", "task_review",
 		"task_scope", "todo_get", "todo_list", "todo_update",
 	}
 	if !slices.Equal(coreTools, want) {

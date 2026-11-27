@@ -703,7 +703,11 @@ func (s *Service) queuedRelays() (map[string][]string, bool) {
 				out[id] = append(out[id], msg.FromTitle+"的回答") // i18n-ignore: a label of the relay queue, as task notices'
 				continue
 			}
-			if msg.Tool == noticeTool || msg.Tool == askAnswerTool || msg.Tool == spawnNoticeTool || msg.Tool == taskEndTool || msg.Tool == taskConclusionTool || msg.Tool == leaderDecisionTool { // a quiet task's notice (quiet.go), a question's answer (ask_todo.go): its title is enough
+			if msg.Tool == leaderDecisionTool {
+				out[id] = append(out[id], msg.FromTitle)
+				continue
+			}
+			if msg.Tool == noticeTool || msg.Tool == askAnswerTool || msg.Tool == spawnNoticeTool || msg.Tool == taskEndTool || msg.Tool == taskConclusionTool { // a quiet task's notice (quiet.go), a question's answer (ask_todo.go): its title is enough
 				out[id] = append(out[id], msg.FromTitle+"的通知")
 				continue
 			}
@@ -886,6 +890,8 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 						stale = true
 					}
 				}
+			} else if msg.Tool == leaderDecisionTool && s.leaderDecisionStale(ctx, msg) {
+				stale = true
 			}
 			var err error
 			tried := time.Now()
@@ -1327,8 +1333,12 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 	route.queue = true
 	now := time.Now()
 	leaderToMain := s.isLeader(ctx, self) && c.SessionID == s.settings(ctx).Main
-	if leaderToMain && s.alreadyRelayedLeaderDecision(self, a.Text, now) {
-		return "Already synced to 「主对话」 automatically for this decision (deduplicated; no duplicate message sent).", nil
+	leaderDir := ""
+	if leaderToMain {
+		leaderDir = s.leaderDirectionLabel(ctx, self, "")
+		if quote == nil && !s.isRelayAnswer(self, c.SessionID, now) && s.alreadyRelayedLeaderDecision(self, leaderDir, "", "", "", a.Text, now) {
+			return "Already synced to 「主对话」 automatically for this decision (deduplicated; no duplicate message sent).", nil
+		}
 	}
 	if quote != nil && quote.MessageID != "" && now.Sub(quote.At) <= relayHopMemory {
 		route.quote = quote.Conversation + "/" + quote.MessageID // the owner's own request: free once per target (#10400)
@@ -1336,9 +1346,6 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 	adm, err := s.relayAdmit(route, self, c.SessionID, now)
 	if err != nil {
 		return "", err
-	}
-	if leaderToMain {
-		s.recordLeaderMainSend(self, a.Text, now)
 	}
 	hop, answer := adm.hop, adm.answer
 	msg := relayMsg{From: self, FromTitle: from, Tool: "conversation_send", Text: a.Text, Hop: hop, Answer: answer, At: time.Now().UTC(), Quote: quote}
@@ -1358,6 +1365,9 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 		if n == 0 {
 			return "", errors.New("not sent: the relay queue could not be read; try again shortly")
 		}
+		if leaderToMain {
+			s.recordLeaderMainSend(self, leaderDir, a.Text, now)
+		}
 		s.publish(ctx)                                 // the receiver shows it waiting above its composer
 		s.drainRelays(c.MachineID, []proto.Session{c}) // a timer takes it in when its time comes
 		at := msg.Due.In(s.location(ctx))
@@ -1367,6 +1377,9 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 	if running := c.Status == proto.StatusWorking || c.Starting; running || s.relayWaits(c.SessionID, msg) {
 		n := s.queueRelay(c.SessionID, msg)
 		if n > 0 {
+			if leaderToMain {
+				s.recordLeaderMainSend(self, leaderDir, a.Text, now)
+			}
 			s.spawnReported(self, c.SessionID) // a conversation conversation_new opened reports back (spawned.go)
 		}
 		s.publish(ctx) // the receiver shows it waiting above its composer
@@ -1392,10 +1405,16 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 		if n == 0 {
 			return "", err
 		}
+		if leaderToMain {
+			s.recordLeaderMainSend(self, leaderDir, a.Text, now)
+		}
 		s.spawnReported(self, c.SessionID)
 		s.publish(ctx)
 		s.drainAfter(c.MachineID, c.SessionID, relayRetryGap)
 		return fmt.Sprintf("%q could not take the message now (%v): it is queued (%d waiting) and goes in once it can.%s", name, err, n, back), nil
+	}
+	if leaderToMain {
+		s.recordLeaderMainSend(self, leaderDir, a.Text, now)
 	}
 	s.spawnReported(self, c.SessionID)
 	return fmt.Sprintf("Sent to 「%s」 (%s).%s", name, c.SessionID, back), nil

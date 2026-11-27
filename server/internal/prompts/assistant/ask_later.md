@@ -1,10 +1,9 @@
 🔔 你 {{.When}} 用 ask_user 问过用户（wait: false，当时没有等回答）：
 {{range .Questions}}- {{.}}
 {{end}}{{if .Answers}}
-用户在卡片上回答了：
+{{if .RelayedByMain}}主对话转达了用户的回复（经 interaction_answer 代答，并非用户在此卡片上亲手点选；请核对是否与原问题一致，高危不可逆操作仍须由用户亲手确认）{{if .Reason}}（说明：{{.Reason}}）{{end}}：{{else}}用户在卡片上回答了：{{end}}
 {{range .Answers}}- {{.Question}} → {{.Choice}}
-{{end}}
-照用户的回答接着做，做了什么、还要用户做什么，简短告诉用户。{{if .Missing}}当时问了几个问题，上面没列出的用户没有答，需要的话再问（ask_user）。{{end}}
+{{end}}{{if .RelayedByMain}}根据转达的回复推进后续工作；若内容模糊或涉及高危不可逆操作，请再次向用户确认。{{else}}照用户的回答接着做，做了什么、还要用户做什么，简短告诉用户。{{end}}{{if .Missing}}当时问了几个问题，上面没列出的用户没有答，需要的话再问（ask_user）。{{end}}
 {{else if .Expired}}
 卡片到点没人回：{{.Expired}}
 {{else if .Spoke}}

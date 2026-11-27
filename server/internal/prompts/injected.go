@@ -67,9 +67,10 @@ const askLaterMarker = "（这是 Persona 的通知，不是用户在这里发�
 // askAnswered, askExpired and askSpoke start ask_later's sections for an answered card, one that ran out and made a
 // to-do or took the defaults, and one that ran out after the user wrote in the conversation; any other ended unanswered.
 const (
-	askAnswered = "用户在卡片上回答了："
-	askExpired  = "卡片到点没人回："
-	askSpoke    = "卡片到点了，没人在卡片上回答。"
+	askAnswered      = "用户在卡片上回答了："
+	askRelayedPrefix = "主对话转达了用户的回复（"
+	askExpired       = "卡片到点没人回："
+	askSpoke         = "卡片到点了，没人在卡片上回答。"
 )
 
 // askAnswerCap is how many characters of the answers the line keeps.
@@ -230,7 +231,7 @@ func askLaterInjected(rest string) *proto.Injected {
 	lines := strings.Split(rest, "\n")
 	for i, l := range lines {
 		switch {
-		case l == askAnswered:
+		case l == askAnswered || strings.HasPrefix(l, askRelayedPrefix):
 			var answers []string
 			for _, l := range lines[i+1:] {
 				if strings.HasPrefix(l, "- ") {

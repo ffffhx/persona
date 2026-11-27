@@ -463,6 +463,15 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			return fmt.Sprintf("Task %s%s waits for the user (needs_user), and the main conversation was told. %s; review it again once "+
 				"they decide (that also ends the decision the briefing lists for it).%s", t.ID, was, tell, pushed), nil
 		}
+		if leaderRelayed {
+			was := ""
+			if over {
+				was = fmt.Sprintf(" was sent back %d times already: it now", maxReworkRounds)
+			}
+			return fmt.Sprintf("Task %s%s waits for the user (needs_user), and the main conversation was already notified with the direction name and options. "+
+				"Do not ask them again with ask_user or conversation_send; review it again once they decide (that also ends the decision the briefing lists for it).%s",
+				t.ID, was, pushed), nil
+		}
 		if over {
 			return fmt.Sprintf("Task %s was sent back %d times already: it now waits for the user (needs_user). Tell the user what is "+
 				"still missing and ask how to go on (ask_user or in your answer); review it again once they decide (that also ends the decision "+

@@ -85,10 +85,14 @@ func (s *Service) askLaterStart(ctx context.Context, ix proto.Interaction) (stri
 	s.questions.m[ix.ID] = &question{ix: ix, later: true}
 	s.questions.mu.Unlock()
 	s.publish(context.WithoutCancel(ctx))
-	s.deliverLeaderAskToMain(context.WithoutCancel(ctx), ix.SessionID, ix)
+	relayed := s.deliverLeaderAskToMain(context.WithoutCancel(ctx), ix.SessionID, ix)
 	s.logf("ask_user %s: asked without waiting (%s)", ix.ID, short(ix.SessionID))
-	return prompts.RenderQuestionAskedLater(prompts.QuestionAskedLater{ID: ix.ID,
-		Until: ix.ExpiresAt.In(s.location(ctx)).Format("01-02 15:04")}), nil
+	out := prompts.RenderQuestionAskedLater(prompts.QuestionAskedLater{ID: ix.ID,
+		Until: ix.ExpiresAt.In(s.location(ctx)).Format("01-02 15:04")})
+	if relayed {
+		out += " The main conversation has already been notified with the direction name and options (no need to send a duplicate message to the main conversation)."
+	}
+	return out, nil
 }
 
 // loadAskLater puts the questions asked without waiting that the last manager left back among the questions out, once
@@ -275,6 +279,10 @@ func (s *Service) renderAskLater(ctx context.Context, ix proto.Interaction, r pr
 	case r.Cancel:
 	case !r.Dismiss && len(r.Answers) > 0:
 		recorded = s.recordAskUserDecisions(ctx, ix.MachineID, ix.SessionID, ix, r)
+		m.RelayedByMain = r.AnsweredBy == proto.AnsweredByAssistant
+		if m.RelayedByMain && strings.TrimSpace(r.Reason) != "" {
+			m.Reason = contextText(clip(oneLine(r.Reason), 120))
+		}
 		for _, q := range ix.Questions {
 			if ans, ok := r.Answers[q.Question]; ok {
 				m.Answers = append(m.Answers, prompts.AskTodoChoice{Question: contextText(q.Question), Choice: contextText(ans)})

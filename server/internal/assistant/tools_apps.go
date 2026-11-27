@@ -271,8 +271,16 @@ func (s *Service) toolInteractionAnswer(ctx context.Context, self string, args j
 		return "", interactionEnded(id, got.Status)
 	}
 	ix := got.Interaction
-	if isMainAnsweringLeader && ix.ToolName != "ask_user" {
-		return "", errors.New("that interaction belongs to an assistant conversation; only the user answers it")
+	if isMainAnsweringLeader {
+		if ix.ToolName != "ask_user" {
+			return "", errors.New("that interaction belongs to an assistant conversation; only the user answers it")
+		}
+		if isIrreversibleAsk(ix) {
+			return "", fmt.Errorf("interaction %s is marked irreversible (reversible=false): only the user may confirm it directly on the ask_user card", ix.ID)
+		}
+		if ix.CreatedAt.IsZero() || !s.ownerSpokeAfter(ctx, self, ix.CreatedAt) {
+			return "", fmt.Errorf("cannot answer leader interaction %s before the owner replies in the main conversation; wait for the owner's reply first", ix.ID)
+		}
 	}
 	if ix.Kind == proto.IxScreen {
 		// A terminal dialog (Claude's Bypass Permissions confirmation, a safety check): its card offers the user its
@@ -397,25 +405,68 @@ func interactionAnswers(ix proto.Interaction, args json.RawMessage) (map[string]
 }
 
 // leaderAskAnswers validates answers when the main conversation relays the owner's reply to a leader conversation's
-// ask_user card: option labels are normalized with optionLabel, and non-empty free-text answers from the owner are
-// accepted just as on the ask_user card itself.
+// ask_user card: option labels are normalized with optionLabel, non-empty free-text answers from the owner are
+// sanitized (single-line, <= maxLeaderAskAnswerRunes) and accepted, and question keys match exact, oneLine, or
+// clipped forms back to the original question wording.
 func leaderAskAnswers(ix proto.Interaction, args json.RawMessage) (map[string]string, error) {
 	var raw map[string]json.RawMessage
 	if len(args) == 0 || json.Unmarshal(args, &raw) != nil {
 		return nil, fmt.Errorf("answers is required: an object of question → option label or owner's reply")
 	}
-	asked := map[string]bool{}
-	for _, q := range ix.Questions {
-		asked[q.Question] = true
+	resolveKey := func(k string) (string, bool) {
+		for _, q := range ix.Questions {
+			if q.Question == k {
+				return q.Question, true
+			}
+		}
+		trimmed := strings.TrimSpace(k)
+		var matched string
+		for _, q := range ix.Questions {
+			one := oneLine(q.Question)
+			clipped := clip(one, 200)
+			if trimmed == strings.TrimSpace(q.Question) || trimmed == one || trimmed == clipped {
+				if matched != "" && matched != q.Question {
+					return "", false
+				}
+				matched = q.Question
+			}
+		}
+		if matched != "" {
+			return matched, true
+		}
+		if len(ix.Questions) == 1 && trimmed != "" {
+			q := ix.Questions[0]
+			one := oneLine(q.Question)
+			if strings.HasSuffix(trimmed, "…") {
+				prefix := strings.TrimSuffix(trimmed, "…")
+				if len([]rune(prefix)) >= 12 && strings.HasPrefix(one, prefix) {
+					return q.Question, true
+				}
+			}
+		}
+		return "", false
 	}
-	for k := range raw {
-		if !asked[k] {
+	mapped := make(map[string]json.RawMessage, len(raw))
+	for k, v := range raw {
+		orig, ok := resolveKey(k)
+		if !ok {
 			return nil, fmt.Errorf("%q is not a question this interaction asks; it asks: %s", k, askedQuestions(ix))
 		}
+		mapped[orig] = v
+	}
+	sanitize := func(s string) (string, error) {
+		s = oneLine(strings.TrimSpace(s))
+		if s == "" {
+			return "", errors.New("empty")
+		}
+		if len([]rune(s)) > maxLeaderAskAnswerRunes {
+			return "", fmt.Errorf("answer exceeds %d characters (summarize the owner's choice concisely)", maxLeaderAskAnswerRunes)
+		}
+		return s, nil
 	}
 	answers := make(map[string]string, len(ix.Questions))
 	for _, q := range ix.Questions {
-		v, ok := raw[q.Question]
+		v, ok := mapped[q.Question]
 		if !ok {
 			return nil, fmt.Errorf("every question needs an answer, %q has none (options: %s)", q.Question, optionLabels(q))
 		}
@@ -425,14 +476,14 @@ func leaderAskAnswers(ix proto.Interaction, args json.RawMessage) (map[string]st
 			if json.Unmarshal(v, &one) != nil {
 				return nil, fmt.Errorf("%q takes an option label, reply string, or an array of them", q.Question)
 			}
-			one = strings.TrimSpace(one)
-			if one == "" {
-				return nil, fmt.Errorf("%q needs a non-empty answer", q.Question)
+			clean, err := sanitize(one)
+			if err != nil {
+				return nil, fmt.Errorf("%q: %v", q.Question, err)
 			}
 			if !q.MultiSelect {
-				answers[q.Question] = optionLabel(q, one)
+				answers[q.Question] = optionLabel(q, clean)
 			} else {
-				many = []string{one}
+				many = []string{clean}
 			}
 		}
 		if many != nil {
@@ -441,10 +492,14 @@ func leaderAskAnswers(ix proto.Interaction, args json.RawMessage) (map[string]st
 			}
 			cleaned := make([]string, 0, len(many))
 			for _, item := range many {
-				item = strings.TrimSpace(item)
-				if item != "" {
-					cleaned = append(cleaned, optionLabel(q, item))
+				clean, err := sanitize(item)
+				if err != nil {
+					if err.Error() == "empty" {
+						continue
+					}
+					return nil, fmt.Errorf("%q: %v", q.Question, err)
 				}
+				cleaned = append(cleaned, optionLabel(q, clean))
 			}
 			if len(cleaned) == 0 {
 				return nil, fmt.Errorf("%q needs a non-empty answer", q.Question)

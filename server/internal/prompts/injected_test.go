@@ -360,4 +360,34 @@ func TestParseInjectedLeaderDecision(t *testing.T) {
 	if ParseInjected("🔔 「AI 订阅与账号」· 待你决定：我自己发着玩的\n没有标记") != nil {
 		t.Fatal("user-authored text falsely parsed as leader decision")
 	}
+
+	irrevText := RenderLeaderDecision(LeaderDecision{
+		Direction:     "AI 订阅与账号",
+		LeaderID:      "lead1",
+		MachineID:     "mac",
+		Summary:       "确认永久删除旧账号？",
+		InteractionID: "ix_irrev1",
+		Irreversible:  true,
+		Questions: []LeaderDecisionQuestion{{
+			Question: "确认永久删除旧账号？",
+			Options:  []LeaderDecisionOption{{Label: "删除"}, {Label: "取消"}},
+		}},
+	})
+	if strings.Contains(irrevText, "调用 interaction_answer（") || !strings.Contains(irrevText, "不可逆高危确认") {
+		t.Fatalf("irreversible leader decision should warn against interaction_answer:\n%s", irrevText)
+	}
+
+	relayedLater := RenderAskLater(AskLater{
+		When:          "11-27 17:00",
+		Questions:     []string{"我的手机号要不要改名？"},
+		Answers:       []AskTodoChoice{{Question: "我的手机号要不要改名？", Choice: "不改"}},
+		RelayedByMain: true,
+		Reason:        "用户在主对话回复不改",
+	})
+	if strings.Contains(relayedLater, "用户在卡片上回答了") || !strings.Contains(relayedLater, "主对话转达了用户的回复") {
+		t.Fatalf("relayed ask_later must preserve provenance:\n%s", relayedLater)
+	}
+	if in := ParseInjected(relayedLater); in == nil || in.State != "ask_answered" || in.Title != "不改" {
+		t.Fatalf("ParseInjected(relayed ask_later) = %+v", in)
+	}
 }

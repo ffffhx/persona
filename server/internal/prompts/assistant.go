@@ -793,6 +793,7 @@ type LeaderDecision struct {
 	TaskTitle     string
 	TaskLink      string
 	InteractionID string // set for ask_user; empty for task_review needs_user
+	Irreversible  bool   // true when ask_user explicitly has reversible=false (cannot be answered via interaction_answer)
 	Questions     []LeaderDecisionQuestion
 	CostOfWaiting string
 	Deadline      string
@@ -832,12 +833,14 @@ func RenderAskTodoAnswer(a AskTodoAnswer) string { return render("assistant/ask_
 // (Spoke: no to-do, no default), or, with none of them, that the card ended unanswered. The questions and answers
 // are escaped by the caller.
 type AskLater struct {
-	When      string // when it was asked, MM-DD HH:MM in the user's zone
-	Questions []string
-	Answers   []AskTodoChoice
-	Missing   bool
-	Expired   string
-	Spoke     bool
+	When          string // when it was asked, MM-DD HH:MM in the user's zone
+	Questions     []string
+	Answers       []AskTodoChoice
+	RelayedByMain bool   // true when answered by the main conversation via interaction_answer rather than tapped directly on this card
+	Reason        string // optional reason supplied with interaction_answer
+	Missing       bool
+	Expired       string
+	Spoke         bool
 }
 
 func RenderAskLater(a AskLater) string { return render("assistant/ask_later", a) }

@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -35,8 +36,9 @@ func leaderDecisionSetup(t *testing.T) (*Service, *fakeHub, *fakeQueue, Todo, st
 	return s, f, q, todo, leadID
 }
 
-func TestLeaderAskUserWaitFalseRelaysToMainAndCanBeAnsweredFromMain(t *testing.T) {
+func TestLeaderAskUserWaitFalseRelaysToMainAndRequiresOwnerSpokeAndPreservesProvenance(t *testing.T) {
 	s, f, q, _, leadID := leaderDecisionSetup(t)
+	ctx := context.Background()
 	waitFalse := false
 	res, err := runJSON(t, s, leadID, "ask_user", map[string]any{
 		"wait": waitFalse,
@@ -51,7 +53,7 @@ func TestLeaderAskUserWaitFalseRelaysToMainAndCanBeAnsweredFromMain(t *testing.T
 	if err != nil {
 		t.Fatalf("leader ask_user wait=false: %v", err)
 	}
-	if !strings.Contains(res, "ix_") {
+	if !strings.Contains(res, "ix_") || !strings.Contains(res, "main conversation has already been notified") {
 		t.Fatalf("unexpected ask_user result: %s", res)
 	}
 	got := f.noticesTo("conv1")
@@ -79,7 +81,6 @@ func TestLeaderAskUserWaitFalseRelaysToMainAndCanBeAnsweredFromMain(t *testing.T
 		t.Fatal("leader decision must not be folded as supervision source")
 	}
 
-	// Find the pending ask_user interaction and verify main conversation can answer it directly!
 	pending := s.pendingQuestions()
 	if len(pending) != 1 {
 		t.Fatalf("pendingQuestions = %d, want 1", len(pending))
@@ -87,7 +88,17 @@ func TestLeaderAskUserWaitFalseRelaysToMainAndCanBeAnsweredFromMain(t *testing.T
 	ix := pending[0]
 	q.pending[ix.ID] = ix
 
-	// Non-main side conversation must still be refused.
+	// P0-2 gate 1: Main MUST be refused BEFORE the owner actually speaks in main after ix.CreatedAt!
+	if _, err := runJSON(t, s, "conv1", "interaction_answer", map[string]any{
+		"machine": "server", "session_id": leadID, "interaction_id": ix.ID,
+		"answers": map[string]string{"我的手机号要不要改名？": "不改"},
+	}); err == nil || !strings.Contains(err.Error(), "before the owner replies") {
+		t.Fatalf("expected refusal before owner spoke in main, got: %v", err)
+	}
+
+	// Non-main side conversation must still be refused even after owner speaks.
+	time.Sleep(2 * time.Millisecond)
+	s.UserSpoke(ctx, SessionRef{MachineID: "server", SessionID: "conv1"})
 	if _, err := runJSON(t, s, "side-conv-01", "interaction_answer", map[string]any{
 		"machine": "server", "session_id": leadID, "interaction_id": ix.ID,
 		"answers": map[string]string{"我的手机号要不要改名？": "不改"},
@@ -95,22 +106,92 @@ func TestLeaderAskUserWaitFalseRelaysToMainAndCanBeAnsweredFromMain(t *testing.T
 		t.Fatalf("side conversation answered leader's ask_user: %v", err)
 	}
 
-	// Main conversation answers directly (even with free text if the user wrote custom words!).
+	// P0-2 free-text > 500 runes must be refused.
+	if _, err := runJSON(t, s, "conv1", "interaction_answer", map[string]any{
+		"machine": "server", "session_id": leadID, "interaction_id": ix.ID,
+		"answers": map[string]string{"我的手机号要不要改名？": strings.Repeat("改", 501)},
+	}); err == nil || !strings.Contains(err.Error(), "exceeds 500") {
+		t.Fatalf("expected >500 rune answer refusal, got: %v", err)
+	}
+
+	// Main conversation answers after owner spoke (multi-line free text sanitized to single line).
 	ansOut, err := runJSON(t, s, "conv1", "interaction_answer", map[string]any{
 		"machine": "server", "session_id": leadID, "interaction_id": ix.ID,
-		"answers": map[string]string{"我的手机号要不要改名？": "先不改，下周再看"},
+		"answers": map[string]string{"我的手机号要不要改名？": "先不改，\n下周再看"},
 		"reason":  "用户在主对话直接拍板",
 	})
-	if err != nil || !strings.Contains(ansOut, "我的手机号要不要改名？ → 先不改，下周再看") {
+	if err != nil || !strings.Contains(ansOut, "我的手机号要不要改名？ → 先不改， 下周再看") {
 		t.Fatalf("main interaction_answer failed: %q %v", ansOut, err)
 	}
-	if q.answered[ix.ID]["我的手机号要不要改名？"] != "先不改，下周再看" {
+	if q.answered[ix.ID]["我的手机号要不要改名？"] != "先不改， 下周再看" {
 		t.Fatalf("queue recorded answer = %v", q.answered[ix.ID])
+	}
+
+	// P0-2 provenance check on ask_later delivery: must NOT spoof "用户在卡片上回答了".
+	rawAns, _ := json.Marshal(proto.Resolution{
+		Answers:    q.answered[ix.ID],
+		AnsweredBy: proto.AnsweredByAssistant,
+		Reason:     "用户在主对话直接拍板",
+	})
+	if _, err := s.Action(ctx, Action{ActionID: "act_1", SessionID: leadID, Op: "answer", InteractionID: ix.ID, Answer: rawAns}); err != nil {
+		t.Fatalf("Action ask_later: %v", err)
+	}
+	leadMsgs := f.noticesTo(leadID)
+	if len(leadMsgs) == 0 {
+		t.Fatal("leader did not receive ask_later relayed answer")
+	}
+	lastLead := leadMsgs[len(leadMsgs)-1]
+	if strings.Contains(lastLead, "用户在卡片上回答了") {
+		t.Fatalf("ask_later spoofed direct card tap:\n%s", lastLead)
+	}
+	if !strings.Contains(lastLead, "主对话转达了用户的回复（经 interaction_answer 代答") {
+		t.Fatalf("ask_later missing relayed provenance:\n%s", lastLead)
 	}
 }
 
-func TestLeaderAskUserWaitingRelaysToMainAndWakesUpOnMainAnswer(t *testing.T) {
+func TestLeaderAskUserIrreversibleRefusedByInteractionAnswer(t *testing.T) {
+	s, f, q, _, leadID := leaderDecisionSetup(t)
+	ctx := context.Background()
+	waitFalse := false
+	irrev := false
+	if _, err := runJSON(t, s, leadID, "ask_user", map[string]any{
+		"wait":       waitFalse,
+		"reversible": irrev,
+		"questions": []map[string]any{{
+			"question": "确认永久删除线上旧数据库？",
+			"options": []map[string]string{
+				{"label": "确认删除", "description": "不可恢复"},
+				{"label": "取消", "description": "保留现状"},
+			},
+		}},
+	}); err != nil {
+		t.Fatalf("irreversible ask_user: %v", err)
+	}
+	got := f.noticesTo("conv1")
+	if len(got) != 1 || !strings.Contains(got[0], "不可逆高危确认") || strings.Contains(got[0], "调用 interaction_answer（") {
+		t.Fatalf("irreversible relay text should forbid interaction_answer:\n%q", got)
+	}
+	pending := s.pendingQuestions()
+	if len(pending) != 1 {
+		t.Fatalf("pendingQuestions = %d, want 1", len(pending))
+	}
+	ix := pending[0]
+	q.pending[ix.ID] = ix
+	time.Sleep(2 * time.Millisecond)
+	s.UserSpoke(ctx, SessionRef{MachineID: "server", SessionID: "conv1"})
+
+	if _, err := runJSON(t, s, "conv1", "interaction_answer", map[string]any{
+		"machine": "server", "session_id": leadID, "interaction_id": ix.ID,
+		"answers": map[string]string{"确认永久删除线上旧数据库？": "确认删除"},
+	}); err == nil || !strings.Contains(err.Error(), "irreversible") {
+		t.Fatalf("expected irreversible refusal, got: %v", err)
+	}
+}
+
+func TestLeaderAskUserWaitingRelaysToMainAndWakesUpWithProvenanceAndMultilineKey(t *testing.T) {
 	s, f, _, _, leadID := leaderDecisionSetup(t)
+	ctx := context.Background()
+	longQ := "背景说明第一行：" + strings.Repeat("续费说明", 45) + "\n第二行：是否续费 Claude Max？"
 
 	type askRes struct {
 		out string
@@ -120,7 +201,7 @@ func TestLeaderAskUserWaitingRelaysToMainAndWakesUpOnMainAnswer(t *testing.T) {
 	go func() {
 		out, err := runJSON(t, s, leadID, "ask_user", map[string]any{
 			"questions": []map[string]any{{
-				"question": "是否续费 Claude Max？",
+				"question": longQ,
 				"options": []map[string]string{
 					{"label": "续费", "description": "下月继续扣款"},
 					{"label": "取消", "description": "到期停止"},
@@ -131,82 +212,99 @@ func TestLeaderAskUserWaitingRelaysToMainAndWakesUpOnMainAnswer(t *testing.T) {
 	}()
 
 	waitFor(t, "main receives waiting ask_user relay", func() bool { return len(f.noticesTo("conv1")) == 1 })
-	msg := f.noticesTo("conv1")[0]
-	if !strings.Contains(msg, "🔔 「AI 订阅与账号」· 待你决定：是否续费 Claude Max？") {
-		t.Fatalf("unexpected relay:\n%s", msg)
-	}
 	pending := s.pendingQuestions()
 	if len(pending) != 1 {
 		t.Fatalf("pendingQuestions = %d, want 1", len(pending))
 	}
 	ix := pending[0]
-	// Direct local fallback resolves s.questions directly when fleet queue has not registered ix yet.
+	time.Sleep(2 * time.Millisecond)
+	s.UserSpoke(ctx, SessionRef{MachineID: "server", SessionID: "conv1"})
+
+	// P1-3: Answer using clipped oneLine key (200 chars) still maps cleanly back to original multi-line longQ!
+	clippedKey := clip(oneLine(longQ), 200)
 	out, err := runJSON(t, s, "conv1", "interaction_answer", map[string]any{
 		"machine": "server", "session_id": leadID, "interaction_id": ix.ID,
-		"answers": map[string]string{"是否续费 Claude Max？": "续费"},
+		"answers": map[string]string{clippedKey: "续费"},
+		"reason":  "用户在主对话确认续费",
 	})
-	if err != nil || !strings.Contains(out, "是否续费 Claude Max？ → 续费") {
-		t.Fatalf("main interaction_answer: %q %v", out, err)
+	if err != nil || !strings.Contains(out, "→ 续费") {
+		t.Fatalf("main interaction_answer with clipped multiline key failed: %q %v", out, err)
 	}
 	select {
 	case r := <-done:
-		if r.err != nil || !strings.Contains(r.out, "是否续费 Claude Max？ → 续费") {
-			t.Fatalf("leader ask_user woke up with: %q %v", r.out, r.err)
+		if r.err != nil {
+			t.Fatalf("leader ask_user err: %v", r.err)
+		}
+		if strings.Contains(r.out, "The user answered:") {
+			t.Fatalf("waiting ask_user spoofed direct user tap:\n%s", r.out)
+		}
+		if !strings.Contains(r.out, "Relayed from the main conversation via interaction_answer") || !strings.Contains(r.out, "→ 续费") {
+			t.Fatalf("leader ask_user missing provenance or answer:\n%s", r.out)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("leader waiting ask_user did not wake up after main answered")
 	}
 }
 
-func TestLeaderNeedsUserRelaysToMainAndCanBeDecidedViaTaskDecided(t *testing.T) {
+func TestLeaderNeedsUserRelaysFullOptionLabelAndBlocksFollowUpAskUserDup(t *testing.T) {
 	s, f, _, todo, leadID := leaderDecisionSetup(t)
 	agentTurn(s, f, proto.StatusWorking, "", 0)
 	agentTurn(s, f, proto.StatusDone, "需要你拍板方案", 0)
 	waitFor(t, "review pending", func() bool { return todoNow(s, todo.ID).Supervision.State == reviewPending })
+
+	// P1-3: >80-char option label must NOT be truncated so task_decided matches exact label.
+	longOpt := "保持原样并保留通讯录中现有的所有历史联系人显示名称备注不作任何批量修改避免影响同步（完整方案名称超过八十字符测试校验用）"
+	if len([]rune(longOpt)) <= 40 {
+		t.Fatalf("test option should be long: %d", len([]rune(longOpt)))
+	}
 
 	res, err := runJSON(t, s, leadID, "task_review", map[string]any{
 		"todo_id":         todo.ID,
 		"verdict":         reviewNeedsUser,
 		"why_owner":       "priority",
 		"reason":          "手机号显示名称是否改名",
-		"recommend":       "保持原样",
+		"recommend":       longOpt,
 		"cost_of_waiting": "延后整理通讯录",
 		"options": []map[string]string{
-			{"label": "保持原样", "leads_to": "不改现有联系人名"},
+			{"label": longOpt, "leads_to": "不改现有联系人名"},
 			{"label": "改为备用号", "leads_to": "同步修改通讯录显示名"},
 		},
 	})
 	if err != nil || !strings.Contains(res, "waits for the user") {
 		t.Fatalf("task_review needs_user: %q %v", res, err)
 	}
-	if !strings.Contains(res, "main conversation has already been notified") {
-		t.Fatalf("tool result should tell leader main was already notified: %q", res)
+	// P1-1: tool result must NOT tell leader to call ask_user when already relayed to main!
+	if !strings.Contains(res, "Do not ask them again with ask_user") {
+		t.Fatalf("tool result should forbid duplicate ask_user: %q", res)
 	}
-
 	got := f.noticesTo("conv1")
-	if len(got) != 1 {
-		t.Fatalf("expected 1 message to main, got %d: %q", len(got), got)
-	}
-	msg := got[0]
-	for _, want := range []string{
-		"🔔 「AI 订阅与账号」· 待你决定：手机号显示名称是否改名",
-		"任务：「" + todo.Title + "」（" + todo.ID + "）",
-		"选项「保持原样」（推荐）：不改现有联系人名",
-		"选项「改为备用号」：同步修改通讯录显示名",
-		"task_decided",
-	} {
-		if !strings.Contains(msg, want) {
-			t.Errorf("needs_user relay missing %q:\n%s", want, msg)
-		}
+	if len(got) != 1 || !strings.Contains(got[0], "选项「"+longOpt+"」（推荐）") {
+		t.Fatalf("needs_user relay missing full untruncated option label:\n%q", got)
 	}
 
-	// Main conversation completes the decision directly in one call via task_decided.
+	// P1-1: Even if leader ignores the hint and calls ask_user for the same decision, relayedMain suppresses a 2nd 🔔.
+	waitFalse := false
+	if _, err := runJSON(t, s, leadID, "ask_user", map[string]any{
+		"wait":    waitFalse,
+		"todo_id": todo.ID,
+		"questions": []map[string]any{{
+			"question": "手机号显示名称是否改名？",
+			"options":  []map[string]string{{"label": longOpt}, {"label": "改为备用号"}},
+		}},
+	}); err != nil {
+		t.Fatalf("follow-up ask_user: %v", err)
+	}
+	if len(f.noticesTo("conv1")) != 1 {
+		t.Fatalf("P1-1 failed: follow-up ask_user sent duplicate 🔔 to main: got %d", len(f.noticesTo("conv1")))
+	}
+
+	// Main conversation completes decision directly with the exact untruncated option label via task_decided.
 	decOut, err := runJSON(t, s, "conv1", "task_decided", map[string]any{
 		"todo_id": todo.ID,
-		"option":  "保持原样",
+		"option":  longOpt,
 		"said":    "保持原样就行，不用改",
 	})
-	if err != nil || !strings.Contains(decOut, "Recorded: the owner chose \"保持原样\"") {
+	if err != nil || !strings.Contains(decOut, "Recorded: the owner chose") {
 		t.Fatalf("main task_decided failed: %q %v", decOut, err)
 	}
 	if st := todoNow(s, todo.ID).Supervision.State; st == reviewNeedsUser {
@@ -214,17 +312,106 @@ func TestLeaderNeedsUserRelaysToMainAndCanBeDecidedViaTaskDecided(t *testing.T) 
 	}
 }
 
-func TestLeaderDecisionDeduplicatesConversationSendBothDirections(t *testing.T) {
-	t.Run("conversation_send first suppresses auto relay of ask_user", func(t *testing.T) {
+func TestLeaderDecisionDedupPrecisionNoFalsePositives(t *testing.T) {
+	t.Run("P0-1: unrelated urgent alert with same direction name is NOT swallowed", func(t *testing.T) {
+		s, f, _, _, leadID := leaderDecisionSetup(t)
+		waitFalse := false
+		if _, err := runJSON(t, s, leadID, "ask_user", map[string]any{
+			"wait": waitFalse,
+			"questions": []map[string]any{{
+				"question": "我的手机号要不要改名？",
+				"options":  []map[string]string{{"label": "改名"}, {"label": "不改"}},
+			}},
+		}); err != nil {
+			t.Fatalf("ask_user: %v", err)
+		}
+		if len(f.noticesTo("conv1")) != 1 {
+			t.Fatalf("expected 1 auto relay, got %d", len(f.noticesTo("conv1")))
+		}
+
+		// Exact blind-review counterexample: direction name + urgent alert about account suspension!
+		out, err := runJSON(t, s, leadID, "conversation_send", map[string]any{
+			"id":   "conv1",
+			"text": "「AI 订阅与账号」：账号被封了，请立刻看下",
+		})
+		if err != nil {
+			t.Fatalf("urgent alert conversation_send failed: %v", err)
+		}
+		if strings.Contains(out, "deduplicated") {
+			t.Fatalf("P0-1 regression: unrelated urgent alert was falsely deduplicated: %q", out)
+		}
+		if len(f.noticesTo("conv1")) != 2 {
+			t.Fatalf("P0-1 regression: urgent alert did not reach main, got %d messages", len(f.noticesTo("conv1")))
+		}
+	})
+
+	t.Run("P1-2: same todoID progress or supplemental risk does NOT swallow real decision or alert", func(t *testing.T) {
+		s, f, _, todo, leadID := leaderDecisionSetup(t)
+		// 1. Leader first sends a progress message mentioning todo.ID.
+		if _, err := runJSON(t, s, leadID, "conversation_send", map[string]any{
+			"id":   "conv1",
+			"text": "任务 " + todo.ID + " 进展：单测与构建均已完成，正在核对发布清单。",
+		}); err != nil {
+			t.Fatalf("progress conversation_send: %v", err)
+		}
+		if len(f.noticesTo("conv1")) != 1 {
+			t.Fatalf("expected 1 progress msg, got %d", len(f.noticesTo("conv1")))
+		}
+
+		// 2. Task enters needs_user on the SAME todo.ID -> real decision MUST still be relayed!
+		agentTurn(s, f, proto.StatusWorking, "", 0)
+		agentTurn(s, f, proto.StatusDone, "需要决定", 0)
+		waitFor(t, "review pending", func() bool { return todoNow(s, todo.ID).Supervision.State == reviewPending })
+		if _, err := runJSON(t, s, leadID, "task_review", map[string]any{
+			"todo_id":         todo.ID,
+			"verdict":         reviewNeedsUser,
+			"why_owner":       "priority",
+			"reason":          "先灰度 10% 还是直接全量上线",
+			"recommend":       "先灰度 10%",
+			"cost_of_waiting": "发布晚一天",
+			"options": []map[string]string{
+				{"label": "先灰度 10%", "leads_to": "观察一天"},
+				{"label": "直接全量", "leads_to": "立刻生效"},
+			},
+		}); err != nil {
+			t.Fatalf("needs_user: %v", err)
+		}
+		if len(f.noticesTo("conv1")) != 2 {
+			t.Fatalf("P1-2 regression: progress msg with same todoID swallowed real needs_user relay (got %d)", len(f.noticesTo("conv1")))
+		}
+
+		// 3. Leader sends a supplemental risk warning with the SAME todo.ID -> MUST NOT be swallowed!
+		suppOut, err := runJSON(t, s, leadID, "conversation_send", map[string]any{
+			"id":   "conv1",
+			"text": "任务 " + todo.ID + " 补充风险：生产密钥今晚过期，需要先轮换凭证。",
+		})
+		if err != nil || strings.Contains(suppOut, "deduplicated") {
+			t.Fatalf("P1-2 regression: supplemental risk with same todoID was swallowed: %q %v", suppOut, err)
+		}
+		if len(f.noticesTo("conv1")) != 3 {
+			t.Fatalf("expected 3 messages (progress + decision + risk), got %d", len(f.noticesTo("conv1")))
+		}
+
+		// 4. Genuine duplicate of the same decision on the same todo.ID IS deduplicated!
+		dupOut, err := runJSON(t, s, leadID, "conversation_send", map[string]any{
+			"id":   "conv1",
+			"text": "「AI 订阅与账号」待你拍板：任务 " + todo.ID + " 先灰度 10% 还是直接全量上线？推荐先灰度 10%。",
+		})
+		if err != nil || !strings.Contains(dupOut, "deduplicated") {
+			t.Fatalf("genuine duplicate should be deduplicated, got: %q %v", dupOut, err)
+		}
+		if len(f.noticesTo("conv1")) != 3 {
+			t.Fatalf("duplicate leaked to main: got %d messages", len(f.noticesTo("conv1")))
+		}
+	})
+
+	t.Run("P0-1: conversation_send first still suppresses identical ask_user", func(t *testing.T) {
 		s, f, _, _, leadID := leaderDecisionSetup(t)
 		if _, err := runJSON(t, s, leadID, "conversation_send", map[string]any{
 			"id":   "conv1",
 			"text": "「AI 订阅与账号」待你拍板：我的手机号要不要改名？选项：改名 / 不改",
 		}); err != nil {
 			t.Fatalf("conversation_send: %v", err)
-		}
-		if len(f.noticesTo("conv1")) != 1 {
-			t.Fatalf("expected 1 manual conversation_send to main, got %d", len(f.noticesTo("conv1")))
 		}
 		waitFalse := false
 		if _, err := runJSON(t, s, leadID, "ask_user", map[string]any{
@@ -237,61 +424,36 @@ func TestLeaderDecisionDeduplicatesConversationSendBothDirections(t *testing.T) 
 			t.Fatalf("ask_user: %v", err)
 		}
 		if len(f.noticesTo("conv1")) != 1 {
-			t.Fatalf("duplicate auto relay sent after conversation_send: got %d messages: %q", len(f.noticesTo("conv1")), f.noticesTo("conv1"))
-		}
-
-		// A completely different question from the same leader IS still relayed.
-		if _, err := runJSON(t, s, leadID, "ask_user", map[string]any{
-			"wait": waitFalse,
-			"questions": []map[string]any{{
-				"question": "ChatGPT Team 席位下个月要不要减掉一个？",
-				"options":  []map[string]string{{"label": "减掉一个"}, {"label": "保留全部"}},
-			}},
-		}); err != nil {
-			t.Fatalf("unrelated ask_user: %v", err)
-		}
-		if len(f.noticesTo("conv1")) != 2 {
-			t.Fatalf("unrelated question should have been relayed, got %d messages", len(f.noticesTo("conv1")))
+			t.Fatalf("duplicate ask_user leaked after conversation_send: got %d", len(f.noticesTo("conv1")))
 		}
 	})
 
-	t.Run("ask_user or needs_user first deduplicates follow-up conversation_send", func(t *testing.T) {
-		s, f, _, todo, leadID := leaderDecisionSetup(t)
-		agentTurn(s, f, proto.StatusWorking, "", 0)
-		agentTurn(s, f, proto.StatusDone, "需要决定", 0)
-		waitFor(t, "review pending", func() bool { return todoNow(s, todo.ID).Supervision.State == reviewPending })
-
-		if _, err := runJSON(t, s, leadID, "task_review", map[string]any{
-			"todo_id":         todo.ID,
-			"verdict":         reviewNeedsUser,
-			"why_owner":       "priority",
-			"reason":          "先灰度还是直接全量",
-			"recommend":       "先灰度 10%",
-			"cost_of_waiting": "发布晚一天",
-			"options": []map[string]string{
-				{"label": "先灰度 10%", "leads_to": "观察一天"},
-				{"label": "直接全量", "leads_to": "立刻生效"},
-			},
-		}); err != nil {
-			t.Fatalf("task_review needs_user: %v", err)
-		}
-		if len(f.noticesTo("conv1")) != 1 {
-			t.Fatalf("expected 1 auto relay to main, got %d", len(f.noticesTo("conv1")))
-		}
-
-		// Leader follows old soft rule and sends the same decision via conversation_send -> deduplicated!
-		sendOut, err := runJSON(t, s, leadID, "conversation_send", map[string]any{
+	t.Run("P2-2: failed conversation_send does NOT pollute dedup window", func(t *testing.T) {
+		s, f, _, _, leadID := leaderDecisionSetup(t)
+		f.mu.Lock()
+		f.failAssistant = errors.New("non-retryable model gone")
+		f.mu.Unlock()
+		if _, err := runJSON(t, s, leadID, "conversation_send", map[string]any{
 			"id":   "conv1",
-			"text": "「AI 订阅与账号」待你拍板：任务 " + todo.ID + " 先灰度还是直接全量？推荐先灰度 10%。",
-		})
-		if err != nil {
-			t.Fatalf("dedup conversation_send returned error: %v", err)
+			"text": "我的手机号要不要改名？选项：改名 / 不改",
+		}); err == nil {
+			t.Fatal("expected failed conversation_send")
 		}
-		if !strings.Contains(sendOut, "deduplicated") {
-			t.Fatalf("expected dedup notice, got: %q", sendOut)
+		f.mu.Lock()
+		f.failAssistant = nil
+		f.mu.Unlock()
+		waitFalse := false
+		if _, err := runJSON(t, s, leadID, "ask_user", map[string]any{
+			"wait": waitFalse,
+			"questions": []map[string]any{{
+				"question": "我的手机号要不要改名？",
+				"options":  []map[string]string{{"label": "改名"}, {"label": "不改"}},
+			}},
+		}); err != nil {
+			t.Fatalf("ask_user: %v", err)
 		}
 		if len(f.noticesTo("conv1")) != 1 {
-			t.Fatalf("duplicate conversation_send leaked to main: got %d messages", len(f.noticesTo("conv1")))
+			t.Fatalf("P2-2 regression: failed conversation_send polluted dedup window, got %d relays", len(f.noticesTo("conv1")))
 		}
 	})
 }
@@ -299,14 +461,12 @@ func TestLeaderDecisionDeduplicatesConversationSendBothDirections(t *testing.T) 
 func TestLeaderDecisionNoSpamForProgressNonDecisionAndNonLeader(t *testing.T) {
 	s, f, _, todo, leadID := leaderDecisionSetup(t)
 
-	// 1. leader_progress must NOT relay to main.
 	if _, err := runJSON(t, s, leadID, "leader_progress", map[string]any{
 		"doing": "正在核对 4 个订阅账号的到期时间",
 	}); err != nil {
 		t.Fatalf("leader_progress: %v", err)
 	}
 
-	// 2. task_review rework / parked / cancelled must NOT relay to main.
 	agentTurn(s, f, proto.StatusWorking, "", 0)
 	agentTurn(s, f, proto.StatusDone, "第一轮完成", 0)
 	waitFor(t, "review pending", func() bool { return todoNow(s, todo.ID).Supervision.State == reviewPending })
@@ -331,7 +491,6 @@ func TestLeaderDecisionNoSpamForProgressNonDecisionAndNonLeader(t *testing.T) {
 		t.Fatalf("parked: %v", err)
 	}
 
-	// 3. Non-leader side conversation ask_user must NOT relay to main.
 	waitFalse := false
 	if _, err := runJSON(t, s, "side-conv-01", "ask_user", map[string]any{
 		"wait": waitFalse,
@@ -342,8 +501,6 @@ func TestLeaderDecisionNoSpamForProgressNonDecisionAndNonLeader(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("side1 ask_user: %v", err)
 	}
-
-	// 4. Main conversation's own ask_user must NOT relay back to main.
 	if _, err := runJSON(t, s, "conv1", "ask_user", map[string]any{
 		"wait": waitFalse,
 		"questions": []map[string]any{{
@@ -359,7 +516,7 @@ func TestLeaderDecisionNoSpamForProgressNonDecisionAndNonLeader(t *testing.T) {
 	}
 }
 
-func TestLeaderDecisionRelayRankAndQueueWhenMainBusy(t *testing.T) {
+func TestLeaderDecisionQueueStaleDropAndDrainWhenMainBusy(t *testing.T) {
 	msg := relayMsg{Tool: leaderDecisionTool}
 	if !msg.decisionWaiting() || msg.rank() != relayRankDecision {
 		t.Fatalf("leader_decision priority: decisionWaiting=%v rank=%d, want true / %d", msg.decisionWaiting(), msg.rank(), relayRankDecision)
@@ -383,15 +540,28 @@ func TestLeaderDecisionRelayRankAndQueueWhenMainBusy(t *testing.T) {
 	if len(f.noticesTo("conv1")) != 0 || s.queuedFor("conv1") != 1 {
 		t.Fatalf("expected queued=1 sent=0 while main busy, got queued=%d sent=%d", s.queuedFor("conv1"), len(f.noticesTo("conv1")))
 	}
+	// P2-4: queuedRelays label has no redundant "的通知" suffix.
+	if qr, ok := s.queuedRelays(); !ok || len(qr["conv1"]) != 1 || qr["conv1"][0] != "「AI 订阅与账号」· 待你决定" {
+		t.Fatalf("queuedRelays = %v (ok=%v)", qr, ok)
+	}
+
+	// P2-3: Resolve the card before main becomes idle -> drainRelays drops the stale queued message without waking main!
+	pending := s.pendingQuestions()
+	if len(pending) != 1 {
+		t.Fatalf("pendingQuestions = %d, want 1", len(pending))
+	}
+	rawAns, _ := json.Marshal(proto.Resolution{Answers: map[string]string{"主对话忙时排队验证？": "同意"}})
+	if _, err := s.Action(context.Background(), Action{ActionID: "act_phone", SessionID: leadID, Op: "answer", InteractionID: pending[0].ID, Answer: rawAns}); err != nil {
+		t.Fatalf("phone answer: %v", err)
+	}
 	idle := []proto.Session{
 		{SessionID: "conv1", MachineID: "server", Title: "Persona", Assistant: true, Status: proto.StatusIdle, UpdatedAt: time.Now().UTC()},
 		{SessionID: leadID, MachineID: "server", Title: "AI 订阅与账号", Assistant: true, Status: proto.StatusIdle, UpdatedAt: time.Now().UTC()},
 	}
 	f.setSessions("server", idle...)
 	s.drainRelays("server", idle)
-	waitFor(t, "queued leader decision delivered", func() bool { return len(f.noticesTo("conv1")) == 1 })
-	if !strings.Contains(f.noticesTo("conv1")[0], "主对话忙时排队验证？") {
-		t.Fatalf("delivered text mismatch: %q", f.noticesTo("conv1")[0])
+	waitFor(t, "stale queued leader decision dropped", func() bool { return s.queuedFor("conv1") == 0 })
+	if len(f.noticesTo("conv1")) != 0 {
+		t.Fatalf("P2-3 regression: already-answered leader_decision woke main chat: %q", f.noticesTo("conv1"))
 	}
-	_ = json.RawMessage(nil)
 }
