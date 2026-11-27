@@ -5,8 +5,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -51,6 +54,8 @@ type usageWindowsHub struct {
 	loading   chan struct{} // closed when the poll in flight is done
 	// gateways gives the samples of the account-pool gateways (usagegateways.go, #2595); nil: none.
 	gateways func(now time.Time) []proto.UsageAccount
+	// extra adds non-secret balance snapshots reported by local extensions (e.g. agyquota DeepSeek balance).
+	extra func(now time.Time) []proto.UsageAccount
 }
 
 // invalidate drops the merged list so that the next read builds it again (a gateway answered or was edited).
@@ -160,6 +165,9 @@ func (u *usageWindowsHub) poll(ctx context.Context, sources []usageSource, now t
 	if u.gateways != nil {
 		all = append(all, u.gateways(now)...)
 	}
+	if u.extra != nil {
+		all = append(all, u.extra(now)...)
+	}
 	u.merged, u.at = mergeUsageAccounts(all, now), now
 	u.loading = nil
 	close(done)
@@ -191,7 +199,7 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 			}
 			wins = append(wins, w)
 		}
-		if len(wins) == 0 {
+		if len(wins) == 0 && a.Balance == nil {
 			continue
 		}
 		a.Windows = wins
@@ -271,7 +279,7 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 		members := groups[r]
 		sort.SliceStable(members, func(i, j int) bool { return members[i].SampledAt.After(members[j].SampledAt) })
 		newest := members[0]
-		acct := proto.UsageAccount{Provider: newest.Provider, Name: newest.Name, Plan: newest.Plan, SampledAt: newest.SampledAt, Problem: newest.Problem}
+		acct := proto.UsageAccount{Provider: newest.Provider, Name: newest.Name, Plan: newest.Plan, Balance: newest.Balance, SampledAt: newest.SampledAt, Problem: newest.Problem}
 		// A gateway's name is one somebody gave the account; the machines only know "Codex Pro".
 		naming := -1
 		for i, m := range members {
@@ -308,6 +316,9 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 		}
 		for _, w := range bySlot {
 			acct.Windows = append(acct.Windows, w)
+		}
+		if acct.Windows == nil {
+			acct.Windows = []proto.UsageWindow{}
 		}
 		sort.Slice(acct.Windows, func(i, j int) bool {
 			a, b := acct.Windows[i], acct.Windows[j]
@@ -377,6 +388,9 @@ func sameSourceOtherAccount(a, b string) bool {
 // mostUsed is the used percentage of the account's fullest plan window: a per-model allowance that ran out is not the
 // account running out, so model windows only count when the account has no plan window (as the clients' fullest).
 func mostUsed(a proto.UsageAccount) float64 {
+	if len(a.Windows) == 0 {
+		return -1
+	}
 	var plan, model float64
 	hasPlan := false
 	for _, w := range a.Windows {
@@ -409,6 +423,11 @@ func firstOf(members []proto.UsageAccount, field func(proto.UsageAccount) string
 // reset time: the gateway's account id (its Ref) and, without a reset time, where it was read (its Origin) go in too
 // (#1904). Both stay in the hash: neither a gateway's account id nor a machine's is sent out.
 func usageAccountID(a proto.UsageAccount) string {
+	if len(a.Windows) == 0 {
+		key := fmt.Sprintf("%s|balance|%s|%s", a.Provider, a.Name, cmp.Or(a.Ref, a.Origin))
+		sum := sha256.Sum256([]byte(key))
+		return a.Provider + "-" + hex.EncodeToString(sum[:4])
+	}
 	w := a.Windows[len(a.Windows)-1]
 	for i := len(a.Windows) - 1; i >= 0; i-- { // the longest window of the plan itself, not of one model
 		if a.Windows[i].Model == "" {
@@ -429,6 +448,77 @@ func usageAccountID(a proto.UsageAccount) string {
 	}
 	sum := sha256.Sum256([]byte(key))
 	return a.Provider + "-" + hex.EncodeToString(sum[:4])
+}
+
+// readAgyQuotaBalances reads non-secret prepaid balance entries (e.g. DeepSeek API balance) stored by the local
+// agyquota extension so pay-as-you-go accounts appear alongside subscription windows without touching credentials.
+func readAgyQuotaBalances(personaHome string, now time.Time) []proto.UsageAccount {
+	if strings.TrimSpace(personaHome) == "" {
+		return nil
+	}
+	data, err := os.ReadFile(filepath.Join(personaHome, "extensions", "data", "agyquota", "snapshot.json"))
+	if err != nil {
+		return nil
+	}
+	var snap struct {
+		Machines map[string]struct {
+			MachineID   string    `json:"machine_id"`
+			MachineName string    `json:"machine_name"`
+			ReportedAt  time.Time `json:"reported_at"`
+			Balances    []struct {
+				ID        string    `json:"id"`
+				Provider  string    `json:"provider"`
+				Name      string    `json:"name"`
+				Plan      string    `json:"plan"`
+				Available bool      `json:"available"`
+				Currency  string    `json:"currency"`
+				Total     string    `json:"total"`
+				Granted   string    `json:"granted"`
+				ToppedUp  string    `json:"topped_up"`
+				UpdatedAt time.Time `json:"updated_at"`
+			} `json:"balances"`
+		} `json:"machines"`
+	}
+	if json.Unmarshal(data, &snap) != nil {
+		return nil
+	}
+	var out []proto.UsageAccount
+	for mid, m := range snap.Machines {
+		machineName := cmp.Or(strings.TrimSpace(m.MachineName), strings.TrimSpace(m.MachineID), mid)
+		for idx, b := range m.Balances {
+			total := strings.TrimSpace(b.Total)
+			if total == "" {
+				continue
+			}
+			sampled := b.UpdatedAt
+			if sampled.IsZero() {
+				sampled = m.ReportedAt
+			}
+			if sampled.IsZero() || now.Sub(sampled) > usageHubMaxAge {
+				continue
+			}
+			provider := cmp.Or(strings.TrimSpace(b.Provider), "claude")
+			name := cmp.Or(strings.TrimSpace(b.Name), strings.TrimSpace(b.ID), "Balance")
+			out = append(out, proto.UsageAccount{
+				Provider:  provider,
+				Name:      name,
+				Plan:      strings.TrimSpace(b.Plan),
+				Windows:   []proto.UsageWindow{},
+				SampledAt: sampled.UTC(),
+				Local:     true,
+				Machines:  []string{machineName},
+				Origin:    fmt.Sprintf("agyquota:%s/%s/%d", mid, cmp.Or(b.ID, name), idx),
+				Balance: &proto.UsageBalance{
+					Available: b.Available,
+					Currency:  strings.ToUpper(strings.TrimSpace(b.Currency)),
+					Total:     total,
+					Granted:   strings.TrimSpace(b.Granted),
+					ToppedUp:  strings.TrimSpace(b.ToppedUp),
+				},
+			})
+		}
+	}
+	return out
 }
 
 // usageWindowRoutes: GET /api/v1/usage/windows, the accounts' windows for the sidebar's usage bars. Read-only, from
