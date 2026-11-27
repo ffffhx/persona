@@ -242,3 +242,52 @@ func TestAssistantSettingsRejectWorkMachine(t *testing.T) {
 		t.Fatal("new hub restriction lost to stale devices")
 	}
 }
+
+func TestAssistantToolsBeforeMachineHomeReported(t *testing.T) {
+	s, d, _, _ := privacyService(t)
+	ctx := context.Background()
+	d.machines["server"].home = ""
+	d.setSessions("server", []proto.Session{
+		{SessionID: "main", Cwd: "/Users/alice/.persona/assistant"},
+		{SessionID: "custom", Cwd: "/opt/custom-state/assistant"},
+		{SessionID: "ordinary", Cwd: "/code/example"},
+	})
+
+	// Standard .persona/assistant path must still be recognized as an assistant session even before
+	// node.info populates Home, so mcp.tools never downgrades running chats to agent tools.
+	names := privacyTools(t, s, "server", "main", true)
+	if !slices.Contains(names, "task_plan") || !slices.Contains(names, "persona_settings") {
+		t.Fatalf("standard assistant lost tools before Home was reported: %v", names)
+	}
+	if slices.Contains(names, "report_to_supervisor") {
+		t.Fatalf("standard assistant got downgraded to agent tools: %v", names)
+	}
+
+	// For a custom PERSONA_HOME whose path cannot be matched without Home/DataDir, tool discovery must
+	// return a retryable error rather than caching a downgraded agent tool list under the new cursor.
+	cursor, _ := s.mcpChanges.snapshot()
+	s.mcpChanges.notify()
+	pending := s.sessionMCPToolsSince(ctx, "server", "custom", true, false, cursor)
+	if pending["error"] == nil || pending["revision"] != nil || pending["tools"] != nil {
+		t.Fatalf("custom assistant before Home was reported got cached instead of erroring: %+v", pending)
+	}
+	d.machines["server"].home = "/Users/alice"
+	d.machines["server"].dataDir = "/opt/custom-state"
+	recovered := s.sessionMCPToolsSince(ctx, "server", "custom", true, false, cursor)
+	if recovered["error"] != nil || recovered["revision"] == nil {
+		t.Fatalf("custom assistant did not recover after Home/DataDir arrived: %+v", recovered)
+	}
+	var got []string
+	for _, tool := range recovered["tools"].([]proto.Tool) {
+		got = append(got, tool.Name)
+	}
+	if !slices.Contains(got, "task_plan") || slices.Contains(got, "report_to_supervisor") {
+		t.Fatalf("custom assistant tools after recovery: %v", got)
+	}
+
+	// Once Home is known, ordinary coding agents remain strictly denied assistant tools.
+	ord := privacyTools(t, s, "server", "ordinary", true)
+	if slices.Contains(ord, "task_plan") || !slices.Contains(ord, "report_to_supervisor") {
+		t.Fatalf("ordinary agent tools = %v", ord)
+	}
+}

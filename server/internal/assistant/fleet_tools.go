@@ -118,7 +118,13 @@ func (s *Service) sessionMCPTools(ctx context.Context, machine, session string, 
 // Discovery with a cursor must distinguish a denied/empty list from a failed
 // state read. Otherwise the failed list is cached until an unrelated link changes.
 func (s *Service) sessionMCPToolsChecked(ctx context.Context, machine, session string, assistant, guestHint bool) ([]proto.Tool, error) {
-	assistant = assistant && s.assistantDiscovery(ctx, machine, session)
+	if assistant {
+		allowed, err := s.assistantDiscoveryChecked(ctx, machine, session)
+		if err != nil {
+			return nil, err
+		}
+		assistant = allowed
+	}
 	allowed, guest, err := s.guestOf(ctx, machine, session)
 	if err != nil {
 		return nil, err

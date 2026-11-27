@@ -163,9 +163,7 @@ func isAssistantSession(sess *proto.Session, dir, manager string) bool {
 	if isMeetingRoomCwd(sess.Cwd) || sess.Origin == OriginMeeting {
 		return true
 	}
-	if dir == "" {
-		return false
-	}
-	// The working directory may go through a symlinked home; runtimes and offline assistants have no host pane.
-	return sess.Cwd == dir || identity.IsAssistantDirOf(sess.Cwd, manager)
+	// The working directory may go through a symlinked home or arrive before node.info reports Home;
+	// runtimes and offline assistants have no host pane.
+	return (dir != "" && sess.Cwd == dir) || identity.IsAssistantDirOf(sess.Cwd, manager)
 }

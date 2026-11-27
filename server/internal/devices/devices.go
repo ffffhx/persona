@@ -223,12 +223,15 @@ func (d *Devices) Run(ctx context.Context) error {
 	// The machines' connections end only after their state is handed over: ctx ending first would show them offline.
 	mctx, stopMachines := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopMachines()
-	d.mu.Lock()
-	d.ctx = mctx
-	d.mu.Unlock()
+	// Load warm-start state and path UIDs before publishing d.ctx: Configure (called from the hub handshake)
+	// starts machines as soon as d.ctx is non-nil, and starting them before loadWarm finishes drops their
+	// warm info (Home/DataDir) and sessions.
 	d.loadWarm(ctx)
 	d.loadPathUIDs(ctx)
 	d.restoreRuntimeUsage(ctx, time.Now())
+	d.mu.Lock()
+	d.ctx = mctx
+	d.mu.Unlock()
 	go d.reportLoop(mctx)
 	go d.probeServices(mctx)
 	go d.measureLoop(mctx)

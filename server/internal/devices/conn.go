@@ -322,6 +322,15 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 	if !handshakeInterrupted(err) {
 		err = peer.Call(ictx, "node.info", map[string]any{}, &c.info)
 	}
+	if err == nil && (c.info.Home != "" || c.info.DataDir != "") {
+		// Early node requests and events (sessions.changed, mcp.tools) can arrive while UpgradeLanes is still in
+		// flight, before serve publishes c.info. Seed Home/DataDir immediately on cold starts so assistant paths resolve.
+		m.mu.Lock()
+		if m.info.Home == "" {
+			m.info.Home, m.info.DataDir = c.info.Home, c.info.DataDir
+		}
+		m.mu.Unlock()
+	}
 	if off := m.lanesOff(); err == nil && nodeHas(c.info, nodeproto.NodeLanes) && !off.IsZero() {
 		m.d.logf("[%s] lanes over %s: not asked until %s (frames broke this computer's connections)", m.cfg.ID, via, off.Format(time.TimeOnly))
 	} else if err == nil && nodeHas(c.info, nodeproto.NodeLanes) {

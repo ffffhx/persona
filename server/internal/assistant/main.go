@@ -363,7 +363,10 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		Location: func() *time.Location { return svc.location(context.Background()) },
 		// The extensions' part of a node's connection and its events (internal/extmgr).
 		Own:         func(ctx context.Context, machine string) map[string]json.RawMessage { return ext.Own(ctx, machine) },
-		OnConnected: func(machine string) { ext.NodeConnected(machine) },
+		OnConnected: func(machine string) {
+			ext.NodeConnected(machine)
+			svc.mcpChanges.notify()
+		},
 		OnEvent:     func(machine, event string, params json.RawMessage) bool { return ext.NodeEvent(machine, event, params) },
 		// A node's new connection gets the launchers added in Persona, with their keys (models_launchers_push.go).
 		// Not one waiting to be confirmed: it gets them when it is (trustChanged, machine_trust.go).

@@ -59,11 +59,9 @@ func isAssistantOf(s proto.Session, dir, owner string) bool {
 	if isMeetingRoomCwd(s.Cwd) || s.Origin == "meeting" {
 		return true
 	}
-	if dir == "" {
-		return false
-	}
-	// The working directory may go through a symlinked home; runtimes and offline assistants have no host pane.
-	return s.Cwd == dir || identity.IsAssistantDirOf(s.Cwd, owner)
+	// The working directory may go through a symlinked home or arrive before node.info reports Home;
+	// runtimes and offline assistants have no host pane.
+	return (dir != "" && s.Cwd == dir) || identity.IsAssistantDirOf(s.Cwd, owner)
 }
 
 // assistantRoutes are the skills the assistant's machine has and the assistant's own routes, relayed to it.
