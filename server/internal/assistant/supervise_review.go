@@ -308,6 +308,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 					if cur, ok := s.todoNow(t.ID); ok {
 						ag := lastAgent(cur)
 						s.askAcceptanceRound(cur, ag.MachineID, ag.SessionID, reviewReply(note, checks), true)
+						s.deliverConclusionToMain(ctx, self, cur, v, conclusion)
 					}
 				case closed && ledger && verdict == reviewAccepted:
 					// The conclusion is the one push about it: its card, not a line in the task report (#1226).
@@ -315,6 +316,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 					if cur, ok := s.todoNow(t.ID); ok {
 						conclusion.Verified = supervisorVerified(cur)
 						carded = s.askConclusion(ctx, cur, conclusion)
+						s.deliverConclusionToMain(ctx, self, cur, v, conclusion)
 					}
 				case closed:
 					s.taskClosedReport(t, reason) // the bot's task report says it is closed, as for the judge's (reports.go)

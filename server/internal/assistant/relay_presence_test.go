@@ -54,6 +54,7 @@ func TestRelayRanks(t *testing.T) {
 		{relayMsg{Tool: noticeTool, State: "interrupted"}, relayRankDecision, true},
 		{relayMsg{Tool: noticeTool, State: "failed"}, relayRankDecision, true},
 		{relayMsg{Tool: noticeTool, State: "done"}, relayRankReport, false},
+		{relayMsg{Tool: taskConclusionTool}, relayRankReport, false},
 		{relayMsg{Tool: superviseTool}, relayRankOther, false},
 		{relayMsg{Tool: "conversation_send"}, relayRankOther, false},
 		{relayMsg{Tool: spawnNoticeTool}, relayRankOther, false},

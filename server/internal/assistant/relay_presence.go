@@ -63,7 +63,7 @@ func (msg relayMsg) rank() int {
 		return relayRankAnswer
 	case msg.decisionWaiting():
 		return relayRankDecision
-	case msg.Tool == noticeTool:
+	case msg.Tool == noticeTool || msg.Tool == taskConclusionTool:
 		return relayRankReport
 	}
 	return relayRankOther
