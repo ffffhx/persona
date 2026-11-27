@@ -75,7 +75,7 @@ function acceptLabel(row: BriefRow): { label: string; title: string } {
   return { label: t("assistant-brief.accept"), title: t("assistant-brief.accept_row", { title: row.title }) };
 }
 
-export function AcceptRow({ row, stacked = false, admission, onBusyChange, blocked = false, secondary, hideTitle = false }: { row: BriefRow; stacked?: boolean; admission?: { current: boolean }; onBusyChange?: (busy: boolean) => void; blocked?: boolean; secondary?: ReactNode; hideTitle?: boolean }) {
+export function AcceptRow({ row, stacked = false, admission, onBusyChange, blocked = false, secondary, hideTitle = false, manager }: { row: BriefRow; stacked?: boolean; admission?: { current: boolean }; onBusyChange?: (busy: boolean) => void; blocked?: boolean; secondary?: ReactNode; hideTitle?: boolean; manager?: string }) {
   const [state, setState] = useState<Accepting>("idle");
   // Admit either action synchronously, before React disables the other button.
   const ownAdmission = useRef(false);
@@ -92,7 +92,7 @@ export function AcceptRow({ row, stacked = false, admission, onBusyChange, block
     admitted.current = true;
     onBusyChange?.(true);
     setState("busy");
-    acceptBrief(row.id, row.asked_at).then(
+    acceptBrief(row.id, row.asked_at, undefined, manager).then(
       (res) => setState(res),
       (e) => {
         admitted.current = false;

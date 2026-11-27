@@ -211,6 +211,10 @@ func (s *Service) briefRoutes() {
 			apierr.Write(w, http.StatusBadRequest, errors.New("asked_at is required"))
 			return
 		}
+		todoID := r.PathValue("id")
+		_ = s.ensureTodosLoaded(r.Context())
+		todoSnap, todoOK := s.todoNow(todoID)
+		askSnap, _ := s.askCopy(todoID)
 		var result acceptResult
 		var err error
 		switch {
@@ -222,11 +226,11 @@ func (s *Service) briefRoutes() {
 				apierr.Write(w, http.StatusBadRequest, errors.New("response must be decide_yourself, not_what_i_asked or explain_first"))
 				return
 			}
-			result.taken, err = s.ownerCannotAnswer(r.Context(), r.PathValue("id"), in.AskedAt, in.Response)
+			result.taken, err = s.ownerCannotAnswer(r.Context(), todoID, in.AskedAt, in.Response)
 		case in.Option != "":
-			result, err = s.chooseOption(r.Context(), r.PathValue("id"), in.AskedAt, in.Option)
+			result, err = s.chooseOption(r.Context(), todoID, in.AskedAt, in.Option)
 		default:
-			result, err = s.acceptTryFromBrief(r.Context(), r.PathValue("id"), in.AskedAt)
+			result, err = s.acceptTryFromBrief(r.Context(), todoID, in.AskedAt)
 		}
 		if errors.Is(err, errDecisionOption) {
 			apierr.Write(w, http.StatusBadRequest, err)
@@ -255,6 +259,9 @@ func (s *Service) briefRoutes() {
 		if !result.taken {
 			apierr.Write(w, http.StatusConflict, i18n.Err("assistant-feishu_cards.already_handled"))
 			return
+		}
+		if todoOK {
+			s.relayCardReply(r.Context(), todoSnap, askSnap, in.Option, in.Response, "", result.undelivered, "")
 		}
 		body := map[string]any{"ok": true}
 		if result.undelivered != nil {

@@ -969,5 +969,12 @@ func (s *Service) sendToTaskAgent(ctx context.Context, conversation, todoID stri
 	if relay != "" {
 		body["relay"] = relay
 	}
-	return s.appendFeed(sctx, conversation, feedRouted, todoID, body)
+	feedConv := conversation
+	if feedConv == "" {
+		feedConv = s.settings(sctx).Main
+	}
+	if feedConv == "" {
+		return FeedItem{}, nil
+	}
+	return s.appendFeed(sctx, feedConv, feedRouted, todoID, body)
 }

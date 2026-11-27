@@ -460,4 +460,126 @@ describe("a decision in the Needs you tray", () => {
     expect(row().textContent).toContain(t("assistant-brief.take"));
     expect(row().querySelector("[data-decision-option]")).toBeNull();
   });
+
+  it("attributes each pending card option click strictly to its own task id and manager", async () => {
+    const housingAt = "2026-11-27T08:00:00Z";
+    const herdrAt = "2026-11-27T08:05:00Z";
+    const housingTodo: Todo = {
+      id: "todo-housing",
+      title: "摸清字节房补申请流程",
+      origin: conversation,
+      manager: "m-housing",
+      created_at: housingAt,
+      updated_at: housingAt,
+      agents: [{ machine_id: "demo", session_id: "ag-housing", linked_at: housingAt }],
+      supervision: { supervisor: conversation, state: "needs_user", reviews: [{ at: housingAt, verdict: "needs_user", note: "需要确认浏览器会话" }] },
+      decision_review: { review_at: housingAt },
+      ask: {
+        outcome: "decide",
+        verdict: "是否释放旧浏览器会话？",
+        recommend: "释放旧浏览器会话",
+        asked_at: housingAt,
+        question: "是否释放旧浏览器会话继续查字节房补申请流程？",
+        why_owner: "priority",
+        options: [
+          { label: "释放旧浏览器会话", leads_to: "继续查询房补流程" },
+          { label: "暂不释放", leads_to: "等待人工处理" },
+        ],
+        cost_of_waiting: "房补流程查询暂时卡住",
+      },
+    };
+    const herdrTodo: Todo = {
+      id: "todo-herdr",
+      title: "Herdr 看不到 Persona 启动",
+      origin: conversation,
+      manager: "m-herdr",
+      created_at: herdrAt,
+      updated_at: herdrAt,
+      agents: [{ machine_id: "demo", session_id: "ag-herdr", linked_at: herdrAt }],
+      supervision: { supervisor: conversation, state: "needs_user", reviews: [{ at: herdrAt, verdict: "needs_user", note: "需要确认重启方式" }] },
+      decision_review: { review_at: herdrAt },
+      ask: {
+        outcome: "decide",
+        verdict: "如何处理 Herdr 启动检测？",
+        recommend: "重启 Herdr",
+        asked_at: herdrAt,
+        question: "如何处理 Herdr 看不到 Persona 启动？",
+        why_owner: "priority",
+        options: [
+          { label: "重启 Herdr", leads_to: "重新探测 Persona" },
+          { label: "仅记录日志", leads_to: "不中断当前窗口" },
+        ],
+        cost_of_waiting: "状态显示不同步",
+      },
+    };
+    const recordedPosts: { path: string; body: unknown; manager: string | null }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const path = String(url);
+      if (init?.method === "POST") {
+        const headers = new Headers(init.headers);
+        recordedPosts.push({ path, body: JSON.parse(String(init.body)), manager: headers.get("X-Persona-Manager") });
+        return new Response(JSON.stringify({ ok: true }), { headers: { "Content-Type": "application/json" } });
+      }
+      const body = path.includes("/feed")
+        ? {
+            items: [
+              { id: "f-housing", conversation, at: housingAt, kind: "task", ref: housingTodo.id },
+              { id: "f-herdr", conversation, at: herdrAt, kind: "task", ref: herdrTodo.id },
+            ],
+            plans: {},
+            task_cards: [
+              { id: "card-housing", todo_id: housingTodo.id, at: housingAt, updated_at: housingAt, state: "accepted" },
+              { id: "card-herdr", todo_id: herdrTodo.id, at: herdrAt, updated_at: herdrAt, state: "accepted" },
+            ],
+          }
+        : path.includes("/todos")
+          ? { todos: [housingTodo, herdrTodo] }
+          : path.includes("/sessions")
+            ? {
+                sessions: [
+                  { machine_id: "demo", session_id: "ag-housing", title: "房补查询", state: "idle", status: "idle", updated_at: housingAt },
+                  { machine_id: "demo", session_id: "ag-herdr", title: "Herdr 排查", state: "idle", status: "idle", updated_at: herdrAt },
+                ],
+              }
+            : {};
+      return new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
+    }));
+    await act(async () => {
+      await refresh();
+      await loadFeed(conversation);
+      await refreshTodos();
+    });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    act(() => root.render(<AssistantActionBar conversation={conversation} />));
+    act(() => host.querySelector<HTMLButtonElement>('[data-tray-entry="needs"]')!.click());
+    await act(async () => void (await import("./TaskDecision")));
+    await act(async () => host.querySelector<HTMLButtonElement>('button[data-needs-row="task:todo-housing"]')?.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('button[data-needs-row="task:todo-herdr"]')?.click());
+    const housingRow = () => host.querySelector<HTMLElement>('[data-needs-row="task:todo-housing"]')!;
+    const herdrRow = () => host.querySelector<HTMLElement>('[data-needs-row="task:todo-herdr"]')!;
+    await vi.waitFor(async () => {
+      await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+      expect(housingRow().querySelector("[data-decision-row]")).not.toBeNull();
+      expect(herdrRow().querySelector("[data-decision-row]")).not.toBeNull();
+    }, { timeout: 5000, interval: 20 });
+
+    const releaseBtn = [...housingRow().querySelectorAll<HTMLElement>("[data-decision-option]")]
+      .map((s) => s.closest("button")!)
+      .find((b) => b.textContent === "释放旧浏览器会话")!;
+    act(() => releaseBtn.click());
+    await flush();
+
+    expect(recordedPosts).toEqual([
+      {
+        path: expect.stringContaining("/todos/todo-housing/accept"),
+        body: { asked_at: housingAt, option: "释放旧浏览器会话" },
+        manager: "m-housing",
+      },
+    ]);
+    expect(housingRow().querySelector("[data-decision-done]")?.textContent).toBe(t("assistant-decisionrow.chosen", { option: "释放旧浏览器会话" }));
+    expect(herdrRow().querySelector("[data-decision-done]")).toBeNull();
+    expect(herdrRow().querySelectorAll("[data-decision-option]").length).toBe(2);
+  });
 });

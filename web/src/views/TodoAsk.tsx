@@ -50,7 +50,7 @@ function takenText(what: AskTake, taking: AskTaking): string {
  * "handled", and the to-dos are read again so its stale ask goes; a failure (the recommendation did not reach the agent,
  * the hub could not save) says why and leaves the button to try again. A newer round starts over.
  */
-export function useTakeAsk(todo: Pick<Todo, "id">, ask: TodoAsk): { taking: AskTaking; take: () => void } {
+export function useTakeAsk(todo: Pick<Todo, "id" | "manager">, ask: TodoAsk): { taking: AskTaking; take: () => void } {
   const [state, setState] = useState<{ round: string; taking: AskTaking }>({ round: "", taking: "idle" });
   const taking = state.round === ask.asked_at ? state.taking : "idle";
   const what = askTake(ask);
@@ -58,7 +58,7 @@ export function useTakeAsk(todo: Pick<Todo, "id">, ask: TodoAsk): { taking: AskT
     if (taking !== "idle" || !what) return;
     const round = ask.asked_at;
     setState({ round, taking: "busy" });
-    acceptBrief(todo.id, round).then(
+    acceptBrief(todo.id, round, undefined, todo.manager).then(
       (res) => {
         setState({ round, taking: res === "accepted" ? "taken" : res });
         toast(takenText(what, res === "accepted" ? "taken" : res), "ok");
