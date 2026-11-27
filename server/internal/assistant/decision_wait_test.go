@@ -335,7 +335,7 @@ func TestLeadersHeldDecisionEscalatesWhenItIsPushed(t *testing.T) {
 		t.Fatalf("%d pushes, want 1", n)
 	}
 	waitFor(t, "the main conversation's message", func() bool { return len(f.noticesTo("conv1")) == 1 })
-	if n := f.noticesTo("conv1")[0]; !strings.Contains(n, "负责它的 leader 对话判断要用户决定") || !strings.Contains(n, "leader 推荐：先灰度 10%") {
+	if n := f.noticesTo("conv1")[0]; !strings.Contains(n, "待你决定：") || !strings.Contains(n, "选项「先灰度 10%」（推荐）") {
 		t.Fatalf("the main conversation's message:\n%s", n)
 	}
 }

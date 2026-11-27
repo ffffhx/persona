@@ -85,6 +85,7 @@ func (s *Service) askLaterStart(ctx context.Context, ix proto.Interaction) (stri
 	s.questions.m[ix.ID] = &question{ix: ix, later: true}
 	s.questions.mu.Unlock()
 	s.publish(context.WithoutCancel(ctx))
+	s.deliverLeaderAskToMain(context.WithoutCancel(ctx), ix.SessionID, ix)
 	s.logf("ask_user %s: asked without waiting (%s)", ix.ID, short(ix.SessionID))
 	return prompts.RenderQuestionAskedLater(prompts.QuestionAskedLater{ID: ix.ID,
 		Until: ix.ExpiresAt.In(s.location(ctx)).Format("01-02 15:04")}), nil

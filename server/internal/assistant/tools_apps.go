@@ -243,7 +243,8 @@ func (s *Service) toolInteractionAnswer(ctx context.Context, self string, args j
 	if err != nil {
 		return "", err
 	}
-	if c.Assistant || c.SessionID == self {
+	isMainAnsweringLeader := c.Assistant && c.SessionID != self && s.isMain(ctx, self) && s.isLeader(ctx, c.SessionID)
+	if (c.Assistant && !isMainAnsweringLeader) || c.SessionID == self {
 		return "", errors.New("that interaction belongs to an assistant conversation; only the user answers it")
 	}
 	id := strings.TrimSpace(a.InteractionID)
@@ -252,13 +253,27 @@ func (s *Service) toolInteractionAnswer(ctx context.Context, self string, args j
 		OK          bool              `json:"ok"`
 		Status      string            `json:"status"`
 	}
+	directLocal := false
 	if err := s.appCall(ctx, AppInteractions, assistantwire.InteractionsGet, map[string]any{"interaction_id": id}, &got); err != nil {
 		return "", err
+	}
+	if !got.OK && got.Status == "" && isMainAnsweringLeader {
+		// Brief race window before askOnPhone registers a brand-new ask_user card in the fleet queue, or unit tests
+		// without a fleet queue: check s.questions directly.
+		s.questions.mu.Lock()
+		q := s.questions.m[id]
+		s.questions.mu.Unlock()
+		if q != nil && q.ix.ToolName == "ask_user" && q.ix.Kind == proto.IxQuestion {
+			got.Interaction, got.OK, directLocal = q.ix, true, true
+		}
 	}
 	if !got.OK {
 		return "", interactionEnded(id, got.Status)
 	}
 	ix := got.Interaction
+	if isMainAnsweringLeader && ix.ToolName != "ask_user" {
+		return "", errors.New("that interaction belongs to an assistant conversation; only the user answers it")
+	}
 	if ix.Kind == proto.IxScreen {
 		// A terminal dialog (Claude's Bypass Permissions confirmation, a safety check): its card offers the user its
 		// choices; it is never answered for them.
@@ -273,22 +288,34 @@ func (s *Service) toolInteractionAnswer(ctx context.Context, self string, args j
 	if time.Now().After(ix.ExpiresAt) {
 		return "", fmt.Errorf("interaction %s expired", ix.ID)
 	}
-	answers, err := interactionAnswers(ix, a.Answers)
+	var answers map[string]string
+	if isMainAnsweringLeader {
+		answers, err = leaderAskAnswers(ix, a.Answers)
+	} else {
+		answers, err = interactionAnswers(ix, a.Answers)
+	}
 	if err != nil {
 		return "", err
 	}
 	// A card handed to this conversation before the user (ask_route.go): its answer is the task's decision.
 	todo, routed := s.routedTo(ix.ID, self, s.isMain(ctx, self))
-	var res struct {
-		OK     bool   `json:"ok"`
-		Status string `json:"status"`
-	}
-	if err := s.appCall(ctx, AppInteractions, assistantwire.InteractionsAnswer, map[string]any{"machine_id": ix.MachineID,
-		"session_id": ix.SessionID, "interaction_id": ix.ID, "answers": answers, "reason": clip(oneLine(a.Reason), 120)}, &res); err != nil {
-		return "", err
-	}
-	if !res.OK {
-		return "", interactionEnded(ix.ID, res.Status)
+	if directLocal {
+		rawAns, _ := json.Marshal(proto.Resolution{Answers: answers, AnsweredBy: proto.AnsweredByAssistant, Reason: clip(oneLine(a.Reason), 120)})
+		if _, err := s.Action(ctx, Action{ActionID: "act_" + randomHex(6), SessionID: ix.SessionID, Op: "answer", InteractionID: ix.ID, InteractionVersion: 1, Answer: rawAns}); err != nil {
+			return "", err
+		}
+	} else {
+		var res struct {
+			OK     bool   `json:"ok"`
+			Status string `json:"status"`
+		}
+		if err := s.appCall(ctx, AppInteractions, assistantwire.InteractionsAnswer, map[string]any{"machine_id": ix.MachineID,
+			"session_id": ix.SessionID, "interaction_id": ix.ID, "answers": answers, "reason": clip(oneLine(a.Reason), 120)}, &res); err != nil {
+			return "", err
+		}
+		if !res.OK {
+			return "", interactionEnded(ix.ID, res.Status)
+		}
 	}
 	if routed {
 		s.askAnswered(ctx, todo, self, ix, answers, a.Reason)
@@ -364,6 +391,65 @@ func interactionAnswers(ix proto.Interaction, args json.RawMessage) (map[string]
 		}
 		if err := checkOptions(q, answers[q.Question]); err != nil {
 			return nil, err
+		}
+	}
+	return answers, nil
+}
+
+// leaderAskAnswers validates answers when the main conversation relays the owner's reply to a leader conversation's
+// ask_user card: option labels are normalized with optionLabel, and non-empty free-text answers from the owner are
+// accepted just as on the ask_user card itself.
+func leaderAskAnswers(ix proto.Interaction, args json.RawMessage) (map[string]string, error) {
+	var raw map[string]json.RawMessage
+	if len(args) == 0 || json.Unmarshal(args, &raw) != nil {
+		return nil, fmt.Errorf("answers is required: an object of question → option label or owner's reply")
+	}
+	asked := map[string]bool{}
+	for _, q := range ix.Questions {
+		asked[q.Question] = true
+	}
+	for k := range raw {
+		if !asked[k] {
+			return nil, fmt.Errorf("%q is not a question this interaction asks; it asks: %s", k, askedQuestions(ix))
+		}
+	}
+	answers := make(map[string]string, len(ix.Questions))
+	for _, q := range ix.Questions {
+		v, ok := raw[q.Question]
+		if !ok {
+			return nil, fmt.Errorf("every question needs an answer, %q has none (options: %s)", q.Question, optionLabels(q))
+		}
+		var one string
+		var many []string
+		if json.Unmarshal(v, &many) != nil {
+			if json.Unmarshal(v, &one) != nil {
+				return nil, fmt.Errorf("%q takes an option label, reply string, or an array of them", q.Question)
+			}
+			one = strings.TrimSpace(one)
+			if one == "" {
+				return nil, fmt.Errorf("%q needs a non-empty answer", q.Question)
+			}
+			if !q.MultiSelect {
+				answers[q.Question] = optionLabel(q, one)
+			} else {
+				many = []string{one}
+			}
+		}
+		if many != nil {
+			if !q.MultiSelect && len(many) > 1 {
+				return nil, fmt.Errorf("%q takes one option; pick one of: %s", q.Question, optionLabels(q))
+			}
+			cleaned := make([]string, 0, len(many))
+			for _, item := range many {
+				item = strings.TrimSpace(item)
+				if item != "" {
+					cleaned = append(cleaned, optionLabel(q, item))
+				}
+			}
+			if len(cleaned) == 0 {
+				return nil, fmt.Errorf("%q needs a non-empty answer", q.Question)
+			}
+			answers[q.Question] = strings.Join(cleaned, ", ")
 		}
 	}
 	return answers, nil

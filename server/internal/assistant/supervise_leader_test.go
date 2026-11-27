@@ -102,7 +102,7 @@ func TestLeaderSupervisesItsTasks(t *testing.T) {
 	waitFor(t, "the review again", func() bool { return todoNow(s, todo.ID).Supervision.State == reviewPending })
 	waitFor(t, "the leader's second message", func() bool { return len(f.noticesTo("lead1")) == 2 })
 
-	// What the user has to decide goes up to the main conversation too, with the leader's recommendation.
+	// What the user has to decide goes directly to the main conversation with direction attribution and options.
 	res, err = review("lead1", "needs_user", "", map[string]any{"reason": "要不要顺手改 iPhone 横屏", "recommend": "先只修 iPad",
 		"why_owner": "priority", "cost_of_waiting": "iPad 的修复晚一天发",
 		"options": []map[string]string{{"label": "先只修 iPad", "leads_to": "今天就能发"}, {"label": "一起改 iPhone", "leads_to": "多花一天"}}})
@@ -111,7 +111,7 @@ func TestLeaderSupervisesItsTasks(t *testing.T) {
 	}
 	waitFor(t, "the main conversation's message", func() bool { return len(f.noticesTo("conv1")) == 1 })
 	n = f.noticesTo("conv1")[0]
-	for _, want := range []string{"signal=escalated", "负责它的 leader 对话判断要用户决定", "要不要顺手改 iPhone 横屏", "leader 推荐：先只修 iPad"} {
+	for _, want := range []string{"待你决定：要不要顺手改 iPhone 横屏", "选项「先只修 iPad」（推荐）：今天就能发", "选项「一起改 iPhone」：多花一天", "task_decided"} {
 		if !strings.Contains(n, want) {
 			t.Errorf("the main conversation's message lacks %q:\n%s", want, n)
 		}

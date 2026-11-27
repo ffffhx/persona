@@ -703,7 +703,7 @@ func (s *Service) queuedRelays() (map[string][]string, bool) {
 				out[id] = append(out[id], msg.FromTitle+"的回答") // i18n-ignore: a label of the relay queue, as task notices'
 				continue
 			}
-			if msg.Tool == noticeTool || msg.Tool == askAnswerTool || msg.Tool == spawnNoticeTool || msg.Tool == taskEndTool || msg.Tool == taskConclusionTool { // a quiet task's notice (quiet.go), a question's answer (ask_todo.go): its title is enough
+			if msg.Tool == noticeTool || msg.Tool == askAnswerTool || msg.Tool == spawnNoticeTool || msg.Tool == taskEndTool || msg.Tool == taskConclusionTool || msg.Tool == leaderDecisionTool { // a quiet task's notice (quiet.go), a question's answer (ask_todo.go): its title is enough
 				out[id] = append(out[id], msg.FromTitle+"的通知")
 				continue
 			}
@@ -785,7 +785,7 @@ func (s *Service) deliverRelay(ctx context.Context, machine, to string, msg rela
 // relayDeliveryText is what a relayed message says in the conversation: a notice, a supervision message and an answer
 // are their own text; a message from another conversation says where it comes from.
 func relayDeliveryText(msg relayMsg) string {
-	if msg.Tool == noticeTool || msg.Tool == superviseTool || msg.Tool == askAnswerTool || msg.Tool == cardReplyTool || msg.Tool == spawnNoticeTool || msg.Tool == taskEndTool || msg.Tool == taskConclusionTool {
+	if msg.Tool == noticeTool || msg.Tool == superviseTool || msg.Tool == askAnswerTool || msg.Tool == cardReplyTool || msg.Tool == spawnNoticeTool || msg.Tool == taskEndTool || msg.Tool == taskConclusionTool || msg.Tool == leaderDecisionTool {
 		return msg.Text
 	}
 	return relayText(msg)
@@ -800,7 +800,7 @@ func (s *Service) relayDelivered(ctx context.Context, to string, msg relayMsg) {
 	if msg.Tool == taskEndTool || msg.Tool == taskConclusionTool {
 		return // a record or accepted conclusion: no hop of any chain, no duplicate push of its own
 	}
-	if msg.Tool == noticeTool || msg.Tool == askAnswerTool || msg.Tool == cardReplyTool {
+	if msg.Tool == noticeTool || msg.Tool == askAnswerTool || msg.Tool == cardReplyTool || msg.Tool == leaderDecisionTool {
 		s.noteReportTurn(to) // the answer to a task's notice (or to the owner's late call) is pushed however quick it was (#3438)
 		return
 	}
@@ -1326,12 +1326,19 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 	route := s.relayRouteFor(ctx, self)
 	route.queue = true
 	now := time.Now()
+	leaderToMain := s.isLeader(ctx, self) && c.SessionID == s.settings(ctx).Main
+	if leaderToMain && s.alreadyRelayedLeaderDecision(self, a.Text, now) {
+		return "Already synced to 「主对话」 automatically for this decision (deduplicated; no duplicate message sent).", nil
+	}
 	if quote != nil && quote.MessageID != "" && now.Sub(quote.At) <= relayHopMemory {
 		route.quote = quote.Conversation + "/" + quote.MessageID // the owner's own request: free once per target (#10400)
 	}
 	adm, err := s.relayAdmit(route, self, c.SessionID, now)
 	if err != nil {
 		return "", err
+	}
+	if leaderToMain {
+		s.recordLeaderMainSend(self, a.Text, now)
 	}
 	hop, answer := adm.hop, adm.answer
 	msg := relayMsg{From: self, FromTitle: from, Tool: "conversation_send", Text: a.Text, Hop: hop, Answer: answer, At: time.Now().UTC(), Quote: quote}

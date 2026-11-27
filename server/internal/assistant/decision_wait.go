@@ -159,7 +159,18 @@ func (s *Service) sweepWaitingDecisions(now time.Time) {
 		}
 		s.logf("task %s: its decision could wait, but %s: pushed", id, why)
 		if s.heldEscalates(ctx, t, &a) { // held back when it was raised (supervise_review.go)
-			s.escalateToMain(t, t.Supervision.Round, a.Reason, a.Recommend)
+			if leaderID := s.heldDecisionLeader(ctx, t, &a); leaderID != "" {
+				s.deliverLeaderNeedsUserToMain(ctx, leaderID, t, *t.Supervision, conclusionInput{
+					Outcome: outcomeDecide, Reason: a.Reason, Recommend: a.Recommend,
+					Deadline: a.Deadline, Reversible: a.Reversible,
+					Decision: reviewDecision{
+						WhyOwner: a.WhyOwner, Reason: a.Reason, Recommend: a.Recommend,
+						Options: a.Options, CostOfWaiting: a.CostOfWaiting,
+					},
+				})
+			} else {
+				s.escalateToMain(t, t.Supervision.Round, a.Reason, a.Recommend)
+			}
 		}
 	}
 }

@@ -238,7 +238,8 @@ type Service struct {
 	tposts     threadPoster      // feishu_thread_posts.go: what a todo tells its chat thread
 	tevents    todoEvents        // todo_events.go: what the extensions are told of the todos
 	tpush      todosPush         // todos.go: the {"type":"todos"} waiting for the rest of its write
-	directions directionBook     // directions.go: the leaders' records and what the extensions were told of them
+	directions      directionBook      // directions.go: the leaders' records and what the extensions were told of them
+	leaderDecisions leaderDecisionBook // leader_decision_main.go: leader decision relays and dedup against conversation_send
 	lreports   leaderReportBook  // leader_reports.go: what the leaders' tasks were reported as
 	dtree      directionTreeBook // direction_tree.go: the direction tree the apps were last told of
 	tview      todoViewBook      // todo_view_push.go: what the apps were told each to-do is filed under

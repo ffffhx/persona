@@ -375,7 +375,8 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		}
 		// One that can wait is held for the next briefing: no card and no push now (#4930, decision_wait.go).
 		held, notHeld := false, ""
-		escalates := !isMain && (background || s.isLeader(ctx, v.Supervisor)) // the main conversation hears of it too
+		isLeaderSelf := s.isLeader(ctx, self)
+		escalates := !isMain && (background || isLeaderSelf || s.isLeader(ctx, v.Supervisor)) // the main conversation hears of it too
 		if a.CanWait {
 			held, notHeld = s.decisionWaits(ctx, decision.WhyOwner, deadline, reversible, time.Now())
 			conclusion.ForBriefing = held
@@ -387,10 +388,15 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		if held && !s.waitsForBriefing(t.ID) { // the ask was not kept as held: nothing would push it later
 			held, notHeld = false, waitNotKept
 		}
-		// A leader's or the background supervisor's: the main conversation hears of it too (supervise_leader.go); of one
-		// that is held, when it is pushed.
+		// A leader's needs_user goes directly to the main conversation with direction name and options
+		// (leader_decision_main.go); the background supervisor's uses the supervision escalation digest.
+		leaderRelayed := false
 		if !held && escalates {
-			s.escalateToMain(t, v.Round, cmp.Or(conclusion.Reason, note), decision.Recommend)
+			if isLeaderSelf {
+				leaderRelayed = s.deliverLeaderNeedsUserToMain(ctx, self, t, v, conclusion)
+			} else {
+				s.escalateToMain(t, v.Round, cmp.Or(conclusion.Reason, note), decision.Recommend)
+			}
 		}
 		// A recommendation is also pushed to their phone, whose OK takes it (todo_ask.go), with the bot on or off. The hub
 		// taking the push does not say a device got it, nor that the app shows its OK: without a card the supervisor still
@@ -421,6 +427,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		}
 		if notHeld != "" {
 			pushed += " can_wait was ignored (" + notHeld + "): it is pushed as usual."
+		}
+		if leaderRelayed {
+			pushed += " The main conversation has already been notified with the direction name and options (no need to send a duplicate message to the main conversation)."
 		}
 		phone := s.pushDecision(ctx, t.ID)
 		if phone {

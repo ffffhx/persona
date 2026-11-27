@@ -1021,6 +1021,9 @@ func (s *Service) ask(ctx context.Context, ix proto.Interaction) (proto.Resoluti
 	s.questions.m[ix.ID] = q
 	s.questions.mu.Unlock()
 	s.publish(context.WithoutCancel(ctx))
+	if ix.ToolName == "ask_user" && ix.Kind == proto.IxQuestion {
+		go s.deliverLeaderAskToMain(context.WithoutCancel(ctx), ix.SessionID, ix)
+	}
 	defer func() {
 		s.questions.mu.Lock()
 		if q.releaseCheck != nil {
