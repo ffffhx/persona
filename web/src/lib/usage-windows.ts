@@ -13,12 +13,20 @@ export interface UsageWindow {
   /** An allowance a provider keeps for one model next to the plan's own (#2595); absent for the plan's window. */
   model?: string;
 }
+export interface UsageBalance {
+  available: boolean;
+  currency: string;
+  total: string;
+  granted?: string;
+  topped_up?: string;
+}
 export interface UsageAccount {
   id: string;
   provider: string;
   name: string;
   plan?: string;
   windows: UsageWindow[];
+  balance?: UsageBalance;
   sampled_at: string;
   stale?: boolean;
   /** When it turns stale if nothing newer comes (#1905): kept numbers are judged again against it (`liveAccounts`). */
@@ -126,14 +134,47 @@ export function liveAccounts(accounts: UsageAccount[], now = Date.now()): UsageA
     const windows = a.windows.filter((w) => !w.resets_at || Date.parse(w.resets_at) > now);
     const staleAt = a.stale_at ? Date.parse(a.stale_at) : NaN;
     const stale = Boolean(a.stale) || (Number.isFinite(staleAt) && now >= staleAt);
-    if (windows.length) out.push({ ...a, windows, ...(stale ? { stale } : {}) });
+    if (windows.length || a.balance) out.push({ ...a, windows, ...(stale ? { stale } : {}) });
   }
   return out;
 }
 
+/** Remaining percentage (0-100) derived from a window's `used_percent`. */
+export function remainingPercent(used: number): number {
+  return Math.min(100, Math.max(0, 100 - used));
+}
+
+export type RemainingTone = "green" | "orange" | "red";
+
+/** HP-bar colour by remaining percentage: >50% green, 21-50% yellow/orange, <=20% red. */
+export function remainingTone(remaining: number): RemainingTone {
+  if (remaining <= 20) return "red";
+  if (remaining <= 50) return "orange";
+  return "green";
+}
+
+/** Colour for a pay-as-you-go monetary balance (CNY/USD). */
+export function balanceTone(b: UsageBalance): RemainingTone {
+  if (!b.available) return "red";
+  const n = Number.parseFloat(b.total);
+  if (!Number.isFinite(n) || n < 5) return "red";
+  if (n < 20) return "orange";
+  return "green";
+}
+
+/** Human-readable monetary balance such as "¥66.37" or "$12.50". */
+export function formatBalanceAmount(b: Pick<UsageBalance, "currency">, amount: string): string {
+  const c = (b.currency || "").trim().toUpperCase();
+  if (c === "CNY" || c === "RMB") return `¥${amount}`;
+  if (c === "USD") return `$${amount}`;
+  return c ? `${amount} ${c}` : amount;
+}
+
 /** The used percentage of an account's fullest window. A per-model allowance does not count while the plan's own windows
- *  are there: one model running out is not the account running out. */
+ *  are there: one model running out is not the account running out. Balance-only accounts return -1 so they sort after
+ *  windowed accounts. */
 export function fullest(a: UsageAccount): number {
+  if (!a.windows.length) return -1;
   const plan = a.windows.filter((w) => !w.model);
   return (plan.length ? plan : a.windows).reduce((m, w) => Math.max(m, w.used_percent), 0);
 }

@@ -30,15 +30,44 @@ describe("the sidebar's usage strip", () => {
     // all samples older than three days
     expect(renderToStaticMarkup(<UsageBars accounts={[account("a", 10, 10, { sampled_at: iso(-80 * H) })]} now={NOW} />)).toBe("");
   });
-  it("shows the two fullest accounts as bars, the caution colour from 80%", () => {
+  it("shows remaining HP bars with green/orange/red tones and clear remaining wording", () => {
     const html = renderToStaticMarkup(<UsageBars accounts={[account("a", 10, 20), account("b", 85, 30), account("c", 50, 60)]} now={NOW} />);
-    expect(html.match(/role="progressbar"/g)).toHaveLength(2);
+    expect(html.match(/role="progressbar"/g)).toHaveLength(3);
     expect(html).toContain("账号 b");
     expect(html).toContain("账号 c");
-    expect(html).not.toContain("账号 a");
-    expect(html).toMatch(/bg-orange[^>]*style="width:85%/);
-    expect(html).toMatch(/bg-accent[^>]*style="width:60%/);
+    expect(html).toContain("账号 a");
+    expect(html).toContain("剩余 15%");
+    expect(html).toContain("剩余 40%");
+    expect(html).toContain("剩余 80%");
+    expect(html).toMatch(/bg-red[^>]*style="width:15%/);
+    expect(html).toMatch(/bg-orange[^>]*style="width:40%/);
+    expect(html).toMatch(/bg-green[^>]*style="width:80%/);
     expect(html).toContain('aria-expanded="false"');
+  });
+  it("shows pay-as-you-go balance accounts (DeepSeek) without faking percentages and satisfies provider check", () => {
+    const ds: UsageAccount = {
+      id: "claude-ds",
+      provider: "claude",
+      name: "DeepSeek",
+      plan: "按量余额",
+      sampled_at: iso(-12_000),
+      windows: [],
+      balance: { available: true, currency: "CNY", total: "66.37", granted: "0.00", topped_up: "66.37" },
+      local: true,
+      machines: ["HK22PR246R"],
+    };
+    const strip = renderToStaticMarkup(<UsageBars accounts={[account("a", 83, 83, { name: "AGY Pro", provider: "agy" }), ds]} now={NOW} />);
+    expect(strip).toContain("AGY Pro");
+    expect(strip).toContain("剩余 17%");
+    expect(strip).toContain("DeepSeek");
+    expect(strip).toContain("剩余 ¥66.37");
+    expect(strip.match(/role="progressbar"/g)).toHaveLength(1);
+    const pop = renderToStaticMarkup(<UsagePopover accounts={[ds]} now={NOW} />);
+    expect(pop).toContain("按量余额");
+    expect(pop).toContain("剩余 ¥66.37");
+    expect(pop).toContain("按量计费 · 无周期上限");
+    expect(pop).toContain("充值 ¥66.37 · 赠金 ¥0.00");
+    expect(unconnectedUsageProviders([{ name: "claude" }], [ds])).toEqual([]);
   });
   it("opens its details on intent, including the gateway's retained-number warning", async () => {
     const host = document.createElement("div");
@@ -75,7 +104,8 @@ describe("the popover", () => {
     expect(html).toContain("12秒钟前");
     expect(html).toContain("5h");
     expect(html).toContain("7d");
-    expect(html).toContain("70%");
+    expect(html).toContain("剩余 30%");
+    expect(html).toContain("剩余 90%");
     expect(html).toContain("13:00 重置");
     expect(html).toContain("2 天 3 小时后重置");
     expect(html).toContain("用得偏快");
@@ -134,7 +164,7 @@ describe("where the numbers came from (#2595)", () => {
     const html = renderToStaticMarkup(<UsagePopover accounts={[a]} now={NOW} />);
     expect(html).toContain("data-usage-model");
     expect(html).toContain(">Fable<");
-    expect(html).toContain("claude-seat 7d（Fable）：100%已用");
+    expect(html).toContain("claude-seat 7d（Fable）：剩余 0%（已用 100%）");
     expect(html.match(/role="progressbar"/g)).toHaveLength(3);
   });
   it("puts the sources in the tooltip of a sidebar bar", () => {

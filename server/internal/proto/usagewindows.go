@@ -23,6 +23,15 @@ type UsageWindow struct {
 	Model string `json:"model,omitempty"`
 }
 
+// UsageBalance is a pay-as-you-go prepaid account balance (no fixed time-window cap, e.g. DeepSeek API).
+type UsageBalance struct {
+	Available bool   `json:"available"`
+	Currency  string `json:"currency"` // e.g. "CNY", "USD"
+	Total     string `json:"total"`    // formatted decimal balance as returned by provider, e.g. "66.37"
+	Granted   string `json:"granted,omitempty"`
+	ToppedUp  string `json:"topped_up,omitempty"`
+}
+
 // UsageAccount is one subscription account as one source saw it (a node's answer) or as the hub merged it.
 type UsageAccount struct {
 	// ID is set by the hub: a short digest of the provider and the windows' identity, stable while the windows are.
@@ -32,6 +41,9 @@ type UsageAccount struct {
 	Plan     string `json:"plan,omitempty"` // as the source calls it ("pro")
 	// Windows are ordered shortest first.
 	Windows []UsageWindow `json:"windows"`
+	// Balance is present for pay-as-you-go accounts that report a real remaining monetary balance instead of
+	// percentage rate-limit windows.
+	Balance *UsageBalance `json:"balance,omitempty"`
 	// SampledAt is when the source wrote the newest of these numbers (not when we read them).
 	SampledAt time.Time `json:"sampled_at"`
 	// Stale: the sample is older than the collector's schedule allows (its source has not been written to for a

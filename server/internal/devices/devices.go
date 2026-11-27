@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -196,6 +197,17 @@ func New(o Options) *Devices {
 		}
 	}
 	d.usageWin.gateways = d.usageGW.accounts
+	personaHome := strings.TrimSpace(os.Getenv("PERSONA_HOME"))
+	if personaHome == "" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			personaHome = filepath.Join(home, ".persona")
+		}
+	}
+	if personaHome != "" {
+		d.usageWin.extra = func(now time.Time) []proto.UsageAccount {
+			return readAgyQuotaBalances(personaHome, now)
+		}
+	}
 	d.usageGW.init(usage, d.usageWin.invalidate, d.logf)
 	return d
 }

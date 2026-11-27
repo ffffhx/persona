@@ -419,7 +419,9 @@ export async function brotliCopies(dir: string, files: string[]): Promise<{ file
 // had 1,316 B of room; the budget stays.
 // 2026-11-27 (todo_00fd275cb6c5a548): chat scroll pin threshold (80 px), rAF coalescing, and reading-anchor
 // compensation on top of deploy/hub-20261127 left ja at 482,924 B (241 B over 482,683 B); raise to ja + 40 B.
-export const FIRST_SCREEN_BUDGET = 482_964;
+// 2026-11-27 (todo_727bdf8e2b4f7a4b): sidebar usage bars switched to remaining-quota HP bars (green/orange/red)
+// with explicit remaining labels and pay-as-you-go balance display (DeepSeek): ja 483,213 B; raise to ja + 40 B.
+export const FIRST_SCREEN_BUDGET = 483_253;
 // The hash in a built file's name: the 8 characters of Rollup's [hash] (url-safe base64) between "-" and the
 // extension, as vite.config.ts names every chunk and asset ("assets/[name]-[hash].js", "[name]-[hash][extname]").
 const NAME_HASH = /-([A-Za-z0-9_-]{8})\.[^./]+$/;

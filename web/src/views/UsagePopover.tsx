@@ -5,9 +5,9 @@ import { t as tr } from "../i18n";
 import { sendDraft } from "../lib/drafts";
 import { navigate } from "../lib/router";
 import { getState } from "../lib/store";
-import { isWarn, pace, planNote, resetLabel, sampleAge, sourceNames, windowKey, type PaceState, type UnconnectedProvider, type UsageAccount, type UsageWindow } from "../lib/usage-windows";
+import { balanceTone, formatBalanceAmount, pace, planNote, remainingPercent, remainingTone, resetLabel, sampleAge, sourceNames, windowKey, type PaceState, type UnconnectedProvider, type UsageAccount, type UsageBalance, type UsageWindow } from "../lib/usage-windows";
 import { cx, EASE } from "../ui/atoms";
-import { Meter } from "./UsageBars";
+import { Meter, remainingTextClass } from "./UsageBars";
 
 const PACE_TEXT: Record<PaceState, string> = { over: "text-orange", under: "text-green", on: "text-ink-3" };
 const paceLabel = (s: PaceState) => (s === "over" ? tr("usage.pace_over") : s === "under" ? tr("usage.pace_under") : tr("usage.pace_on"));
@@ -115,12 +115,42 @@ function AccountSection({ a, now }: { a: UsageAccount; now: number }) {
       {a.windows.map((w) => (
         <WindowRow key={windowKey(w)} name={a.name} w={w} now={now} />
       ))}
+      {a.balance && <BalanceRow balance={a.balance} />}
     </section>
+  );
+}
+
+function BalanceRow({ balance }: { balance: UsageBalance }) {
+  const amount = formatBalanceAmount(balance, balance.total);
+  const tone = balanceTone(balance);
+  const breakdown =
+    balance.topped_up !== undefined && balance.granted !== undefined
+      ? tr("usage.balance_breakdown", {
+          toppedUp: formatBalanceAmount(balance, balance.topped_up),
+          granted: formatBalanceAmount(balance, balance.granted),
+        })
+      : "";
+  return (
+    <div className="flex flex-col gap-0.5 text-[11.5px]" data-usage-balance-detail>
+      <div className="flex items-baseline gap-2">
+        <span className="shrink-0 text-ink-2">{tr("usage.balance_label")}</span>
+        <span className={cx("shrink-0 tabular-nums font-medium", remainingTextClass(tone))}>
+          {balance.available ? tr("usage.balance_remaining", { amount }) : `${tr("usage.balance_unavailable")} · ${amount}`}
+        </span>
+        <span className="min-w-0 flex-1 truncate text-right text-ink-3">{tr("usage.balance_no_window")}</span>
+      </div>
+      {breakdown && <div className="text-[11px] text-ink-3">{breakdown}</div>}
+    </div>
   );
 }
 
 function WindowRow({ name, w, now }: { name: string; w: UsageWindow; now: number }) {
   const p = pace(w, now);
+  const rem = remainingPercent(w.used_percent);
+  const tone = remainingTone(rem);
+  const label = w.model
+    ? tr("usage.window_model_remaining_label", { name, window: w.label, model: w.model, percent: shown(rem), used: shown(w.used_percent) })
+    : tr("usage.window_remaining_label", { name, window: w.label, percent: shown(rem), used: shown(w.used_percent) });
   return (
     <div className="flex flex-col gap-1">
       {w.model && (
@@ -130,11 +160,13 @@ function WindowRow({ name, w, now }: { name: string; w: UsageWindow; now: number
       )}
       <div className="flex items-baseline gap-2 text-[11.5px]">
         <span className="w-7 shrink-0 text-ink-2">{w.label}</span>
-        <span className={cx("shrink-0 tabular-nums", isWarn(w.used_percent) ? "text-orange" : "text-ink")}>{shown(w.used_percent)}</span>
+        <span className={cx("shrink-0 tabular-nums", remainingTextClass(tone))} title={label}>
+          {tr("usage.remaining_short", { percent: shown(rem) })}
+        </span>
         {p && p.state !== "on" && <span className={cx("shrink-0 whitespace-nowrap", PACE_TEXT[p.state])}>{paceLabel(p.state)}</span>}
         <span className="min-w-0 flex-1 truncate text-right text-ink-3">{resetLabel(w.resets_at, now)}</span>
       </div>
-      <Meter used={w.used_percent} expected={p?.expected} label={w.model ? tr("usage.window_model_label", { name, window: w.label, model: w.model, percent: shown(w.used_percent) }) : tr("usage.window_used_label", { name, window: w.label, percent: shown(w.used_percent) })} tall />
+      <Meter used={w.used_percent} expected={p?.expected} label={label} tall />
     </div>
   );
 }

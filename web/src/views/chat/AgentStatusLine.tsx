@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { t } from "../../i18n";
 import { contextUsage } from "../../lib/context-usage";
 import { togglePanel } from "../../lib/panel";
-import { countdown, liveAccounts, resetLabel, useUsageWindows, windowKey, type UsageAccount } from "../../lib/usage-windows";
+import { countdown, liveAccounts, remainingPercent, resetLabel, useUsageWindows, windowKey, type UsageAccount } from "../../lib/usage-windows";
 import type { Session } from "../../lib/types";
 import { useNow } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
@@ -82,11 +82,11 @@ export function AgentStatusLine({ session, source }: { session: Session; source?
             href="/admin/usage"
             className="touch-hit hidden min-w-0 shrink-0 items-center gap-2 whitespace-nowrap text-submeta text-ink-3 @min-[36rem]/agent-status:flex"
             aria-label={t("usage.title")}
-            title={quota.windows.map((window) => [window.label, `${Math.round(window.used_percent)}%`, resetLabel(window.resets_at, now)].filter(Boolean).join(" ")).join(" · ")}
+            title={quota.windows.map((window) => [window.label, t("usage.remaining_short", { percent: `${Math.round(remainingPercent(window.used_percent))}%` }), resetLabel(window.resets_at, now)].filter(Boolean).join(" ")).join(" · ")}
           >
             {quota.windows.slice(0, 2).map((window) => (
               <span key={windowKey(window)} className="tabular-nums">
-                {window.label} {Math.round(window.used_percent)}%
+                {window.label} {t("usage.remaining_short", { percent: `${Math.round(remainingPercent(window.used_percent))}%` })}
                 {window.resets_at && ` ↻${countdown(window.resets_at, now)}`}
               </span>
             ))}

@@ -3,7 +3,7 @@
 // behind an even pace. Hidden entirely while the hub has no data.
 import { type ComponentType, useEffect, useRef, useState } from "react";
 import { t as tr } from "../i18n";
-import { fullest, isWarn, liveAccounts, topAccounts, useUsageWindows, sourceNames, type UnconnectedProvider, type UsageAccount } from "../lib/usage-windows";
+import { balanceTone, formatBalanceAmount, fullest, liveAccounts, remainingPercent, remainingTone, topAccounts, useUsageWindows, sourceNames, type RemainingTone, type UnconnectedProvider, type UsageAccount } from "../lib/usage-windows";
 import { cx } from "../ui/atoms";
 import { lazyOverlay } from "./LazyOverlay";
 
@@ -12,14 +12,19 @@ let LoadedUnconnected: ComponentType<{ accounts: UsageAccount[]; onChange: (next
 
 const percent = (p: number) => Math.min(100, Math.max(0, p));
 const shown = (p: number) => `${Math.round(p)}%`;
-const fill = (p: number) => (isWarn(p) ? "bg-orange" : "bg-accent");
+const TONE_BG: Record<RemainingTone, string> = { green: "bg-green", orange: "bg-orange", red: "bg-red" };
+const TONE_TEXT: Record<RemainingTone, string> = { green: "text-green", orange: "text-orange", red: "text-red" };
+export const remainingTextClass = (tone: RemainingTone) => TONE_TEXT[tone];
 
-/** A bar: the track, the used part (caution colour from 80%) and, with `expected`, a tick where an even pace would be. */
+/** An HP-style bar: fills with the remaining share (>50% green, 21-50% orange/yellow, <=20% red) and, with `expected`
+ *  (expected used%), marks where an even pace's remaining share would sit. */
 export function Meter({ used, expected, label, tall }: { used: number; expected?: number; label: string; tall?: boolean }) {
+  const rem = remainingPercent(used);
+  const tone = remainingTone(rem);
   return (
-    <div role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(percent(used))} className={cx("relative w-full rounded-full bg-inset", tall ? "h-1.5" : "h-1")}>
-      <div className={cx("h-full rounded-full transition-[width] duration-300", fill(used))} style={{ width: `${percent(used)}%` }} />
-      {expected !== undefined && <span aria-hidden data-pace-tick className="absolute -top-0.5 -bottom-0.5 w-0.5 -translate-x-1/2 rounded-full bg-ink-2" style={{ left: `${percent(expected)}%` }} />}
+    <div role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(rem)} className={cx("relative w-full rounded-full bg-inset", tall ? "h-1.5" : "h-1")}>
+      <div className={cx("h-full rounded-full transition-[width] duration-300", TONE_BG[tone])} style={{ width: `${rem}%` }} />
+      {expected !== undefined && <span aria-hidden data-pace-tick className="absolute -top-0.5 -bottom-0.5 w-0.5 -translate-x-1/2 rounded-full bg-ink-2" style={{ left: `${percent(100 - expected)}%` }} />}
     </div>
   );
 }
@@ -31,7 +36,7 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Dat
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const live = liveAccounts(accounts, now);
-  const top = topAccounts(live);
+  const top = topAccounts(live, 4);
 
   useEffect(() => {
     if (!open) return;
@@ -60,20 +65,34 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Dat
         className="touch-hit flex w-full flex-col gap-1.5 rounded-control px-2.5 py-2 text-left shadow-hairline transition-colors hover:bg-hover"
       >
         {top.map((a) => {
-          const used = fullest(a);
           const from = sourceNames(a);
           const title = [from.length ? tr("usage.sources_title", { sources: from.join(" · ") }) : "", a.stale ? tr("usage.stale_title") : ""].filter(Boolean).join(" · ");
+          if (!a.windows.length && a.balance) {
+            const amount = formatBalanceAmount(a.balance, a.balance.total);
+            const tone = balanceTone(a.balance);
+            return (
+              <span key={a.id} data-usage-balance={a.id} className={cx("flex items-baseline gap-2", a.stale && "opacity-60")} title={title || undefined}>
+                <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink-3">{a.name}</span>
+                <span className={cx("shrink-0 text-[11.5px] tabular-nums", TONE_TEXT[tone])}>
+                  {a.balance.available ? tr("usage.balance_remaining", { amount }) : tr("usage.balance_unavailable")}
+                </span>
+              </span>
+            );
+          }
+          const used = fullest(a);
+          const rem = remainingPercent(used);
+          const tone = remainingTone(rem);
           return (
             <span key={a.id} className={cx("flex flex-col gap-1", a.stale && "opacity-60")} title={title || undefined}>
               <span className="flex items-baseline gap-2">
                 <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink-3">{a.name}</span>
-                <span className={cx("shrink-0 text-[11.5px] tabular-nums", isWarn(used) ? "text-orange" : "text-ink-2")}>{shown(used)}</span>
+                <span className={cx("shrink-0 text-[11.5px] tabular-nums", TONE_TEXT[tone])}>{tr("usage.remaining_short", { percent: shown(rem) })}</span>
               </span>
-              <Meter used={used} label={tr("usage.used_label", { name: a.name, percent: shown(used) })} />
+              <Meter used={used} label={tr("usage.remaining_label", { name: a.name, percent: shown(rem), used: shown(used) })} />
             </span>
           );
         })}
-        {unconnected.slice(0, 4 - top.length || 1).map((p) => (
+        {unconnected.slice(0, Math.max(0, 4 - top.length)).map((p) => (
           <span key={`_${p.id}`} data-usage-unconnected={p.id} className="flex items-baseline gap-2 text-xs text-ink-3">
             <span className="min-w-0 flex-1 truncate">{p.title}</span>
             <span className="shrink-0">{tr("usage.not_connected")}</span>

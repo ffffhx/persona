@@ -5,6 +5,8 @@ import (
 	"errors"
 	"maps"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -349,5 +351,31 @@ func TestUsagePollKeepsTwoMachinesAccountsApart(t *testing.T) {
 	got := u.poll(context.Background(), []usageSource{machine("mac", 10), machine("linux", 20)}, now)
 	if len(got) != 2 || got[0].ID == got[1].ID || got[0].Name == got[1].Name {
 		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestReadAgyQuotaBalancesAndMerge(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	home := t.TempDir()
+	snapDir := filepath.Join(home, "extensions", "data", "agyquota")
+	if err := os.MkdirAll(snapDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	payload := `{"version":1,"machines":{"hk22pr246r":{"machine_id":"hk22pr246r","machine_name":"HK22PR246R","reported_at":"` + now.UTC().Format(time.RFC3339) + `","balances":[{"id":"deepseek","provider":"claude","name":"DeepSeek","plan":"按量余额","available":true,"currency":"CNY","total":"66.37","granted":"0.00","topped_up":"66.37","updated_at":"` + now.UTC().Format(time.RFC3339) + `"}]}}}`
+	if err := os.WriteFile(filepath.Join(snapDir, "snapshot.json"), []byte(payload), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	extra := readAgyQuotaBalances(home, now)
+	if len(extra) != 1 || extra[0].Provider != "claude" || extra[0].Balance == nil || extra[0].Balance.Total != "66.37" {
+		t.Fatalf("unexpected balances: %+v", extra)
+	}
+	merged := mergeUsageAccounts(append([]proto.UsageAccount{
+		{Provider: "codex", Name: "Codex Prolite", SampledAt: now, Windows: []proto.UsageWindow{uw("7d", 10080, 5, now.Add(24*time.Hour))}},
+	}, extra...), now)
+	if len(merged) != 2 {
+		t.Fatalf("expected 2 merged accounts, got %+v", merged)
+	}
+	if merged[0].Name != "Codex Prolite" || merged[1].Name != "DeepSeek" || merged[1].Balance == nil || merged[1].ID == "" {
+		t.Fatalf("unexpected merge order or fields: %+v", merged)
 	}
 }
