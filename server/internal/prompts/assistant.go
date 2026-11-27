@@ -752,13 +752,16 @@ type TaskEnded struct {
 func RenderTaskEnded(n TaskEnded) string { return render("assistant/task_ended", n) }
 
 // TaskConclusion sends an accepted task's brief conclusion back to the main conversation when the background supervisor
-// closed it: one-sentence result and key links (at most 5 lines), without repeating the card's full text or criteria list.
+// or a leader conversation closed it: direction/source attribution, one-sentence result and key links (at most 5 lines),
+// without repeating the card's full text or criteria list.
 type TaskConclusion struct {
-	Title    string
-	Outcome  string // done | cannot
-	Reason   string
-	Link     string // PR or primary delivery link
-	TaskLink string // task page link when distinct from Link
+	Direction string // direction / leader name (or main/background source label)
+	ByLeader  bool   // true when a leader conversation accepted it; false for the background supervisor
+	Title     string
+	Outcome   string // done | cannot
+	Reason    string
+	Link      string // PR or primary delivery link
+	TaskLink  string // task page link when distinct from Link
 }
 
 func RenderTaskConclusion(c TaskConclusion) string { return render("assistant/task_conclusion", c) }

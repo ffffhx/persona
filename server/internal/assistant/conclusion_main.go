@@ -12,7 +12,7 @@ import (
 )
 
 // taskConclusionTool marks a brief accepted-task conclusion relayed back to the main conversation when the background
-// supervisor closes a main-chat task (conclusion_main.go); relayMsg.From is the todo id.
+// supervisor or a leader conversation closes a task (conclusion_main.go); relayMsg.From is the todo id.
 const taskConclusionTool = "task_conclusion"
 
 // mainConclusionSendTimeout bounds the immediate delivery attempt into the main conversation before falling back to
@@ -20,9 +20,10 @@ const taskConclusionTool = "task_conclusion"
 const mainConclusionSendTimeout = 15 * time.Second
 
 // shouldDeliverConclusionToMain reports whether an accepted task_review from conversation self should also deliver a
-// concise conclusion message to the main conversation: only for supervised tasks owned by the main conversation that
-// the background supervisor accepted (never when the main conversation reviewed it itself, never for leader-owned or
-// side-conversation tasks, and never for manually created or unsupervised to-dos).
+// concise conclusion message to the main conversation: for supervised tasks owned by the main conversation, the
+// background supervisor, or a leader conversation (assistant.leaders), when accepted by the background supervisor or
+// a leader conversation (never when the main conversation reviewed it itself, never for side-conversation tasks, never
+// for task-leader agent worker sub-tasks, and never for manually created or unsupervised to-dos).
 func (s *Service) shouldDeliverConclusionToMain(ctx context.Context, self string, t Todo, v Supervision) (string, bool) {
 	cfg := s.settings(ctx)
 	if cfg.Main == "" || cfg.MachineID == "" || self == cfg.Main {
@@ -31,16 +32,59 @@ func (s *Service) shouldDeliverConclusionToMain(ctx context.Context, self string
 	if t.Origin == "" || t.Supervision == nil {
 		return "", false
 	}
-	if !s.backgroundSupervises(ctx, self, t) {
+	if s.isLeaderRef(v.Supervisor) {
 		return "", false
 	}
-	if s.isLeader(ctx, t.Origin) || s.isLeader(ctx, v.Supervisor) || s.isLeaderRef(v.Supervisor) {
+	switch {
+	case s.backgroundSupervises(ctx, self, t):
+		if v.Supervisor != "" && v.Supervisor != cfg.Main {
+			return "", false
+		}
+		if t.Origin != cfg.Main && !s.isBackground(ctx, t.Origin) && !s.isLeader(ctx, t.Origin) {
+			return "", false
+		}
+		return cfg.Main, true
+	case s.isLeader(ctx, self):
+		if v.Supervisor != "" && v.Supervisor != self && v.Supervisor != cfg.Main && !s.isLeader(ctx, v.Supervisor) {
+			return "", false
+		}
+		return cfg.Main, true
+	default:
 		return "", false
 	}
-	if v.Supervisor != "" && v.Supervisor != cfg.Main {
-		return "", false
+}
+
+// conclusionDirection returns the direction/source label shown in the main-chat conclusion message and whether a
+// leader conversation accepted the task.
+func (s *Service) conclusionDirection(ctx context.Context, self string, t Todo, v Supervision) (string, bool) {
+	byLeader := s.isLeader(ctx, self)
+	leaderID := ""
+	switch {
+	case s.isLeader(ctx, v.Supervisor):
+		leaderID = v.Supervisor
+	case byLeader:
+		leaderID = self
+	case s.isLeader(ctx, t.Origin):
+		leaderID = t.Origin
 	}
-	return cfg.Main, true
+	if leaderID != "" {
+		name := s.leaderNames(ctx, []string{leaderID})[leaderID]
+		if name == leaderID && t.Project != "" {
+			if pn, ok := s.projectNames(ctx); ok && pn[t.Project] != "" {
+				name = pn[t.Project]
+			}
+		}
+		return clip(oneLine(name), 40), byLeader
+	}
+	if t.Project != "" {
+		if pn, ok := s.projectNames(ctx); ok && pn[t.Project] != "" {
+			return clip(oneLine(pn[t.Project]), 40), false
+		}
+	}
+	if s.isBackground(ctx, t.Origin) {
+		return "后台督办", false // i18n-ignore: injected prompt direction label, matches task_conclusion.md
+	}
+	return "主对话", false // i18n-ignore: injected prompt direction label, matches task_conclusion.md
 }
 
 // claimMainConclusion atomically records that todoID's accepted conclusion is being sent to the main conversation;
@@ -65,9 +109,10 @@ func (s *Service) claimMainConclusion(ctx context.Context, todoID string) bool {
 	return changed
 }
 
-// mainConclusionText renders a concise (at most 5 lines) conclusion for the main conversation: one-sentence result and
-// key links (PR / delivery link, plus task link when distinct), without the card's long details or criteria list.
-func (s *Service) mainConclusionText(ctx context.Context, t Todo, in conclusionInput) string {
+// mainConclusionText renders a concise (at most 5 lines) conclusion for the main conversation: direction/source
+// attribution, one-sentence result and key links (PR / delivery link, plus task link when distinct), without the
+// card's long details or criteria list.
+func (s *Service) mainConclusionText(ctx context.Context, t Todo, direction string, byLeader bool, in conclusionInput) string {
 	outcome := cmp.Or(strings.TrimSpace(in.Outcome), outcomeDone)
 	noteLine, _, _ := strings.Cut(strings.TrimSpace(in.Note), "\n")
 	reason := clip(oneLine(cmp.Or(strings.TrimSpace(in.Reason), noteLine)), 120)
@@ -80,11 +125,13 @@ func (s *Service) mainConclusionText(ctx context.Context, t Todo, in conclusionI
 		taskLink = ""
 	}
 	return prompts.RenderTaskConclusion(prompts.TaskConclusion{
-		Title:    clip(oneLine(t.Title), 80),
-		Outcome:  outcome,
-		Reason:   reason,
-		Link:     link,
-		TaskLink: taskLink,
+		Direction: direction,
+		ByLeader:  byLeader,
+		Title:     clip(oneLine(t.Title), 80),
+		Outcome:   outcome,
+		Reason:    reason,
+		Link:      link,
+		TaskLink:  taskLink,
 	})
 }
 
@@ -98,10 +145,15 @@ func (s *Service) deliverConclusionToMain(ctx context.Context, self string, t To
 	if !s.claimMainConclusion(ctx, t.ID) {
 		return false
 	}
-	text := s.mainConclusionText(ctx, t, in)
+	direction, byLeader := s.conclusionDirection(ctx, self, t, v)
+	text := s.mainConclusionText(ctx, t, direction, byLeader, in)
+	fromTitle := "任务「" + t.Title + "」" // i18n-ignore: queue label, as task notices'
+	if direction != "" {
+		fromTitle = "「" + direction + "」· " + fromTitle // i18n-ignore: queue label, as task notices'
+	}
 	msg := relayMsg{
 		From:      t.ID,
-		FromTitle: "任务「" + t.Title + "」", // i18n-ignore: queue label, as task notices'
+		FromTitle: fromTitle,
 		Tool:      taskConclusionTool,
 		Text:      text,
 		At:        time.Now().UTC(),

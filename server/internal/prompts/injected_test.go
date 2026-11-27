@@ -229,7 +229,7 @@ func TestParseInjectedTaskConclusion(t *testing.T) {
 		maxLine int
 	}{
 		{
-			name: "done with PR and task link",
+			name: "legacy without direction done with PR and task link",
 			in: TaskConclusion{
 				Title:    "改「设置（外观）」页",
 				Outcome:  "done",
@@ -242,14 +242,43 @@ func TestParseInjectedTaskConclusion(t *testing.T) {
 			maxLine: 5,
 		},
 		{
-			name: "cannot without link",
+			name: "leader direction done with PR and task link",
 			in: TaskConclusion{
-				Title:   "接入外部审批",
-				Outcome: "cannot",
-				Reason:  "对方未开放 API",
+				Direction: "Persona 本体维护",
+				ByLeader:  true,
+				Title:     "改「设置（外观）」页",
+				Outcome:   "done",
+				Reason:    "已合并 PR 并通过单测",
+				Link:      "https://github.com/o/r/pull/42",
+				TaskLink:  "https://hub.example.com/todos?id=todo_1",
+			},
+			state:   "done",
+			wantLn:  "「Persona 本体维护」· 任务「改「设置（外观）」页」已完成",
+			maxLine: 5,
+		},
+		{
+			name: "cannot with direction and without link",
+			in: TaskConclusion{
+				Direction: "扣子空间",
+				ByLeader:  true,
+				Title:     "接入外部审批",
+				Outcome:   "cannot",
+				Reason:    "对方未开放 API",
 			},
 			state:   "cannot",
-			wantLn:  "任务「接入外部审批」无法完成",
+			wantLn:  "「扣子空间」· 任务「接入外部审批」无法完成",
+			maxLine: 5,
+		},
+		{
+			name: "main chat background conclusion",
+			in: TaskConclusion{
+				Direction: "主对话",
+				Title:     "排查连接超时",
+				Outcome:   "done",
+				Reason:    "已修复连接池释放",
+			},
+			state:   "done",
+			wantLn:  "「主对话」· 任务「排查连接超时」已完成",
 			maxLine: 5,
 		},
 	} {
@@ -269,5 +298,8 @@ func TestParseInjectedTaskConclusion(t *testing.T) {
 	}
 	if ParseInjected("🔔 任务「买菜」已完成\n我自己写的") != nil {
 		t.Fatal("a user's text taken for a task conclusion")
+	}
+	if ParseInjected("🔔 「Persona 本体维护」· 任务「买菜」已完成\n我自己写的") != nil {
+		t.Fatal("a user's text with direction prefix taken for a task conclusion")
 	}
 }

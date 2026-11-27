@@ -20,7 +20,7 @@ import (
 
 var (
 	noticeHeadRe     = lazyre.New(`^🔔 任务「(.+)」(做完了|在等用户|被模型服务出错打断了|没开起来)(?:（(.+)）)?$`)
-	conclusionHeadRe = lazyre.New(`^🔔 任务「(.+)」(已完成|无法完成)$`)
+	conclusionHeadRe = lazyre.New(`^🔔 (?:「(.+?)」· )?任务「(.+)」(已完成|无法完成)$`)
 	followupHeadRe   = lazyre.New(`^⏰ (.+)（(你之前安排的跟进|定时任务(?:，每 [^）]+)?)）$`)
 	wakeHeadRe       = lazyre.New(`^⏰（Persona 叫醒你，第 \d+ 次）你上一轮停下时说在等「(.*?)」`)
 	superviseRe      = lazyre.New(`^📋 督办：你派出去的任务有 (\d+) 个要你处理$`)
@@ -101,7 +101,7 @@ func ParseInjected(text string) *proto.Injected {
 	switch {
 	case strings.HasPrefix(head, "<persona-wake"):
 		return parseWakeMarker(head, rest)
-	case strings.HasPrefix(head, "🔔 任务「"):
+	case strings.HasPrefix(head, "🔔 任务「") || strings.HasPrefix(head, "🔔 「"):
 		if m := noticeHeadRe.FindStringSubmatch(head); m != nil && strings.Contains(rest, noticeMarker) {
 			state := noticeStates[m[2]]
 			return &proto.Injected{Kind: proto.InjectedTaskNotice, State: state, Title: m[1], Machine: m[3],
@@ -110,11 +110,14 @@ func ParseInjected(text string) *proto.Injected {
 		// Only hubs that write it mark it: it is not in the shared fixtures the apps' own recognition runs.
 		if m := conclusionHeadRe.FindStringSubmatch(head); m != nil && strings.Contains(rest, conclusionMarker) {
 			state := "done"
-			if m[2] == "无法完成" {
+			if m[3] == "无法完成" {
 				state = "cannot"
 			}
-			return &proto.Injected{Kind: proto.InjectedTaskNotice, State: state, Title: m[1],
-				Line: "任务「" + m[1] + "」" + m[2]}
+			line := "任务「" + m[2] + "」" + m[3]
+			if m[1] != "" {
+				line = "「" + m[1] + "」· " + line
+			}
+			return &proto.Injected{Kind: proto.InjectedTaskNotice, State: state, Title: m[2], Line: line}
 		}
 		return nil
 	case strings.HasPrefix(head, limitContinueHead):
