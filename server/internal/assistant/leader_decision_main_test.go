@@ -395,7 +395,7 @@ func TestLeaderNeedsUserRelaysFullOptionLabelAndBlocksFollowUpAskUserDup(t *test
 		"todo_id":         todo.ID,
 		"verdict":         reviewNeedsUser,
 		"why_owner":       "priority",
-		"reason":          "手机号显示名称是否改名",
+		"reason":          "手机号显示名称采用哪个方案？",
 		"recommend":       longOpt,
 		"cost_of_waiting": "延后整理通讯录",
 		"options": []map[string]string{
@@ -414,13 +414,14 @@ func TestLeaderNeedsUserRelaysFullOptionLabelAndBlocksFollowUpAskUserDup(t *test
 		t.Fatalf("needs_user relay missing full untruncated option label:\n%q", got)
 	}
 
-	// P1-1: Even if leader ignores the hint and calls ask_user for the same task decision, alreadyRelayedNeedsUser suppresses a 2nd 🔔.
+	// P1-1: Even if leader ignores the hint and calls ask_user for the same still-pending task decision (non-是否/要不要),
+	// alreadyRelayedNeedsUser suppresses a 2nd 🔔.
 	waitFalse := false
 	if _, err := runJSON(t, s, leadID, "ask_user", map[string]any{
 		"wait":    waitFalse,
 		"todo_id": todo.ID,
 		"questions": []map[string]any{{
-			"question": "手机号显示名称是否改名？",
+			"question": "手机号显示名称采用哪个方案？",
 			"options":  []map[string]string{{"label": longOpt}, {"label": "改为备用号"}},
 		}},
 	}); err != nil {
@@ -567,37 +568,38 @@ func TestLeaderDecisionDedupPrecisionNoFalsePositives(t *testing.T) {
 		}
 	})
 
-	t.Run("P0-1: conversation_send first still suppresses identical ask_user", func(t *testing.T) {
-		s, f, _, _, leadID := leaderDecisionSetup(t)
+	t.Run("P0-1: conversation_send first still suppresses identical same-todo choice ask_user", func(t *testing.T) {
+		s, f, _, todo, leadID := leaderDecisionSetup(t)
 		if _, err := runJSON(t, s, leadID, "conversation_send", map[string]any{
 			"id":   "conv1",
-			"text": "「AI 订阅与账号」待你拍板：我的手机号要不要改名？选项：改名 / 不改",
+			"text": "「AI 订阅与账号」待你拍板：任务 " + todo.ID + " 发布策略选先灰度 10% 还是直接全量上线？选项：先灰度 10% / 直接全量上线",
 		}); err != nil {
 			t.Fatalf("conversation_send: %v", err)
 		}
 		waitFalse := false
 		if _, err := runJSON(t, s, leadID, "ask_user", map[string]any{
-			"wait": waitFalse,
+			"wait":    waitFalse,
+			"todo_id": todo.ID,
 			"questions": []map[string]any{{
-				"question": "我的手机号要不要改名？",
-				"options":  []map[string]string{{"label": "改名"}, {"label": "不改"}},
+				"question": "发布策略选先灰度 10% 还是直接全量上线？",
+				"options":  []map[string]string{{"label": "先灰度 10%"}, {"label": "直接全量上线"}},
 			}},
 		}); err != nil {
 			t.Fatalf("ask_user: %v", err)
 		}
 		if len(f.noticesTo("conv1")) != 1 {
-			t.Fatalf("duplicate ask_user leaked after conversation_send: got %d", len(f.noticesTo("conv1")))
+			t.Fatalf("duplicate ask_user leaked after same-todo conversation_send: got %d", len(f.noticesTo("conv1")))
 		}
 	})
 
 	t.Run("P2-2: failed conversation_send does NOT pollute dedup window", func(t *testing.T) {
-		s, f, _, _, leadID := leaderDecisionSetup(t)
+		s, f, _, todo, leadID := leaderDecisionSetup(t)
 		f.mu.Lock()
 		f.failAssistant = errors.New("non-retryable model gone")
 		f.mu.Unlock()
 		if _, err := runJSON(t, s, leadID, "conversation_send", map[string]any{
 			"id":   "conv1",
-			"text": "我的手机号要不要改名？选项：改名 / 不改",
+			"text": "任务 " + todo.ID + " 发布策略选先灰度 10% 还是直接全量上线？选项：先灰度 10% / 直接全量上线",
 		}); err == nil {
 			t.Fatal("expected failed conversation_send")
 		}
@@ -606,10 +608,11 @@ func TestLeaderDecisionDedupPrecisionNoFalsePositives(t *testing.T) {
 		f.mu.Unlock()
 		waitFalse := false
 		if _, err := runJSON(t, s, leadID, "ask_user", map[string]any{
-			"wait": waitFalse,
+			"wait":    waitFalse,
+			"todo_id": todo.ID,
 			"questions": []map[string]any{{
-				"question": "我的手机号要不要改名？",
-				"options":  []map[string]string{{"label": "改名"}, {"label": "不改"}},
+				"question": "发布策略选先灰度 10% 还是直接全量上线？",
+				"options":  []map[string]string{{"label": "先灰度 10%"}, {"label": "直接全量上线"}},
 			}},
 		}); err != nil {
 			t.Fatalf("ask_user: %v", err)
@@ -618,6 +621,218 @@ func TestLeaderDecisionDedupPrecisionNoFalsePositives(t *testing.T) {
 			t.Fatalf("P2-2 regression: failed conversation_send polluted dedup window, got %d relays", len(f.noticesTo("conv1")))
 		}
 	})
+}
+
+func TestLeaderDecisionNarrowDedupRules(t *testing.T) {
+	t.Run("fault/alert notice with choice wording on SAME todo and pending ask is NEVER swallowed", func(t *testing.T) {
+		s, f, _, todo, leadID := leaderDecisionSetup(t)
+		agentTurn(s, f, proto.StatusWorking, "", 0)
+		agentTurn(s, f, proto.StatusDone, "需要决定", 0)
+		waitFor(t, "review pending", func() bool { return todoNow(s, todo.ID).Supervision.State == reviewPending })
+		if _, err := runJSON(t, s, leadID, "task_review", map[string]any{
+			"todo_id": todo.ID, "verdict": reviewNeedsUser, "why_owner": "priority",
+			"reason": "先灰度 10% 还是直接全量上线？", "recommend": "先灰度 10%", "cost_of_waiting": "延后一天",
+			"options": []map[string]string{{"label": "先灰度 10%", "leads_to": "观察"}, {"label": "直接全量上线", "leads_to": "生效"}},
+		}); err != nil {
+			t.Fatalf("needs_user: %v", err)
+		}
+		// Real incident notice sharing todo.ID, exact option labels, AND choice words ("还是", "？") MUST NOT be swallowed!
+		alertOut, err := runJSON(t, s, leadID, "conversation_send", map[string]any{
+			"id":   "conv1",
+			"text": "任务 " + todo.ID + " 故障告警：先灰度 10% 节点已自动降级，直接全量上线还是立刻回滚？",
+		})
+		if err != nil || strings.Contains(alertOut, "deduplicated") {
+			t.Fatalf("real fault/alert/degradation notice was swallowed: %q %v", alertOut, err)
+		}
+		if len(f.noticesTo("conv1")) != 2 {
+			t.Fatalf("expected 2 messages (decision + fault alert), got %d", len(f.noticesTo("conv1")))
+		}
+	})
+
+	t.Run("yes/no questions (是否 / 要不要) are NEVER deduplicated even on same todo and pending ask", func(t *testing.T) {
+		s, f, _, todo, leadID := leaderDecisionSetup(t)
+		agentTurn(s, f, proto.StatusWorking, "", 0)
+		agentTurn(s, f, proto.StatusDone, "需要决定", 0)
+		waitFor(t, "review pending", func() bool { return todoNow(s, todo.ID).Supervision.State == reviewPending })
+		if _, err := runJSON(t, s, leadID, "task_review", map[string]any{
+			"todo_id": todo.ID, "verdict": reviewNeedsUser, "why_owner": "priority",
+			"reason": "手机号显示名称是否改名？", "recommend": "不改", "cost_of_waiting": "无",
+			"options": []map[string]string{{"label": "改名", "leads_to": "改"}, {"label": "不改", "leads_to": "留"}},
+		}); err != nil {
+			t.Fatalf("needs_user: %v", err)
+		}
+		// Manual conversation_send with "是否" -> NOT deduplicated.
+		out1, err := runJSON(t, s, leadID, "conversation_send", map[string]any{
+			"id":   "conv1",
+			"text": "任务 " + todo.ID + " 手机号显示名称是否改名？",
+		})
+		if err != nil || strings.Contains(out1, "deduplicated") {
+			t.Fatalf("是否 question must NOT be deduplicated: %q %v", out1, err)
+		}
+		// Manual conversation_send with "要不要" -> NOT deduplicated.
+		out2, err := runJSON(t, s, leadID, "conversation_send", map[string]any{
+			"id":   "conv1",
+			"text": "任务 " + todo.ID + " 手机号显示名称要不要改名？",
+		})
+		if err != nil || strings.Contains(out2, "deduplicated") {
+			t.Fatalf("要不要 question must NOT be deduplicated: %q %v", out2, err)
+		}
+		// Follow-up ask_user with "是否" on same todo -> NOT deduplicated.
+		waitFalse := false
+		if _, err := runJSON(t, s, leadID, "ask_user", map[string]any{
+			"wait":    waitFalse,
+			"todo_id": todo.ID,
+			"questions": []map[string]any{{
+				"question": "手机号显示名称是否改名？",
+				"options":  []map[string]string{{"label": "改名"}, {"label": "不改"}},
+			}},
+		}); err != nil {
+			t.Fatalf("ask_user 是否: %v", err)
+		}
+		if len(f.noticesTo("conv1")) != 4 {
+			t.Fatalf("expected all 4 messages (needs_user + 是否 send + 要不要 send + 是否 ask_user), got %d", len(f.noticesTo("conv1")))
+		}
+	})
+
+	t.Run("no Dice-only dedup without same todo and active pending ask", func(t *testing.T) {
+		s, f, _, todo, leadID := leaderDecisionSetup(t)
+		waitFalse := false
+		// 1. Without todo_id: identical text via conversation_send is NOT deduplicated (Dice-only path removed).
+		if _, err := runJSON(t, s, leadID, "ask_user", map[string]any{
+			"wait": waitFalse,
+			"questions": []map[string]any{{
+				"question": "发布策略选先灰度 10% 还是直接全量上线？",
+				"options":  []map[string]string{{"label": "先灰度 10%"}, {"label": "直接全量上线"}},
+			}},
+		}); err != nil {
+			t.Fatalf("ask_user no todo: %v", err)
+		}
+		outNoTodo, err := runJSON(t, s, leadID, "conversation_send", map[string]any{
+			"id":   "conv1",
+			"text": "发布策略选先灰度 10% 还是直接全量上线？选项：先灰度 10% / 直接全量上线",
+		})
+		if err != nil || strings.Contains(outNoTodo, "deduplicated") {
+			t.Fatalf("todo-less question must NOT be deduplicated by Dice alone: %q %v", outNoTodo, err)
+		}
+
+		// 2. Same todo_id, but pending ask ALREADY settled -> NOT deduplicated!
+		agentTurn(s, f, proto.StatusWorking, "", 0)
+		agentTurn(s, f, proto.StatusDone, "需要决定", 0)
+		waitFor(t, "review pending", func() bool { return todoNow(s, todo.ID).Supervision.State == reviewPending })
+		if _, err := runJSON(t, s, leadID, "task_review", map[string]any{
+			"todo_id": todo.ID, "verdict": reviewNeedsUser, "why_owner": "priority",
+			"reason": "发布策略选先灰度 10% 还是直接全量上线？", "recommend": "先灰度 10%", "cost_of_waiting": "延后",
+			"options": []map[string]string{{"label": "先灰度 10%", "leads_to": "观察"}, {"label": "直接全量上线", "leads_to": "生效"}},
+		}); err != nil {
+			t.Fatalf("needs_user: %v", err)
+		}
+		if _, err := runJSON(t, s, "conv1", "task_decided", map[string]any{
+			"todo_id": todo.ID, "option": "先灰度 10%", "said": "先灰度 10%",
+		}); err != nil {
+			t.Fatalf("settle needs_user: %v", err)
+		}
+		outAfterSettle, err := runJSON(t, s, leadID, "conversation_send", map[string]any{
+			"id":   "conv1",
+			"text": "任务 " + todo.ID + " 发布策略选先灰度 10% 还是直接全量上线？",
+		})
+		if err != nil || strings.Contains(outAfterSettle, "deduplicated") {
+			t.Fatalf("already-settled ask must NOT trigger dedup: %q %v", outAfterSettle, err)
+		}
+	})
+}
+
+func TestUndeliveredKeptMessageUsesOwnTimestampNotNow(t *testing.T) {
+	s, f, q, _, leadID := leaderDecisionSetup(t)
+	ctx := context.Background()
+
+	// Create a reversible leader ask_user card at T0.
+	waitFalse := false
+	if _, err := runJSON(t, s, leadID, "ask_user", map[string]any{
+		"wait": waitFalse,
+		"questions": []map[string]any{{
+			"question": "发布策略选先灰度 10% 还是直接全量上线？",
+			"options":  []map[string]string{{"label": "先灰度 10%"}, {"label": "直接全量上线"}},
+		}},
+	}); err != nil {
+		t.Fatalf("ask_user: %v", err)
+	}
+	pending := s.pendingQuestions()
+	if len(pending) != 1 {
+		t.Fatalf("pendingQuestions = %d, want 1", len(pending))
+	}
+	ix := pending[0]
+	q.pending[ix.ID] = ix
+
+	// Reverse case 1: An OLD kept undelivered message sent 10 minutes BEFORE the card lands NOW via undeliveredSend.
+	// It MUST record k.At (not time.Now()), so it CANNOT masquerade as a post-card owner reply!
+	oldSentAt := ix.CreatedAt.Add(-10 * time.Minute)
+	s.undelivered.mu.Lock()
+	s.undelivered.loaded = true
+	s.undelivered.st = map[string][]keptMessage{
+		"conv1": {{
+			ID:      "msg-old-before-card",
+			Machine: "server",
+			Session: "conv1",
+			Params:  map[string]any{"session_id": "conv1", "text": "旧消息", "client_msg_id": "msg-old-before-card"},
+			Human:   true,
+			At:      oldSentAt,
+			State:   proto.UndeliveredWaiting,
+		}},
+	}
+	s.undelivered.mu.Unlock()
+	s.undeliveredSend(ctx, "conv1")
+
+	if s.ownerSpokeAfter(ctx, "conv1", ix.CreatedAt) {
+		t.Fatal("regression: old undelivered message landing after card creation satisfied ownerSpokeAfter using time.Now()")
+	}
+	if _, err := runJSON(t, s, "conv1", "interaction_answer", map[string]any{
+		"machine": "server", "session_id": leadID, "interaction_id": ix.ID,
+		"answers": map[string]string{"发布策略选先灰度 10% 还是直接全量上线？": "先灰度 10%"},
+	}); err == nil || !strings.Contains(err.Error(), "before the owner replies") {
+		t.Fatalf("old undelivered message wrongly unlocked interaction_answer: %v", err)
+	}
+
+	// Reverse case 2: A zero-timestamp kept message MUST NOT fabricate time.Now() either.
+	s.undelivered.mu.Lock()
+	s.undelivered.st["conv1"] = []keptMessage{{
+		ID:      "msg-zero-ts",
+		Machine: "server",
+		Session: "conv1",
+		Params:  map[string]any{"session_id": "conv1", "text": "无时间戳旧消息", "client_msg_id": "msg-zero-ts"},
+		Human:   true,
+		At:      time.Time{},
+		State:   proto.UndeliveredWaiting,
+	}}
+	s.undelivered.mu.Unlock()
+	s.undeliveredSend(ctx, "conv1")
+	if s.ownerSpokeAfter(ctx, "conv1", ix.CreatedAt) {
+		t.Fatal("regression: zero-timestamp undelivered message fabricated time.Now()")
+	}
+
+	// Positive case: A kept undelivered message genuinely sent AFTER ix.CreatedAt lands -> unlocks interaction_answer!
+	afterSentAt := ix.CreatedAt.Add(5 * time.Millisecond)
+	s.undelivered.mu.Lock()
+	s.undelivered.st["conv1"] = []keptMessage{{
+		ID:      "msg-new-after-card",
+		Machine: "server",
+		Session: "conv1",
+		Params:  map[string]any{"session_id": "conv1", "text": "先灰度 10%", "client_msg_id": "msg-new-after-card"},
+		Human:   true,
+		At:      afterSentAt,
+		State:   proto.UndeliveredWaiting,
+	}}
+	s.undelivered.mu.Unlock()
+	s.undeliveredSend(ctx, "conv1")
+	_ = f // keep fakeHub referenced
+	if !s.ownerSpokeAfter(ctx, "conv1", ix.CreatedAt) {
+		t.Fatal("kept message sent after card creation did not satisfy ownerSpokeAfter after delivery")
+	}
+	if out, err := runJSON(t, s, "conv1", "interaction_answer", map[string]any{
+		"machine": "server", "session_id": leadID, "interaction_id": ix.ID,
+		"answers": map[string]string{"发布策略选先灰度 10% 还是直接全量上线？": "先灰度 10%"},
+	}); err != nil || !strings.Contains(out, "→ 先灰度 10%") {
+		t.Fatalf("interaction_answer failed after post-card kept message delivered: %q %v", out, err)
+	}
 }
 
 func TestLeaderDecisionNoSpamForProgressNonDecisionAndNonLeader(t *testing.T) {
