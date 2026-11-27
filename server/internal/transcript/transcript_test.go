@@ -448,12 +448,64 @@ func TestAfterSeq(t *testing.T) {
 	if got, more, _ := f.After(0, 3); len(got) != 3 || got[2].Seq != 3 || !more {
 		t.Fatalf("limit not honoured: %+v more %v", got, more)
 	}
-	if got, more, _ := f.After(6, 10); len(got) != 0 || more {
-		t.Fatalf("nothing after the last line, got %+v", got)
+	if got, more, span := f.After(6, 10); len(got) != 0 || more || span.From != 6 || span.To != 6 {
+		t.Fatalf("nothing after the last line, got %+v more %v span %+v", got, more, span)
 	}
 	// The limit falls inside line 6 (two items): the page takes the whole line.
 	if got, _, _ := f.After(4, 2); len(got) != 3 || got[2].Seq != 6 {
 		t.Fatalf("a line was split: %+v", got)
+	}
+}
+
+func TestAfterSeqEmptyDoesNotAdvanceCursor(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	initial := strings.Join([]string{
+		`{"type":"user","message":{"content":"hello"}}`,
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"hi"}]}}`,
+		`{"type":"custom-title","customTitle":"Chat"}`,
+		``,
+	}, "\n") + "\n"
+	if err := os.WriteFile(path, []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := NewFile(path)
+	if _, err := f.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.LastSeq(); got != 4 {
+		t.Fatalf("LastSeq = %d, want 4", got)
+	}
+
+	// Trailing lines 3..4 have no items: an empty After(2, 10) must not advance Span.To past 2.
+	items, more, span := f.After(2, 10)
+	if len(items) != 0 || more || span.From != 2 || span.To != 2 {
+		t.Fatalf("After(2, 10) = %d items, more=%v, span=%+v; want empty with To=2", len(items), more, span)
+	}
+
+	// Zero limit returns no items and must not advance Span.To even when items exist after afterSeq.
+	items, more, span = f.After(0, 0)
+	if len(items) != 0 || more || span.From != 0 || span.To != 0 {
+		t.Fatalf("After(0, 0) = %d items, more=%v, span=%+v; want empty with To=0", len(items), more, span)
+	}
+
+	// A subsequent real item appended later is still fetched cleanly from the unadvanced cursor.
+	fh, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fh.WriteString(`{"type":"assistant","message":{"content":[{"type":"text","text":"later"}]}}` + "\n"); err != nil {
+		fh.Close()
+		t.Fatal(err)
+	}
+	if err := fh.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	items, more, span = f.After(2, 10)
+	if len(items) != 1 || items[0].Seq != 5 || items[0].Text != "later" || more || span.From != 2 || span.To != 5 {
+		t.Fatalf("After(2, 10) after append = %+v more=%v span=%+v", items, more, span)
 	}
 }
 

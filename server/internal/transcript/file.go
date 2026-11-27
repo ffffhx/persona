@@ -390,8 +390,8 @@ func (f *File) reparse(seq int, ref lineRef, scratch *Meta) map[string]proto.Ite
 
 // After returns items with seq > afterSeq, oldest first: at least limit of them unless fewer exist, and never part of
 // a line (a Codex tool call is its call and its result on one line; a client resuming from the last seq it got would
-// never see the rest). more says items are left after the last one returned. The span runs from afterSeq to the last
-// line read when nothing is left, else to the last item's line.
+// never see the rest). more says items are left after the last one returned. The span runs from afterSeq to afterSeq
+// when no items are returned, to the last line read when nothing is left, else to the last item's line.
 func (f *File) After(afterSeq, limit int) (items []proto.Item, more bool, span Span) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -406,6 +406,7 @@ func (f *File) After(afterSeq, limit int) (items []proto.Item, more bool, span S
 		end++
 	}
 	if end == i {
+		span.To = afterSeq
 		return nil, false, span
 	}
 	more = end < len(f.items)

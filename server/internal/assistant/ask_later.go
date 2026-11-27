@@ -269,9 +269,11 @@ func (s *Service) renderAskLater(ctx context.Context, ix proto.Interaction, r pr
 	for _, q := range ix.Questions {
 		m.Questions = append(m.Questions, contextText(q.Question))
 	}
+	var recorded []askUserRecordedDecision
 	switch {
 	case r.Cancel:
 	case !r.Dismiss && len(r.Answers) > 0:
+		recorded = s.recordAskUserDecisions(ctx, ix.MachineID, ix.SessionID, ix, r)
 		for _, q := range ix.Questions {
 			if ans, ok := r.Answers[q.Question]; ok {
 				m.Answers = append(m.Answers, prompts.AskTodoChoice{Question: contextText(q.Question), Choice: contextText(ans)})
@@ -292,7 +294,11 @@ func (s *Service) renderAskLater(ctx context.Context, ix proto.Interaction, r pr
 		d, _ := askDeadlineOf(ix)
 		m.Expired = strings.TrimSpace(s.askExpiredResult(ctx, ix, t, d))
 	}
-	return prompts.RenderAskLater(m)
+	out := prompts.RenderAskLater(m)
+	if note := formatAskUserRecordedDecisions(recorded); note != "" {
+		out = strings.TrimRight(out, "\n") + "\n" + strings.TrimRight(note, "\n")
+	}
+	return out
 }
 
 // askLaterExpired: r, the end of ix (asked without waiting), is its card expiring unanswered. As a waiting question's
