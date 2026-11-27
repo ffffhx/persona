@@ -113,5 +113,11 @@
   "decision_not_delivered": "用户已决定：{decision}。已记下，但没发到 Agent（{error}），也没有自动重发：等 Agent 能接收时由你转给它",
   "not_met": "**未达成**：{list}",
   "not_met_sep": "；",
-  "not_met_more": " 等 {n} 条"
+  "not_met_more": " 等 {n} 条",
+  "card_reply_option": "在任务「{title}」（{id}）的待处理卡中选择了「{option}」（已同步发给任务 Agent）。",
+  "card_reply_option_undelivered": "在任务「{title}」（{id}）的待处理卡中选择了「{option}」（任务 Agent 当前未运行，已记下决策，请在主对话跟进）。",
+  "card_reply_response": "在任务「{title}」（{id}）的待处理卡中回复了「{response}」。",
+  "card_reply_text": "在任务「{title}」（{id}）的待处理卡中回复：{text}",
+  "card_reply_conclusion": "在任务「{title}」（{id}）的结论卡上点击了「知道了」。",
+  "card_reply_accept": "在任务「{title}」（{id}）的待验收卡上点击了「验收通过」。"
 }

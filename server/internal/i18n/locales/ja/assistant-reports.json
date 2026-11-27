@@ -113,5 +113,11 @@
   "decision_not_delivered": "オーナーの決定：{decision}。記録済みですが、Agent に届いておらず（{error}）、自動では再送していません。Agent が受け取れるようになったら伝えてください",
   "not_met": "**未達成**：{list}",
   "not_met_sep": "、",
-  "not_met_more": " ほか{n}件"
+  "not_met_more": " ほか{n}件",
+  "card_reply_option": "タスク「{title}」（{id}）の保留カードで「{option}」を選びました（担当 Agent にも送信済み）。",
+  "card_reply_option_undelivered": "タスク「{title}」（{id}）の保留カードで「{option}」を選びました（担当 Agent は停止中のため記録済み。ここで引き継いでください）。",
+  "card_reply_response": "タスク「{title}」（{id}）の保留カードに「{response}」と返信しました。",
+  "card_reply_text": "タスク「{title}」（{id}）の保留カードに返信：{text}",
+  "card_reply_conclusion": "タスク「{title}」（{id}）の結論カードで「了解」をクリックしました。",
+  "card_reply_accept": "タスク「{title}」（{id}）の確認カードで「承認」をクリックしました。"
 }

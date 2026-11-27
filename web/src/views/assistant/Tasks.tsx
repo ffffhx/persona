@@ -1027,7 +1027,7 @@ export function NeedsYouBody({ item, nested = false }: { item: NeedsYouItem; nes
     );
   if (ask) {
     const { verdict, supervisionDetails } = conciseConclusionAsk(todo, ask);
-    return <div data-needs-row={rowKey} {...taskOpenAttr} className="min-w-0 rounded-control bg-field px-3 py-2.5"><AcceptRow stacked hideTitle={nested} key={todo.id + ask.asked_at} row={{ ...askRow(todo, ask), verdict }} supervisionDetails={supervisionDetails} /></div>;
+    return <div data-needs-row={rowKey} {...taskOpenAttr} className="min-w-0 rounded-control bg-field px-3 py-2.5"><AcceptRow stacked hideTitle={nested} manager={todo.manager} key={todo.id + ask.asked_at} row={{ ...askRow(todo, ask), verdict }} supervisionDetails={supervisionDetails} /></div>;
   }
   if (status === "failed")
     return (

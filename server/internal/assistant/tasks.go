@@ -949,7 +949,13 @@ func (s *Service) taskRoutes() {
 		var it FeedItem
 		var err error
 		if in.AskedAt != "" {
+			_ = s.ensureTodosLoaded(r.Context())
+			todoSnap, todoOK := s.todoNow(in.TodoID)
+			askSnap, _ := s.askCopy(in.TodoID)
 			it, err = s.routeDecisionAnswer(r.Context(), r.PathValue("id"), in.TodoID, in.AskedAt, in.Text)
+			if err == nil && todoOK {
+				s.relayCardReply(r.Context(), todoSnap, askSnap, "", "", in.Text, nil, r.PathValue("id"))
+			}
 		} else {
 			it, err = s.routeToTask(r.Context(), r.PathValue("id"), in.TodoID, in.Text)
 		}

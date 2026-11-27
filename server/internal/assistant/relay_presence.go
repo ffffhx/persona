@@ -47,7 +47,7 @@ const (
 // cut off, a start that failed), so a present owner holds it for relayDecisionMax at most.
 func (msg relayMsg) decisionWaiting() bool {
 	switch msg.Tool {
-	case askAnswerTool:
+	case askAnswerTool, cardReplyTool:
 		return true
 	case superviseTool:
 		return msg.Urgent
@@ -59,7 +59,7 @@ func (msg relayMsg) decisionWaiting() bool {
 
 func (msg relayMsg) rank() int {
 	switch {
-	case msg.Tool == askAnswerTool:
+	case msg.Tool == askAnswerTool || msg.Tool == cardReplyTool:
 		return relayRankAnswer
 	case msg.decisionWaiting():
 		return relayRankDecision

@@ -93,13 +93,13 @@ export function TaskDecision({ todo, rowKey, hideTitle = false }: { todo: Todo; 
   // row (#5802; always mounted here), answered through the to-do's manager as the row's own answers are
   // (kept by the decision's round: what Always made is not said under the to-do's next decision)
   const rule = { id: todo.id + (ask?.asked_at ?? ""), suggestion: ask?.suggestion, headers: { [MANAGER_HEADER]: manager } };
-  if (ask && askOptions(ask).length) return <><DecisionRow todo={todo} ask={ask} rowKey={rowKey} hideTitle={hideTitle} admission={admission} onBusyChange={setBusy} blocked={busy} footer={controls} /><RuleSuggestionLine of={rule} /></>;
+  if (ask && askOptions(ask).length) return <><DecisionRow key={`${todo.id}:${ask.asked_at}`} todo={todo} ask={ask} rowKey={rowKey} hideTitle={hideTitle} admission={admission} onBusyChange={setBusy} blocked={busy} footer={controls} /><RuleSuggestionLine of={rule} /></>;
   const conclusion = ask ? conciseConclusionAsk(todo, ask) : undefined;
   const legacyText = review?.reason || review?.note;
   const legacyChatter = isSupervisionText(legacyText);
   const legacySummary = legacyChatter ? agentConclusionLine(todo.supervision) : legacyText;
   return <><div data-needs-row={rowKey} className="flex min-w-0 flex-col gap-1.5 rounded-control bg-field px-3 py-2.5">
-    {ask && conclusion ? <><AcceptRow stacked hideTitle={hideTitle} admission={admission} onBusyChange={setBusy} blocked={busy} secondary={<span data-decision-actions className="contents">{buttons}</span>} row={{ ...askRow(todo, ask), verdict: conclusion.verdict }} supervisionDetails={conclusion.supervisionDetails} />{ask.for_briefing && <BriefingMark />}</> : <>
+    {ask && conclusion ? <><AcceptRow key={`${todo.id}:${ask.asked_at}`} stacked hideTitle={hideTitle} manager={todo.manager} admission={admission} onBusyChange={setBusy} blocked={busy} secondary={<span data-decision-actions className="contents">{buttons}</span>} row={{ ...askRow(todo, ask), verdict: conclusion.verdict }} supervisionDetails={conclusion.supervisionDetails} />{ask.for_briefing && <BriefingMark />}</> : <>
       <div className="flex min-w-0 items-center gap-2 text-sm"><button type="button" onClick={open} className="min-w-0 flex-1 truncate text-left font-medium hover:underline">{todo.title}</button><span className="shrink-0 text-xs text-ink-2">{t("assistant-tasks.review_needs_user")}</span></div>
       {legacySummary && <p data-decision-legacy className="whitespace-pre-wrap text-sm select-text [overflow-wrap:anywhere]">{legacySummary}</p>}
       {legacyChatter && legacyText && (
