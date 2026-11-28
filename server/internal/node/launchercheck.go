@@ -56,11 +56,16 @@ func (n *Node) launcherCheckWith(ctx context.Context, name string, o launcherChe
 	if isCodexAppLauncher(name) {
 		return proto.LauncherCheck{Agent: "codex", Error: codexAppCheckMsg}
 	}
-	agent := n.launcherAgent(ctx, name)
-	if argv, ok := n.codexArgv(name); ok && n.codexOnSharedDaemon(argv) {
-		// codex exec runs in its own process and passes while a start, which joins the shared daemon, cannot.
-		if err := codexDaemonSocketGone(n.codexHome()); err != nil {
-			return proto.LauncherCheck{Agent: "codex", Error: err.Error()}
+	agent := agyAgent
+	_, captured := agyDispatch(ctx, name)
+	profile := captured || n.agyProfileLauncher(name)
+	if !profile {
+		agent = n.launcherAgent(ctx, name)
+		if argv, ok := n.codexArgv(name); ok && n.codexOnSharedDaemon(argv) {
+			// codex exec runs in its own process and passes while a start, which joins the shared daemon, cannot.
+			if err := codexDaemonSocketGone(n.codexHome()); err != nil {
+				return proto.LauncherCheck{Agent: "codex", Error: err.Error()}
+			}
 		}
 	}
 	dir, err := os.MkdirTemp("", launcherCheckDir)
@@ -79,6 +84,9 @@ func (n *Node) launcherCheckWith(ctx context.Context, name string, o launcherChe
 		if result, handled := n.runtimeLauncherCheck(ctx, h, name, dir, prompt, model); handled {
 			return result
 		}
+	}
+	if profile {
+		return proto.LauncherCheck{Agent: agyAgent, Error: "Antigravity profile runtime is unavailable"}
 	}
 	if agent == "claude" {
 		// The runtime may own authentication independently. This onboarding guard applies to the shell probe only.

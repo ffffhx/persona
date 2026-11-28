@@ -76,6 +76,9 @@ func (s *Service) modelProviderCompatible(p ModelPurpose, v ModelProvider, store
 	if externalProvider(v.ID) {
 		return false // a persisted main-chat pick is not a purpose configuration
 	}
+	if proto.IsAgyProfileLauncher(strings.TrimPrefix(v.ID, "launcher.")) {
+		stored = nil
+	}
 	compatible := v.Kind == p.Kind
 	if p.Kind == "launcher" && v.Kind == "api" { // a direct Messages API provider starts Claude on its gateway (#2455)
 		compatible = messagesAPI(v.API)
@@ -125,6 +128,9 @@ func (s *Service) modelProviderCompatible(p ModelPurpose, v ModelProvider, store
 func (s *Service) modelLauncherCompatible(p ModelPurpose, l ConfiguredLauncher, stored []storedLauncher) bool {
 	if proto.IsExternalLauncher(l.Name) || l.Source == proto.ExternalLauncherSource {
 		return p.ID == "assistant" && p.MachineID != "" && externalLauncherError(l.Launcher) == nil
+	}
+	if l.Source == "agy" && proto.IsAgyProfileLauncher(l.Name) {
+		stored = nil // Canonical runtime profiles have no managed overrides.
 	}
 	v := ModelProvider{ID: "launcher." + l.Name, Kind: "launcher", Agent: cmp.Or(l.AgentType, l.Agent), Model: l.Model}
 	for _, managed := range stored {

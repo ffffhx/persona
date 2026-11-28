@@ -82,7 +82,8 @@ func (s *Service) ranLauncher(ctx context.Context, t PlanTask) string {
 
 // managedLauncher: name is a Persona-managed launcher (Settings › Models), which a node runs through personad launch.
 func (s *Service) managedLauncher(ctx context.Context, name string) bool {
-	return name != "" && slices.ContainsFunc(s.storedLaunchers(ctx), func(l storedLauncher) bool { return l.Name == name })
+	_, ok := s.managedNamed(ctx, name)
+	return ok
 }
 
 // retryLaunchers are the launchers task t, whose start on computer m just failed with err, may start again with
@@ -113,12 +114,8 @@ func (s *Service) launcherAlternatives(ctx context.Context, m Device, t PlanTask
 	kind := "claude"
 	if i := slices.IndexFunc(configured, func(l ConfiguredLauncher) bool { return l.Name == failed }); i >= 0 {
 		kind = cmp.Or(configured[i].AgentType, kind)
-	} else {
-		for _, l := range s.storedLaunchers(ctx) {
-			if l.Name == failed {
-				kind = cmp.Or(l.AgentType(), kind)
-			}
-		}
+	} else if l, ok := s.managedNamed(ctx, failed); ok {
+		kind = cmp.Or(l.AgentType(), kind)
 	}
 	noManaged := s.personadMissing(ctx, t)
 	var out []string

@@ -440,6 +440,41 @@ end to end in `integrations/dsh/e2e/assistant.mjs`.
 
 ### Antigravity CLI
 
+The companion declares two account profiles in `integrations/antigravity/lib/runtime.js`.
+The paths below are relative to the node user's home.
+
+| Launcher | ACP process HOME |
+| --- | --- |
+| `agy-pro` | `~/.config/herdr-app/data/antigravity-profiles/pro/home` |
+| `agy-ultra` | `~/.config/herdr-app/data/antigravity-profiles/ultra/home` |
+| `agy` | The same home and ACP process as `agy-pro` |
+
+An AGY task with no launcher uses Pro. The node reserves all three names for the local
+companion, including in the assistant picker. A conflicting shell function, alias, helper,
+engine provider or managed entry cannot change their accounts. A managed launcher with a
+different name and agent `agy` can select either profile with a `HOME=...` line in its Env.
+The node expands a leading `~/` and sends HOME for starts, model discovery and health checks.
+An unrecognised HOME fails the request. The independent companion option `--agy-dir`
+can override Pro's CLI directory. Startup rejects the host's entire `~/.gemini` tree, including aliases to
+it and the resolved legacy CLI directory. Pro and Ultra must use distinct CLI directories.
+
+New session IDs are `agy-pro-<UUID>` and `agy-ultra-<UUID>`. The original companion and
+the first Pro profile release both issued `agy-<UUID>`. The companion lists and resumes
+a bare ID only when a native transcript or summary identifies a unique owner in the host
+or Pro store and Ultra has no conflicting record. Pro remembers newly issued scoped IDs
+in its CLI directory across restarts. Older Pro records without this marker can be addressed
+using either spelling. Missing or ambiguous ownership refuses the bare ID.
+
+For a future release, generate the embedded packages with `go generate ./internal/runtimepkg`
+from `server/` before building `./cmd/personad`. The built-in supervisor loads the embedded
+companion. An independent supervisor must use the matching companion package. On connection
+the node checks the AGY launcher's `agy_profile_protocol: 1` and the companion requires the
+node's `agy_profiles_v1` feature before accepting work. Mixed pairs refuse AGY dispatch.
+For an independently supervised upgrade, pause AGY dispatch before replacing either artifact
+and reopen it after the compatible pair connects. This also covers an older node with a shell fallback.
+A compatible pair advertises both profiles for tasks and the assistant upon connection.
+Profile homes must already contain the intended CLI account for authenticated work.
+
 The session's `last_text` preview contains assistant response text after the latest explicit user input. A new user
 input clears the previous reply preview, including input with no visible text. Thinking and tool records leave it empty
 until the assistant writes response text. This keeps user-authored questions out of awaiting-reply detection while

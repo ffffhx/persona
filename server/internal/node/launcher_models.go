@@ -75,11 +75,8 @@ func (n *Node) launcherModels(ctx context.Context, name, agentType string, refre
 		res, _ := launcherModelsOf(h, name)
 		return n.liveRuntimeModels(ctx, h, name, refresh, res)
 	}
-	if m, ok := n.managedLauncher(name); ok && m.AgentType() == "agy" {
-		if res, ok := n.agyRuntimeModels(); ok {
-			return n.liveRuntimeModels(ctx, n.runtimes.launcherRuntime("agy"), "agy", refresh, res)
-		}
-		return proto.LauncherModels{Agent: "agy", Models: []proto.AgentModel{}}, nil
+	if _, captured := agyDispatch(ctx, name); captured || n.agyProfileLauncher(name) {
+		return proto.LauncherModels{}, fmt.Errorf("Antigravity profile runtime is unavailable")
 	}
 	agent := n.launcherModelsAgent(ctx, name, agentType)
 	key := n.home + "\x00" + name + "\x00" + agent + "\x00" + n.executionFingerprint(name, modelExecution{})

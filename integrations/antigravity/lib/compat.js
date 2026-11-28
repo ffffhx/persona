@@ -12,8 +12,8 @@ export function daemonBinary(home, options) {
   return daemonCandidates(home, options).find((p) => p && existsSync(p)) || join(defaultStateRoot(home), 'bin', 'personad')
 }
 const MCP_PROXY = fileURLToPath(new URL('../mcp-proxy.mjs', import.meta.url))
-export function mcpServers(bin, pid, assistant) {
-  const env = []
+export function mcpServers(bin, pid, assistant, home) {
+  const env = home ? [{ name: 'HOME', value: home }] : []
   for (const [name, value] of [['PERSONA_SESSION_ID', pid], ...(assistant ? [['PERSONA_ASSISTANT', '1']] : [])]) {
     env.push({ name, value }, { name: legacyEnvName(name), value })
   }

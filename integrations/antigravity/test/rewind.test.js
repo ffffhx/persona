@@ -9,7 +9,7 @@ import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { createAgyRuntime } from '../lib/runtime.js'
 
 const RAW = '11111111-2222-4333-8444-555555555555'
-const SESSION = `agy-${RAW}`
+const SESSION = `agy-pro-${RAW}`
 const FAKE = fileURLToPath(new URL('./fake-acp-rewind.mjs', import.meta.url))
 const at = '2026-01-01T00:00:00Z'
 const records = [

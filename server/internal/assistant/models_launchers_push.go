@@ -72,7 +72,7 @@ func (s *Service) managedForNodes(ctx context.Context) ([]proto.ManagedLauncher,
 func (s *Service) nodeLaunchers(stored []storedLauncher) ([]proto.ManagedLauncher, error) {
 	out := []proto.ManagedLauncher{}
 	for _, l := range stored {
-		if l.Kind == "api" && !messagesAPI(l.API) {
+		if proto.IsAgyProfileLauncher(l.Name) || l.Kind == "api" && !messagesAPI(l.API) {
 			continue
 		}
 		m, err := s.openStoredLauncher(l)

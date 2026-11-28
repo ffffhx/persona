@@ -1,9 +1,9 @@
 import { daemonBinary, mcpServers } from './compat.js'
 import { contextWrapped, wirePackageName } from '../../runtime-sdk/lib/compat.js'
 // Antigravity (agy) runtime for Persona (docs/integrations/runtimes.md).
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join, normalize, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { createRuntime, installCurrent, interactionId, page, RpcError, snippet, summaryOf, verifyPackage } from '../../runtime-sdk/index.js'
 import { isAssistantDir } from '../../runtime-sdk/lib/identity.js'
@@ -24,8 +24,6 @@ import {
   RUNTIME,
   stepsToItems,
   transcriptStatus,
-  toAgyId,
-  toPersonaId,
   workspacePathOf,
 } from './map.js'
 
@@ -33,9 +31,230 @@ import {
 const UNKNOWN_MODEL = /\bunknown model\b|\bmodel_not_found\b/i
 const SIGNED_OUT = /\b(?:sign(?:ed)?|log(?:ged)?)[ -]?in\b/i
 
+// Resolve existing path components, including a symlinked parent of a not-yet-created CLI directory.
+function physicalPath(path) {
+  path = resolve(path)
+  try {
+    return realpathSync.native(path)
+  } catch (err) {
+    if (err.code !== 'ENOENT' || dirname(path) === path) throw err
+    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error('Dangling Antigravity CLI directory symlink')
+    return join(physicalPath(dirname(path)), basename(path))
+  }
+}
+
+// Walk existing ancestors by filesystem identity, including the parent of an uncreated path.
+function inConfigTree(path, root) {
+  const identity = statSync(root, { bigint: true, throwIfNoEntry: false })
+  const physicalRoot = physicalPath(root)
+  for (let dir = resolve(path); ; dir = dirname(dir)) {
+    if (dir === root || dir === physicalRoot) return true
+    if (identity) {
+      const entry = statSync(dir, { bigint: true, throwIfNoEntry: false })
+      if (entry && entry.dev === identity.dev && entry.ino === identity.ino) return true
+    } else if (basename(dir).toLowerCase() === basename(root).toLowerCase() &&
+        physicalPath(dirname(dir)) === dirname(physicalRoot)) {
+      // A missing reserved directory has no inode yet.
+      return true
+    }
+    if (dir === dirname(dir)) return false
+  }
+}
+
+// ACP keeps its account for the life of the process. Each profile owns its client, model catalog
+// and native transcript directory. The runtime socket and the package update lifecycle are shared.
 export function createAgyRuntime(options = {}) {
   const home = options.home || homedir()
-  const agyDir = options.agyDir || process.env.ANTIGRAVITY_CLI_CONFIG_DIR || join(home, '.gemini', 'antigravity-cli')
+  const root = join(home, '.config', 'herdr-app', 'data', 'antigravity-profiles')
+  const log = options.log || ((m) => console.error(m))
+  const legacyDir = join(home, '.gemini', 'antigravity-cli')
+  const profiles = new Map()
+  const launchers = ['agy', 'agy-pro', 'agy-ultra'].map((name) => ({
+    name, agent: RUNTIME, assistant: true, agy_profile_protocol: 1, models: [],
+    env: { HOME: join(root, name === 'agy-ultra' ? 'ultra' : 'pro', 'home') },
+  }))
+  const [alias, pro, ultra] = launchers
+  function selected(params) {
+    const def = launchers.find((l) => l.name === (params.launcher || 'agy'))
+    const profileHome = params.env?.HOME ?? def?.env.HOME
+    if (typeof profileHome !== 'string') throw new RpcError('Missing Antigravity profile HOME', 'invalid_params')
+    const home = normalize(profileHome)
+    if (def && home !== def.env.HOME) throw new RpcError('Antigravity launcher HOME conflicts with its profile', 'invalid_params')
+    const profile = profiles.get(home)
+    if (!profile) throw new RpcError('Unknown Antigravity profile HOME', 'invalid_params')
+    return profile.driver
+  }
+  // Before profiles, bare IDs belonged to the host store. The first profile release also
+  // issued them for Pro. Ultra always issued scoped IDs, but its evidence still vetoes a collision.
+  const historicalPro = new Set() // prefer the old ID in inventory once a client has resumed through it
+  function bareOwner(raw) {
+    const proStore = profiles.get(pro.env.HOME)
+    const hostHas = legacy.hasSession(raw)
+    const proHas = proStore.hasSession(raw)
+    if (hostHas === proHas || proStore.isNew(raw) || profiles.get(ultra.env.HOME).hasSession(raw)) return undefined
+    if (hostHas) return legacy
+    return proStore
+  }
+  function session(id) {
+    const match = /^agy-(?:(pro|ultra)-)?([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.exec(id)
+    if (!match) throw new RpcError('Invalid Antigravity session ID', 'not_found')
+    const [, profile, raw] = match
+    const owner = profile ? profiles.get((profile === 'pro' ? pro : ultra).env.HOME) : bareOwner(raw)
+    if (!owner) throw new RpcError('Cannot establish a unique original Antigravity session owner', 'not_found')
+    if (!profile && owner !== legacy && !historicalPro.has(raw)) {
+      historicalPro.add(raw)
+      rt.sessionsChanged(0)
+    }
+    return owner.driver
+  }
+  const driver = {
+    async listSessions() {
+      const proStore = profiles.get(pro.env.HOME)
+      const [hostRows, proRows, ultraRows] = await Promise.all(
+        [legacy, proStore, profiles.get(ultra.env.HOME)].map((p) => p.driver.listSessions()))
+      const rows = [...ultraRows]
+      const ownsBare = (store, raw) => {
+        try { return bareOwner(raw) === store } catch { return false }
+      }
+      for (const row of proRows) {
+        const raw = row.session_id.slice('agy-pro-'.length)
+        if (historicalPro.has(raw) && ownsBare(proStore, raw)) rows.push({ ...row, session_id: PREFIX + raw })
+        else rows.push(row)
+      }
+      for (const row of hostRows) {
+        if (ownsBare(legacy, row.session_id.slice(PREFIX.length))) rows.push(row)
+      }
+      return rows
+    },
+    start(p) {
+      if (p.resume) throw new RpcError('Use the original Antigravity session ID to continue', 'invalid_params')
+      return selected(p).start(p)
+    },
+    models: (p) => selected(p).models(p),
+    check: (p) => selected(p).check(p),
+    cursor: (id) => session(id).cursor(id),
+    watchChanged(id, watching, options) {
+      if (watching) return session(id).watchChanged(id, true, options)
+      // Ownership can change while watched. Release the timer in its original driver.
+      for (const store of [legacy, ...profiles.values()]) store.driver.watchChanged(id, false, options)
+    },
+  }
+  for (const method of ['items', 'item', 'send', 'interrupt', 'rename', 'close', 'modes', 'rewind']) {
+    driver[method] = (p) => session(p.session_id)[method](p)
+  }
+
+  const update = options.update?.store && typeof options.update.name === 'string' && typeof options.update.hash === 'string'
+    ? { ...options.update, name: wirePackageName(options.update.name) }
+    : undefined
+  const idleCheckMs = options.idleCheckMs ?? 5000
+  let want = ''
+  const bad = new Set()
+  let installing = false
+  let exiting = false
+  let idleTimer
+  let stopped = false
+  let catalogTimer
+  const rt = createRuntime(driver, {
+    runtime: RUNTIME,
+    name: LABEL,
+    agent: RUNTIME,
+    version: '0.2.0',
+    requires: ['agy_profiles_v1'],
+    onHub(online) {
+      if (online && rt.nodeHas('agy_profiles_v1')) void selected({}).models().catch((err) => log(`agy model discovery error: ${err.message}`))
+    },
+    launcher: 'agy',
+    modelSwitch: true,
+    launchers,
+    assistant: true,
+    socketPath: options.socketPath,
+    log,
+    ...(update ? { package: { name: update.name, hash: update.hash }, onUpdate: (offer) => void takeUpdate(offer) } : {}),
+    retryMs: options.retryMs,
+  })
+  for (const def of [pro, ultra]) {
+    const profileHome = def.env.HOME
+    const agyDir = (def === pro && options.agyDir) || join(profileHome, '.gemini', 'antigravity-cli')
+    const path = physicalPath(agyDir)
+    const hostConfig = dirname(legacyDir)
+    if (inConfigTree(agyDir, hostConfig) || inConfigTree(path, hostConfig) || inConfigTree(path, legacyDir)) {
+      throw new Error('Antigravity profile cannot use the legacy host CLI directory')
+    }
+    if (def === pro && path === physicalPath(join(ultra.env.HOME, '.gemini', 'antigravity-cli'))) {
+      throw new Error('Antigravity profiles must use distinct CLI directories')
+    }
+    const env = { HOME: profileHome, ANTIGRAVITY_CLI_CONFIG_DIR: path }
+    const profile = createProfile(options, rt, def.name, env, def.name + '-', (catalog) => {
+      Object.assign(def, catalog)
+      if (def === pro) Object.assign(alias, catalog)
+      rt.launchersChanged(launchers)
+    }, () => { if (want) void maybeExit() }, (id) => session(id) === profile.driver)
+    profiles.set(profileHome, profile)
+  }
+
+  // Legacy IDs can resume only in the original store. This driver is never offered for starts or probes.
+  const legacy = createProfile(options, rt, 'agy', { HOME: home, ANTIGRAVITY_CLI_CONFIG_DIR: legacyDir },
+    PREFIX, () => {}, () => { if (want) void maybeExit() })
+
+  function idle() {
+    return legacy.idle() && [...profiles.values()].every((p) => p.idle())
+  }
+  function stop() {
+    stopped = true
+    clearInterval(idleTimer)
+    clearInterval(catalogTimer)
+    rt.stop()
+    return Promise.all([legacy, ...profiles.values()].map((p) => p.stop()))
+  }
+  async function maybeExit() {
+    if (!want || !update?.exit || stopped || exiting || !idle()) return
+    exiting = true
+    const target = want
+    clearInterval(idleTimer)
+    await stop()
+    update.exit(target)
+  }
+
+  async function takeUpdate(offer) {
+    if (!update || installing || stopped || exiting || offer?.name !== update.name ||
+        offer.hash === update.hash || offer.hash === want || bad.has(offer.hash)) return
+    installing = true
+    try {
+      const { hash, files } = verifyPackage(await rt.fetchPackage(update.name), update.name)
+      if (stopped || exiting || hash === update.hash || bad.has(hash)) return
+      installCurrent(update.store, hash, files)
+      log(`installed ${update.name} ${hash.slice(0, 12)} from the node (running ${update.hash.slice(0, 12)})`)
+      if (!update.exit) return
+      want = hash
+      clearInterval(idleTimer)
+      idleTimer = setInterval(() => { void maybeExit() }, idleCheckMs)
+      idleTimer.unref?.()
+      await maybeExit()
+    } catch (err) {
+      bad.add(offer.hash)
+      log(`${update.name} update to ${String(offer?.hash || '').slice(0, 12)} failed: ${err.message}`)
+    } finally {
+      installing = false
+    }
+  }
+
+  return {
+    start() {
+      const refresh = () => selected({}).models({ refresh: true }).catch((err) => log(`agy model discovery error: ${err.message}`))
+      catalogTimer = setInterval(() => { if (rt.nodeHas('agy_profiles_v1')) void refresh() }, 300_000)
+      catalogTimer.unref?.()
+      return rt.start()
+    },
+    stop,
+    idle,
+  }
+}
+
+function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdle, sessionOwner) {
+  const agyDir = env.ANTIGRAVITY_CLI_CONFIG_DIR
+  const toPersonaId = (rawId) => prefix + rawId
+  const toAgyId = (pid) => pid.startsWith(prefix) ? pid.slice(prefix.length) : pid.slice(PREFIX.length)
+  const home = options.home || homedir()
   const personadBin = daemonBinary(home, options)
   const agyBin = options.agyBin || join(home, '.local', 'bin', 'agy')
   const log = options.log || ((m) => console.error(m))
@@ -69,6 +288,7 @@ export function createAgyRuntime(options = {}) {
 
   const acp = new AgyAcpClient({
     bin: existsSync(agyBin) ? agyBin : 'agy',
+    env,
     log,
     onPermissionRequest: async (params) => handlePermissionRequest(params),
   })
@@ -76,7 +296,6 @@ export function createAgyRuntime(options = {}) {
   let catalog = []
   let catalogAt = 0
   let catalogFlight
-  let catalogTimer
   // One agy acp process can keep the model list it had when the account's plan lapsed or the CLI signed out (#10368).
   let discoveredGeneration = -1 // the agy acp generation running when the latest successful discovery began
   let signedOut = false // the latest discovery failed because the CLI is signed out
@@ -84,23 +303,13 @@ export function createAgyRuntime(options = {}) {
   let freshRejection // a replacement process rejected this model too: { generation, model, listed }
   const catalogAbort = new AbortController()
   let stopped = false
-  const update = options.update?.store && typeof options.update.name === 'string' && typeof options.update.hash === 'string'
-    ? { ...options.update, name: wirePackageName(options.update.name) }
-    : undefined
-  const idleCheckMs = options.idleCheckMs ?? 5000
-  let want = ''
-  const bad = new Set()
-  let installing = false
-  let exiting = false
-  let idleTimer
   let leases = 0 // runtime calls, turns and native reads that use agy acp, each held for its whole run (#10368)
   let recycling // while agy acp is being replaced: new users wait for it and start on the new process
-  const launchers = [{ name: 'agy', agent: RUNTIME, models: [] }]
 
   function publishModels(entries = catalog) {
     catalog = mapModels(entries, readAgySettings().model)
     const selected = catalog.find((model) => model.default)
-    rt.launchersChanged([{ name: 'agy', agent: RUNTIME, model: selected?.name || readAgySettings().model || '', models: catalog }])
+    publishCatalog({ model: selected?.name || readAgySettings().model || '', models: catalog })
   }
 
   async function models(params = {}) {
@@ -110,7 +319,7 @@ export function createAgyRuntime(options = {}) {
     }
     if (!catalogFlight) {
       const generation = acp.generation
-      catalogFlight = discoverModels(acp.bin, { signal: catalogAbort.signal }).then((entries) => {
+      catalogFlight = discoverModels(acp.bin, { env: { ...process.env, ...env }, signal: catalogAbort.signal }).then((entries) => {
         if (!stopped) {
           catalogAt = Date.now()
           discoveredGeneration = generation
@@ -145,7 +354,7 @@ export function createAgyRuntime(options = {}) {
       return await fn()
     } finally {
       leases--
-      if (want) void maybeExit()
+      onIdle()
     }
   }
 
@@ -243,39 +452,6 @@ export function createAgyRuntime(options = {}) {
     rt.sessionsChanged()
   }
 
-  const rt = createRuntime(
-    {
-      listSessions,
-      items,
-      cursor,
-      item,
-      send,
-      interrupt,
-      start,
-      rename,
-      close,
-      modes,
-      models,
-      check,
-      rewind,
-      watchChanged,
-    },
-    {
-      runtime: RUNTIME,
-      name: LABEL,
-      agent: RUNTIME,
-      version: '0.1.0',
-      launcher: 'agy',
-      modelSwitch: true,
-      launchers,
-      assistant: true,
-      socketPath: options.socketPath,
-      log,
-      ...(update ? { package: { name: update.name, hash: update.hash }, onUpdate: (offer) => void takeUpdate(offer) } : {}),
-      retryMs: options.retryMs,
-    },
-  )
-
   acp.on('update', (params) => {
     const rawId = params?.sessionId
     const upd = params?.update
@@ -328,7 +504,7 @@ export function createAgyRuntime(options = {}) {
             if (turn.newMessage) turn.streamingText = ''
             turn.newMessage = false
             turn.streamingText += chunk
-            rt.stream(pid, turn.streamingText)
+            rt.stream(turn.address, turn.streamingText)
           }
         }
         break
@@ -415,6 +591,7 @@ export function createAgyRuntime(options = {}) {
   async function handlePermissionRequest(params) {
     const rawId = params?.sessionId
     const pid = toPersonaId(rawId)
+    const address = promptTurns.get(pid)?.address || pid
     const tc = params?.toolCall || {}
     const rawName = tc.title || tc.name || 'run_command'
     const { toolName, toolInput } = mapToolCall(rawName, tc.rawInput || tc.input || {})
@@ -437,9 +614,9 @@ export function createAgyRuntime(options = {}) {
     let res
     try {
       res = await rt.ask({
-        id: interactionId(pid, tc.toolCallId || String(Date.now())),
+        id: interactionId(address, tc.toolCallId || String(Date.now())),
         kind: 'permission',
-        session_id: pid,
+        session_id: address,
         tool_name: toolName,
         tool_input: toolInput,
         summary: summaryOf(toolName, toolInput),
@@ -450,7 +627,7 @@ export function createAgyRuntime(options = {}) {
     } finally {
       asks.delete(ac)
       if (asks.size === 0 && permissionAsks.get(rawId) === asks) permissionAsks.delete(rawId)
-      if (want) setImmediate(() => { void maybeExit() })
+      setImmediate(onIdle)
     }
 
     if (res?.allow && allowOpt) {
@@ -730,12 +907,19 @@ export function createAgyRuntime(options = {}) {
       const deltaItems = rewritten ? allItems : allItems.filter((it) => it.seq > prevSeq)
       lastPushedSeq.set(pid, toSeq)
       lastPushedHistory.set(pid, history)
-      rt.append(pid, {
+      const change = {
         items: deltaItems,
         fromSeq: rewritten ? 0 : prevSeq,
         toSeq,
         history,
-      })
+      }
+      rt.append(pid, change)
+      const alias = PREFIX + rawId
+      if (prefix === 'agy-pro-' && watchedPolls.has(alias)) {
+        try {
+          if (sessionOwner(alias)) rt.append(alias, change)
+        } catch { /* Unknown ownership suppresses the legacy watch. */ }
+      }
       rt.sessionsChanged()
     }
   }
@@ -811,7 +995,7 @@ export function createAgyRuntime(options = {}) {
 
     return chosen.map(({ rawId, pid, summary, native, cwd, mtimeMs, running, hasTranscript }) => {
       const transcript = transcriptOf(rawId, native || null)
-      if (!running) void readNativeError(rawId, native, transcript)
+      if (!running && prefix !== PREFIX) void readNativeError(rawId, native, transcript)
       const { steps, history } = transcript
       const parsed = stepsToItems(steps, { brainDir: brainDirOf(rawId), full: false, clientMsgIdFor: clientMsgIdFor(rawId) })
       if (!lastPushedSeq.has(pid)) lastPushedSeq.set(pid, parsed.toSeq)
@@ -838,7 +1022,7 @@ export function createAgyRuntime(options = {}) {
         rev: Math.max(1, parsed.toSeq),
         last_text: (hasTranscript || steps.length > 0) ? parsed.lastText : snippet(summary?.Preview || ''),
         model: sessionModels.get(rawId),
-        launcher: 'agy',
+        launcher,
         agent_label: LABEL,
         ...(!running && (parsed.turnError || promptFailures.get(rawId)?.fields)),
       }
@@ -858,7 +1042,7 @@ export function createAgyRuntime(options = {}) {
   // empty page here would take a new Claude Code session (no transcript yet) for an Antigravity one.
   function ownedId(sessionId) {
     const id = String(sessionId ?? '').trim()
-    if (!id.startsWith(PREFIX)) throw new RpcError(`Antigravity has no session ${id}`, 'not_found')
+    if (!id.startsWith(prefix) && !(launcher === 'agy-pro' && id.startsWith(PREFIX))) throw new RpcError(`Antigravity has no session ${id}`, 'not_found')
     return toAgyId(id)
   }
 
@@ -895,7 +1079,7 @@ export function createAgyRuntime(options = {}) {
 
   function mcpServersFor(pid, isAsst) {
     if (!existsSync(personadBin)) return []
-    return mcpServers(personadBin, pid, isAsst)
+    return mcpServers(personadBin, pid, isAsst, home)
   }
 
   /** A runtime call that uses agy acp, under a lease. A process from before the CLI signed in again is replaced first. */
@@ -987,6 +1171,10 @@ export function createAgyRuntime(options = {}) {
     if (isAsst) assistants.add(pid)
 
     try {
+      if (launcher === 'agy-pro') {
+        if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(rawId)) throw new Error('Invalid native Antigravity UUID')
+        mkdirSync(join(scopedDir, rawId), { recursive: true, mode: 0o700 })
+      }
       await loadSession(rawId, cwd, mcpServersFor(pid, isAsst))
       await applySessionOptions(rawId, {
         model: params.model || configuredModel(),
@@ -1018,7 +1206,7 @@ export function createAgyRuntime(options = {}) {
         updated_at: new Date().toISOString(),
         rev: 1,
         model: sessionModels.get(rawId),
-        launcher: 'agy',
+        launcher,
         effort: sessionModes.get(rawId)?.effort,
         agent_label: LABEL,
         space_id: cwd,
@@ -1059,7 +1247,7 @@ export function createAgyRuntime(options = {}) {
     }
     promptFailures.delete(rawId)
     promptTurns.set(pid, turn)
-    rt.streamEnd(pid)
+    rt.streamEnd(turn.address)
     syncTranscriptAppend(rawId)
   }
 
@@ -1075,7 +1263,7 @@ export function createAgyRuntime(options = {}) {
       if (isAsst) assistants.add(pid)
 
       await retryStaleModels(async () => {
-        await loadSession(rawId, cwd, mcpServersFor(pid, isAsst))
+        await loadSession(rawId, cwd, mcpServersFor(params.session_id, isAsst))
         await applySessionOptions(rawId, {
           model: params.model,
           permission_mode: params.mode,
@@ -1115,6 +1303,7 @@ export function createAgyRuntime(options = {}) {
       const pollTimer = setInterval(() => syncTranscriptAppend(rawId), 400)
       const turnToken = Symbol('turn')
       const turn = {
+        address: params.session_id,
         seq: nextTurnSeq++,
         userText: cleanUserText(params.text || ''),
         clientMsgId: typeof params.client_msg_id === 'string' && params.client_msg_id ? params.client_msg_id : undefined,
@@ -1186,7 +1375,7 @@ export function createAgyRuntime(options = {}) {
             }
             if (promptTurns.get(pid) === turn) {
               promptTurns.delete(pid)
-              rt.streamEnd(pid)
+              rt.streamEnd(turn.address)
             }
             if (activeTurns.get(pid)?.token === turnToken) {
               clearInterval(pollTimer)
@@ -1197,7 +1386,7 @@ export function createAgyRuntime(options = {}) {
             }
           } finally {
             leases--
-            if (want) void maybeExit()
+            onIdle()
           }
         })
       turn.promise = promise
@@ -1293,13 +1482,13 @@ export function createAgyRuntime(options = {}) {
         if (Date.now() >= deadline) throw new RpcError('The native rewind completed and its history is still synchronizing', 'rewind_failed')
         await new Promise((resolve) => setTimeout(resolve, 50))
       }
-      rt.streamEnd(pid)
+      rt.streamEnd(params.session_id)
       syncTranscriptAppend(rawId)
       rt.sessionsChanged()
       return { prompt: target.text, restore: 'conversation', code_restored: false, input_cleared: true }
     } finally {
       rewinding.delete(pid)
-      if (want) void maybeExit()
+      onIdle()
     }
   }
 
@@ -1328,45 +1517,10 @@ export function createAgyRuntime(options = {}) {
     return leases === 0 && !recycling && activeTurns.size === 0 && rewinding.size === 0 && checkTurns.size === 0 && !rt.busy()
   }
 
-  async function maybeExit() {
-    if (!want || !update?.exit || stopped || exiting || !idle()) return
-    exiting = true
-    const target = want
-    clearInterval(idleTimer)
-    await stop()
-    update.exit(target)
-  }
-
-  async function takeUpdate(offer) {
-    if (!update || installing || stopped || exiting || offer?.name !== update.name ||
-        offer.hash === update.hash || offer.hash === want || bad.has(offer.hash)) return
-    installing = true
-    try {
-      const { hash, files } = verifyPackage(await rt.fetchPackage(update.name), update.name)
-      if (stopped || exiting || hash === update.hash || bad.has(hash)) return
-      installCurrent(update.store, hash, files)
-      log(`installed ${update.name} ${hash.slice(0, 12)} from the node (running ${update.hash.slice(0, 12)})`)
-      if (!update.exit) return
-      want = hash
-      clearInterval(idleTimer)
-      idleTimer = setInterval(() => { void maybeExit() }, idleCheckMs)
-      idleTimer.unref?.()
-      await maybeExit()
-    } catch (err) {
-      bad.add(offer.hash)
-      log(`${update.name} update to ${String(offer?.hash || '').slice(0, 12)} failed: ${err.message}`)
-    } finally {
-      installing = false
-    }
-  }
-
   /** Resolves once agy is gone. */
   function stop() {
     stopped = true
-    clearInterval(idleTimer)
-    clearInterval(catalogTimer)
     catalogAbort.abort()
-    rt.stop()
     // A turn's transcript poll would otherwise keep running; acp.stop() fails the prompts themselves.
     for (const turn of activeTurns.values()) {
       clearInterval(turn.pollTimer)
@@ -1378,14 +1532,35 @@ export function createAgyRuntime(options = {}) {
     return acp.stop()
   }
 
+  // The two older releases used different spellings in the same Pro store. Remember
+  // newly issued scoped IDs across restarts so they never acquire a historical alias.
+  const scopedDir = join(agyDir, '.persona-scoped-ids')
+  function isNew(raw) {
+    return createdAt.has(raw) || !!statSync(join(scopedDir, raw), { throwIfNoEntry: false })
+  }
+
+  function hasSession(raw) {
+    if (createdAt.has(raw)) return true
+    const logs = join(brainDirOf(raw), '.system_generated', 'logs')
+    for (const name of ['transcript_full.jsonl', 'transcript.jsonl']) {
+      if (statSync(join(logs, name), { throwIfNoEntry: false })?.isFile()) return true
+    }
+    const path = join(agyDir, 'conversation_summaries.db')
+    if (!statSync(path, { throwIfNoEntry: false })) return false
+    // Any failure to inspect a store must refuse delivery rather than treating that store as empty.
+    const db = new DatabaseSync(path, { readOnly: true })
+    try {
+      return !!db.prepare('SELECT 1 FROM conversation_summaries WHERE conversation_id = ? LIMIT 1').get(raw)
+    } finally {
+      db.close()
+    }
+  }
+
   return {
-    start: () => {
-      void models().catch((err) => log(`agy model discovery error: ${err.message}`))
-      catalogTimer = setInterval(() => { void models({ refresh: true }).catch((err) => log(`agy model discovery error: ${err.message}`)) }, 300_000)
-      catalogTimer.unref?.()
-      return rt.start()
-    },
-    stop,
+    hasSession,
+    isNew,
+    driver: { listSessions, items, cursor, item, send, interrupt, start, rename, close, modes, models, check, rewind, watchChanged },
     idle,
+    stop,
   }
 }

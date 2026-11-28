@@ -163,6 +163,10 @@ func (n *Node) ensureManaged(ctx context.Context, name string) error {
 	if f.Name != name {
 		return fmt.Errorf("fetch the settings of %s: the hub answered for %q", name, f.Name)
 	}
+	// Never cache another account's settings under the revision captured before the pull.
+	if l.AgentType() == agyAgent && (l.Rev == "" || f.Withheld || f.Rev != l.Rev || f.AgentType() != agyAgent) {
+		return agyDispatchChanged(name)
+	}
 	f.Withheld, f.Rev = false, l.Rev
 	n.managed.mu.Lock()
 	defer n.managed.mu.Unlock()

@@ -36,8 +36,7 @@ func TestAgyBridgeSupervisesAndYieldsToExternalRuntime(t *testing.T) {
 
 	n, hub := runtimeNode(t)
 	assistantHub(hub)
-	hello := assistantRuntimeHello()
-	hello["runtime"], hello["agent"], hello["launcher"] = "agy", "agy", "agy"
+	hello := agyProfileHello(n.home)
 	ext := dialRuntime(t, n, hello)
 
 	// While an external agy runtime is connected, the built-in supervisor yields.

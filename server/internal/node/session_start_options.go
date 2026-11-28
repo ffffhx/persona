@@ -65,7 +65,7 @@ func (n *Node) workSessionOptions(ctx context.Context, name, configuredAgent, ho
 		return opts, workStartRefused("work_launcher_unavailable", "No session host can start this launcher.")
 	}
 	managed, isManaged := n.managedLauncher(name)
-	if isManaged && managed.AgentType() == "agy" {
+	if _, captured := agyDispatch(ctx, name); captured || proto.IsAgyProfileLauncher(name) || isManaged && managed.AgentType() == "agy" {
 		return opts, workStartRefused("work_launcher_unavailable", "The launcher runtime is offline.")
 	}
 	list, err := n.launchers(ctx)

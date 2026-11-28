@@ -223,6 +223,11 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 		}
 		hello.Instance = strings.TrimSpace(hello.Instance)
 		hello.Launchers = cleanLaunchers(hello.Launchers)
+		if hello.Runtime == agyRuntimeID && !slices.ContainsFunc(hello.Launchers, func(l runtimeLauncher) bool {
+			return l.Name == "agy" && l.AgyProfileProtocol == 1
+		}) {
+			return nil, errors.New("Antigravity companion lacks agy_profiles_v1")
+		}
 		stale, err := rh.reg.hello(h, hello, rh.reservedID)
 		if err != nil {
 			rh.logger.Printf("runtime %s #%d refused: %v", hello.Runtime, h.serial, err)
@@ -258,7 +263,7 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 		// sessions over (runtimecontrol.go). workspaces: runtime.workspaces is kept and, for a runtime with
 		// caps.workspaces that is the machine's engine, listed as its catalog and asked to make worktrees
 		// (runtimeworkspaces.go).
-		features := []string{"prefer_running", "resume_argv", "handover", "transcript", "launchers", "start_params", "modes", "resume", "codex_thread", "unlisted_transcripts", "workspaces", "usage"}
+		features := []string{"prefer_running", "resume_argv", "handover", "transcript", "launchers", "start_params", "agy_profiles_v1", "modes", "resume", "codex_thread", "unlisted_transcripts", "workspaces", "usage"}
 		if !h.isDaemon() {
 			features = append(features, "leader_tools")
 		}
