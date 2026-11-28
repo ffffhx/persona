@@ -3,10 +3,10 @@
 // rows as the Lark card, with an Accept button for each task to verify and a Handled button for each question that can wait
 // (docs/extensions/bots.md "Morning and evening briefings").
 import { openTask } from "../../lib/handoff";
-import { type ReactNode, useRef, useState } from "react";
+import { lazy, Suspense, type ReactNode, useRef, useState } from "react";
 import { errorText } from "../../lib/api";
 import { putTodo, refreshTodos } from "../../lib/store";
-import { updateTodo } from "../../lib/todos";
+import { updateTodo, type Todo } from "../../lib/todos";
 import { acceptBrief, briefBody, briefSetupPage, failedKey, handledLater, type BriefBody, type BriefRow, type FeedItem } from "../../lib/feed";
 import { shortDuration } from "../../lib/format";
 import { navigate } from "../../lib/router";
@@ -16,6 +16,19 @@ import { formatDate, t } from "../../i18n";
 import { Button, cx, toast } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
 import { TodoStageBar } from "../TodoStageBar";
+import type { ReviewConclusionSlotProps } from "./ReviewConclusion";
+
+const LazyReviewConclusion = lazy(() => import("./ReviewConclusion"));
+
+export function ReviewConclusionSlot(props: ReviewConclusionSlotProps & { placeholder?: ReactNode }) {
+  const { placeholder, ...rest } = props;
+  const loading = placeholder ?? (props.mode === "folded" ? props.fallback : null);
+  return (
+    <Suspense fallback={loading}>
+      <LazyReviewConclusion {...(rest as ReviewConclusionSlotProps)} />
+    </Suspense>
+  );
+}
 
 /** A section's rows shown at once (the hub cuts the lists as its card does; the totals say how many there were). */
 function Section({ icon, tint, title, children }: { icon: IconName; tint: string; title: string; children: React.ReactNode }) {
@@ -77,7 +90,7 @@ function acceptLabel(row: BriefRow): { label: string; title: string } {
   return { label: t("assistant-brief.accept"), title: t("assistant-brief.accept_row", { title: row.title }) };
 }
 
-export function AcceptRow({ row, stacked = false, admission, onBusyChange, blocked = false, secondary, hideTitle = false, supervisionDetails, manager }: { row: BriefRow; stacked?: boolean; admission?: { current: boolean }; onBusyChange?: (busy: boolean) => void; blocked?: boolean; secondary?: ReactNode; hideTitle?: boolean; supervisionDetails?: string[]; manager?: string }) {
+export function AcceptRow({ row, stacked = false, admission, onBusyChange, blocked = false, secondary, hideTitle = false, supervisionDetails, manager, todo, feed }: { row: BriefRow; stacked?: boolean; admission?: { current: boolean }; onBusyChange?: (busy: boolean) => void; blocked?: boolean; secondary?: ReactNode; hideTitle?: boolean; supervisionDetails?: string[]; manager?: string; todo?: Todo; feed?: readonly FeedItem[] }) {
   const [state, setState] = useState<Accepting>("idle");
   const [detailsOpen, setDetailsOpen] = useState(false);
   // Admit either action synchronously, before React disables the other button.
@@ -143,8 +156,8 @@ export function AcceptRow({ row, stacked = false, admission, onBusyChange, block
     {/* Narrow (the tray, a phone's chat column; `stacked` always): the words take the whole width, the secondary buttons
         one row under them and the primary its own full-width line, so the words are never a four-letter column (#5569). */}
     <div className={cx("flex items-center", stacked ? "flex-wrap gap-x-2 gap-y-3 py-0.5" : "gap-3 py-1.5 @max-md:flex-wrap @max-md:gap-y-2")}>
-      {/* stacked, top to bottom: the task, what is asked, what is recommended, how long it has waited; the buttons
-          follow after a larger gap, so the words and the actions read as two groups */}
+      {/* stacked, top to bottom: the task, what is asked, its conclusion & links, what is recommended, how long it has
+          waited; the buttons follow after a larger gap, so the words and the actions read as two groups */}
       <div className={cx("min-w-0", stacked ? "flex w-full flex-col gap-1.5" : "flex-1 @max-md:w-full @max-md:flex-none")}>
         {!hideTitle && <div className={cx("font-medium [overflow-wrap:anywhere]", stacked ? "text-sm font-semibold" : "text-[13.5px]")}>{row.title}</div>}
         {shownVerdict && (
@@ -152,7 +165,14 @@ export function AcceptRow({ row, stacked = false, admission, onBusyChange, block
             {shownVerdict}
           </div>
         )}
-        {shownDetail && <div className="text-label text-ink-2 [overflow-wrap:anywhere]">{shownDetail}</div>}
+        <ReviewConclusionSlot
+          mode="block"
+          todo={todo}
+          row={row}
+          feed={feed}
+          showEmpty={!deciding}
+          placeholder={shownDetail ? <div className="text-label text-ink-2 [overflow-wrap:anywhere]">{shownDetail}</div> : null}
+        />
         {row.recommend && <div className="text-label text-ink-2 [overflow-wrap:anywhere]" data-brief-recommend>{t("assistant-brief.recommend", { option: row.recommend })}</div>}
         {foldedDetails.length > 0 && (
           <div className="flex flex-col gap-1">

@@ -38,5 +38,13 @@
   "recorded_not_delivered": "已记下，Agent 已停，督办会接手",
   "setup_head": "建议的设置",
   "setup_intro": "根据 Persona 自己过去 7 天的记录算出，写明了自己时间范围的那一项除外。什么都没有改动：下面每一项在你自己改动之前都保持原样。",
-  "setup_open": "打开设置"
+  "setup_open": "打开设置",
+  "no_conclusion": "暂无结论",
+  "conclusion_expand": "展开",
+  "conclusion_evidence": "证据：{text}",
+  "conclusion_caveat": "遗留/风险：{text}",
+  "conclusion_criteria_met": "验收 {count}",
+  "link_report": "报告",
+  "link_conversation": "对话",
+  "link_reference": "链接"
 }

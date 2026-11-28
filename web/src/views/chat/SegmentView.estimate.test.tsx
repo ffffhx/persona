@@ -71,4 +71,23 @@ describe("an exchange's guessed height", () => {
     draw(plain);
     expect(estimate()).toBe(without);
   });
+
+  it("estimates fenced code blocks without wrapping every long code line (avoids .seg-cv height jumps)", () => {
+    const code = "```ts\n" + Array.from({ length: 24 }, (_, k) => `export function step${k}(input: string): string { return input.trim().toUpperCase(); }`).join("\n") + "\n```";
+    const nodes = [{ kind: "step", step: { kind: "text", item: { id: "a1", seq: 2, role: "assistant", kind: "text", text: `Intro\n\n${code}\n\nOutro` } } }] as never[];
+    const h = segmentHeight(undefined, nodes);
+    // 24 horizontal code lines (~19 px each + chrome) + intro/outro should be ~600-700 px, not ~1300 px.
+    expect(h).toBeGreaterThan(550);
+    expect(h).toBeLessThan(760);
+  });
+
+  it("handles tilde fences (~~~) and 4-backtick nested fences per CommonMark", () => {
+    const longLine = "export function longIdentifier(input: string): string { return input.trim().toUpperCase(); }";
+    const tilde = "~~~ts\n" + Array.from({ length: 20 }, () => longLine).join("\n") + "\n~~~";
+    const nested = "````markdown\n```ts\n" + Array.from({ length: 18 }, () => longLine).join("\n") + "\n```\n````";
+    const hTilde = segmentHeight(undefined, [{ kind: "step", step: { kind: "text", item: { id: "a2", seq: 3, role: "assistant", kind: "text", text: tilde } } }] as never[]);
+    const hNested = segmentHeight(undefined, [{ kind: "step", step: { kind: "text", item: { id: "a3", seq: 4, role: "assistant", kind: "text", text: nested } } }] as never[]);
+    expect(hTilde).toBe(52 + 20 * 19 + 8);
+    expect(hNested).toBe(52 + 20 * 19 + 8);
+  });
 });

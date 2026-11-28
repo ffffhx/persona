@@ -75,7 +75,7 @@ export function NavRail({ ticks, total, scroller, onJump, reset }: {
       const content = lineParent(scroller);
       // Wide chats already have a margin. Add only the missing clearance, keeping that column centered.
       const margin = Math.max(0, (scroller.clientWidth - content.clientWidth) / 2);
-      scroller.style.setProperty("--chat-nav-clearance", `${Math.max(0, M.width + M.edgeGap + M.endInset - margin)}px`);
+      const clearance = `${Math.max(0, M.width + M.edgeGap + M.endInset - margin)}px`;
       const rows = new Map<string, HTMLElement>();
       for (const el of content.children) {
         const child = el.firstElementChild;
@@ -86,6 +86,10 @@ export function NavRail({ ticks, total, scroller, onJump, reset }: {
         const row = rows.get(tick.lineId ?? tick.id);
         return row ? [{ index, top: row.getBoundingClientRect().top - top + scroller.scrollTop }] : [];
       });
+      // Write CSS custom property AFTER all DOM reads, and only when changed, to avoid forced synchronous reflow.
+      if (scroller.style.getPropertyValue("--chat-nav-clearance") !== clearance) {
+        scroller.style.setProperty("--chat-nav-clearance", clearance);
+      }
     }
     const index = activeNavRailOffset(offsets.current, scroller.scrollTop + M.activeOffset);
     setActive(index === null ? null : list.current[index]?.id ?? null);

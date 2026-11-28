@@ -23,7 +23,9 @@ import { quoteSummary, showsBody, showsHistory, useLarkDisplay, useLarkDisplaySt
 import { keepSameMessages, keepSameStates } from "../../lib/lark-reuse";
 import type { LarkPerson } from "../../lib/lark-people";
 import { canAddPin, changeChatPin, needsRecheck, pinProblemText, type ChatPinTarget } from "../../lib/lark-pins";
-import { firstAtOrAfter, historyProblem, type HistoryProblem, latestOf, nearTop, newMessagesLineAt, OlderPaging, screensFromEnd, showsJumpToLatest, showsJumpUp } from "../../lib/lark-history";
+import { firstAtOrAfter, historyProblem, type HistoryProblem, latestOf, nearTop, newMessagesLineAt, OlderPaging, showsJumpToLatest, showsJumpUp } from "../../lib/lark-history";
+import { jumpLabel } from "../../lib/disclosure";
+import { useStickToBottom } from "../../lib/use-stick-to-bottom";
 import { initialCursor, LarkReadTracker } from "../../lib/lark-read";
 import { clickLink, linkHref, prefetchLink } from "../../lib/links";
 import { isResumed } from "../../lib/reconnect";
@@ -196,7 +198,6 @@ function LarkThreadBody({ chat, pinsOpen = false, onPinsOpen }: LarkThreadProps)
   const [reacting, setReacting] = useState<LarkMessage | null>(null);
   const [person, setPerson] = useState<{ id: string; name: string; avatar?: string; bot?: boolean } | null>(null);
   const [direct, setDirect] = useState<{ feed: string; name: string } | null>(null);
-  const scroller = useRef<HTMLDivElement>(null);
   const composer = useRef<LarkComposerHandle>(null);
   const support = useAttachmentSupport();
   const anchor = useRef<{ height: number; top: number; id?: string; offset?: number } | null>(null);
@@ -215,9 +216,19 @@ function LarkThreadBody({ chat, pinsOpen = false, onPinsOpen }: LarkThreadProps)
   const [, setPagingTick] = useState(0);
   const latest = useRef<LarkPage | null>(null);
   const toEnd = useRef(false);
+  const prevTail = useRef<string | undefined>(undefined);
   const windowGen = useRef(0);
   const [jumpShown, setJumpShown] = useState(false);
   const [jumping, setJumping] = useState(false);
+  const pin = useStickToBottom({
+    resetKey: `${feed}/${ol ?? ""}/${land ?? ""}`,
+    initialPinned: !land,
+    suspendFollow: () => Boolean(anchor.current || jumpTo.current || !placed.current),
+    onUserScroll: () => {
+      toEnd.current = false;
+    },
+  });
+  const scroller = pin.scroller;
   // "First unread" (while it lies above the screen) and "You were mentioned" (wherever it is), until that message has been
   // on screen since the window last moved (iOS LarkChatView mention pill); `reached` remembers which ones were.
   const reached = useRef({ unread: false, mention: false });
@@ -243,6 +254,7 @@ function LarkThreadBody({ chat, pinsOpen = false, onPinsOpen }: LarkThreadProps)
     paging.current.reset();
     latest.current = null;
     toEnd.current = false;
+    prevTail.current = undefined;
     windowGen.current++;
     setJumpShown(false);
     setJumping(false);
@@ -299,16 +311,11 @@ function LarkThreadBody({ chat, pinsOpen = false, onPinsOpen }: LarkThreadProps)
       api<LarkPage>(larkPath(`${base}?limit=${PAGE}`, ol, manager))
         .then((r) => {
           if (gen !== windowGen.current) return;
-          // A list showing its newest message keeps showing it as more come in (iOS larkFollowsEnd).
-          const el = scroller.current;
-          const follow = Boolean(el && screensFromEnd(el) < 0.05);
           setPage((cur) => {
             if (!cur) return cur;
             const messages = keepSameMessages(cur.messages, mergeMessages(cur.messages, r.messages ?? []));
-            // nothing new: the page stays the same object and nothing renders; the list is only told to follow its
-            // end for a page that draws, or a stale flag would move it on a later change
+            // nothing new: the page stays the same object and nothing renders
             if (messages === cur.messages) return cur;
-            if (follow) toEnd.current = true;
             return { ...cur, messages };
           });
         })
@@ -328,36 +335,60 @@ function LarkThreadBody({ chat, pinsOpen = false, onPinsOpen }: LarkThreadProps)
   }, [feed, ol, manager, base, receiptsChanged, recheckDay]);
 
   // First paint: at the first new message (a little of what came before shows above it), else at the bottom.
+  // Subsequent tail updates follow ONLY while pinned (`pin.atEnd.current`), never moving scrollTop when unpinned.
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el || !page) return;
+    const tail = page.messages.at(-1)?.id;
+    const hadTail = prevTail.current;
+    prevTail.current = tail;
     if (toEnd.current) {
       toEnd.current = false;
-      el.scrollTop = el.scrollHeight;
+      if (pin.atEnd.current && !pin.readerAlreadyLeft(el)) {
+        pin.stopFollow();
+        pin.setScroll(el, el.scrollHeight);
+      }
       return;
     }
     if (jumpTo.current) {
       const target = el.querySelector<HTMLElement>(`[data-mid="${CSS.escape(jumpTo.current)}"]`);
       jumpTo.current = null;
-      if (target) el.scrollTop = Math.max(0, target.offsetTop - el.clientHeight / 3);
+      if (target) {
+        pin.follow(false);
+        pin.setScroll(el, Math.max(0, target.offsetTop - el.clientHeight / 3));
+      }
       return;
     }
     if (anchor.current) {
       const a = anchor.current;
       anchor.current = null;
       const held = a.id ? el.querySelector<HTMLElement>(`[data-mid="${CSS.escape(a.id)}"]`) : null;
-      if (held && a.offset !== undefined) el.scrollTop += held.getBoundingClientRect().top - el.getBoundingClientRect().top - a.offset;
-      else el.scrollTop = a.top + (el.scrollHeight - a.height);
+      if (held && a.offset !== undefined) pin.setScroll(el, el.scrollTop + held.getBoundingClientRect().top - el.getBoundingClientRect().top - a.offset);
+      else pin.setScroll(el, a.top + (el.scrollHeight - a.height));
       return;
     }
-    if (placed.current) return;
-    placed.current = true;
-    const at = firstAtOrAfter(page.messages, land);
-    const target = at ? el.querySelector<HTMLElement>(`[data-mid="${CSS.escape(at.id)}"]`) : null;
-    if (target) el.scrollTop = Math.max(0, target.offsetTop - 64);
-    else el.scrollTop = el.scrollHeight;
-    if (at && focus && comparePosition(at.position, focus) === 0) setFlash((f) => ({ id: at.id, n: (f?.n ?? 0) + 1 }));
-  }, [page, land, focus]);
+    if (!placed.current) {
+      placed.current = true;
+      const at = firstAtOrAfter(page.messages, land);
+      const target = at ? el.querySelector<HTMLElement>(`[data-mid="${CSS.escape(at.id)}"]`) : null;
+      if (target) {
+        pin.setScroll(el, Math.max(0, target.offsetTop - 64));
+        pin.follow(false);
+      } else {
+        pin.setScroll(el, el.scrollHeight);
+        pin.follow(!page.has_newer);
+      }
+      if (at && focus && comparePosition(at.position, focus) === 0) setFlash((f) => ({ id: at.id, n: (f?.n ?? 0) + 1 }));
+      return;
+    }
+    if (tail && tail !== hadTail && !page.has_newer) {
+      if (pin.atEnd.current) {
+        if (!pin.readerAlreadyLeft(el)) pin.followLater();
+      } else {
+        pin.markNew();
+      }
+    }
+  }, [page, land, focus, scroller, pin.atEnd, pin.follow, pin.followLater, pin.markNew, pin.readerAlreadyLeft, pin.setScroll, pin.stopFollow]);
 
   const loadNewer = useCallback(async () => {
     const p = pageRef.current;
@@ -436,10 +467,11 @@ function LarkThreadBody({ chat, pinsOpen = false, onPinsOpen }: LarkThreadProps)
     const el = scroller.current;
     if (!p || !el) return;
     if (!p.has_newer) {
-      el.scrollTo({ top: el.scrollHeight, behavior: scrollBehavior() });
+      pin.toEnd();
       return;
     }
     const gen = ++windowGen.current;
+    const seqBefore = pin.userScrollSeq.current;
     paging.current.reset();
     anchor.current = null;
     jumpTo.current = null;
@@ -447,6 +479,7 @@ function LarkThreadBody({ chat, pinsOpen = false, onPinsOpen }: LarkThreadProps)
     reached.current = { unread: false, mention: false };
     const kept = latest.current;
     if (kept) {
+      pin.follow(true);
       toEnd.current = true;
       setPage({ ...p, ...kept });
     } else {
@@ -456,21 +489,24 @@ function LarkThreadBody({ chat, pinsOpen = false, onPinsOpen }: LarkThreadProps)
       const r = await api<LarkPage>(larkPath(`${base}?limit=${PAGE}`, ol, manager));
       if (gen !== windowGen.current) return;
       const fresh = mergeMessages([], r.messages ?? []);
-      const box = scroller.current;
+      const stillFollowing = pin.userScrollSeq.current === seqBefore && (!kept || pin.atEnd.current);
       setPage((cur) => {
         if (!cur) return cur;
-        if (!kept) return { ...cur, ...r, messages: keepSameMessages(cur.messages, fresh) };
+        if (!kept) return stillFollowing ? { ...cur, ...r, messages: keepSameMessages(cur.messages, fresh) } : cur;
         const have = new Set(cur.messages.map((m) => m.id));
         if (fresh.some((m) => have.has(m.id))) return { ...cur, messages: keepSameMessages(cur.messages, mergeMessages(cur.messages, fresh)) };
-        return box && screensFromEnd(box) < 0.05 ? { ...cur, ...r, messages: keepSameMessages(cur.messages, fresh) } : cur;
+        return stillFollowing ? { ...cur, ...r, messages: keepSameMessages(cur.messages, fresh) } : cur;
       });
-      if (!kept || (box && screensFromEnd(box) < 0.05)) toEnd.current = true;
+      if (stillFollowing) {
+        pin.follow(true);
+        toEnd.current = true;
+      }
     } catch (e) {
       if (!kept) toast(errorText(e), "error");
     } finally {
       if (gen === windowGen.current) setJumping(false);
     }
-  }, [base, ol, manager]);
+  }, [base, ol, manager, scroller, pin.atEnd, pin.follow, pin.toEnd, pin.userScrollSeq]);
 
   // "First unread" / "You were mentioned": to that message when the window holds it, else the window around it
   // replaces this one (as a Pin does); the mention is lit up when it lands.
@@ -484,7 +520,9 @@ function LarkThreadBody({ chat, pinsOpen = false, onPinsOpen }: LarkThreadProps)
     const have = first && !(comparePosition(position, first.position) < 0 && p.has_older) ? firstAtOrAfter(p.messages, position) : undefined;
     const row = have ? el.querySelector<HTMLElement>(`[data-mid="${CSS.escape(have.id)}"]`) : null;
     if (have && row) {
+      pin.follow(false);
       el.scrollTo({ top: Math.max(0, row.offsetTop - 64), behavior: scrollBehavior() });
+      pin.syncPosition(el);
       light(have.id);
       return;
     }
@@ -608,14 +646,12 @@ function LarkThreadBody({ chat, pinsOpen = false, onPinsOpen }: LarkThreadProps)
       return false;
     }
     setReplyTo(null);
+    pin.follow(true);
+    toEnd.current = true;
     // the box is free again at once: the sends go on in the background (#1176)
     void outbox.send(outs);
-    setTimeout(() => {
-      const el = scroller.current;
-      if (el) el.scrollTop = el.scrollHeight;
-    }, 10);
     return true;
-  }, [outbox]);
+  }, [outbox, pin.follow]);
 
   // My reaction on or off: shown at once, put back when the hub says no.
   const toggleReaction = useCallback(async (m: LarkMessage, key: string) => {
@@ -664,7 +700,15 @@ function LarkThreadBody({ chat, pinsOpen = false, onPinsOpen }: LarkThreadProps)
       }}
     >
       <div className="relative flex min-h-0 flex-1 flex-col">
-      <div ref={scroller} onScroll={checkScroll} className="min-h-0 flex-1 overflow-y-auto">
+      <div
+        ref={pin.scrollRef}
+        onScroll={() => {
+          pin.onScroll();
+          checkScroll();
+        }}
+        data-lark-scroll
+        className={cx("min-h-0 flex-1 overflow-y-auto", !pin.away && "[overflow-anchor:none]")}
+      >
         <div className="mx-auto max-w-[760px] px-2 py-3 sm:px-4">
           {page.has_older && (
             <OlderHeader auto={autoOlder} loading={paging.current.loading} problem={paging.current.problem} onLoad={() => void loadOlder(true)} />
@@ -733,10 +777,10 @@ function LarkThreadBody({ chat, pinsOpen = false, onPinsOpen }: LarkThreadProps)
           )}
         </div>
       )}
-      {jumpShown && (
+      {(jumpShown || pin.away) && (
         <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center">
-          <JumpPill icon="arrowDown" busy={jumping} disabled={jumping} onClick={() => void jumpToLatest()} testId="lark-jump-latest">
-            {t("inbox-larkthread.jump_latest")}
+          <JumpPill icon="arrowDown" busy={jumping} disabled={jumping} hasNew={pin.newSince} onClick={() => void jumpToLatest()} testId="lark-jump-latest">
+            {pin.newSince ? jumpLabel(true) : t("inbox-larkthread.jump_latest")}
           </JumpPill>
         </div>
       )}
@@ -814,14 +858,16 @@ function LarkThreadBody({ chat, pinsOpen = false, onPinsOpen }: LarkThreadProps)
 }
 
 /** A pill floating over the list that jumps somewhere in it ("Back to latest" draws the same). */
-function JumpPill({ icon, busy, disabled, onClick, testId, children }: { icon: "arrowUp" | "arrowDown" | "at"; busy: boolean; disabled: boolean;
-  onClick: () => void; testId: string; children: ReactNode }) {
+function JumpPill({ icon, busy, disabled, hasNew, onClick, testId, children }: { icon: "arrowUp" | "arrowDown" | "at"; busy: boolean; disabled: boolean;
+  hasNew?: boolean; onClick: () => void; testId: string; children: ReactNode }) {
   return (
     <button
       type="button"
       onClick={onClick}
       disabled={disabled}
       data-testid={testId}
+      data-jump-pill={icon === "arrowDown" ? "" : undefined}
+      data-new-messages={hasNew ? "true" : undefined}
       className="pointer-events-auto inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full bg-surface px-3 text-[12px] font-medium text-ink shadow-raised transition-transform duration-150 active:scale-[0.96]"
       style={{ animation: "fade-up 180ms ease-out both" }}
     >

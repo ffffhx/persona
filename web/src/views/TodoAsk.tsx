@@ -6,12 +6,13 @@
 import { useState } from "react";
 import { t } from "../i18n";
 import { errorText } from "../lib/api";
-import { acceptBrief, setRoute } from "../lib/feed";
+import { acceptBrief, setRoute, useFeed, type FeedItem } from "../lib/feed";
 import { conversationPage } from "../lib/conversation-page";
 import { navigate } from "../lib/router";
 import { stateName } from "../lib/state-labels";
 import { refreshTodos } from "../lib/store";
 import { agentConclusionLine, isSupervisionText } from "../lib/supervision";
+import { extractReviewConclusion, isBoilerplateConclusion } from "../lib/review-conclusion";
 import { askTake, askTone, openAsk, type AskTake, type Todo, type TodoAsk } from "../lib/todos";
 import { Button, cx, toast } from "../ui/atoms";
 import { Icon, type IconName } from "../ui/icons";
@@ -83,21 +84,26 @@ export function TodoAskLine({ todo, className }: { todo: Todo; className?: strin
 }
 
 /** Splits a task ask into a concise default conclusion line and any supervision process text to fold under Details. */
-function conciseAsk(todo: Pick<Todo, "supervision">, ask: TodoAsk): { line: string; folded?: string } {
+function conciseAsk(todo: Todo, ask: TodoAsk, feed?: readonly FeedItem[]): { line: string; folded?: string } {
   const agentLine = agentConclusionLine(todo.supervision);
   const chatter = isSupervisionText(ask.verdict);
   if (chatter || (ask.outcome === "done" && agentLine && agentLine !== ask.verdict)) {
     const line = agentLine || (ask.outcome === "decide" ? stateName("needs_you") : ask.outcome === "cannot" ? ask.verdict : stateName("done"));
     return { line, folded: line !== ask.verdict ? ask.verdict : undefined };
   }
+  if (ask.outcome !== "decide" && isBoilerplateConclusion(ask.verdict)) {
+    const c = extractReviewConclusion({ todo, row: { verdict: ask.verdict, outcome: ask.outcome, recommend: ask.recommend }, feed });
+    if (c.oneLine) return { line: c.oneLine };
+  }
   return { line: ask.verdict };
 }
 
 function AskLine({ todo, ask, className }: { todo: Todo; ask: TodoAsk; className?: string }) {
   const { taking, take } = useTakeAsk(todo, ask);
+  const feed = useFeed((s) => (todo.origin ? s.feeds[todo.origin] : undefined));
   const what = askTake(ask);
   const tone = askTone(ask);
-  const { line } = conciseAsk(todo, ask);
+  const { line } = conciseAsk(todo, ask, feed);
   const recommend = ask.recommend ? t("assistant-brief.recommend", { option: ask.recommend }) : "";
   return (
     <div data-testid="todo-ask" data-ask={ask.outcome || "deployed"} className={cx("flex min-w-0 items-start gap-2 text-[12px]", className)}>
@@ -155,10 +161,11 @@ export function TodoAskPanel({ todo }: { todo: Todo }) {
 function AskPanel({ todo, ask }: { todo: Todo; ask: TodoAsk }) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const { taking, take } = useTakeAsk(todo, ask);
+  const feed = useFeed((s) => (todo.origin ? s.feeds[todo.origin] : undefined));
   const what = askTake(ask);
   const tone = askTone(ask);
   const decide = ask.outcome === "decide";
-  const { line, folded } = conciseAsk(todo, ask);
+  const { line, folded } = conciseAsk(todo, ask, feed);
   return (
     <section
       aria-label={stateName("needs_you")}

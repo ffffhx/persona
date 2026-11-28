@@ -42,5 +42,13 @@
   "now": "現在",
   "tokens": "トークン",
   "tokens_last_hour": "直近1時間のトークン",
-  "today_value": "今日 {n}"
+  "today_value": "今日 {n}",
+  "yesterday_compare": "昨日 {n}",
+  "yesterday_compare_partial": "昨日(直近26h) {n}",
+  "yesterday_short": "昨 {n}",
+  "yesterday_hit": "昨日 {rate}",
+  "unknown_model": "不明なモデル",
+  "expand_models": "すべて表示 ({count})",
+  "collapse_models": "折りたたむ",
+  "new_today": "新規"
 }

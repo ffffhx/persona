@@ -8,7 +8,7 @@ export function glideMs(distance: number): number {
 }
 
 /** Moves `el` to `aim()`, read again each frame; `done` once there. Returns a stop. */
-export function glide(el: HTMLElement, aim: () => number, done: () => void): () => void {
+export function glide(el: HTMLElement, aim: () => number, done: () => void, onStep?: () => void): () => void {
   const d0 = aim() - el.scrollTop;
   const ms = glideMs(d0);
   const t0 = performance.now();
@@ -16,6 +16,7 @@ export function glide(el: HTMLElement, aim: () => number, done: () => void): () 
   const step = () => {
     const p = ms > 0 ? Math.min(1, (performance.now() - t0) / ms) : 1;
     el.scrollTop = aim() - d0 * (1 - p) ** 3;
+    onStep?.();
     if (p < 1) id = requestAnimationFrame(step);
     else done();
   };

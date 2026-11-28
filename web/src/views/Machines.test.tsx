@@ -403,6 +403,80 @@ describe("Machines today's tokens", () => {
     expect(rows()).toEqual(["Linux500", "Mac300", "Mac100"]);
     expect(segments()).toBe(3);
   });
+
+  it("shows per-model breakdown with tiers, share, hit rate, yesterday comparison, and collapse/expand", async () => {
+    fake.machines = [{ id: "mac", name: "Mac", online: true }];
+    metricsReplies = {
+      "/api/v1/metrics": [
+        {
+          machine_id: "mac",
+          online: true,
+          points: [],
+          usage: {
+            today: { in: 35_000_000, cache_read: 790_000_000, out: 39_000_000, req: 5300 },
+            models: [
+              { name: "gemini-4-neon-high", in: 20_000_000, cache_read: 540_000_000, out: 23_000_000, req: 2674 },
+              { name: "deepseek-flash", in: 8_000_000, cache_read: 195_000_000, out: 10_000_000, req: 2022 },
+              { name: "gemini-4-carbon-medium", in: 4_000_000, cache_read: 34_000_000, out: 2_000_000, req: 231 },
+              { name: "gpt-6.2-astra", in: 1_000_000, cache_read: 20_000_000, out: 2_000_000, req: 377 },
+              { name: "unknown", in: 1_000_000, cache_read: 1_000_000, out: 1_000_000, req: 7 },
+              { name: "gemini-3.8-flash-low", in: 1_000_000, cache_read: 0, out: 1_000_000, req: 6 },
+            ],
+            yesterday: { in: 30_000_000, cache_read: 730_000_000, out: 45_000_000, req: 5200 },
+            yesterday_models: [
+              { name: "gemini-4-neon-high", in: 20_000_000, cache_read: 430_000_000, out: 29_000_000, req: 2451 },
+              { name: "gpt-6.2-astra", in: 5_000_000, cache_read: 135_000_000, out: 5_000_000, req: 1631 },
+              { name: "deepseek-flash", in: 2_000_000, cache_read: 20_000_000, out: 1_500_000, req: 377 },
+              { name: "gemini-4-carbon-high", in: 3_000_000, cache_read: 145_000_000, out: 9_500_000, req: 562 },
+            ],
+            per_minute: 1_970_000,
+            recent: [],
+          },
+        },
+      ],
+    };
+    act(() => root.render(<Machines onToggleSidebar={() => {}} />));
+    await flush();
+
+    // Fleet-level today vs yesterday comparison.
+    const yestSummary = host.querySelector('[data-testid="machines-tokens-yesterday"]');
+    expect(yestSummary?.textContent).toContain("昨日 805M");
+    expect(yestSummary?.textContent).toContain("+7%");
+
+    // Default collapsed state shows top 4 models (AGY Neon, DeepSeek, AGY Carbon, Codex).
+    const modelRows = () => [...host.querySelectorAll('[data-testid="machines-tokens-model-row"]')];
+    expect(modelRows()).toHaveLength(4);
+    expect(modelRows().map((r) => r.getAttribute("data-model"))).toEqual([
+      "gemini-4-neon-high",
+      "deepseek-flash",
+      "gemini-4-carbon-medium",
+      "gpt-6.2-astra",
+    ]);
+    expect(modelRows()[0]!.textContent).toContain("AGY Neon");
+    expect(modelRows()[0]!.textContent).toContain("583M");
+    expect(modelRows()[0]!.textContent).toContain("67.5%");
+    expect(modelRows()[0]!.textContent).toContain("命中 96%");
+    expect(modelRows()[0]!.textContent).toContain("昨 479M");
+    expect(modelRows()[0]!.textContent).toContain("+22%");
+    expect(modelRows()[1]!.textContent).toContain("DeepSeek");
+    expect(modelRows()[2]!.textContent).toContain("AGY Carbon");
+    expect(modelRows()[3]!.textContent).toContain("Codex");
+    expect(modelRows()[3]!.textContent).toContain("-84%");
+
+    // Expand toggle reveals remaining models including yesterday-only model.
+    const toggle = host.querySelector<HTMLButtonElement>('[data-testid="machines-tokens-toggle"]')!;
+    expect(toggle.textContent).toContain("展开看全部 (7)");
+    act(() => toggle.click());
+    expect(modelRows()).toHaveLength(7);
+    expect(modelRows()[4]!.textContent).toContain("未知模型");
+    expect(modelRows()[5]!.textContent).toContain("AGY Flash");
+    expect(modelRows()[6]!.getAttribute("data-model")).toBe("gemini-4-carbon-high");
+    expect(toggle.textContent).toContain("收起");
+
+    // Collapse back to 4 rows.
+    act(() => toggle.click());
+    expect(modelRows()).toHaveLength(4);
+  });
 });
 
 describe("Machines battery and temperature", () => {

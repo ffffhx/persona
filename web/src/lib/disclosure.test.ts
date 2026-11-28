@@ -78,14 +78,18 @@ describe("following the end", () => {
     expect(isPinnedGap(80)).toBe(true);
     expect(isPinnedGap(81)).toBe(false);
 
-    // Scrolling up or staying still never re-pins, even within 8 px of the bottom.
+    // Scrolling up, staying still, or tiny 1-2 px bounces never re-pin, even within 8 px of the bottom.
     expect(followsAgain({ gap: 0, delta: -2 })).toBe(false);
     expect(followsAgain({ gap: 4, delta: -4 })).toBe(false);
     expect(followsAgain({ gap: 8, delta: -20 })).toBe(false);
     expect(followsAgain({ gap: 0, delta: 0 })).toBe(false);
     expect(followsAgain({ gap: 80, delta: 0 })).toBe(false);
+    expect(followsAgain({ gap: 20, delta: 0.5 })).toBe(false);
+    expect(followsAgain({ gap: 20, delta: 1 })).toBe(false);
+    expect(followsAgain({ gap: 20, delta: 2 })).toBe(false);
 
-    // Scrolling down into the 80 px zone re-pins; outside 80 px stays unpinned.
+    // Scrolling down past the dead zone into the 80 px zone re-pins; outside 80 px stays unpinned.
+    expect(followsAgain({ gap: 20, delta: 3 })).toBe(true);
     expect(followsAgain({ gap: 80, delta: 5 })).toBe(true);
     expect(followsAgain({ gap: 0, delta: 10 })).toBe(true);
     expect(followsAgain({ gap: 81, delta: 50 })).toBe(false);
@@ -118,10 +122,12 @@ describe("following the end", () => {
     expect(leavesOnTouch({ startY: 100, y: 60, ...view })).toBe(false);
   });
 
-  it("PageUp, ↑ and Home leave it; other keys do not", () => {
+  it("PageUp, ↑, Home and Shift+Space leave it; other keys do not", () => {
     for (const key of ["PageUp", "ArrowUp", "Home"]) expect(leavesOnKey({ key, ...view })).toBe(true);
+    expect(leavesOnKey({ key: " ", shiftKey: true, ...view })).toBe(true);
     for (const key of ["PageDown", "ArrowDown", "End", " ", "a"]) expect(leavesOnKey({ key, ...view })).toBe(false);
     expect(leavesOnKey({ key: "PageUp", ...fits })).toBe(false);
+    expect(leavesOnKey({ key: " ", shiftKey: true, ...fits })).toBe(false);
   });
 
   it("dragging the scroll bar up leaves it", () => {

@@ -51,7 +51,7 @@ import type { AgentState, Interaction, Machine, Session } from "../../lib/types"
 import { Button, Collapse, cx, IconButton, Loading, Menu, toast, useNow } from "../../ui/atoms";
 import { StatusMark } from "../../ui/StatusMark";
 import { Icon, type IconName } from "../../ui/icons";
-import { AcceptRow, BriefCard } from "./Brief";
+import { AcceptRow, BriefCard, ReviewConclusionSlot } from "./Brief";
 import { setTodoSeen, todoSeenOn } from "../../lib/todo-seen";
 import { triage } from "../../lib/todo-triage";
 
@@ -894,7 +894,7 @@ function isDecision(todo: Todo): boolean {
 
 /** What a Needs you row says folded (#5569): its mark, the title and, under it, what it waits for, with the kind at the
  *  end. None for the rows that are one line already (an Agent with no question, a task that only waits, a failed start). */
-function foldedRow(item: NeedsYouItem): { title: string; line?: string; kicker: string } | undefined {
+function foldedRow(item: NeedsYouItem, feed?: readonly FeedItem[]): { title: string; line?: React.ReactNode; kicker: string } | undefined {
   if (item.kind === "plan") {
     const first = item.plan.tasks[0]?.title ?? t("assistant-tasks.plan_single");
     return { title: item.plan.tasks.length > 1 ? t("assistant-tasks.needs_more", { title: first, count: item.plan.tasks.length - 1 }) : first, kicker: t("assistant-tasks.plan_waiting") };
@@ -904,7 +904,13 @@ function foldedRow(item: NeedsYouItem): { title: string; line?: string; kicker: 
   if (item.asks.length) return { title: item.todo.title, line: cardLine(item.asks[0]), kicker: interactionKicker(item.asks[0]) };
   const ask = openAsk(item.todo);
   // a decision held for the briefing says so folded too (#5803): why it did not ring
-  if (isDecision(item.todo) || ask) return { title: item.todo.title, line: ask ? conciseConclusionAsk(item.todo, ask).verdict : undefined, kicker: ask?.for_briefing === true ? t("todos.ask_held") : stateName("needs_you") };
+  if (isDecision(item.todo) || ask) {
+    const fallback = ask ? conciseConclusionAsk(item.todo, ask).verdict : undefined;
+    const line = ask && !isDecision(item.todo) && fallback
+      ? <ReviewConclusionSlot mode="folded" todo={item.todo} ask={ask} feed={feed} fallback={fallback} />
+      : fallback;
+    return { title: item.todo.title, line, kicker: ask?.for_briefing === true ? t("todos.ask_held") : stateName("needs_you") };
+  }
   return undefined;
 }
 
@@ -940,7 +946,9 @@ function NeedsYouRow({ item, open, onToggle }: { item: NeedsYouItem; open: boole
     const stop = window.setTimeout(() => growing.disconnect(), 1000);
     return () => { window.clearTimeout(stop); growing.disconnect(); };
   }, [open]);
-  const folded = foldedRow(item);
+  const rowOrigin = item.kind === "task" ? item.todo.origin : undefined;
+  const rowFeed = useFeed((s) => (rowOrigin ? s.feeds[rowOrigin] ?? EMPTY_FEED : EMPTY_FEED));
+  const folded = foldedRow(item, rowFeed);
   // Whether the To-dos page counts this to-do as open (#3331): no attribute on rows that are no to-do. The chip badge
   // is summed from this same flag, so the trays and the header tell one number.
   const countsOpenAttr = item.kind === "task" ? { "data-counts-open": item.countsOpen ? "true" : "false" } : {};
@@ -1004,6 +1012,8 @@ function OpenEntry({ title, onOpen }: { title: string; onOpen: () => void }) {
 
 /** The whole card of a Needs you row, or the one line it is. `nested`: inside its opened row, which carries the row's key. */
 export function NeedsYouBody({ item, nested = false }: { item: NeedsYouItem; nested?: boolean }) {
+  const origin = item.kind === "task" ? item.todo.origin : undefined;
+  const feed = useFeed((s) => (origin ? s.feeds[origin] ?? EMPTY_FEED : EMPTY_FEED));
   const rowKey = nested ? undefined : item.key;
   if (item.kind === "plan") return <PlanCard plan={item.plan} />;
   if (item.kind === "message") return <MessageCard item={item.item} />;
@@ -1027,7 +1037,7 @@ export function NeedsYouBody({ item, nested = false }: { item: NeedsYouItem; nes
     );
   if (ask) {
     const { verdict, supervisionDetails } = conciseConclusionAsk(todo, ask);
-    return <div data-needs-row={rowKey} {...taskOpenAttr} className="min-w-0 rounded-control bg-field px-3 py-2.5"><AcceptRow stacked hideTitle={nested} manager={todo.manager} key={todo.id + ask.asked_at} row={{ ...askRow(todo, ask), verdict }} supervisionDetails={supervisionDetails} /></div>;
+    return <div data-needs-row={rowKey} {...taskOpenAttr} className="min-w-0 rounded-control bg-field px-3 py-2.5"><AcceptRow stacked hideTitle={nested} manager={todo.manager} todo={todo} feed={feed} key={todo.id + ask.asked_at} row={{ ...askRow(todo, ask), verdict }} supervisionDetails={supervisionDetails} /></div>;
   }
   if (status === "failed")
     return (
@@ -1046,14 +1056,14 @@ export const ROW_ACTIONS = "flex items-center gap-4 pl-6 text-[12.5px]";
 function WaitingTaskRow({ rowKey, todo, status, countsOpenAttr }: { rowKey?: string; todo: Todo; status: TodoStatus; countsOpenAttr: { "data-counts-open"?: string } }) {
   const task = useTaskNow(todo);
   const retrying = useRetrying(todo.id);
-  const summary = useFeed((s) => {
-    const done = (todo.origin ? s.feeds[todo.origin] ?? EMPTY_FEED : EMPTY_FEED).filter((it) => it.kind === "receipt" && it.ref === todo.id && field(it, "state") !== "failed").at(-1);
-    return done ? field(done, "summary") : undefined;
-  });
+  const feed = useFeed((s) => (todo.origin ? s.feeds[todo.origin] ?? EMPTY_FEED : EMPTY_FEED));
   const cutOff = status === "interrupted";
   const cut = cutOff ? interruption(task?.lead) : undefined;
   const canContinue = cutOff && (cut ? cut.canContinue : true);
-  const line = cut ? cut.reason : todo.supervision?.state === "pending_review" ? (summary && plainMarkdown(summary)) || progressOf(task?.lead)?.text : undefined;
+  const pendingReview = !cutOff && todo.supervision?.state === "pending_review";
+  const leadNow = task?.lead ? taskNow(task.lead, stateOf(task.lead) === "working") : undefined;
+  const fallbackDetail = leadNow?.kind === "words" ? plainMarkdown(leadNow.text) : undefined;
+  const line = cut ? cut.reason : undefined;
   return (
     <div data-needs-row={rowKey} {...countsOpenAttr} data-waiting-task={todo.id} className={cx("flex flex-col gap-1.5 rounded-control px-3 py-2 text-sm", cutOff ? "bg-danger-wash" : "bg-field")}>
       <div className="flex min-w-0 items-center gap-2">
@@ -1062,6 +1072,11 @@ function WaitingTaskRow({ rowKey, todo, status, countsOpenAttr }: { rowKey?: str
         <span className={cx("shrink-0 text-xs", cutOff ? "text-ink" : "text-ink-2")}>{waitsLabel(todo, status)}</span>
       </div>
       {line && <div className={cx("truncate pl-6 text-xs", cutOff ? "text-ink" : "text-ink-2")}>{line}</div>}
+      {pendingReview && (
+        <div className="pl-6">
+          <ReviewConclusionSlot mode="block" todo={todo} row={fallbackDetail ? { id: todo.id, detail: fallbackDetail } : { id: todo.id }} feed={feed} showEmpty />
+        </div>
+      )}
       {canContinue && (
         <div className={ROW_ACTIONS}>
           <button type="button" data-continue-task={todo.id} disabled={retrying} onClick={() => retryTaskNow(todo, "continue")} className="touch-hit inline-flex items-center gap-1 whitespace-nowrap font-semibold text-ink hover:underline disabled:opacity-50 disabled:hover:no-underline">

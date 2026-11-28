@@ -97,8 +97,8 @@ export function leavesOnTouch(m: { startY: number; y: number; scrollHeight: numb
   return m.y - m.startY > TOUCH_INTENT && scrollable(m);
 }
 
-export function leavesOnKey(m: { key: string; scrollHeight: number; clientHeight: number }): boolean {
-  return UP_KEYS.has(m.key) && scrollable(m);
+export function leavesOnKey(m: { key: string; shiftKey?: boolean; scrollHeight: number; clientHeight: number }): boolean {
+  return (UP_KEYS.has(m.key) || (m.key === " " && Boolean(m.shiftKey))) && scrollable(m);
 }
 
 /** A press on the view's own scroll bar: the target is the view itself and the point is past its content width. */
@@ -121,10 +121,10 @@ export function leavesOnScroll(m: { gap: number; delta: number; dragging?: boole
     || (m.gap > PIN_THRESHOLD && !(m.followingPending && m.delta > 0));
 }
 
-/** Whether a scroll event while not following brings following back: only when scrolling down into the 80 px pinned
- *  zone. Scrolling up or staying still (`delta <= 0`) never re-pins, even within a few pixels of the bottom. */
+/** Whether a scroll event while not following brings following back: only when scrolling down past the dead zone into
+ *  the 80 px pinned zone. Scrolling up, staying still, or subpixel/1–2 px trackpad bounces never re-pin. */
 export function followsAgain(m: { gap: number; delta: number }): boolean {
-  return m.delta > 0 && isPinnedGap(m.gap);
+  return m.delta > SCROLLBAR_DEAD_ZONE && isPinnedGap(m.gap);
 }
 
 /** The pill while away from the end: "New messages" when something came in since leaving it, else "Jump to bottom". */

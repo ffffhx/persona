@@ -69,6 +69,38 @@ describe("the sidebar's usage strip", () => {
     expect(html).toContain("剩 94%");
     expect(html).toContain("5 天后重置");
   });
+  it("renders both plan and per-model windows for mixed accounts, and visually distinguishes same-length model windows", () => {
+    const mixed = account("m", 42, 51, { name: "claude-seat" });
+    mixed.windows.push({ label: "7d", window_minutes: 10080, used_percent: 100, resets_at: iso(2 * 24 * H), model: "Fable" });
+    const mixedHtml = renderToStaticMarkup(<UsageBars accounts={[mixed]} now={NOW} />);
+    expect(mixedHtml.match(/role="progressbar"/g)).toHaveLength(3);
+    expect(mixedHtml).toContain("5h");
+    expect(mixedHtml).toContain("7d · Fable");
+    expect(mixedHtml).toContain("剩 58%");
+    expect(mixedHtml).toContain("剩 49%");
+    expect(mixedHtml).toContain("剩 0%");
+    expect(mixedHtml).toContain('data-usage-model="Fable"');
+
+    const modelOnly: UsageAccount = {
+      id: "models-only",
+      provider: "claude",
+      name: "model-seat",
+      sampled_at: iso(-12_000),
+      windows: [
+        { label: "7d", window_minutes: 10080, used_percent: 85, resets_at: iso(24 * H), model: "Beta" },
+        { label: "7d", window_minutes: 10080, used_percent: 25, resets_at: iso(48 * H), model: "Alpha" },
+      ],
+    };
+    const modelHtml = renderToStaticMarkup(<UsageBars accounts={[modelOnly]} now={NOW} />);
+    expect(modelHtml.match(/role="progressbar"/g)).toHaveLength(2);
+    expect(modelHtml).toContain("7d · Alpha");
+    expect(modelHtml).toContain("7d · Beta");
+    expect(modelHtml.indexOf("7d · Alpha")).toBeLessThan(modelHtml.indexOf("7d · Beta"));
+    expect(modelHtml).toContain("剩 75%");
+    expect(modelHtml).toContain("剩 15%");
+    expect(modelHtml).toMatch(/bg-green[^>]*style="width:75%/);
+    expect(modelHtml).toMatch(/bg-red[^>]*style="width:15%/);
+  });
   it("shows pay-as-you-go balance accounts (DeepSeek) without faking percentages and satisfies provider check", () => {
     const ds: UsageAccount = {
       id: "claude-ds",

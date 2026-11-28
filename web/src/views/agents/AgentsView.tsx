@@ -21,11 +21,14 @@ import {
   type Outgoing,
 } from "../../lib/agents";
 import { ApiError, errorText } from "../../lib/api";
+import { jumpLabel } from "../../lib/disclosure";
+import { useStickToBottom } from "../../lib/use-stick-to-bottom";
 import { ago, clock, uuid } from "../../lib/format";
 import { href, navigate, onLinkClick } from "../../lib/router";
 import { Button, Collapse, cx, EASE, IconButton, Loading, Spinner } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { Markdown } from "../../ui/Markdown";
+import { PinnedJumpPill } from "../../ui/PinnedScroll";
 import { Empty } from "../session/files/parts";
 import { SearchField } from "../../ui/SearchField";
 import { formatDate, t } from "../../i18n";
@@ -201,11 +204,24 @@ function AgentSessionView({ id, onToggleSidebar }: { id: string; onToggleSidebar
   // the hub has no such conversation (an old or mistyped link, or one removed since): said plainly, with the way back
   const [missing, setMissing] = useState(false);
   const [out, setOut] = useState<Outgoing[]>([]);
-  const scroller = useRef<HTMLDivElement>(null);
-  const stick = useRef(true);
   const keepFromBottom = useRef<number | null>(null);
+  const firstLoad = useRef(true);
+  const snapNext = useRef(false);
+  const prevTail = useRef<string | undefined>(undefined);
+  const pin = useStickToBottom({
+    resetKey: id,
+    suspendFollow: () => keepFromBottom.current !== null,
+  });
+  const scroller = pin.scroller;
   // the newest message id at the last /read: a read's own change event reloads with the same tail and must not read again
   const readTail = useRef<string | null>(null);
+
+  useLayoutEffect(() => {
+    firstLoad.current = true;
+    snapNext.current = false;
+    prevTail.current = undefined;
+    keepFromBottom.current = null;
+  }, [id]);
 
   const loadLatest = useCallback(
     async (first: boolean) => {
@@ -257,18 +273,36 @@ function AgentSessionView({ id, onToggleSidebar }: { id: string; onToggleSidebar
   };
 
   const shown = pendingOutgoing(out, messages ?? []);
+  const tailId = messages?.at(-1)?.externalId;
   useLayoutEffect(() => {
     const el = scroller.current;
+    const hadTail = prevTail.current;
+    if (messages !== null) prevTail.current = tailId;
     if (!el) return;
     if (keepFromBottom.current !== null) {
-      el.scrollTop = el.scrollHeight - keepFromBottom.current;
+      pin.setScroll(el, el.scrollHeight - keepFromBottom.current);
       keepFromBottom.current = null;
-    } else if (stick.current) el.scrollTop = el.scrollHeight;
-  }, [messages, shown.length]);
+      return;
+    }
+    if (pin.atEnd.current) {
+      if (pin.readerAlreadyLeft(el)) return;
+      if (firstLoad.current || snapNext.current) {
+        pin.stopFollow();
+        pin.setScroll(el, el.scrollHeight);
+        snapNext.current = false;
+        if (messages !== null) firstLoad.current = false;
+      } else {
+        pin.followLater();
+      }
+    } else if (tailId && hadTail !== undefined && tailId !== hadTail) {
+      pin.markNew();
+    }
+  }, [messages, tailId, shown.length, scroller, pin.atEnd, pin.followLater, pin.markNew, pin.readerAlreadyLeft, pin.setScroll, pin.stopFollow]);
 
   const deliver = async (o: Outgoing) => {
     setOut((xs) => [...xs.filter((x) => x.clientId !== o.clientId), { ...o, status: "sending", error: undefined }]);
-    stick.current = true;
+    snapNext.current = true;
+    pin.follow(true);
     try {
       const r = await sendMessage(id, o.clientId, o.text);
       const failed = r.outbox?.status === "failed";
@@ -284,43 +318,44 @@ function AgentSessionView({ id, onToggleSidebar }: { id: string; onToggleSidebar
   return (
     <div className="flex h-full flex-col">
       <Header title={session?.title || t("lib-format.untitled_session")} sub={session ? providerLabel(session.provider) : undefined} avatar={session ?? undefined} onToggleSidebar={onToggleSidebar} />
-      <div
-        ref={scroller}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-        }}
-        className="min-h-0 flex-1 overflow-y-auto"
-      >
-        <div className="mx-auto flex max-w-[760px] flex-col gap-3 px-5 py-6 sm:px-8">
-          {hasMore && (
-            <div className="flex justify-center">
-              <Button tone="quiet" busy={older} onClick={() => void loadOlder()}>{t("agents-agentsview.load_older")}</Button>
-            </div>
-          )}
-          {!messages && !error && <Loading />}
-          {error && <p className="text-[13px] text-red">{error}</p>}
-          {messages && !messages.length && !shown.length && <p className="text-center text-[13px] text-ink-3">{t("agents-agentsview.no_messages")}</p>}
-          {messages?.map((m) => <MessageRow key={m.externalId} m={m} />)}
-          {shown.map((o) => (
-            <div key={o.clientId} className="flex flex-col items-end gap-1">
-              <div className={cx("max-w-[85%] rounded-[14px] bg-accent-tint px-3 py-2 text-[13.5px] whitespace-pre-wrap text-ink", o.status === "failed" && "ring-1 ring-red")}>{o.text}</div>
-              <div className="flex items-center gap-2 text-[11px] text-ink-3">
-                {o.status === "sending" && <><Spinner size={10} /> {t("agents-agentsview.sending")}</>}
-                {o.status === "sent" && t("agents-agentsview.sent")}
-                {o.status === "failed" && (
-                  <>
-                    <span className="text-red">{o.error || t("agents-agentsview.send_failed")}</span>
-                    <button type="button" onClick={() => void deliver(o)} className="flex items-center gap-1 text-accent hover:underline">
-                      <Icon name="retry" size={11} /> {t("agents-agentsview.retry")}
-                    </button>
-                    <button type="button" onClick={() => setOut((xs) => xs.filter((x) => x.clientId !== o.clientId))} className="hover:text-ink-2">{t("agents-agentsview.discard")}</button>
-                  </>
-                )}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <div
+          ref={pin.scrollRef}
+          onScroll={pin.onScroll}
+          data-agent-scroll
+          className={cx("min-h-0 flex-1 overflow-y-auto", !pin.away && "[overflow-anchor:none]")}
+        >
+          <div className="mx-auto flex max-w-[760px] flex-col gap-3 px-5 py-6 sm:px-8">
+            {hasMore && (
+              <div className="flex justify-center">
+                <Button tone="quiet" busy={older} onClick={() => void loadOlder()}>{t("agents-agentsview.load_older")}</Button>
               </div>
-            </div>
-          ))}
+            )}
+            {!messages && !error && <Loading />}
+            {error && <p className="text-[13px] text-red">{error}</p>}
+            {messages && !messages.length && !shown.length && <p className="text-center text-[13px] text-ink-3">{t("agents-agentsview.no_messages")}</p>}
+            {messages?.map((m) => <MessageRow key={m.externalId} m={m} />)}
+            {shown.map((o) => (
+              <div key={o.clientId} className="flex flex-col items-end gap-1">
+                <div className={cx("max-w-[85%] rounded-[14px] bg-accent-tint px-3 py-2 text-[13.5px] whitespace-pre-wrap text-ink", o.status === "failed" && "ring-1 ring-red")}>{o.text}</div>
+                <div className="flex items-center gap-2 text-[11px] text-ink-3">
+                  {o.status === "sending" && <><Spinner size={10} /> {t("agents-agentsview.sending")}</>}
+                  {o.status === "sent" && t("agents-agentsview.sent")}
+                  {o.status === "failed" && (
+                    <>
+                      <span className="text-red">{o.error || t("agents-agentsview.send_failed")}</span>
+                      <button type="button" onClick={() => void deliver(o)} className="flex items-center gap-1 text-accent hover:underline">
+                        <Icon name="retry" size={11} /> {t("agents-agentsview.retry")}
+                      </button>
+                      <button type="button" onClick={() => setOut((xs) => xs.filter((x) => x.clientId !== o.clientId))} className="hover:text-ink-2">{t("agents-agentsview.discard")}</button>
+                    </>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
+        {pin.away && <PinnedJumpPill label={jumpLabel(pin.newSince)} hasNew={pin.newSince} onClick={pin.toEnd} />}
       </div>
       <AgentComposer id={id} disabled={!canSend} reason={session ? t("agents-agentsview.cannot_send") : t("agents-agentsview.loading")} onSend={(text) => void deliver({ clientId: uuid(), text, at: Date.now(), status: "sending" })} />
     </div>

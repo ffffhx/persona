@@ -99,7 +99,7 @@ export function TaskDecision({ todo, rowKey, hideTitle = false }: { todo: Todo; 
   const legacyChatter = isSupervisionText(legacyText);
   const legacySummary = legacyChatter ? agentConclusionLine(todo.supervision) : legacyText;
   return <><div data-needs-row={rowKey} className="flex min-w-0 flex-col gap-1.5 rounded-control bg-field px-3 py-2.5">
-    {ask && conclusion ? <><AcceptRow key={`${todo.id}:${ask.asked_at}`} stacked hideTitle={hideTitle} manager={todo.manager} admission={admission} onBusyChange={setBusy} blocked={busy} secondary={<span data-decision-actions className="contents">{buttons}</span>} row={{ ...askRow(todo, ask), verdict: conclusion.verdict }} supervisionDetails={conclusion.supervisionDetails} />{ask.for_briefing && <BriefingMark />}</> : <>
+    {ask && conclusion ? <><AcceptRow key={`${todo.id}:${ask.asked_at}`} stacked hideTitle={hideTitle} manager={todo.manager} todo={todo} admission={admission} onBusyChange={setBusy} blocked={busy} secondary={<span data-decision-actions className="contents">{buttons}</span>} row={{ ...askRow(todo, ask), verdict: conclusion.verdict }} supervisionDetails={conclusion.supervisionDetails} />{ask.for_briefing && <BriefingMark />}</> : <>
       <div className="flex min-w-0 items-center gap-2 text-sm"><button type="button" onClick={open} className="min-w-0 flex-1 truncate text-left font-medium hover:underline">{todo.title}</button><span className="shrink-0 text-xs text-ink-2">{t("assistant-tasks.review_needs_user")}</span></div>
       {legacySummary && <p data-decision-legacy className="whitespace-pre-wrap text-sm select-text [overflow-wrap:anywhere]">{legacySummary}</p>}
       {legacyChatter && legacyText && (

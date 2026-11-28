@@ -47,15 +47,13 @@ import { sendDraft } from "../../lib/drafts";
 import { chatLines, freshWords, insideFold, openRecap, parseUserText, segments, type ChatLine, type UserMessage } from "../../lib/turns";
 import { foldsBackgroundRounds } from "../../lib/background-fold";
 import type { Interaction, Item, Session, Subagent } from "../../lib/types";
-import { anchoredScroll, followsAgain, isScrollbarPress, jumpLabel, leavesOnKey, leavesOnScroll, leavesOnTouch, leavesOnWheel, followsAfterUnfold, UNFOLD_PAUSE, type ScrollAnchor } from "../../lib/disclosure";
+import { anchoredScroll, followsAfterUnfold, jumpLabel, UNFOLD_PAUSE, type ScrollAnchor } from "../../lib/disclosure";
+import { useStickToBottom } from "../../lib/use-stick-to-bottom";
 import { Button, copyText, cx, Dialog, IconButton, Loading, Menu, toast, useMenu, useNow, type MenuItem } from "../../ui/atoms";
 import { StatusMark } from "../../ui/StatusMark";
 import { Icon } from "../../ui/icons";
 import { StoppedAgentLine } from "./StoppedAgentLine";
 const TakeoverAction = lazy(() => import("./TakeoverAction"));
-import { scrollBehavior } from "../../ui/stream/motion";
-import { anchorCompensation, captureReadingAnchor, segmentChanges, shiftAbove, type ReadingAnchor } from "./offscreen";
-import { glide } from "./glide";
 import { AGENT_COMMANDS, Composer, type Outgoing } from "./Composer";
 import { agentCommands } from "../../lib/composer-commands";
 import { CLEAR_MAIN_FEATURE, clearMainContext, isClearCommand, mainCommands } from "../../lib/main-clear";
@@ -717,22 +715,9 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
     };
   }, [mid, sid]);
 
-  // ── scrolling (lib/disclosure.ts "following the end"): the end stays in view until the reader scrolls away from it;
-  // older pages landing above keep the view still ──
-  const scroller = useRef<HTMLDivElement>(null);
-  // the element itself, for the effects that listen on it: once the session arrives the page's frame can change (a
-  // terminal to switch to) and React then draws the chat in another element, so listeners left on the first one stop
-  // following the end (an agent's page opened by its address did not keep its live text in view, #1309)
-  const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
-  useChatScrollbar(scrollEl);
-  const scrollRef = useCallback((el: HTMLDivElement | null) => {
-    scroller.current = el;
-    if (el) setScrollEl(el);
-  }, []);
-  const atEnd = useRef(true);
+  // ── scrolling (shared useStickToBottom + ChatView-specific landing/disclosure/older-history anchors) ──
   // the jump's smooth scroll running: its first frames, a few px off the end, do not start following again
   const jumping = useRef(0);
-  const [away, setAway] = useState(false);
   // A row a jump brought into view (the rail, a search hit, a comment): it stays `at` px under the view's top while what
   // is around it settles (pictures coming in, exchanges drawn for the first time). Held while the view moves and a
   // moment after; the reader scrolling, or the view going to the end, lets it go.
@@ -748,57 +733,34 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
     landing.current = { row, at, quiet: 0 };
     holdLanding(1200);
   }, [holdLanding]);
-  // a smooth jump on its way (glide.ts): it reads where to go each frame, and the ResizeObserver leaves the view to it
-  const gliding = useRef<(() => void) | null>(null);
-  const stopGlide = useCallback(() => {
-    gliding.current?.();
-    gliding.current = null;
+  const before = useRef<{ oldestKey: string; h: number; top: number; firstEl?: HTMLElement; firstY?: number; firstH?: number } | null>(null);
+  const oldestKey = earlier.stretches[0]?.key ?? tr.items[0]?.id ?? "";
+  const oldestKeyNow = useRef(oldestKey);
+  oldestKeyNow.current = oldestKey;
+  const captureBefore = useCallback((el: HTMLDivElement) => {
+    const viewTop = el.getBoundingClientRect().top;
+    let elHtml: HTMLElement | undefined;
+    let firstY: number | undefined;
+    let firstH = 0;
+    for (const line of el.querySelectorAll<HTMLElement>("[data-line]")) {
+      const child = line.firstElementChild;
+      if (!(child instanceof HTMLElement)) continue;
+      const rect = child.getBoundingClientRect();
+      if (rect.height <= 0) continue;
+      elHtml = child;
+      firstH = rect.height;
+      firstY = rect.top - viewTop + el.scrollTop;
+      if (rect.bottom > viewTop) break;
+    }
+    before.current = { oldestKey: oldestKeyNow.current, h: el.scrollHeight, top: el.scrollTop, firstEl: elHtml, firstY, firstH };
   }, []);
-  useEffect(() => stopGlide, [stopGlide]);
-  const lastTop = useRef(0);
-  const progTop = useRef<number | null>(null);
-  const setScroll = useCallback((el: HTMLDivElement, top: number) => {
-    el.scrollTop = top;
-    lastTop.current = progTop.current = el.scrollTop;
-  }, []);
-  const glideTo = useCallback((aim: () => number) => {
-    const sc = scroller.current;
-    stopGlide();
-    if (!sc) return;
-    if (scrollBehavior() === "auto") setScroll(sc, aim());
-    else gliding.current = glide(sc, aim, () => {
-      gliding.current = null;
-      if (scroller.current) lastTop.current = progTop.current = scroller.current.scrollTop;
-    });
-  }, [stopGlide, setScroll]);
-  // something came in since the reader left the end: the pill says "New messages"
-  const [newSince, setNewSince] = useState(false);
-  const dragging = useRef(false);
-  const before = useRef<{ h: number; top: number } | null>(null);
   const first = useRef(true);
   const snapNext = useRef(false);
-  const readAnchor = useRef<ReadingAnchor | null>(null);
-  const followRaf = useRef(0);
-  const stopFollow = useCallback(() => {
-    if (!followRaf.current) return;
-    cancelAnimationFrame(followRaf.current);
-    followRaf.current = 0;
-  }, []);
-  useEffect(() => stopFollow, [stopFollow]);
-  const follow = useCallback((on: boolean) => {
-    atEnd.current = on;
-    setAway(!on);
-    if (on) {
-      setNewSince(false);
-      landing.current = null;
-      readAnchor.current = null;
-    } else {
-      first.current = false;
-      snapNext.current = false;
-      stopFollow();
-      if (scroller.current) readAnchor.current = captureReadingAnchor(scroller.current);
-    }
-  }, [stopFollow]);
+  const cancelUnfold = useRef<(() => void) | null>(null);
+  // A card that unfolds (#1124): following holds off for UNFOLD_PAUSE while the clicked row stays where it was on
+  // screen (anchoredScroll), then picks up again if the end is still near; a long card opened at the end stays put to
+  // be read, and the pill brings the end back. Held until the sizes stop changing for a moment, or the reader scrolls.
+  const anchor = useRef<(ScrollAnchor & { el: Element; quiet: number }) | null>(null);
   // Back from an Agent's page this conversation handed work to (#5096): where the chat was, kept on its history entry
   // (lib/handoff.ts); it opens there instead of at the end, once, and goes to the end if that line does not come in time.
   // `back`: this chat opened at a kept place (then the place handling, not the opening below, sets following).
@@ -812,66 +774,123 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
     if (assistant) dropChatPlace();
   }, [assistant, mid, sid]);
 
-  useEffect(() => {
-    stopFollow();
-    lastTop.current = 0;
-    progTop.current = null;
-    readAnchor.current = null;
-    if (kept.current.back) {
-      if (kept.current.place) follow(false); // still waiting for its line: not pulled to the end meanwhile
-      return;
-    }
-    first.current = true;
-    follow(true);
-  }, [mid, sid, follow, stopFollow]);
+  const afterScrollRef = useRef<((el: HTMLDivElement, info: { top: number; atEnd: boolean }) => void) | null>(null);
+  const {
+    scroller,
+    scrollEl,
+    scrollRef,
+    atEnd,
+    away,
+    newSince,
+    gliding,
+    userScrollSeq,
+    follow,
+    markNew,
+    setScroll,
+    syncPosition,
+    glideTo,
+    readerAlreadyLeft,
+    hasUnobservedMove,
+    followLater,
+    stopFollow,
+    stopGlide,
+    toEnd,
+    onScroll,
+  } = useStickToBottom({
+    resetKey: `${mid}/${sid}`,
+    initialPinned: () => !kept.current.back,
+    ignoreGesture: scrollsAFold,
+    suppressLeave: () => first.current || snapNext.current,
+    suspendFollow: () => Boolean(anchor.current || landing.current || before.current),
+    suppressRepin: () => Boolean(anchor.current || jumping.current),
+    onReset: () => {
+      before.current = null;
+      landing.current = null;
+      cancelUnfold.current?.();
+      if (!kept.current.back) first.current = true;
+    },
+    onFollowChange: (on) => {
+      if (on) {
+        landing.current = null;
+      } else {
+        first.current = false;
+        snapNext.current = false;
+      }
+    },
+    onProgrammaticScroll: () => holdLanding(600),
+    onUserScroll: () => {
+      kept.current.place = undefined;
+      landing.current = null;
+      cancelUnfold.current?.();
+    },
+    onResize: (sc, writeScroll) => {
+      const viewTop = sc.getBoundingClientRect().top;
+      const l = landing.current;
+      if (l && (l.row instanceof Range ? l.row.startContainer : l.row).isConnected) {
+        const off = l.row.getBoundingClientRect().top - viewTop - l.at;
+        if (Math.abs(off) >= 0.5) {
+          writeScroll(sc, sc.scrollTop + off);
+          holdLanding(1200);
+        }
+        return true;
+      }
+      const a = anchor.current;
+      if (a && a.el.isConnected) {
+        const r = a.el.getBoundingClientRect();
+        const next = anchoredScroll(a, {
+          scrollTop: sc.scrollTop, scrollHeight: sc.scrollHeight, clientHeight: sc.clientHeight,
+          viewTop: sc.getBoundingClientRect().top, edgeAt: r.top, elTop: r.top,
+        });
+        if (Math.abs(next.scrollTop - sc.scrollTop) >= 0.5) writeScroll(sc, next.scrollTop);
+        clearTimeout(a.quiet);
+        a.quiet = window.setTimeout(() => (anchor.current = null), 600);
+        return true;
+      }
+      return false;
+    },
+    onAfterScroll: (el, info) => afterScrollRef.current?.(el, info),
+  });
+  useChatScrollbar(scrollEl);
+  const leaveEnd = useCallback(() => follow(false), [follow]);
+  const watchSegment = useCallback(() => () => {}, []);
 
   useEffect(() => {
     if (!kept.current.place) return;
+    const seqBefore = userScrollSeq.current;
     const late = window.setTimeout(() => {
       if (!kept.current.place) return;
       kept.current.place = undefined;
-      follow(true);
       const el = scroller.current;
+      // Do not yank to the bottom if the reader already scrolled while waiting for the kept line.
+      if (userScrollSeq.current !== seqBefore || (el && (hasUnobservedMove(el) || readerAlreadyLeft(el)))) {
+        return;
+      }
+      follow(true);
       if (el) setScroll(el, el.scrollHeight);
     }, GIVE_UP_MS * 2);
     return () => clearTimeout(late);
-  }, [mid, sid, follow, setScroll]);
-
-  const tailItem = tr.items[tr.items.length - 1];
-  const lastId = tailItem?.id ?? "";
-  const lastLen = tailItem?.text?.length ?? 0;
-  const streamLen = tr.streaming.length;
-  const tailSeen = useRef({ key: "", id: "", len: 0, stream: 0 });
-  useEffect(() => {
-    const key = `${mid}/${sid}`;
-    const p = tailSeen.current;
-    tailSeen.current = { key, id: lastId, len: lastLen, stream: streamLen };
-    if (p.key === key && !atEnd.current && ((lastId && (lastId !== p.id || lastLen > p.len)) || (streamLen > 0 && streamLen !== p.stream))) setNewSince(true);
-  }, [mid, sid, lastId, lastLen, streamLen]);
-
-  // A card that unfolds (#1124): following holds off for UNFOLD_PAUSE while the clicked row stays where it was on
-  // screen (anchoredScroll), then picks up again if the end is still near; a long card opened at the end stays put to
-  // be read, and the pill brings the end back. Held until the sizes stop changing for a moment, or the reader scrolls.
-  const anchor = useRef<(ScrollAnchor & { el: Element; quiet: number }) | null>(null);
-  const followLater = useCallback(() => {
-    if (followRaf.current) return;
-    followRaf.current = requestAnimationFrame(() => {
-      followRaf.current = 0;
-      const el = scroller.current;
-      if (el && atEnd.current && !gliding.current && !anchor.current && !landing.current && !before.current && el.scrollHeight - el.scrollTop - el.clientHeight > 0.5) {
-        setScroll(el, el.scrollHeight);
-      }
-    });
-  }, [setScroll]);
+  }, [mid, sid, follow, setScroll, scroller, userScrollSeq, hasUnobservedMove, readerAlreadyLeft]);
 
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
     if (before.current) {
-      setScroll(el, before.current.top + (el.scrollHeight - before.current.h));
-      before.current = null;
-      if (!atEnd.current) readAnchor.current = captureReadingAnchor(el);
-      return;
+      if (before.current.oldestKey !== oldestKey) {
+        const b = before.current;
+        before.current = null;
+        if (b.firstEl?.isConnected && b.firstY !== undefined && b.firstH && b.firstEl.getBoundingClientRect().height > 0) {
+          const newY = b.firstEl.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+          const shift = newY - b.firstY;
+          if (Math.abs(shift) >= 0.5) setScroll(el, el.scrollTop + shift);
+        } else {
+          const deltaH = el.scrollHeight - b.h;
+          if (deltaH > 0) setScroll(el, el.scrollTop + deltaH);
+        }
+        return;
+      }
+      // Older history has not prepended yet (this commit is a bottom update such as a new message): keep the baseline
+      // height in sync so bottom growth is never mistaken for prepended content, and never move scrollTop while unpinned.
+      before.current.h = el.scrollHeight;
     }
     const place = kept.current.place;
     // the line it was at, `offset` under the view's top again; until that line comes in, the chat opens at its end as
@@ -886,16 +905,15 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
       return;
     }
     if (atEnd.current && !gliding.current) {
+      if (readerAlreadyLeft(el)) return;
       if (first.current || snapNext.current) {
         stopFollow();
         setScroll(el, el.scrollHeight);
         snapNext.current = false;
-        if (tr.items.length) first.current = false;
+        if (tr.items.length || earlier.stretches.length || el.scrollHeight > el.clientHeight) first.current = false;
       } else followLater();
-    } else if (!atEnd.current && !readAnchor.current?.el.isConnected) {
-      readAnchor.current = captureReadingAnchor(el);
     }
-  }, [tr.items, earlier.stretches, pending, outbox, tr.streaming, interactions.length, follow, land, stopFollow, followLater, setScroll]);
+  }, [mid, sid, tr.items, earlier.stretches, oldestKey, pending, outbox, tr.streaming, interactions.length, scroller, atEnd, gliding, follow, land, stopFollow, followLater, readerAlreadyLeft, setScroll]);
 
   useEffect(() => {
     const sc = scroller.current;
@@ -907,15 +925,24 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
       if (anchor.current) clearTimeout(anchor.current.quiet);
       anchor.current = null;
     };
-    const readerMoves = () => {
+    const cancelPendingUnfold = () => {
       moved = true;
+      clearTimeout(resume);
+      resume = 0;
       drop();
+    };
+    cancelUnfold.current = cancelPendingUnfold;
+    const readerMoves = () => {
+      cancelPendingUnfold();
       stopGlide();
       landing.current = null;
+      kept.current.place = undefined;
     };
     const onClick = (e: MouseEvent) => {
       const el = e.target instanceof Element ? e.target.closest("button[aria-expanded]") : null;
-      if (!el || !sc.contains(el)) return;
+      if (!el || el.hasAttribute("aria-haspopup") || !sc.contains(el)) return;
+      // Never install a scroll-rewriting disclosure anchor while the reader is already unpinned.
+      if (!atEnd.current) return;
       drop();
       clearTimeout(resume);
       const was = atEnd.current;
@@ -926,6 +953,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
       const row = el.closest("[data-disclosure-anchor]") ?? el;
       anchor.current = { el: row, edge: "top", at: row.getBoundingClientRect().top, follow: false, quiet: window.setTimeout(drop, 1000) };
       resume = window.setTimeout(() => {
+        resume = 0;
         if (!was) return;
         if (!followsAfterUnfold({ wasAtEnd: was, readerMoved: moved, gap: sc.scrollHeight - sc.scrollTop - sc.clientHeight })) return follow(false);
         drop();
@@ -936,152 +964,22 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
     sc.addEventListener("click", onClick, true);
     for (const ev of ["wheel", "touchstart", "keydown", "pointerdown"]) sc.addEventListener(ev, readerMoves, { passive: true });
     return () => {
+      cancelUnfold.current = null;
       drop();
       clearTimeout(resume);
       sc.removeEventListener("click", onClick, true);
       for (const ev of ["wheel", "touchstart", "keydown", "pointerdown"]) sc.removeEventListener(ev, readerMoves);
     };
-  }, [follow, scrollEl, stopGlide, stopFollow, followLater]);
-
-  // content that grows by itself (images loading, a live group's steps) keeps the end in view; a held row stays put.
-  // A ResizeObserver runs after layout and before paint, so the offset moves in the same frame as the height. The view
-  // itself is watched too: what sits under it (the composer growing, the task dock, a question card) makes it shorter
-  // without the content changing, and at the end the newest line stays in view. So are the exchanges that skip drawing
-  // off screen (watchSegment): one drawn for the first time above the view swaps its guessed height for its own, and
-  // the view moves by as much, so what is on screen stays (offscreen.ts).
-  const heights = useRef(new WeakMap<Element, number>());
-  const resized = useRef<ResizeObserver | null>(null);
-  const sizes = useCallback(() => (resized.current ??= new ResizeObserver((entries) => {
-      const sc = scroller.current;
-      if (!sc) return;
-      const changes = segmentChanges(entries, heights.current);
-      if (gliding.current) return;
-      const viewTop = sc.getBoundingClientRect().top;
-      const l = landing.current;
-      if (l && (l.row instanceof Range ? l.row.startContainer : l.row).isConnected) {
-        const off = l.row.getBoundingClientRect().top - viewTop - l.at;
-        if (Math.abs(off) >= 0.5) {
-          setScroll(sc, sc.scrollTop + off);
-          holdLanding(1200);
-        }
-        return;
-      }
-      const a = anchor.current;
-      if (a && a.el.isConnected) {
-        const r = a.el.getBoundingClientRect();
-        const next = anchoredScroll(a, {
-          scrollTop: sc.scrollTop, scrollHeight: sc.scrollHeight, clientHeight: sc.clientHeight,
-          viewTop: sc.getBoundingClientRect().top, edgeAt: r.top, elTop: r.top,
-        });
-        if (Math.abs(next.scrollTop - sc.scrollTop) >= 0.5) setScroll(sc, next.scrollTop);
-        clearTimeout(a.quiet);
-        a.quiet = window.setTimeout(() => (anchor.current = null), 600);
-        return;
-      }
-      if (atEnd.current) return followLater();
-      const comp = anchorCompensation(readAnchor.current, sc);
-      if (comp) {
-        setScroll(sc, sc.scrollTop + comp);
-        if (readAnchor.current) readAnchor.current.scrollTop = sc.scrollTop;
-      } else {
-        const shift = shiftAbove(changes, viewTop);
-        if (shift) setScroll(sc, sc.scrollTop + shift);
-        if (shift || !readAnchor.current?.el.isConnected) readAnchor.current = captureReadingAnchor(sc);
-      }
-    })), [holdLanding, followLater, setScroll]);
-  useEffect(() => {
-    const view = scroller.current;
-    const el = view?.firstElementChild;
-    if (!view || !el) return;
-    const ro = sizes();
-    ro.observe(el);
-    ro.observe(view);
-    return () => {
-      ro.unobserve(el);
-      ro.unobserve(view);
-    };
-  }, [scrollEl, sizes]);
-  // Its height as this commit's layout effects see it is where its changes count from: an earlier page landing keeps
-  // the view still by that layout (the guessed heights), and the browser may draw the new exchanges later in the same
-  // frame, before the observer's first look at them. Read in the layout effects, where the chat reads its own height
-  // anyway; nothing in between writes to the page, so it is one layout for all of them.
-  const watchSegment = useCallback((section: HTMLElement) => {
-    const ro = sizes();
-    const h = section.getBoundingClientRect().height;
-    if (h > 0) heights.current.set(section, h);
-    ro.observe(section);
-    return () => ro.unobserve(section);
-  }, [sizes]);
-
-  // the reader leaving the end: the wheel or a trackpad going up, a finger pulling the list down, PageUp / ↑ / Home,
-  // the scroll bar dragged up (onScroll)
-  useEffect(() => {
-    const sc = scroller.current;
-    if (!sc) return;
-    const size = () => ({ scrollHeight: sc.scrollHeight, clientHeight: sc.clientHeight });
-    const leave = () => follow(false);
-    // (checked before sizes are read: no layout read per wheel or touch event while away from the end)
-    // a wheel or a finger scrolling a folded message (fold-scroll.tsx) stays in it: the chat does not move
-    const wheel = (e: WheelEvent) => atEnd.current && !scrollsAFold(e.target, sc, e.deltaY) && leavesOnWheel({ deltaX: e.deltaX, deltaY: e.deltaY, ...size() }) && leave();
-    let startY: number | null = null;
-    const touchStart = (e: TouchEvent) => (startY = e.touches[0]?.clientY ?? null);
-    const touchMove = (e: TouchEvent) => {
-      const y = e.touches[0]?.clientY;
-      if (atEnd.current && startY !== null && y !== undefined && !scrollsAFold(e.target, sc, startY - y) && leavesOnTouch({ startY, y, ...size() })) leave();
-    };
-    const key = (e: KeyboardEvent) => {
-      const t = e.target instanceof Element ? e.target : null;
-      if (t?.closest("input, textarea, [contenteditable=true]")) return;
-      if (atEnd.current && leavesOnKey({ key: e.key, ...size() })) leave();
-    };
-    const down = (e: PointerEvent) => (dragging.current = isScrollbarPress({ targetIsView: e.target === sc }));
-    const up = () => (dragging.current = false);
-    sc.addEventListener("wheel", wheel, { passive: true });
-    sc.addEventListener("touchstart", touchStart, { passive: true });
-    sc.addEventListener("touchmove", touchMove, { passive: true });
-    sc.addEventListener("pointerdown", down);
-    window.addEventListener("pointerup", up);
-    window.addEventListener("keydown", key);
-    return () => {
-      sc.removeEventListener("wheel", wheel);
-      sc.removeEventListener("touchstart", touchStart);
-      sc.removeEventListener("touchmove", touchMove);
-      sc.removeEventListener("pointerdown", down);
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("keydown", key);
-    };
-  }, [follow, scrollEl]);
+  }, [atEnd, follow, scrollEl, scroller, stopGlide, stopFollow, followLater]);
 
   const loadEarlierNearTop = () => {
     const el = scroller.current;
     if (!el || el.scrollTop >= 300 || !earlier.hasMore || earlier.loadingEarlier || first.current) return;
-    before.current = { h: el.scrollHeight, top: el.scrollTop };
+    captureBefore(el);
     void earlier.loadEarlier().finally(() => {
       // nothing came: forget the anchor
       requestAnimationFrame(() => (before.current = null));
     });
-  };
-
-  const onScroll = () => {
-    const el = scroller.current;
-    if (!el) return;
-    const top = el.scrollTop;
-    const gap = el.scrollHeight - top - el.clientHeight;
-    const delta = top - lastTop.current;
-    lastTop.current = top;
-    if (progTop.current !== null && Math.abs(top - progTop.current) < 0.5 && Math.abs(delta) < 0.5) {
-      progTop.current = null;
-      if (!atEnd.current) readAnchor.current = captureReadingAnchor(el);
-      return;
-    }
-    progTop.current = null;
-    holdLanding(600);
-    if (atEnd.current) {
-      if (!gliding.current && leavesOnScroll({ gap, delta, dragging: dragging.current, followingPending: followRaf.current !== 0 })) follow(false);
-    } else if (!anchor.current && !jumping.current && followsAgain({ gap, delta })) follow(true);
-    if (!atEnd.current) readAnchor.current = captureReadingAnchor(el);
-    if (!first.current && !atEnd.current && top < 300) revealLoadedInputs();
-    loadEarlierNearTop();
   };
 
   // Reaching the top only loads older pages through a scroll event, and a view that cannot scroll (a page shorter than
@@ -1091,14 +989,6 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
     loadEarlierNearTop();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tr.items, earlier.stretches, earlier.hasMore, earlier.loadingEarlier, earlier.loadEarlier, earlier.due]);
-
-  const toEnd = () => {
-    const el = scroller.current;
-    if (!el) return;
-    stopFollow();
-    follow(true);
-    glideTo(() => el.scrollHeight - el.clientHeight);
-  };
 
   // ── sending ──
   // true: it went, or it stays in the chat as a failed bubble (`failed`); false: it never went and nothing shows it
@@ -1278,6 +1168,25 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
     };
   }, [assistant, sid]);
   const feed = useMemo(() => (calls.length ? [...taskFeed, ...calls].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)) : taskFeed), [taskFeed, calls]);
+  const tailItem = tr.items[tr.items.length - 1];
+  const lastId = tailItem?.id ?? "";
+  const lastLen = tailItem?.text?.length ?? 0;
+  const streamLen = tr.streaming.length;
+  const feedTail = feed[feed.length - 1]?.id ?? "";
+  const feedLen = feed.length;
+  const tailSeen = useRef({ key: "", id: "", len: 0, stream: 0, feedTail: "", feedLen: 0 });
+  useEffect(() => {
+    const key = `${mid}/${sid}`;
+    const p = tailSeen.current;
+    tailSeen.current = { key, id: lastId, len: lastLen, stream: streamLen, feedTail, feedLen };
+    const newItem = Boolean(lastId && (lastId !== p.id || lastLen > p.len));
+    const newStream = streamLen > 0 && streamLen !== p.stream;
+    const newFeed = Boolean(feedLen > p.feedLen || (feedTail && feedTail !== p.feedTail));
+    if (p.key === key && !atEnd.current && (newItem || newStream || newFeed)) markNew();
+  }, [mid, sid, lastId, lastLen, streamLen, feedTail, feedLen, atEnd, markNew]);
+  useLayoutEffect(() => {
+    if (feedLen > 0 && atEnd.current && !gliding.current) followLater();
+  }, [feedLen, feedTail, atEnd, gliding, followLater]);
   // The "Today" card's actions say something to Persona here.
   useEffect(() => {
     if (!assistant) return;
@@ -1419,6 +1328,10 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
   lastTasks.current = tasks;
   // Only lightweight positions are fetched for navigation; older transcript bodies wait for a selection.
   const { seq: revealedSeq, reveal: revealLoadedInputs } = useRevealedInputSeq(`${mid}/${sid}/${tr.history ?? ""}`, tr.loading ? undefined : tr.items[0]?.seq);
+  afterScrollRef.current = (_el, info) => {
+    if (!first.current && !info.atEnd && info.top < 300) revealLoadedInputs();
+    loadEarlierNearTop();
+  };
   const loadedRailTicks = useMemo(() => {
     if (!fine) return NO_RAIL_TICKS;
     const ticks = navRailTicks(lines);
@@ -1468,7 +1381,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
           get: () => trNow.current,
           load: async () => {
             const sc = scroller.current;
-            if (sc) before.current = { h: sc.scrollHeight, top: sc.scrollTop };
+            if (sc) captureBefore(sc);
             try { await trNow.current.loadEarlier(); }
             finally { requestAnimationFrame(() => (before.current = null)); }
           },
@@ -1492,7 +1405,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
       if (result === "missing") { toast(t("chat-navrail.target_failed"), "error"); return; }
       landRow(result.value, -12);
     },
-    [mid, sid, inputIndex, follow, landRow],
+    [mid, sid, inputIndex, follow, landRow, captureBefore],
   );
   const railSource = useMemo<NavRailSource>(() => ({ ticks: railTicks, total: inputIndex?.total, select: railJump }), [railTicks, inputIndex?.total, railJump]);
   // the calls with a terminal result: a subagent call without one is one the agent still waits on (the bar's step)
@@ -1687,6 +1600,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
       const el = r.value;
       const tall = el.getBoundingClientRect().height > sc.clientHeight;
       el.scrollIntoView({ block: tall ? "start" : "center", behavior: "auto" });
+      syncPosition(sc);
       land(el, el.getBoundingClientRect().top - sc.getBoundingClientRect().top);
       unlight();
       // the ring hugs what it marks: your bubble itself, not its row's padding (#6426)
@@ -1695,7 +1609,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
       ring.setAttribute("data-search-hit", "");
       lit.current = { el: ring, timer: window.setTimeout(unlight, HIT_MS) };
     });
-  }, [ctx.scope, follow, unlight, land]);
+  }, [ctx.scope, scroller, follow, syncPosition, unlight, land]);
   // the work the hub folded, fetched for the search while it is open (useFoldSearch, #6281): a hit in it opens its fold
   // into the chat first, as "Jump to the step" does (jump.ts seekCall)
   const folds = useFoldSearch(mid, sid, tr.history, earlier.liveItems, search.open);
@@ -1733,7 +1647,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
         const el = o.line ? sc.querySelector<HTMLElement>(`[data-line="${CSS.escape(o.line)}"]`)?.firstElementChild : null;
         if (!el) return null;
         const scTop = sc.getBoundingClientRect().top;
-        sc.scrollTop += el.getBoundingClientRect().top - scTop - o.offset;
+        setScroll(sc, sc.scrollTop + el.getBoundingClientRect().top - scTop - o.offset);
         return { y: el.getBoundingClientRect().top - scTop + sc.scrollTop, value: true };
       },
     }).then((r) => r === "missing" && toast(t("chat-chatview.search_origin_changed")));
@@ -1746,7 +1660,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
       get: () => trNow.current,
       load: async () => {
         const sc = scroller.current;
-        if (sc) before.current = { h: sc.scrollHeight, top: sc.scrollTop };
+        if (sc) captureBefore(sc);
         try {
           await trNow.current.loadEarlier();
         } finally {
@@ -1760,7 +1674,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
     });
     const key = SEARCH_NOTICE[outcome];
     return key ? t(key) : null;
-  }, []);
+  }, [captureBefore]);
   // a message to open the chat at: a search hit's (`?at=`, #6283) or a forward card's original (#3899, lib/forward.ts
   // jumpWhenOpen). Brought into view once the transcript is in and holds it; one further up is paged back for, as "Load
   // earlier and keep searching" does (at most SEARCH_PAGES pages, the reader scrolling away or another landing stops
@@ -2094,7 +2008,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
       {closeoutShown && session && <CloseoutCard key={`${mid}/${sid}`} session={session} segment={closeoutSegment} expandFold={tr.expandFold} />}
       <div className="relative min-h-0 flex-1">
         {(tr.notLive || refreshFailed) && <NotLivePill error={refreshFailed} onReload={() => { tr.reload(); onRefresh?.(); }} lower={Boolean(picked && !search.open)} />}
-        <div ref={scrollRef} onScroll={onScroll} data-chat-scroll className="relative h-full overflow-y-auto [overflow-anchor:none]">
+        <div ref={scrollRef} onScroll={onScroll} data-chat-scroll className={cx("relative h-full overflow-y-auto", !away && "[overflow-anchor:none]")}>
           <ChatActionsContext.Provider value={actions}>
           <div data-chat-content className="mx-auto flex w-full max-w-[880px] flex-col gap-3.5 px-5 pt-7 pb-10 sm:px-8">
             {session?.start_error && (session.start_error_code ? (
@@ -2212,7 +2126,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
             )}
             {voiceState && <VoiceTail owner={voiceOwner} persona={persona.name} />}
           </div>
-          <CommentMarks scroller={scroller} jump={landRow} />
+          <CommentMarks scroller={scroller} jump={landRow} onBeforeScroll={leaveEnd} />
           </ChatActionsContext.Provider>
         </div>
         {/* A transient edge overlay; native scrolling and the centered text column keep their existing layout. */}

@@ -4,7 +4,6 @@
   "stale_age": "Out of date · {age}",
   "remaining_short": "{percent} left",
   "remaining_compact": "{percent} left",
-  "remaining_label": "{name}: {percent} left ({used} used)",
   "window_remaining_label": "{name} {window}: {percent} left ({used} used)",
   "window_model_remaining_label": "{name} {window} ({model}): {percent} left ({used} used)",
   "balance_label": "Pay-as-you-go",

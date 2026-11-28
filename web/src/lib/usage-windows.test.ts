@@ -155,11 +155,17 @@ describe("accounts with several sources and per-model windows (#2595)", () => {
   it("tells windows of one length apart by model", () => {
     expect(windowKey(win("7d", 10080, 1))).not.toBe(windowKey({ ...win("7d", 10080, 1), model: "Fable" }));
   });
-  it("lists all plan windows in ascending duration order for the sidebar, falling back to model windows only when needed", () => {
+  it("lists every live window (plan and per-model) in ascending duration order for the sidebar", () => {
     const scoped = { ...win("7d", 10080, 100, 24 * H), model: "Fable" };
-    const unsorted = account({ windows: [win("7d", 10080, 49, 24 * H), win("5h", 300, 42, 2 * H), scoped] });
-    expect(sidebarWindows(unsorted).map((w) => w.label)).toEqual(["5h", "7d"]);
+    const mixed = account({ windows: [scoped, win("7d", 10080, 49, 24 * H), win("5h", 300, 42, 2 * H)] });
+    expect(sidebarWindows(mixed).map((w) => (w.model ? `${w.label}:${w.model}` : w.label))).toEqual(["5h", "7d", "7d:Fable"]);
     expect(sidebarWindows(account({ windows: [win("7d", 10080, 6, 24 * H)] })).map((w) => w.label)).toEqual(["7d"]);
-    expect(sidebarWindows(account({ windows: [scoped] })).map((w) => w.model)).toEqual(["Fable"]);
+    const twoModels = account({
+      windows: [
+        { ...win("7d", 10080, 75, 24 * H), model: "Beta" },
+        { ...win("7d", 10080, 20, 24 * H), model: "Alpha" },
+      ],
+    });
+    expect(sidebarWindows(twoModels).map((w) => `${w.label}:${w.model}`)).toEqual(["7d:Alpha", "7d:Beta"]);
   });
 });

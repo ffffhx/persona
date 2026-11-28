@@ -423,7 +423,15 @@ export async function brotliCopies(dir: string, files: string[]): Promise<{ file
 // with explicit remaining labels and pay-as-you-go balance display (DeepSeek): ja 483,213 B; raise to ja + 40 B.
 // 2026-11-27 (todo_1dcf761ba249c554): sidebar usage card displays every live window (e.g. 5h and 7d) with per-window
 // remaining HP bars and reset countdowns: ja 483,390 B (en 480,290 B, zh-Hans 481,154 B); raise to ja + 40 B.
-export const FIRST_SCREEN_BUDGET = 483_430;
+// 2026-11-27 (todo_3b64d232919df5a8): unify stick-to-bottom state machine (useStickToBottom) across ChatView,
+// ConnectorThread, AgentsView, and LarkThread, plus .seg-cv code-block height estimation & zero-reflow scroll
+// merged with todo_1dcf761ba249c554: ja 484,122 B (en 481,022 B, zh-Hans 481,886 B).
+// 2026-11-27 (todo_1b9575bdab32f978): integrate c31b05dd (per-model windows & data-usage-model in sidebar UsageBars)
+// with 0d3ea5a6 (scroll fix): ja 484,237 B (en 481,137 B, zh-Hans 482,001 B); raise to ja + ~40 B.
+// 2026-11-27 (todo_d907d19984790962): render inline 1-3 line conclusions via lazy ReviewConclusion.tsx chunk
+// (strict current-round finalized filtering, visual-width folding with caveat preservation, empty state, and clickable
+// PR/report/conversation links): ja 484,499 B (en 481,371 B, zh-Hans 482,237 B; +262 B over e76a67b3, 2,041 B under 486,540 B).
+export const FIRST_SCREEN_BUDGET = 486_540;
 // The hash in a built file's name: the 8 characters of Rollup's [hash] (url-safe base64) between "-" and the
 // extension, as vite.config.ts names every chunk and asset ("assets/[name]-[hash].js", "[name]-[hash][extname]").
 const NAME_HASH = /-([A-Za-z0-9_-]{8})\.[^./]+$/;

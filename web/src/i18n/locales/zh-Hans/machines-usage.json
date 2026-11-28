@@ -42,5 +42,13 @@
   "now": "现在",
   "tokens": "Token",
   "tokens_last_hour": "最近一小时 Tokens",
-  "today_value": "今天 {n}"
+  "today_value": "今天 {n}",
+  "yesterday_compare": "昨日 {n}",
+  "yesterday_compare_partial": "昨日(近26h) {n}",
+  "yesterday_short": "昨 {n}",
+  "yesterday_hit": "昨日 {rate}",
+  "unknown_model": "未知模型",
+  "expand_models": "展开看全部 ({count})",
+  "collapse_models": "收起",
+  "new_today": "新增"
 }

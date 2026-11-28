@@ -38,5 +38,13 @@
   "recorded_not_delivered": "記録しました。Agent が停止しているため、監督役が引き継ぎます",
   "setup_head": "おすすめの設定",
   "setup_intro": "Persona 自身の過去 7 日間の記録から計算しました（期間を明記している項目を除く）。何も変更していません。以下はどれも、あなたが自分で変更するまで今のままです。",
-  "setup_open": "設定を開く"
+  "setup_open": "設定を開く",
+  "no_conclusion": "結論はまだありません",
+  "conclusion_expand": "展開",
+  "conclusion_evidence": "根拠：{text}",
+  "conclusion_caveat": "残課題・リスク：{text}",
+  "conclusion_criteria_met": "確認 {count}",
+  "link_report": "レポート",
+  "link_conversation": "会話",
+  "link_reference": "リンク"
 }

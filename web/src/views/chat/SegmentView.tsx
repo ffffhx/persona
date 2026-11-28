@@ -74,6 +74,39 @@ export const MODEL_DIVIDER_HEIGHT = 42.5;
  *  once drawn. */
 export const ENGINE_DIVIDER_HEIGHT = MODEL_DIVIDER_HEIGHT;
 
+/** Estimates height of a Markdown text block: fenced code blocks (` ``` ` or ` ~~~ `, incl. nested longer fences)
+ *  scroll horizontally (no line wrapping) at monospace line height (~19 px) plus box chrome, avoiding large
+ *  over-estimates when .seg-cv enters the viewport from above. */
+function markdownTextHeight(text: string, perLine: number, line: number): number {
+  if (!text.includes("```") && !text.includes("~~~")) return bubbleLines(text, perLine) * line;
+  const lines = text.split("\n");
+  let fenceChar = "";
+  let fenceLen = 0;
+  let h = 0;
+  for (const l of lines) {
+    if (!fenceChar) {
+      const open = l.match(/^\s{0,3}(`{3,}|~{3,})/);
+      if (open && (open[1][0] === "~" || !l.slice(open[0].length).includes("`"))) {
+        fenceChar = open[1][0];
+        fenceLen = open[1].length;
+        h += 52;
+        continue;
+      }
+      h += Math.max(1, Math.ceil([...l].length / perLine)) * line;
+    } else {
+      const close = l.match(/^\s{0,3}(`{3,}|~{3,})\s*$/);
+      if (close && close[1][0] === fenceChar && close[1].length >= fenceLen) {
+        fenceChar = "";
+        fenceLen = 0;
+        h += 8;
+        continue;
+      }
+      h += 19;
+    }
+  }
+  return h;
+}
+
 /** A finished exchange's height in px before it is first drawn (content-visibility, docs/web/web.md "Long chats"), by
  *  its text the way bubbleLines counts it: its bubble (folded past BUBBLE_MAX_LINES), its words at 2.5 times the
  *  bubble's characters to a line (the column is wider, and Markdown's short and blank lines take less than a line), a
@@ -84,7 +117,7 @@ export function segmentHeight(user: UserMessage | undefined, nodes: WorkNode[], 
   const line = 24, gap = 14, row = 28;
   const lines = user ? bubbleLines(user.text) : 0;
   let h = user ? (lines > BUBBLE_MAX_LINES ? 10 : lines) * line + 20 + (user.images.length ? 102 : 0) : 0;
-  for (const n of nodes) h += n.kind === "step" && n.step.kind === "text" ? bubbleLines(n.step.item.text ?? "", CHARS_PER_LINE * 2.5) * line : row;
+  for (const n of nodes) h += n.kind === "step" && n.step.kind === "text" ? markdownTextHeight(n.step.item.text ?? "", CHARS_PER_LINE * 2.5, line) : row;
   if (modelChange) h += MODEL_DIVIDER_HEIGHT;
   if (engineSwitch) h += ENGINE_DIVIDER_HEIGHT;
   return Math.round(h + gap * Math.max(0, nodes.length + (user ? 1 : 0) + (modelChange ? 1 : 0) + (engineSwitch ? 1 : 0) - 1));

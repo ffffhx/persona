@@ -42,5 +42,13 @@
   "now": "Now",
   "tokens": "Tokens",
   "tokens_last_hour": "Tokens over the last hour",
-  "today_value": "Today {n}"
+  "today_value": "Today {n}",
+  "yesterday_compare": "Yesterday {n}",
+  "yesterday_compare_partial": "Yesterday (26h) {n}",
+  "yesterday_short": "Yest {n}",
+  "yesterday_hit": "Yesterday {rate}",
+  "unknown_model": "Unknown model",
+  "expand_models": "Show all ({count})",
+  "collapse_models": "Show less",
+  "new_today": "New"
 }

@@ -93,12 +93,15 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now: fixe
                   const label = w.model
                     ? tr("usage.window_model_remaining_label", { name: a.name, window: w.label, model: w.model, percent: shown(rem), used: shown(w.used_percent) })
                     : tr("usage.window_remaining_label", { name: a.name, window: w.label, percent: shown(rem), used: shown(w.used_percent) });
+                  const windowText = w.model ? `${w.label} · ${w.model}` : w.label;
                   return (
-                    <span key={windowKey(w)} data-usage-window={w.label} className="flex flex-col gap-0.5">
+                    <span key={windowKey(w)} data-usage-window={w.label} data-usage-model={w.model || undefined} className="flex flex-col gap-0.5">
                       <span className="flex items-baseline gap-1.5 text-[11px] leading-tight">
-                        <span className="shrink-0 text-ink-3">{w.label}</span>
+                        <span className="min-w-0 truncate text-ink-3" title={w.model ? windowText : undefined}>
+                          {windowText}
+                        </span>
                         <span className={cx("shrink-0 tabular-nums", TONE_TEXT[tone])}>{tr("usage.remaining_compact", { percent: shown(rem) })}</span>
-                        {reset && <span className="min-w-0 flex-1 truncate text-right text-[10.5px] text-ink-3">{reset}</span>}
+                        {reset && <span className="ml-auto shrink-0 text-right text-[10.5px] text-ink-3">{reset}</span>}
                       </span>
                       <Meter used={w.used_percent} label={label} />
                     </span>

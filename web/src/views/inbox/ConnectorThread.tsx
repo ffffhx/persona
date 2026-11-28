@@ -12,10 +12,13 @@ import {
 import { connectorReference, itemPath, itemRequest, shortTime, tightCJK, withToken, type InboxItem } from "../../lib/inbox";
 import { defaultManager, useItemManager, withManager } from "../../lib/manager-choice";
 import { openLink } from "../../lib/links";
+import { jumpLabel } from "../../lib/disclosure";
+import { useStickToBottom } from "../../lib/use-stick-to-bottom";
 import { t } from "../../i18n";
 import { Button, cx, Loading, Spinner, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { Markdown } from "../../ui/Markdown";
+import { PinnedJumpPill } from "../../ui/PinnedScroll";
 import { ImageViewer } from "../chat/ImageViewer";
 import { scrollBehavior } from "../../ui/stream/motion";
 import { Monogram } from "./InboxParts";
@@ -329,26 +332,117 @@ function ChatThread({ id, page, older, onOlder, onReach, onSend }: {
   onReach: (id: string) => Promise<boolean | undefined>;
   onSend: (text: string, replyTo?: ThreadMessage) => Promise<boolean>;
 }) {
-  const scroller = useRef<HTMLDivElement>(null);
+  const beforeOlder = useRef<{ firstId: string; h: number; anchorEl?: HTMLElement; anchorY?: number; anchorH?: number } | null>(null);
+  const snapNext = useRef(false);
+  const prevFirst = useRef<string | undefined>(undefined);
+  const prevLast = useRef<string | undefined>(undefined);
+  const pin = useStickToBottom({
+    resetKey: page.chat.id,
+    suspendFollow: () => beforeOlder.current !== null,
+  });
   const [replyTo, setReplyTo] = useState<ThreadMessage | null>(null);
   // The message a quote led back to, lit for a moment (n tells a second jump to the same one apart).
   const [flash, setFlash] = useState<{ id: string; n: number } | null>(null);
+  const first = page.messages[0]?.id;
   const last = page.messages[page.messages.length - 1]?.id;
   const group = page.chat.kind !== "dm";
   const headline = chatHeadline(page.chat);
-  // At the newest message on open and when one comes in (an older page leaves the scroll where it was).
+
+  useEffect(() => {
+    if (!older) beforeOlder.current = null;
+  }, [older]);
+
+  // Follow the newest message ONLY while pinned; preserve visible anchor on older prepend (never letting concurrent
+  // bottom arrivals drag scrollTop down); mark new messages while scrolled up.
   useLayoutEffect(() => {
-    const el = scroller.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [last]);
+    const el = pin.scroller.current;
+    const hadFirst = prevFirst.current;
+    const hadLast = prevLast.current;
+    prevFirst.current = first;
+    prevLast.current = last;
+    if (!el) return;
+    if (beforeOlder.current) {
+      if (hadFirst && first && first !== beforeOlder.current.firstId) {
+        const b = beforeOlder.current;
+        beforeOlder.current = null;
+        if (b.anchorEl?.isConnected && b.anchorY !== undefined && b.anchorH && b.anchorEl.getBoundingClientRect().height > 0) {
+          const newY = b.anchorEl.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+          const shift = newY - b.anchorY;
+          if (Math.abs(shift) >= 0.5) pin.setScroll(el, el.scrollTop + shift);
+        } else {
+          const deltaH = el.scrollHeight - b.h;
+          if (deltaH > 0) pin.setScroll(el, el.scrollTop + deltaH);
+        }
+        return;
+      }
+      // Older history has not prepended yet (e.g. a concurrent bottom message arrived): keep baseline height in sync
+      // so bottom growth is never mistaken for prepended content.
+      beforeOlder.current.h = el.scrollHeight;
+    }
+    if (hadLast === undefined) {
+      if (page.messages.length && pin.atEnd.current) {
+        pin.stopFollow();
+        pin.setScroll(el, el.scrollHeight);
+      }
+      return;
+    }
+    if (last && last !== hadLast) {
+      if (snapNext.current) {
+        snapNext.current = false;
+        if (pin.atEnd.current && !pin.readerAlreadyLeft(el)) {
+          pin.stopFollow();
+          pin.setScroll(el, el.scrollHeight);
+        }
+      } else if (pin.atEnd.current) {
+        if (!pin.readerAlreadyLeft(el)) pin.followLater();
+      } else {
+        pin.markNew();
+      }
+    }
+  }, [page.messages, first, last, pin.atEnd, pin.followLater, pin.markNew, pin.readerAlreadyLeft, pin.scroller, pin.setScroll, pin.stopFollow]);
+
   // To the quoted message once it is drawn: centred, without the smooth scroll when the user asks for less motion.
   useEffect(() => {
     if (!flash) return;
-    const row = [...(scroller.current?.querySelectorAll<HTMLElement>("[data-mid]") ?? [])].find((el) => el.dataset.mid === flash.id);
-    row?.scrollIntoView?.({ block: "center", behavior: scrollBehavior() });
+    const el = pin.scroller.current;
+    const row = [...(el?.querySelectorAll<HTMLElement>("[data-mid]") ?? [])].find((r) => r.dataset.mid === flash.id);
+    if (row) {
+      pin.follow(false);
+      row.scrollIntoView?.({ block: "center", behavior: scrollBehavior() });
+      pin.syncPosition(el);
+    }
     const off = setTimeout(() => setFlash(null), 1600);
     return () => clearTimeout(off);
-  }, [flash]);
+  }, [flash, pin.follow, pin.scroller, pin.syncPosition]);
+
+  const handleOlder = () => {
+    const el = pin.scroller.current;
+    if (el && first) {
+      const viewTop = el.getBoundingClientRect().top;
+      let anchorEl: HTMLElement | undefined;
+      let anchorY: number | undefined;
+      let anchorH = 0;
+      for (const row of el.querySelectorAll<HTMLElement>("[data-mid]")) {
+        const r = row.getBoundingClientRect();
+        if (r.height <= 0) continue;
+        anchorEl = row;
+        anchorH = r.height;
+        anchorY = r.top - viewTop + el.scrollTop;
+        if (r.bottom > viewTop) break;
+      }
+      beforeOlder.current = { firstId: first, h: el.scrollHeight, anchorEl, anchorY, anchorH };
+    }
+    onOlder();
+  };
+
+  const handleSend = useCallback(async (text: string, reply?: ThreadMessage) => {
+    snapNext.current = true;
+    pin.follow(true);
+    const ok = await onSend(text, reply);
+    if (!ok) snapNext.current = false;
+    return ok;
+  }, [onSend, pin.follow]);
+
   const jump = async (to: string) => {
     const found = await onReach(to);
     if (found) setFlash({ id: to, n: Date.now() });
@@ -357,18 +451,21 @@ function ChatThread({ id, page, older, onOlder, onReach, onSend }: {
   return (
     <div className="flex h-full min-h-0 flex-col">
       {headline && <p className="shrink-0 truncate border-b border-line px-4 py-1.5 text-center text-[12px] text-ink-3 tabular-nums">{headline}</p>}
-      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-[760px] px-3 py-3 sm:px-5">
-          {page.before && <OlderButton busy={older} onClick={onOlder} />}
-          {!page.messages.length && <p className="py-10 text-center text-[12.5px] text-ink-3">{t("inbox-connectorthread.empty")}</p>}
-          {page.messages.map((m, i) => (
-            <Bubble key={m.id} id={id} m={m} head={startsGroup(m, page.messages[i - 1])} group={group} lit={flash?.id === m.id}
-              onQuote={m.reply_to?.id ? () => void jump(m.reply_to!.id) : undefined} onReply={page.chat.reply ? () => setReplyTo(m) : undefined} />
-          ))}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <div ref={pin.scrollRef} onScroll={pin.onScroll} data-connector-scroll className={cx("min-h-0 flex-1 overflow-y-auto", !pin.away && "[overflow-anchor:none]")}>
+          <div className="mx-auto max-w-[760px] px-3 py-3 sm:px-5">
+            {page.before && <OlderButton busy={older} onClick={handleOlder} />}
+            {!page.messages.length && <p className="py-10 text-center text-[12.5px] text-ink-3">{t("inbox-connectorthread.empty")}</p>}
+            {page.messages.map((m, i) => (
+              <Bubble key={m.id} id={id} m={m} head={startsGroup(m, page.messages[i - 1])} group={group} lit={flash?.id === m.id}
+                onQuote={m.reply_to?.id ? () => void jump(m.reply_to!.id) : undefined} onReply={page.chat.reply ? () => setReplyTo(m) : undefined} />
+            ))}
+          </div>
         </div>
+        {pin.away && <PinnedJumpPill label={jumpLabel(pin.newSince)} hasNew={pin.newSince} onClick={pin.toEnd} />}
       </div>
       {page.chat.reply ? (
-        <ThreadComposer placeholder={t("inbox-connectorthread.send_to", { name: page.chat.name })} replyTo={replyTo} onClearReply={() => setReplyTo(null)} onSend={onSend} />
+        <ThreadComposer placeholder={t("inbox-connectorthread.send_to", { name: page.chat.name })} replyTo={replyTo} onClearReply={() => setReplyTo(null)} onSend={handleSend} />
       ) : null}
     </div>
   );

@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
-// Verifies ChatView auto-scroll pinning (80 px threshold), never yanking the reader back while scrolling up during
-// streaming, "New messages" pill visibility & jump-to-bottom behavior, rAF coalescing, and reading-position anchoring
-// when content above the viewport grows (images, code blocks, etc.).
+// Verifies ChatView auto-scroll pinning (80 px threshold), never yanking the reader back while reading history across
+// all non-streaming and streaming paths (new messages, feed/task cards, height growth, resize, initial mount/chat switch,
+// in-flight loadEarlier, disclosure unfold), "New messages" pill visibility & jump-to-bottom behavior, and rAF coalescing.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FeedItem } from "../../lib/feed";
 import type { Item, Session } from "../../lib/types";
-import { anchorCompensation, captureReadingAnchor } from "./offscreen";
 
 type ResizeCallback = (entries: ResizeObserverEntry[]) => void;
 const resizeState = vi.hoisted(() => ({
@@ -55,7 +55,25 @@ const transcript = vi.hoisted(() => ({
   history: undefined,
 }));
 
+const feedStore = vi.hoisted(() => ({
+  feeds: {} as Record<string, FeedItem[]>,
+  plans: {},
+  taskCards: {},
+  later: new Set<string>(),
+  routes: {},
+}));
+
 vi.mock("./useTranscript", () => ({ useTranscript: () => transcript }));
+vi.mock("../../lib/feed", async (importOriginal) => {
+  const orig = await importOriginal<typeof import("../../lib/feed")>();
+  return {
+    ...orig,
+    useFeed: <T,>(sel: (s: typeof feedStore) => T) => sel(feedStore),
+    getFeedState: () => feedStore,
+    loadFeed: vi.fn(async () => {}),
+    loadToday: vi.fn(async () => {}),
+  };
+});
 vi.mock("../../lib/panel", async (importOriginal) => ({ ...await importOriginal<typeof import("../../lib/panel")>(), usePanel: () => null }));
 vi.mock("../../lib/router", async (importOriginal) => ({ ...await importOriginal<typeof import("../../lib/router")>(), useRoute: () => ({ name: "persona", mid: "m", sid: "s" }) }));
 
@@ -137,16 +155,24 @@ function triggerContentResize() {
   for (const cb of cbs) cb([entry]);
 }
 
-async function mountChat() {
+function triggerViewportResize() {
+  const sc = scroller();
+  const cbs = resizeState.observed.get(sc);
+  if (!cbs) return;
+  const entry = { target: sc, contentRect: { height: clientHeightValue } } as unknown as ResizeObserverEntry;
+  for (const cb of cbs) cb([entry]);
+}
+
+async function mountChat(sid = "s") {
   await act(async () => {
-    root.render(<ChatView mid="m" sid="s" assistant onToggleSidebar={() => {}} />);
+    root.render(<ChatView mid="m" sid={sid} assistant onToggleSidebar={() => {}} />);
   });
   const sc = scroller();
   attachScrollMetrics(sc);
   // Settle initial bottom state
   transcript.items = [...baseItems];
   await act(async () => {
-    root.render(<ChatView mid="m" sid="s" assistant onToggleSidebar={() => {}} />);
+    root.render(<ChatView mid="m" sid={sid} assistant onToggleSidebar={() => {}} />);
   });
   await flushRaf();
   scrollTopWrites = 0;
@@ -159,6 +185,10 @@ beforeEach(() => {
   installRafQueue();
   transcript.items = [...baseItems];
   transcript.streaming = "";
+  transcript.hasMore = false;
+  transcript.loadingEarlier = false;
+  transcript.loadEarlier = vi.fn(async () => {});
+  feedStore.feeds = {};
   upsertSession({
     machine_id: "m",
     session_id: "s",
@@ -355,68 +385,380 @@ describe("ChatView scroll pinning and new-messages pill", () => {
   });
 });
 
-describe("reading anchor compensation when content above grows", () => {
-  it("compensates scrollTop drift when an image/code block above grows, and ignores when reader scrolled", () => {
-    const sc = document.createElement("div");
-    const content = document.createElement("div");
-    content.setAttribute("data-chat-content", "");
-    const above = document.createElement("div");
-    const visible = document.createElement("div");
-    content.append(above, visible);
-    sc.append(content);
-    host.append(sc);
-
-    let scScrollTop = 800;
-    Object.defineProperty(sc, "scrollTop", { configurable: true, get: () => scScrollTop, set: (v: number) => { scScrollTop = v; } });
-    sc.getBoundingClientRect = () => ({ top: 100, bottom: 600, height: 500, left: 0, right: 400, width: 400, x: 0, y: 100, toJSON() {} });
-    above.getBoundingClientRect = () => ({ top: -200, bottom: 50, height: 250, left: 0, right: 400, width: 400, x: 0, y: -200, toJSON() {} });
-
-    let visibleTop = 120;
-    visible.getBoundingClientRect = () => ({ top: visibleTop, bottom: visibleTop + 140, height: 140, left: 0, right: 400, width: 400, x: 0, y: visibleTop, toJSON() {} });
-
-    const anchor = captureReadingAnchor(sc);
-    expect(anchor?.el).toBe(visible);
-    expect(anchor?.offset).toBe(20); // 120 - 100
-
-    // Image above loads (+180 px): visible block shifts down to top = 300.
-    visibleTop = 300;
-    expect(anchorCompensation(anchor, sc)).toBe(180);
-
-    // If the user scrolled the container themselves, compensation yields 0 instead of fighting them.
-    scScrollTop = 750;
-    expect(anchorCompensation(anchor, sc)).toBe(0);
-  });
-
-  it("ChatView preserves reading position via ResizeObserver when content above viewport expands while unpinned", async () => {
+describe("never scrolling while unpinned across non-streaming paths", () => {
+  it("keeps scrollTop strictly unchanged when scrolled up and a new message arrives while idle (no streaming)", async () => {
+    // Session is completely idle (no streaming output).
+    upsertSession({
+      machine_id: "m",
+      session_id: "s",
+      title: "Persona 主对话",
+      status: "idle",
+      state: "idle",
+      agent: "assistant",
+      cwd: "/work",
+    } as Session);
     await mountChat();
     const sc = scroller();
-    const lines = Array.from(sc.querySelectorAll<HTMLElement>("[data-line]"));
-    expect(lines.length).toBeGreaterThanOrEqual(2);
-    const firstEl = lines[0].firstElementChild as HTMLElement;
-    const secondEl = lines[1].firstElementChild as HTMLElement;
 
-    sc.getBoundingClientRect = () => ({ top: 0, bottom: 500, height: 500, left: 0, right: 400, width: 400, x: 0, y: 0, toJSON() {} });
-    firstEl.getBoundingClientRect = () => ({ top: -300, bottom: -50, height: 250, left: 0, right: 400, width: 400, x: 0, y: -300, toJSON() {} });
-    let secondTop = 40;
-    secondEl.getBoundingClientRect = () => ({ top: secondTop, bottom: secondTop + 160, height: 160, left: 0, right: 400, width: 400, x: 0, y: secondTop, toJSON() {} });
+    // User scrolls up into the middle of history.
+    await act(async () => {
+      sc.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }));
+      scrollTopValue = 900;
+      sc.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    scrollTopWrites = 0;
+    expect(jumpPill()).not.toBeNull();
 
-    // User scrolls up to read history; secondEl is captured as reading anchor at offset 40.
+    // A relayed / background / new message arrives while idle (no streaming delta).
+    scrollHeightValue = 3050;
+    transcript.items = [
+      ...baseItems,
+      { id: "u3#0", seq: 5, role: "user", kind: "text", text: "Relayed update from another session", ts: "2026-11-27T00:05:00Z" },
+      { id: "a3#0", seq: 6, role: "assistant", kind: "text", text: "Task completed summary", ts: "2026-11-27T00:05:10Z" },
+    ];
+    await act(async () => root.render(<ChatView mid="m" sid="s" assistant onToggleSidebar={() => {}} />));
+    await act(async () => triggerContentResize());
+    await flushRaf();
+
+    expect(scrollTopValue).toBe(900);
+    expect(scrollTopWrites).toBe(0);
+    expect(jumpPill()?.textContent).toContain(t("lib-disclosure.new_messages"));
+    expect(jumpPill()?.dataset.newMessages).toBe("true");
+  });
+
+  it("keeps scrollTop strictly unchanged when a new task/feed card is inserted while unpinned", async () => {
+    await mountChat();
+    const sc = scroller();
+
+    await act(async () => {
+      sc.dispatchEvent(new WheelEvent("wheel", { deltaY: -150, bubbles: true }));
+      scrollTopValue = 1100;
+      sc.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    scrollTopWrites = 0;
+
+    // A task/conclusion feed item arrives without any streaming text.
+    scrollHeightValue = 2850;
+    feedStore.feeds = {
+      s: [{ id: "feed-1", kind: "receipt", at: "2026-11-27T00:06:00Z", ref: "todo_1", data: { title: "Done", state: "done" } } as unknown as FeedItem],
+    };
+    await act(async () => root.render(<ChatView mid="m" sid="s" assistant onToggleSidebar={() => {}} />));
+    await act(async () => triggerContentResize());
+    await flushRaf();
+
+    expect(scrollTopValue).toBe(1100);
+    expect(scrollTopWrites).toBe(0);
+    expect(jumpPill()?.dataset.newMessages).toBe("true");
+  });
+
+  it("keeps scrollTop strictly unchanged when content grows taller (image, code block, table, font, resize) while unpinned", async () => {
+    await mountChat();
+    const sc = scroller();
+
+    // User scrolls up to read history.
     await act(async () => {
       sc.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }));
       scrollTopValue = 1000;
       sc.dispatchEvent(new Event("scroll", { bubbles: true }));
     });
+    scrollTopWrites = 0;
     expect(jumpPill()).not.toBeNull();
 
-    // An image or code block inside firstEl above viewport expands by +220 px.
-    scrollHeightValue = 2720;
-    secondTop = 260;
+    // Case 1: Image / code block / table / GIF / font loads and increases scrollHeight by +420 px.
+    scrollHeightValue = 2920;
     await act(async () => triggerContentResize());
+    await flushRaf();
+    expect(scrollTopValue).toBe(1000);
+    expect(scrollTopWrites).toBe(0);
 
-    // ChatView shifts scrollTop by +220 px to keep secondEl locked in place, and remains unpinned.
-    expect(scrollTopValue).toBe(1220);
-    // The resulting programmatic scroll event must NOT re-pin even if near the bottom.
-    await act(async () => sc.dispatchEvent(new Event("scroll", { bubbles: true })));
+    // Case 2: Viewport / dock resize changes clientHeight while unpinned.
+    clientHeightValue = 420;
+    await act(async () => triggerViewportResize());
+    await flushRaf();
+    expect(scrollTopValue).toBe(1000);
+    expect(scrollTopWrites).toBe(0);
     expect(jumpPill()).not.toBeNull();
+  });
+
+  it("does not re-pin on first upward scroll immediately after switching chats (useLayoutEffect reset ordering)", async () => {
+    await mountChat("s");
+    const sc = scroller();
+
+    // Switch to another session whose scroller already has scrollable height on the very first layout pass.
+    await act(async () => {
+      upsertSession({
+        machine_id: "m",
+        session_id: "s2",
+        title: "Second Chat",
+        status: "idle",
+        state: "idle",
+        agent: "assistant",
+        cwd: "/work",
+      } as Session);
+      scrollHeightValue = 2500;
+      scrollTopValue = 0;
+      root.render(<ChatView mid="m" sid="s2" assistant onToggleSidebar={() => {}} />);
+    });
+    await flushRaf();
+    expect(scrollTopValue).toBe(2000);
+
+    // User immediately scrolls up by 40 px (within 80 px of bottom). Previously useEffect wiped lastTop=0
+    // after useLayoutEffect had scrolled to 2000, causing delta=+1960 to re-pin on this very scroll!
+    await act(async () => {
+      sc.dispatchEvent(new WheelEvent("wheel", { deltaY: -40, bubbles: true }));
+      scrollTopValue = 1960;
+      sc.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    scrollTopWrites = 0;
+    expect(jumpPill()).not.toBeNull();
+
+    // A new message or layout growth arrives immediately after -> must NOT pull back down.
+    scrollHeightValue = 2900;
+    transcript.items = [
+      ...baseItems,
+      { id: "a3#0", seq: 5, role: "assistant", kind: "text", text: "Idle arrival", ts: "2026-11-27T00:05:00Z" },
+    ];
+    await act(async () => root.render(<ChatView mid="m" sid="s2" assistant onToggleSidebar={() => {}} />));
+    await act(async () => triggerContentResize());
+    await flushRaf();
+
+    expect(scrollTopValue).toBe(1960);
+    expect(scrollTopWrites).toBe(0);
+    expect(jumpPill()?.dataset.newMessages).toBe("true");
+  });
+
+  it("does not yank scrollTop downward when a new message arrives at the bottom while loadEarlier is in flight", async () => {
+    await mountChat();
+    let resolveEarlier!: () => void;
+    transcript.hasMore = true;
+    transcript.loadEarlier = vi.fn(() => {
+      transcript.loadingEarlier = true;
+      return new Promise<void>((r) => {
+        resolveEarlier = () => {
+          transcript.loadingEarlier = false;
+          r();
+        };
+      });
+    });
+    await act(async () => root.render(<ChatView mid="m" sid="s" assistant onToggleSidebar={() => {}} />));
+    const sc = scroller();
+
+    // User scrolls near top (< 300 px), triggering loadEarlier.
+    await act(async () => {
+      sc.dispatchEvent(new WheelEvent("wheel", { deltaY: -200, bubbles: true }));
+      scrollTopValue = 220;
+      sc.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    expect(transcript.loadEarlier).toHaveBeenCalledTimes(1);
+
+    // User keeps scrolling up to 40 px while loadEarlier is still in flight.
+    await act(async () => {
+      scrollTopValue = 40;
+      sc.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    scrollTopWrites = 0;
+
+    // A new message arrives at the BOTTOM before loadEarlier resolves.
+    scrollHeightValue = 2950; // +450 px at bottom
+    transcript.items = [
+      ...baseItems,
+      { id: "a3#0", seq: 5, role: "assistant", kind: "text", text: "Arrived during loadEarlier", ts: "2026-11-27T00:05:00Z" },
+    ];
+    await act(async () => root.render(<ChatView mid="m" sid="s" assistant onToggleSidebar={() => {}} />));
+    await flushRaf();
+
+    // Must stay at 40 px — NOT yanked down to 220 + 450 = 670!
+    expect(scrollTopValue).toBe(40);
+    expect(scrollTopWrites).toBe(0);
+
+    // Now older history actually prepends at top (+800 px): compensates from current 40 -> 840.
+    scrollHeightValue = 3750;
+    transcript.items = [
+      { id: "u0#0", seq: 0, role: "user", kind: "text", text: "Older question", ts: "2026-11-26T23:59:00Z" },
+      ...transcript.items,
+    ];
+    await act(async () => {
+      resolveEarlier();
+      root.render(<ChatView mid="m" sid="s" assistant onToggleSidebar={() => {}} />);
+    });
+    await flushRaf();
+    expect(scrollTopValue).toBe(840);
+  });
+
+  it("aborts scheduled followLater rAF when compositor already moved scrollTop upward before onScroll fired", async () => {
+    await mountChat();
+
+    // Content grows while pinned -> schedules followLater rAF.
+    scrollHeightValue = 2900;
+    transcript.items = [
+      ...baseItems,
+      { id: "a3#0", seq: 5, role: "assistant", kind: "text", text: "Incoming", ts: "2026-11-27T00:05:00Z" },
+    ];
+    await act(async () => root.render(<ChatView mid="m" sid="s" assistant onToggleSidebar={() => {}} />));
+
+    // Before rAF fires, compositor thread moves scrollTop upward (without onScroll firing yet).
+    scrollTopValue = 1850;
+    scrollTopWrites = 0;
+
+    await flushRaf();
+    // followLater detects upward movement, unpins, and does NOT yank back to 2400.
+    expect(scrollTopValue).toBe(1850);
+    expect(scrollTopWrites).toBe(0);
+    expect(jumpPill()).not.toBeNull();
+  });
+
+  it("unpins when user scrolls up while content also shrinks (clampedByShrink requires gap <= dead zone)", async () => {
+    await mountChat();
+    const sc = scroller();
+
+    // Content shrinks by 100 px (2500 -> 2400), AND user scrolls up by 60 px (2000 -> 1940),
+    // leaving gap = 2400 - 1940 - 500 = -40? No: shrink 2500 -> 2400 (max=1900), user scrolls up further to 1840 (gap=60 > 2).
+    await act(async () => {
+      scrollHeightValue = 2400;
+      scrollTopValue = 1840; // delta = -160? Wait: shrink by 200 (2500->2300, max=1800) would clamp to 1800; user scrolls up to 1760 (gap=40 > 2, delta=-240? No: delta >= heightDelta - 2 if heightDelta=-200 and delta=-160 -> gap=40!).
+      // Set shrink = -200 (2500 -> 2300, max = 1800) and scrollTop = 1760? Wait: 1760 - 2000 = -240 < -202.
+      // Genuine overlap case: shrink = -200 (2500 -> 2300, max = 1800), suppose user was at 1950 (gap=50, pinned) and scrolled up to 1760 (delta=-190 >= -202, gap = 2300-1760-500 = 40 > 2).
+      scrollHeightValue = 2500;
+      scrollTopValue = 1950;
+      sc.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    // Re-pin cleanly at 1960 (within 80 px, scrolling down +10)
+    await act(async () => {
+      scrollTopValue = 1960;
+      sc.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    expect(jumpPill()).toBeNull();
+
+    // Now content shrinks by 100 px (2500 -> 2400) while user simultaneously scrolls up by 90 px (1960 -> 1870):
+    // heightDelta = -100, delta = -90 (satisfies delta >= heightDelta - 2!), gap = 2400 - 1870 - 500 = 30 > 2!
+    // Must NOT be mistaken for a bottom clamp; must unpin cleanly.
+    await act(async () => {
+      scrollHeightValue = 2400;
+      scrollTopValue = 1870;
+      sc.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    expect(jumpPill()).not.toBeNull();
+    scrollTopWrites = 0;
+
+    // Subsequent new message must NOT pull back to bottom.
+    scrollHeightValue = 2800;
+    transcript.items = [
+      ...baseItems,
+      { id: "a3#0", seq: 5, role: "assistant", kind: "text", text: "After shrink+scroll", ts: "2026-11-27T00:05:00Z" },
+    ];
+    await act(async () => root.render(<ChatView mid="m" sid="s" assistant onToggleSidebar={() => {}} />));
+    await flushRaf();
+    expect(scrollTopValue).toBe(1870);
+    expect(scrollTopWrites).toBe(0);
+  });
+
+  it("never rewrites scrollTop when clicking aria-expanded buttons while already unpinned", async () => {
+    await mountChat();
+    const sc = scroller();
+
+    // Scroll up into history (unpinned).
+    await act(async () => {
+      sc.dispatchEvent(new WheelEvent("wheel", { deltaY: -400, bubbles: true }));
+      scrollTopValue = 1000;
+      sc.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    expect(jumpPill()).not.toBeNull();
+
+    // Insert a disclosure button inside the scroller and click it while unpinned.
+    const btn = document.createElement("button");
+    btn.setAttribute("aria-expanded", "false");
+    let topRect = 300;
+    btn.getBoundingClientRect = () => ({ top: topRect, bottom: topRect + 24, left: 0, right: 100, width: 100, height: 24, x: 0, y: topRect, toJSON() {} });
+    sc.firstElementChild!.appendChild(btn);
+
+    scrollTopWrites = 0;
+    await act(async () => {
+      btn.click();
+    });
+
+    // Simulate layout shift + ResizeObserver firing after click: must NOT rewrite scrollTop while unpinned!
+    topRect = 420;
+    scrollHeightValue = 2900;
+    await act(async () => triggerContentResize());
+    await flushRaf();
+
+    expect(scrollTopValue).toBe(1000);
+    expect(scrollTopWrites).toBe(0);
+  });
+
+  it("does not re-pin on a 1 px downward bounce within 80 px of the bottom", async () => {
+    await mountChat();
+    const sc = scroller();
+
+    // User scrolls up 50 px (within 80 px threshold) -> unpinned.
+    await act(async () => {
+      sc.dispatchEvent(new WheelEvent("wheel", { deltaY: -50, bubbles: true }));
+      scrollTopValue = 1950;
+      sc.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    expect(jumpPill()).not.toBeNull();
+
+    // Tiny +1 px trackpad/subpixel bounce -> must stay unpinned!
+    await act(async () => {
+      scrollTopValue = 1951;
+      sc.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    expect(jumpPill()).not.toBeNull();
+    scrollTopWrites = 0;
+
+    // Incoming idle message must NOT drag back to bottom.
+    scrollHeightValue = 2900;
+    transcript.items = [
+      ...baseItems,
+      { id: "a3#0", seq: 5, role: "assistant", kind: "text", text: "After bounce", ts: "2026-11-27T00:05:00Z" },
+    ];
+    await act(async () => root.render(<ChatView mid="m" sid="s" assistant onToggleSidebar={() => {}} />));
+    await flushRaf();
+    expect(scrollTopValue).toBe(1951);
+    expect(scrollTopWrites).toBe(0);
+  });
+
+  it("compensates loadEarlier prepend using real element rects (firstEl shift branch)", async () => {
+    await mountChat();
+    let resolveEarlier!: () => void;
+    transcript.hasMore = true;
+    transcript.loadEarlier = vi.fn(() => {
+      transcript.loadingEarlier = true;
+      return new Promise<void>((r) => {
+        resolveEarlier = () => {
+          transcript.loadingEarlier = false;
+          r();
+        };
+      });
+    });
+    await act(async () => root.render(<ChatView mid="m" sid="s" assistant onToggleSidebar={() => {}} />));
+    const sc = scroller();
+    sc.getBoundingClientRect = () => ({ top: 0, bottom: 500, left: 0, right: 800, width: 800, height: 500, x: 0, y: 0, toJSON() {} });
+
+    const firstRow = sc.querySelector<HTMLElement>("[data-line]")!.firstElementChild as HTMLElement;
+    let rowTop = 120;
+    firstRow.getBoundingClientRect = () => ({ top: rowTop, bottom: rowTop + 80, left: 0, right: 800, width: 800, height: 80, x: 0, y: rowTop, toJSON() {} });
+
+    // Scroll near top (< 300 px) to capture before.current with non-zero rect.
+    await act(async () => {
+      sc.dispatchEvent(new WheelEvent("wheel", { deltaY: -200, bubbles: true }));
+      scrollTopValue = 180;
+      sc.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    expect(transcript.loadEarlier).toHaveBeenCalledTimes(1);
+
+    // Prepend older item; firstRow moves down by +640 px.
+    rowTop = 120 + 640;
+    scrollHeightValue = 3140;
+    transcript.items = [
+      { id: "u0#0", seq: 0, role: "user", kind: "text", text: "Older rect item", ts: "2026-11-26T23:59:00Z" },
+      ...transcript.items,
+    ];
+    await act(async () => {
+      resolveEarlier();
+      root.render(<ChatView mid="m" sid="s" assistant onToggleSidebar={() => {}} />);
+    });
+    await flushRaf();
+    expect(scrollTopValue).toBe(180 + 640);
   });
 });

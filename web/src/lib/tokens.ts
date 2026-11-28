@@ -81,6 +81,14 @@ export interface MachineUsage {
 /** A machine's tokens on its card (GET /api/v1/metrics). */
 export interface UsageCard {
   today: UsageTokens;
+  /** Each model's tokens today on this machine, largest first. Absent on older hubs. */
+  models?: UsageShare[];
+  /** Yesterday's total tokens in the hub's user zone. Absent on older hubs. */
+  yesterday?: UsageTokens;
+  /** Each model's tokens yesterday on this machine, largest first. Absent on older hubs. */
+  yesterday_models?: UsageShare[];
+  /** True when yesterday came only from the 26-hour in-memory window (no persistent store). */
+  yesterday_partial?: boolean;
   per_minute: number;
   /** The last 60 minutes, oldest first. */
   recent: number[];

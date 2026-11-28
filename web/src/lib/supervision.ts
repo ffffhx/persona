@@ -307,7 +307,7 @@ export function supervisionProcessDetails(todo: Pick<Todo, "supervision" | "ask"
   const sup = todo?.supervision;
   if (!sup) return out;
   const review = latestReview(sup);
-  if (review?.note?.trim()) push(t("assistant-tasks.review_note", { note: review.note.trim() }));
+  if (review?.note?.trim() && isSupervisionText(review.note)) push(t("assistant-tasks.review_note", { note: review.note.trim() }));
   const count = checkCount(sup);
   const badge = reviewBadge({ done_at: undefined, decision_review: undefined, supervision: sup });
   if (count && badge) push(`${badge.label} · ${count}`);
