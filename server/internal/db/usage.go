@@ -171,6 +171,40 @@ func (d *DB) UsageSeries(ctx context.Context, machine string, from, to time.Time
 	return out, rows.Err()
 }
 
+// UsageModelRow is one machine and model's summed tokens over a time range.
+type UsageModelRow struct {
+	Machine    string
+	Model      string
+	Input      int64
+	CacheWrite int64
+	CacheRead  int64
+	Output     int64
+	Requests   int
+}
+
+// UsageByMachineModel sums rows in [from, to) grouped by machine_id and model.
+func (d *DB) UsageByMachineModel(ctx context.Context, from, to time.Time) ([]UsageModelRow, error) {
+	rows, err := d.pool.Query(ctx, `SELECT machine_id, model,
+			sum(input)::bigint, sum(cache_write)::bigint, sum(cache_read)::bigint, sum(output)::bigint, sum(requests)::bigint
+		FROM machine_usage WHERE ts >= $1 AND ts < $2
+		GROUP BY 1, 2 ORDER BY 1, 2`, from, to)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []UsageModelRow
+	for rows.Next() {
+		var r UsageModelRow
+		var req int64
+		if err := rows.Scan(&r.Machine, &r.Model, &r.Input, &r.CacheWrite, &r.CacheRead, &r.Output, &req); err != nil {
+			return nil, err
+		}
+		r.Requests = int(req)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // UsageBy is how UsageSpans splits a span's tokens: every machine's and agent's together, or by machine, or by agent.
 type UsageBy int
 

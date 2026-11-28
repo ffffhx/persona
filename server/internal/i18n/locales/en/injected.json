@@ -13,6 +13,7 @@
   "inbox_update": "Inbox: an update on “{title}”",
   "limit_continue": "Usage limit reset: Persona told it to go on",
   "ask_answered": "You answered: {title}",
+  "ask_relayed": "Relayed from main chat: {title}",
   "ask_expired": "The question timed out unanswered",
   "ask_closed": "The question was closed without an answer"
 }

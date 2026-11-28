@@ -206,6 +206,14 @@ func TestUsageHistory(t *testing.T) {
 	if spans, err := d.UsageSpans(ctx, bounds[:1], UsageSum); err != nil || spans != nil {
 		t.Fatalf("one bound = %+v, %v", spans, err)
 	}
+	byModel, err := d.UsageByMachineModel(ctx, old, old.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(byModel) != 2 || byModel[0].Machine != "m1" || byModel[0].Model != "opus" || byModel[0].Output != 3 || byModel[0].CacheRead != 20 ||
+		byModel[1].Machine != "m2" || byModel[1].Model != "gpt" || byModel[1].Output != 16 {
+		t.Fatalf("by machine/model = %+v", byModel)
+	}
 }
 
 // A backfill stores an hour only when the machine had no row in it (the live meter's count stays), adds nothing

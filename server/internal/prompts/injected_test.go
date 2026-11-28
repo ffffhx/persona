@@ -303,3 +303,91 @@ func TestParseInjectedTaskConclusion(t *testing.T) {
 		t.Fatal("a user's text with direction prefix taken for a task conclusion")
 	}
 }
+
+func TestParseInjectedLeaderDecision(t *testing.T) {
+	askText := RenderLeaderDecision(LeaderDecision{
+		Direction:     "AI 订阅与账号",
+		LeaderID:      "lead1",
+		MachineID:     "mac",
+		Summary:       "我的手机号要不要改名？",
+		InteractionID: "ix_abc123",
+		Questions: []LeaderDecisionQuestion{{
+			Question: "我的手机号要不要改名？",
+			Options: []LeaderDecisionOption{
+				{Label: "改名", Detail: "改成更清晰的备注名", Recommended: true},
+				{Label: "不改", Detail: "保持原样"},
+			},
+		}},
+	})
+	got := ParseInjected("<persona-context>快照</persona-context>\n" + askText)
+	if got == nil || got.Kind != proto.InjectedTaskNotice || got.State != "needs" ||
+		got.Title != "我的手机号要不要改名？" || got.Line != "「AI 订阅与账号」· 待你决定：我的手机号要不要改名？" {
+		t.Fatalf("ParseInjected(ask) = %+v\n%s", got, askText)
+	}
+	if src := proto.SourceFromInjected(got); src != nil {
+		t.Fatalf("leader decision must not map to folded supervision source: %+v", src)
+	}
+	for _, want := range []string{"interaction_id=ix_abc123", "session_id=lead1", "选项「改名」（推荐）：改成更清晰的备注名", "选项「不改」：保持原样"} {
+		if !strings.Contains(askText, want) {
+			t.Errorf("ask leader decision missing %q:\n%s", want, askText)
+		}
+	}
+
+	needsText := RenderLeaderDecision(LeaderDecision{
+		Direction: "Persona 本体维护",
+		LeaderID:  "lead2",
+		MachineID: "mac",
+		Summary:   "先灰度还是直接全量",
+		TodoID:    "todo_99",
+		TaskTitle: "发布新路由",
+		TaskLink:  "https://hub.example.com/todos/todo_99",
+		Questions: []LeaderDecisionQuestion{{
+			Question: "先灰度还是直接全量",
+			Options: []LeaderDecisionOption{
+				{Label: "先灰度 10%", Detail: "风险更低", Recommended: true},
+				{Label: "直接全量", Detail: "一步到位"},
+			},
+		}},
+	})
+	got2 := ParseInjected(needsText)
+	if got2 == nil || got2.Kind != proto.InjectedTaskNotice || got2.State != "needs" ||
+		got2.Line != "「Persona 本体维护」· 待你决定：先灰度还是直接全量" {
+		t.Fatalf("ParseInjected(needs_user) = %+v\n%s", got2, needsText)
+	}
+	if !strings.Contains(needsText, "task_decided") || !strings.Contains(needsText, "todo_id=todo_99") {
+		t.Errorf("needs_user leader decision missing task_decided guidance:\n%s", needsText)
+	}
+	if ParseInjected("🔔 「AI 订阅与账号」· 待你决定：我自己发着玩的\n没有标记") != nil {
+		t.Fatal("user-authored text falsely parsed as leader decision")
+	}
+
+	irrevText := RenderLeaderDecision(LeaderDecision{
+		Direction:     "AI 订阅与账号",
+		LeaderID:      "lead1",
+		MachineID:     "mac",
+		Summary:       "确认永久删除旧账号？",
+		InteractionID: "ix_irrev1",
+		Irreversible:  true,
+		Questions: []LeaderDecisionQuestion{{
+			Question: "确认永久删除旧账号？",
+			Options:  []LeaderDecisionOption{{Label: "删除"}, {Label: "取消"}},
+		}},
+	})
+	if strings.Contains(irrevText, "调用 interaction_answer（") || !strings.Contains(irrevText, "不可逆高危确认") {
+		t.Fatalf("irreversible leader decision should warn against interaction_answer:\n%s", irrevText)
+	}
+
+	relayedLater := RenderAskLater(AskLater{
+		When:          "11-27 17:00",
+		Questions:     []string{"我的手机号要不要改名？"},
+		Answers:       []AskTodoChoice{{Question: "我的手机号要不要改名？", Choice: "不改"}},
+		RelayedByMain: true,
+		Reason:        "用户在主对话回复不改",
+	})
+	if strings.Contains(relayedLater, "用户在卡片上回答了") || !strings.Contains(relayedLater, "主对话转达了用户的回复") {
+		t.Fatalf("relayed ask_later must preserve provenance:\n%s", relayedLater)
+	}
+	if in := ParseInjected(relayedLater); in == nil || in.State != "ask_relayed" || in.Title != "不改" || in.Line != "主对话代答了：不改" {
+		t.Fatalf("ParseInjected(relayed ask_later) = %+v", in)
+	}
+}

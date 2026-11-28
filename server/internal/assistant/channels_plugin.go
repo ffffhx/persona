@@ -314,6 +314,7 @@ func (s *Service) channelForward(ctx context.Context, id string, m channel.Messa
 		if err := s.sendOnce(ctx, rt.machine, params); err != nil {
 			return err
 		}
+		s.recordOwnerDelivered(ctx, sid, time.Now())
 	}
 	s.startChannelRunForBinding(run, &generation)
 	return nil

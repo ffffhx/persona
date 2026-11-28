@@ -990,10 +990,23 @@ func (s *Service) toolAskUser(ctx context.Context, machine, sessionID string, ar
 	}
 	recorded := s.recordAskUserDecisions(ctx, machine, sessionID, ix, r)
 	var b strings.Builder
-	b.WriteString("The user answered:\n")
-	for _, q := range a.Questions {
-		if ans, ok := r.Answers[q.Question]; ok {
-			fmt.Fprintf(&b, "- %s → %s\n", q.Question, ans)
+	if r.AnsweredBy == proto.AnsweredByAssistant {
+		b.WriteString("Relayed from the main conversation via interaction_answer (not directly tapped on this card")
+		if reason := clip(oneLine(strings.TrimSpace(r.Reason)), 120); reason != "" {
+			fmt.Fprintf(&b, "; reason: %s", contextText(reason))
+		}
+		b.WriteString("):\n")
+		for _, q := range a.Questions {
+			if ans, ok := r.Answers[q.Question]; ok {
+				fmt.Fprintf(&b, "- %s → %s\n", contextText(q.Question), contextText(ans))
+			}
+		}
+	} else {
+		b.WriteString("The user answered:\n")
+		for _, q := range a.Questions {
+			if ans, ok := r.Answers[q.Question]; ok {
+				fmt.Fprintf(&b, "- %s → %s\n", q.Question, ans)
+			}
 		}
 	}
 	if note := formatAskUserRecordedDecisions(recorded); note != "" {
@@ -1021,6 +1034,9 @@ func (s *Service) ask(ctx context.Context, ix proto.Interaction) (proto.Resoluti
 	s.questions.m[ix.ID] = q
 	s.questions.mu.Unlock()
 	s.publish(context.WithoutCancel(ctx))
+	if ix.ToolName == "ask_user" && ix.Kind == proto.IxQuestion {
+		go s.deliverLeaderAskToMain(context.WithoutCancel(ctx), ix.SessionID, ix)
+	}
 	defer func() {
 		s.questions.mu.Lock()
 		if q.releaseCheck != nil {
@@ -1154,10 +1170,12 @@ func (s *Service) Action(ctx context.Context, a Action) (ActionResult, error) {
 	if !q.later {
 		select {
 		case q.answer <- r:
+			s.questions.mu.Unlock()
+			return ActionResult{OK: true}, nil
 		default: // answered already
+			s.questions.mu.Unlock()
+			return ActionResult{}, errGone(a.InteractionID)
 		}
-		s.questions.mu.Unlock()
-		return ActionResult{OK: true}, nil
 	}
 	s.questions.mu.Unlock()
 	// Asked without waiting, or no longer holding its turn: its end goes to the conversation as a message (ask_later.go).

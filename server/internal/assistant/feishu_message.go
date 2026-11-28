@@ -369,6 +369,9 @@ func (s *Service) botSendIn(ctx context.Context, ev *feishubot.MessageEvent, con
 		if err := s.sendOnce(ctx, rt.machine, p); err != nil {
 			return err
 		}
+		if !t.agent() {
+			s.recordOwnerDelivered(ctx, sid, time.Now())
+		}
 	}
 	started = true
 	s.startChannelRun(run)

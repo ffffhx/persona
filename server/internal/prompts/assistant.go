@@ -766,6 +766,41 @@ type TaskConclusion struct {
 
 func RenderTaskConclusion(c TaskConclusion) string { return render("assistant/task_conclusion", c) }
 
+// LeaderDecisionOption is one choice presented in a leader conversation's decision relayed to the main conversation.
+type LeaderDecisionOption struct {
+	Label       string
+	Detail      string // description or leads_to
+	Recommended bool
+}
+
+// LeaderDecisionQuestion is one question (and its options) in a leader conversation's decision relayed to the main
+// conversation (either ask_user or task_review needs_user).
+type LeaderDecisionQuestion struct {
+	Question    string
+	MultiSelect bool
+	Options     []LeaderDecisionOption
+}
+
+// LeaderDecision relays a leader conversation's owner-facing decision (ask_user or task_review needs_user) to the main
+// conversation with direction attribution, clear options, and direct-answer metadata so the user can decide in one
+// message in the main conversation without switching chats.
+type LeaderDecision struct {
+	Direction     string
+	LeaderID      string
+	MachineID     string
+	Summary       string
+	TodoID        string
+	TaskTitle     string
+	TaskLink      string
+	InteractionID string // set for ask_user; empty for task_review needs_user
+	Irreversible  bool   // true when ask_user explicitly has reversible=false (cannot be answered via interaction_answer)
+	Questions     []LeaderDecisionQuestion
+	CostOfWaiting string
+	Deadline      string
+}
+
+func RenderLeaderDecision(d LeaderDecision) string { return render("assistant/leader_decision", d) }
+
 // AskTodoAnswer is the message to the conversation whose ask_user question became a to-do (#1617): the user's call on it
 // (Thread: said in the to-do's Lark topic), or that the to-do was closed without one (Dropped). The questions and choices
 // are escaped by the caller.
@@ -798,12 +833,14 @@ func RenderAskTodoAnswer(a AskTodoAnswer) string { return render("assistant/ask_
 // (Spoke: no to-do, no default), or, with none of them, that the card ended unanswered. The questions and answers
 // are escaped by the caller.
 type AskLater struct {
-	When      string // when it was asked, MM-DD HH:MM in the user's zone
-	Questions []string
-	Answers   []AskTodoChoice
-	Missing   bool
-	Expired   string
-	Spoke     bool
+	When          string // when it was asked, MM-DD HH:MM in the user's zone
+	Questions     []string
+	Answers       []AskTodoChoice
+	RelayedByMain bool   // true when answered by the main conversation via interaction_answer rather than tapped directly on this card
+	Reason        string // optional reason supplied with interaction_answer
+	Missing       bool
+	Expired       string
+	Spoke         bool
 }
 
 func RenderAskLater(a AskLater) string { return render("assistant/ask_later", a) }

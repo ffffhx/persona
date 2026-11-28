@@ -1,4 +1,4 @@
-Answer another agent's question for the user, in their place, when they said what to answer or told you to decide. Only a question can be answered this way: a tool permission, a plan and a terminal dialog are theirs to decide in the app, and the assistant's own question is never answered by itself. Every question must be answered by its own wording, with the option labels it offers; free text is not accepted (the user answers that in the app, or you use agent_send). A multi-select takes an array of labels. A card a 督办 message handed you before the user (a task you supervise) is yours to answer when it is the agent's own call: give reason, and the answer is kept as the task's decision; what the user must decide goes to them with ask_escalate.
+Answer another agent's question for the user when they said what to answer or told you to decide. Only questions qualify—tool permissions, plans and terminal dialogs are user-only. Assistant questions are user-only except the main chat may answer a leader's reversible ask_user after the user replied in main (reversible=false still requires the user on the card). Coding agents require offered option labels (no free text; use agent_send). A 督办-routed card is yours when it's the agent's own call: pass reason (kept as the task decision); escalate owner calls via ask_escalate.
 
 ```json
 {
@@ -19,7 +19,7 @@ Answer another agent's question for the user, in their place, when they said wha
     },
     "answers": {
       "type": "object",
-      "description": "each question's own wording → the option label to pick; a multi-select gives an array of labels",
+      "description": "each question's wording → option label (or array for multi-select); for a leader's relayed ask_user, option label or owner's concise reply (≤500 chars)",
       "additionalProperties": {
         "oneOf": [
           { "type": "string" },

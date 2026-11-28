@@ -136,6 +136,9 @@ type TaskReview struct {
 	// MainToldAt: when this accepted review's brief conclusion was sent to the main conversation (conclusion_main.go):
 	// at most once per task.
 	MainToldAt time.Time `json:"main_told_at,omitzero"`
+	// DecisionMainToldAt: when this needs_user review was automatically relayed to the main conversation
+	// (leader_decision_main.go): at most once per review.
+	DecisionMainToldAt time.Time `json:"decision_main_told_at,omitzero"`
 }
 
 // OwnerWait is a judgment that a supervised task's stretch of work (begun at Work) stopped on the owner's decision:

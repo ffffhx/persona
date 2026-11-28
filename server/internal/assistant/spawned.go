@@ -127,7 +127,8 @@ func (s *Service) spawnedTurnSettled(ctx context.Context, sess proto.Session, fa
 }
 
 // relayOrQueue puts msg into assistant conversation to: now, or queued behind its turn (drainRelays sends it then).
-func (s *Service) relayOrQueue(ctx context.Context, to string, msg relayMsg) {
+// Reports true when the message was delivered immediately or durably queued, false if neither succeeded.
+func (s *Service) relayOrQueue(ctx context.Context, to string, msg relayMsg) bool {
 	machine := s.settings(ctx).MachineID
 	c, ok := s.session(ctx, machine, to)
 	if !ok || c.Status == proto.StatusWorking || c.Starting || s.relayWaits(to, msg) {
@@ -136,15 +137,19 @@ func (s *Service) relayOrQueue(ctx context.Context, to string, msg relayMsg) {
 			if ok && c.Status != proto.StatusWorking && !c.Starting {
 				s.drainRelays(machine, []proto.Session{c})
 			}
+			return true
 		}
-		return
+		return false
 	}
 	if err := s.deliverRelay(ctx, machine, to, msg); err != nil {
 		s.logf("relay %s to %s: %v; queued", msg.Tool, short(to), err)
 		if s.queueRelay(to, msg) > 0 {
 			s.publish(ctx)
+			return true
 		}
+		return false
 	}
+	return true
 }
 
 // taskEndedNotice tells the conversation that planned task t, when the main conversation supervised it for that
