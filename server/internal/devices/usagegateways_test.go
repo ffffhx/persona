@@ -112,12 +112,13 @@ func TestMergeGatewayStaleness(t *testing.T) {
 	old := gw("Relay", "b", "codex", "old seat", now.Add(-usageGatewayStaleAfter-time.Minute), uw("7d", 10080, 20, now.Add(48*time.Hour)))
 	flagged := gw("Relay", "c", "codex", "flagged seat", now, uw("7d", 10080, 30, now.Add(72*time.Hour)))
 	flagged.Stale, flagged.Problem = true, "error"
-	machine := local("codex", "Codex", now.Add(-2*time.Hour), uw("7d", 10080, 40, now.Add(96*time.Hour)))
+	machine := local("codex", "Codex", now.Add(-2*time.Hour), uw("5h", 300, 40, now.Add(time.Hour)))
+	weekly := local("codex", "Weekly", now.Add(-2*time.Hour), uw("7d", 10080, 40, now.Add(96*time.Hour)))
 	got := map[string]proto.UsageAccount{}
-	for _, a := range mergeUsageAccounts([]proto.UsageAccount{idle, old, flagged, machine}, now) {
+	for _, a := range mergeUsageAccounts([]proto.UsageAccount{idle, old, flagged, machine, weekly}, now) {
 		got[a.Name] = a
 	}
-	if got["idle seat"].Stale || !got["old seat"].Stale || !got["flagged seat"].Stale || got["flagged seat"].Problem != "error" || !got["Codex"].Stale {
+	if got["idle seat"].Stale || !got["old seat"].Stale || !got["flagged seat"].Stale || got["flagged seat"].Problem != "error" || !got["Codex"].Stale || got["Weekly"].Stale {
 		t.Errorf("%+v", got)
 	}
 }

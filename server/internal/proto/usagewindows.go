@@ -32,6 +32,14 @@ type UsageBalance struct {
 	ToppedUp  string `json:"topped_up,omitempty"`
 }
 
+// UsageProbe describes a reporter check independently of the last usable sample.
+// Older snapshots have no attempt time. Reason is empty on success.
+type UsageProbe struct {
+	At             *time.Time `json:"at,omitempty"`
+	Reason         string     `json:"reason,omitempty"`
+	RefreshSeconds int        `json:"refresh_seconds"`
+}
+
 // UsageAccount is one subscription account as one source saw it (a node's answer) or as the hub merged it.
 type UsageAccount struct {
 	// ID is set by the hub: a short digest of the provider and the windows' identity, stable while the windows are.
@@ -44,6 +52,7 @@ type UsageAccount struct {
 	// Balance is present for pay-as-you-go accounts that report a real remaining monetary balance instead of
 	// percentage rate-limit windows.
 	Balance *UsageBalance `json:"balance,omitempty"`
+	Probe   *UsageProbe   `json:"probe,omitempty"`
 	// SampledAt is when the source wrote the newest of these numbers (not when we read them).
 	SampledAt time.Time `json:"sampled_at"`
 	// Stale: the sample is older than the collector's schedule allows (its source has not been written to for a

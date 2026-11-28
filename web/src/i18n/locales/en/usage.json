@@ -34,5 +34,16 @@
   "connect_hint_other": "No usage data yet; ask the assistant to connect its gateway or a local usage script",
   "connect_prompt_claude": "Please help me connect Claude Code ({id}) usage to Persona's sidebar usage strip: check my current Claude setup, wire up a statusLine wrapper writing to usage/claude.json in Persona's data directory if it's a direct subscription (preserving any existing statusLine), or help connect its gateway usage source / quota extension.",
   "connect_prompt_agy": "Please check whether Antigravity ({id}) usage on this computer can be connected to Persona's sidebar usage strip (for example through Persona's generic usage source or a local script) and help me set it up.",
-  "connect_prompt_other": "Please help me connect usage for provider \"{name}\" (launcher {id}) to Persona's sidebar usage strip by checking whether its gateway supports a usage source or quota extension."
+  "connect_prompt_other": "Please help me connect usage for provider \"{name}\" (launcher {id}) to Persona's sidebar usage strip by checking whether its gateway supports a usage source or quota extension.",
+  "probe_success": "Last probe {time} · Succeeded",
+  "probe_failure": "Last probe {time} · Failed",
+  "probe_sample": "Last successful sample {time} · No probe recorded",
+  "probe_expired": "Expired · No sample within refresh interval",
+  "probe_invalid_grant": "Authorization expired (invalid_grant)",
+  "probe_rejected": "Credentials rejected",
+  "probe_network": "Network error",
+  "probe_rate_limit": "Rate limited (429)",
+  "probe_timeout": "Timed out",
+  "probe_not_logged_in": "Signed out",
+  "probe_error": "Probe error"
 }

@@ -388,3 +388,44 @@ func TestReadAgyQuotaBalancesAndMerge(t *testing.T) {
 		t.Fatalf("unexpected DeepSeek entry: %+v", merged[1])
 	}
 }
+
+func TestReporterProbeSurvivesSnapshotAndMerge(t *testing.T) {
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	snapDir := filepath.Join(dir, "extensions", "data", "agyquota")
+	if err := os.MkdirAll(snapDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	payload := `{"machines":{"mac":{"reported_at":"2026-11-28T10:00:00Z","accounts":[
+		{"id":"pro","name":"Pro","updated_at":"2026-11-28T09:55:00Z","windows":[{"minutes":10080,"used":12,"resets_at":"2026-12-01T00:00:00Z"}],"probe":{"at":"2026-11-28T09:55:00Z","refresh_seconds":300}},
+		{"id":"ultra","name":"Ultra","updated_at":"2026-11-28T08:00:00Z","probe":{"at":"2026-11-28T09:58:00Z","reason":"invalid_grant","refresh_seconds":300}}],
+		"balances":[{"id":"deepseek","name":"DeepSeek","probe":{"at":"2026-11-28T09:59:00Z","reason":"timeout","refresh_seconds":300}}]}}}`
+	if err := os.WriteFile(filepath.Join(snapDir, "snapshot.json"), []byte(payload), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got := mergeUsageAccounts(readAgyQuotaBalances(dir, now), now)
+	if len(got) != 3 {
+		t.Fatal(got)
+	}
+	for _, a := range got {
+		if a.Probe == nil || a.Probe.At == nil {
+			t.Fatal(a)
+		}
+		switch a.Name {
+		case "AGY Pro":
+			if !a.Stale || !a.StaleAt.Equal(now) || a.Probe.Reason != "" {
+				t.Fatal(a)
+			}
+		case "AGY Ultra":
+			if !a.Stale || a.Probe.Reason != "invalid_grant" || !a.Probe.At.After(a.SampledAt) {
+				t.Fatal(a)
+			}
+		case "DeepSeek":
+			if a.Stale || !a.SampledAt.IsZero() || a.Balance != nil || a.Probe.Reason != "timeout" {
+				t.Fatal(a)
+			}
+		default:
+			t.Fatal(a)
+		}
+	}
+}

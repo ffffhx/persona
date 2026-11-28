@@ -34,5 +34,16 @@
   "connect_hint_other": "利用量データが未連携です。ゲートウェイまたはスクリプトの連携を依頼できます",
   "connect_prompt_claude": "このマシンの Claude Code（{id}）の利用量を Persona 左下の利用上限バーに連携してください。現在の設定を確認し、公式サブスクリプションなら既存の statusLine を保ったまま Persona データディレクトリの usage/claude.json に書き出すラッパーを設定し、ゲートウェイ経由なら使用量ソースまたはクォータ拡張の接続方法を案内してください。",
   "connect_prompt_agy": "このマシンの Antigravity（{id}）の利用量を Persona 左下の利用上限バーに連携できるか（generic 使用量ソースやローカルスクリプト経由など）確認して設定を手伝ってください。",
-  "connect_prompt_other": "プロバイダー「{name}」（ランチャー {id}）の利用量を Persona 左下の利用上限バーに連携できるよう、ゲートウェイの使用量ソースまたはクォータ拡張への対応を確認して設定を手伝ってください。"
+  "connect_prompt_other": "プロバイダー「{name}」（ランチャー {id}）の利用量を Persona 左下の利用上限バーに連携できるよう、ゲートウェイの使用量ソースまたはクォータ拡張への対応を確認して設定を手伝ってください。",
+  "probe_success": "最終確認 {time} · 成功",
+  "probe_failure": "最終確認 {time} · 失敗",
+  "probe_sample": "最終取得成功 {time} · 確認記録なし",
+  "probe_expired": "期限切れ · 更新間隔内に取得なし",
+  "probe_invalid_grant": "認証失効（invalid_grant）",
+  "probe_rejected": "認証拒否",
+  "probe_network": "ネットワークエラー",
+  "probe_rate_limit": "レート制限（429）",
+  "probe_timeout": "タイムアウト",
+  "probe_not_logged_in": "未ログイン",
+  "probe_error": "確認エラー"
 }
