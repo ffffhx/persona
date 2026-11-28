@@ -13,6 +13,7 @@ import { useStore } from "../../lib/store";
 import { Button, IconButton, Menu, useMenu, type MenuItem } from "../../ui/atoms";
 import { ChatView } from "../chat/ChatView";
 import { PanelHeader } from "../../ui/PanelHeader";
+import { sameManager } from "../../lib/manager-choice";
 import { place, removeTaskNow, retryTaskNow, useRetrying, useTaskState, useTodo } from "./Tasks";
 import { retryOnLauncherNow, useFailedStart } from "./FailedTaskRow";
 import { stateOf } from "../../lib/format";
@@ -20,6 +21,7 @@ import { usageLimitLabel } from "../../lib/usage-limit";
 import { href, type Route } from "../../lib/router";
 import { t } from "../../i18n";
 import { startInFlight, useFeed } from "../../lib/feed";
+import TaskResultReads from "./TaskResultReads";
 import { TaskWorkspaceLine } from "./TaskWorkspace";
 
 /** ⋯'s "Open in new window": the page the panel shows, as its own tab (⌘-click on the link does the same). */
@@ -27,8 +29,8 @@ function openInWindow(to: Route): MenuItem {
   return { key: "open-window", label: t("assistant-taskpanel.open_in_new_window"), icon: "external", onSelect: () => void window.open(href(to), "_blank", "noopener") };
 }
 
-export function TaskPanel({ todoId, onClose }: { todoId: string; onClose: () => void }) {
-  const todo = useTodo(todoId);
+export function TaskPanel({ todoId, manager, onClose }: { todoId: string; manager?: string; onClose: () => void }) {
+  const todo = useTodo(todoId, manager);
   const st = useTaskState(todo);
   const sessions = useStore((s) => s.sessions);
   const [picked, setPicked] = useState<string | null>(null);
@@ -50,7 +52,7 @@ export function TaskPanel({ todoId, onClose }: { todoId: string; onClose: () => 
   const info = TODO_STATUS_INFO[st.status];
   const starting = st.status === "not_started" && startInFlight(todo, plans);
   // the header also stands for the agent shown: after ⌄ picks another, its machine and project, not the lead's
-  const shown = chosen ? (sessions[chosen.machine_id] ?? []).find((x) => x.session_id === chosen.session_id) : undefined;
+  const shown = chosen ? (sessions[chosen.machine_id] ?? []).find((x) => x.session_id === chosen.session_id && sameManager(x.manager, todo.manager)) : undefined;
   // The chat header prepends the usage-limit line of the agent it shows, so the status word is not said twice.
   const head = st.status === "usage_limit" && usageLimitLabel(shown ?? lead) ? "" : starting ? t("assistant-tasks.status_starting") : info.label;
   const subtitle = [head, chosen ? place({ ...todo, agents: [chosen] }, shown ?? lead) : place(todo, lead)].filter(Boolean).join(" · ");
@@ -60,7 +62,7 @@ export function TaskPanel({ todoId, onClose }: { todoId: string; onClose: () => 
   ];
   // several agents: the ⌄ beside the title switches between them (iOS #3255)
   const switcher: MenuItem[] = agents.map((a) => {
-    const s = (sessions[a.machine_id] ?? []).find((x) => x.session_id === a.session_id);
+    const s = (sessions[a.machine_id] ?? []).find((x) => x.session_id === a.session_id && sameManager(x.manager, todo.manager));
     const key = `${a.machine_id}/${a.session_id}`;
     return { key, label: s?.title || a.title || a.agent || a.session_id.slice(0, 8), state: s ? stateOf(s) : undefined, checked: chosen === a, onSelect: () => setPicked(key) };
   });
@@ -68,14 +70,16 @@ export function TaskPanel({ todoId, onClose }: { todoId: string; onClose: () => 
     return (
       <div className="flex min-h-0 flex-1 flex-col">
         <ChatView
-          key={`${chosen.machine_id}/${chosen.session_id}`}
+          key={JSON.stringify([todo.manager, chosen.machine_id, chosen.session_id])}
+          manager={todo.manager ?? manager}
           mid={chosen.machine_id}
           sid={chosen.session_id}
           panel={{ onClose, title: todo.title, sub: subtitle, items: taskItems, beside: switcher.length > 1 ? <AgentSwitch agents={switcher} /> : undefined }}
           // what the task's result waits on from the user (#2056), and what its agent last reported, as it wrote it (#3181),
           // over its agent's chat
-          banner={openAsk(todo) || reportText(todo.supervision) || planned?.workspace ? (
+          banner={todo.task_results?.length || openAsk(todo) || reportText(todo.supervision) || planned?.workspace ? (
             <>
+              <TaskResultReads todo={todo} />
               {planned?.workspace && <div className="border-b border-line px-4 py-2"><TaskWorkspaceLine task={planned} /></div>}
               {openAsk(todo) && <TodoAskLine todo={todo} className="border-b border-line bg-inset px-4 py-2.5" />}
               <LatestReport todo={todo} banner />
@@ -90,6 +94,7 @@ export function TaskPanel({ todoId, onClose }: { todoId: string; onClose: () => 
       <PanelHeader icon="todo" title={todo.title} subtitle={subtitle} actions={<PanelMore items={taskItems} />} onClose={onClose} />
       <div className="flex min-h-0 flex-1 flex-col">
         {planned?.workspace && <div className="border-b border-line px-4 py-2"><TaskWorkspaceLine task={planned} /></div>}
+        <TaskResultReads todo={todo} />
         {st.failure || todo.agents?.some((a) => a.start_error) ? (
           <div className="flex flex-col items-start gap-3 p-6 text-[13px]">
             <div className="font-semibold text-red">{t("assistant-taskpanel.start_failed")}</div>

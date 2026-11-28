@@ -51,21 +51,40 @@ func (h *Hub) todoViewFeatures() []string {
 	return nil
 }
 
+// A missing list, even in a successful response, cannot certify deletion.
+func completeTodoAnswer(a *listAnswer) bool {
+	if a.status != http.StatusOK {
+		return false
+	}
+	if scan, use := a.scan("todos"); use == scanMerge && len(scan.items) > 0 {
+		return true
+	}
+	var page struct {
+		Todos []json.RawMessage `json:"todos"`
+	}
+	return json.Unmarshal(a.body, &page) == nil && page.Todos != nil
+}
+
 // todoListSums are the members of a merged to-dos list the hub adds up over its answers (mergeList, before the list's
 // validator is taken): counts, those of every answer the merge takes that has them (sumTodoCounts). None when no such
 // answer has them (every manager is older): the merged list then has none either.
 func todoListSums(answers []listAnswer) map[string]json.RawMessage {
 	var all []json.RawMessage
+	complete := make([]string, 0, len(answers))
 	for i := range answers {
+		if completeTodoAnswer(&answers[i]) {
+			complete = append(complete, answers[i].id)
+		}
 		if raw, ok := mergedMember(&answers[i], "todos", "counts"); ok {
 			all = append(all, raw)
 		}
 	}
-	sum, ok := sumTodoCounts(all)
-	if !ok {
-		return nil
+	managers, _ := json.Marshal(complete)
+	fields := map[string]json.RawMessage{"complete_managers": managers}
+	if sum, ok := sumTodoCounts(all); ok {
+		fields["counts"] = sum
 	}
-	return map[string]json.RawMessage{"counts": sum}
+	return fields
 }
 
 // sumTodoCounts adds up the counts objects of all (each answer's; anything not an object, null included, is none):

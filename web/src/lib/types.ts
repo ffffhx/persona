@@ -182,6 +182,8 @@ export interface SessionCapabilities {
 
 /** A session's work state (docs/assistant/agent-work.md): working, blocked on a named precondition, or done. */
 export interface WorkState {
+  turn_at?: string;
+  deferred?: boolean;
   phase: "working" | "blocked" | "done" | "";
   /** What a blocked one waits on: user (a decision), agent, external (a deploy, CI, a time), transient (a model error). */
   on?: "user" | "agent" | "external" | "transient";

@@ -180,8 +180,8 @@ describe("wait-age ordering on task surfaces", () => {
   it("keeps the existing conversation tray's membership and open count for lazy wait ordering", () => {
     const todos = list();
     const got = assistantEntries({ conversation: "main", main: "main", todos, sessions: [], interactions: [], plans: {}, feed: [], now });
-    expect(got.parked.map((item) => item.kind === "task" ? item.todo.id : "").sort()).toEqual(["newer", "older", "unknown"]);
-    expect(got.parked.filter((item) => item.kind === "task" && item.countsOpen)).toHaveLength(3);
+    expect(got.followUp.map((item) => item.kind === "task" ? item.todo.id : "").sort()).toEqual(["newer", "older", "unknown"]);
+    expect(got.followUp.filter((item) => item.kind === "task" && item.countsOpen)).toHaveLength(3);
     expect(got.needsYou).toHaveLength(0);
   });
   it("orders To-dos waiting sections using the same starts", () => {

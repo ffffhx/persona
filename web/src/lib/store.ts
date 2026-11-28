@@ -4,7 +4,7 @@ import { compatibleEnvelope, setCompatibilityFeatures } from "./compatibility";
 // App-wide state: what the hub pushes over the WebSocket (machines, sessions, interactions), plus the assistant.
 // Views read it with useStore(selector); per-session item streams go to listeners (ChatView subscribes).
 
-import { chosenManager, defaultKnown, defaultManager, fromShownManager, noteConversation, noteItemManager, onDefaultManager, onManagerChoice, shownManager } from "./manager-choice";
+import { chosenManager, defaultKnown, defaultManager, fromShownManager, noteConversation, noteItemManager, onDefaultManager, onManagerChoice, sameManager, shownManager } from "./manager-choice";
 import { BASE } from "./base";
 import { mainConversationMachine, clearMemoryPages, discardFeedCache, feedCacheScope, readFeedCache } from "./feed-cache";
 import { useRef, useSyncExternalStore } from "react";
@@ -404,11 +404,14 @@ export function getState() {
   return state;
 }
 
-export function getSession(mid: string, sid: string): Session | undefined {
-  return deletedConversation(mid, sid) ?? (state.sessions[mid] ?? []).find((s) => s.session_id === sid)
-    ?? state.assistant?.conversations.find((s) => s.machine_id === mid && s.session_id === sid)
-    ?? state.sessionSummaries.find((s) => s.machine_id === mid && s.session_id === sid)
-    ?? rowHints.get(runtimeIdentity({ machine_id: mid, session_id: sid } as Session));
+export function getSession(mid: string, sid: string, manager?: string): Session | undefined {
+  const matches = (s?: Session) => s?.session_id === sid && s.machine_id === mid && (!manager || sameManager(s.manager, manager));
+  const deleted = deletedConversation(mid, sid);
+  const row = (matches(deleted) ? deleted : undefined) ?? state.sessions[mid]?.find(matches)
+    ?? state.assistant?.conversations.find(matches) ?? state.sessionSummaries.find(matches);
+  if (row) return row;
+  const hint = rowHints.get(runtimeIdentity({ machine_id: mid, session_id: sid } as Session));
+  return matches(hint) ? hint : undefined;
 }
 
 /** Complete snapshots replace optional fields as well: omitted task arrays must not survive from an older snapshot.
@@ -1342,7 +1345,29 @@ function numbered<T>(path: string) {
   };
 }
 
-const todosAsked = numbered<{ todos: Todo[] }>("/todos");
+export type TodoSnapshot = { todos?: Todo[]; complete_managers?: string[] };
+export function mergeTodoSnapshot(previous: Todo[], next: TodoSnapshot, fallback: string) {
+  if (!Array.isArray(next.todos)) return previous;
+  const complete = new Set(next.complete_managers);
+  const key = (t: Todo) => JSON.stringify([t.manager || fallback, t.id]);
+  const remaining = new Map(previous.map(t => [key(t), t]));
+  const rows = next.todos.map(row => {
+    const old = remaining.get(key(row));
+    remaining.delete(key(row));
+    if (!old?.task_results) return row;
+    const full = complete.has(row.manager || fallback);
+    const epoch = full || row.reopened_at !== undefined ? row.reopened_at : old.reopened_at;
+    if (epoch !== old.reopened_at) return row;
+    if (row.task_results === undefined) {
+      return full ? row : { ...row, reopened_at: epoch, task_results: old.task_results };
+    }
+    const seen = new Set(old.task_results.filter(r => r.seen).map(r => r.id));
+    return seen.size ? { ...row, task_results: row.task_results.map(r => seen.has(r.id) && !r.seen ? { ...r, seen: true } : r) } : row;
+  });
+  return [...rows, ...[...remaining.values()].filter(t => !complete.has(t.manager || fallback))];
+}
+
+const todosAsked = numbered<TodoSnapshot>("/todos");
 const assistantAsked = numbered<AssistantInfo>("/assistant");
 
 // refresh() calls, numbered the same way: one that started before the last one applied, or before reset(), is older
@@ -1367,16 +1392,12 @@ export async function refresh() {
   // the answers count only if this page changes nothing while they are on their way, and had no change out when they left
   const mutesAt = mutesSaves.out ? -1 : mutesSaves.rev;
   const pinsAt = pinsSaves.out ? -1 : pinsSaves.rev;
-  const asked = todosAsked.ask();
+  const todosDone = refreshTodos();
   // The main conversation must not wait for the slowest sidebar request. refreshAssistant also guards
   // against an earlier login or manager's answer and invalidates a superseded cached main conversation.
   const assistantDone = refreshAssistant().catch(() => {});
   // the todos go in as soon as they answer: By to-do (the default, #2812) waits for them, not for /sessions, which can
   // take seconds on a busy hub while the socket has pushed the sessions already
-  const todosDone = asked.answer.then(
-    (res) => applyTodos({ status: "fulfilled", value: res }, asked.fresh),
-    (reason: unknown) => applyTodos({ status: "rejected", reason }, asked.fresh),
-  );
   const [sessions, interactions, machines, mutes, pins] = await Promise.allSettled([
     state.features.includes(SESSIONS_LIST_FEATURE)
       ? runtimeSessions.load().then(() => null)
@@ -1412,13 +1433,16 @@ export async function refresh() {
 }
 
 /** Both refresh paths share the list, error and unsupported-hub (404) handling; only a fresh answer finishes loading. */
-function applyTodos(todos: PromiseSettledResult<{ todos: Todo[] }>, fresh: () => boolean) {
+function applyTodos(todos: PromiseSettledResult<TodoSnapshot>, fresh: () => boolean) {
   if (!fresh()) return; // a later answer is in place, or this one belongs to a login reset() ended
   if (todos.status === "fulfilled") {
-    const list = todos.value.todos ?? [];
+    const list = mergeTodoSnapshot(state.todos, todos.value, defaultManager());
+    const owners = new Map<string, string | undefined>();
     for (const t of list) {
-      if (t.manager) noteItemManager(`/todos/${encodeURIComponent(t.id)}`, t.manager);
+      const owner = t.manager || defaultManager();
+      owners.set(t.id, owners.has(t.id) && owners.get(t.id) !== owner ? undefined : owner);
     }
+    for (const [id, owner] of owners) noteItemManager(`/todos/${encodeURIComponent(id)}`, owner);
     set({ todos: list, todosSupported: true, todosLoaded: true, todosError: null, spacesSupported: computeSpacesSupported(list) });
     keepTaskRows([]);
     void lookUpTaskAgents();
@@ -1437,20 +1461,44 @@ export function setSpacesSupported(supported: boolean) {
   set({ spacesSupported: supported });
 }
 
+/** The start reply already binds these IDs, before GET /todos fills in their snapshots. */
+export function putBoundTodos(rows: Todo[]) {
+  const bound = rows.filter(r => !state.todos.some(t => t.id === r.id && sameManager(t.manager, r.manager)));
+  if (!bound.length) return;
+  todosAsked.forget();
+  set({ todos: mergeTodoSnapshot(state.todos, { todos: bound }, defaultManager()) });
+}
+
 /** Puts a todo the hub just answered in place of the one we have (a retried task shows starting at once). */
 export function putTodo(todo: Todo) {
   // A confirmed write is newer than every list read that is still in flight.
   todosAsked.forget();
-  if (todo.manager) noteItemManager(`/todos/${encodeURIComponent(todo.id)}`, todo.manager);
-  set({ todos: state.todos.map((t) => (t.id === todo.id ? { ...t, ...todo } : t)) });
+
+  const matching = state.todos.filter(t => t.id === todo.id);
+  const manager = todo.manager || (matching.length === 1 ? matching[0].manager : defaultManager());
+  noteItemManager(`/todos/${encodeURIComponent(todo.id)}`, matching.length <= 1 ? manager : undefined);
+  set({ todos: state.todos.map(t => {
+    if (t.id !== todo.id || (t.manager || defaultManager()) !== (manager || defaultManager())) return t;
+    const merged = { ...t, ...todo };
+    if (merged.reopened_at !== t.reopened_at && todo.task_results === undefined) delete merged.task_results;
+    return merged;
+  }) });
+}
+
+/** A confirmed receipt is monotonic for one immutable UUID. A concurrent list can still publish new UUIDs. */
+export function confirmTaskResult(manager: string, todo: string, result: string) {
+  set({ todos: state.todos.map(t => t.id === todo && sameManager(t.manager, manager) && t.task_results?.some(r => r.id === result && !r.seen)
+    ? { ...t, task_results: t.task_results.map(r => r.id === result ? { ...r, seen: true } : r) } : t) });
 }
 
 /** Takes a todo the hub just deleted out of the list at once; a /todos answer asked for before the delete is older
  *  and must not put it back. */
-export function dropTodo(id: string) {
-  noteItemManager(`/todos/${encodeURIComponent(id)}`, undefined);
+export function dropTodo(id: string, manager = defaultManager()) {
+  const todos = state.todos.filter(t => t.id !== id || !sameManager(t.manager, manager));
+  const siblings = todos.filter(t => t.id === id);
+  noteItemManager(`/todos/${encodeURIComponent(id)}`, siblings.length === 1 ? siblings[0].manager : undefined);
   todosAsked.forget();
-  set({ todos: state.todos.filter((t) => t.id !== id) });
+  set({ todos });
 }
 
 // A push that says the to-dos changed ({"type":"todos"}, a task's feed item) comes in bursts: the hub sends one per write,
@@ -1474,14 +1522,21 @@ export function todosPushed() {
   });
 }
 
-export async function refreshTodos() {
+let latestTodoRead: Promise<void> | undefined;
+export function pendingTodoSnapshot() {
+  return latestTodoRead;
+}
+
+export function refreshTodos() {
   const asked = todosAsked.ask();
-  try {
-    const res = await asked.answer;
-    applyTodos({ status: "fulfilled", value: res }, asked.fresh);
-  } catch (err) {
-    applyTodos({ status: "rejected", reason: err }, asked.fresh);
-  }
+  const read = asked.answer.then(
+    res => applyTodos({ status: "fulfilled", value: res }, asked.fresh),
+    reason => applyTodos({ status: "rejected", reason }, asked.fresh),
+  ).finally(() => {
+    if (latestTodoRead === read) latestTodoRead = undefined;
+  });
+  latestTodoRead = read;
+  return read;
 }
 
 /** A setting of the assistant's changed from this page (#8324): the copy in `assistant` shows it before the hub answers. */
@@ -1668,6 +1723,7 @@ export function reset() {
   ixChanges.clear();
   resolvedSeen.clear();
   endedHere.clear();
+  latestTodoRead = undefined;
   // a /todos or /assistant answer still on its way belongs to the old login
   todosAsked.forget();
   pushedAgain = false; // the next login reads its own list

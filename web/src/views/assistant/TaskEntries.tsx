@@ -1,0 +1,265 @@
+import { memo, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
+import { t } from "../../i18n";
+import { assistantEntries, needsYouBySupervisor, type NeedsYouItem } from "../../lib/assistant-entries";
+import { backgroundWorkLine, type BackgroundWork } from "../../lib/background-work";
+import { useFeed, type FeedItem } from "../../lib/feed";
+import { sessionTitle } from "../../lib/format";
+import { openAgent } from "../../lib/handoff";
+import { lazyPage } from "../../lib/lazy-page";
+import { useShownManager, useLinkManager } from "../../lib/manager-choice";
+import { EDITABLE } from "../../lib/shortcuts";
+import { useStore } from "../../lib/store";
+import { stateName } from "../../lib/state-labels";
+import type { TaskCardMetadata } from "../../lib/task-cards";
+import type { Interaction, Session } from "../../lib/types";
+import { Button, cx, IconButton } from "../../ui/atoms";
+import { Icon } from "../../ui/icons";
+import { interactionKicker } from "../../lib/row-line";
+import { retryResultReads } from "../../lib/task-result-read";
+import { ParkedTaskRow } from "./ParkedTaskRow";
+import { StatusMark } from "../../ui/StatusMark";
+import { cardLine } from "../chat/dock";
+import { answeredSessions } from "./answered-lookup";
+import { conversationTitle } from "./conversations";
+import { BackgroundWorkDetail, DOCK_CAPSULE, NeedsYouRow, openKey, ProgressTaskRow, useStoreRows, useTaskLookup } from "./Tasks";
+
+const TaskBoard = lazyPage(() => import("./TaskBoard").then(m => m.TaskBoard));
+const HeldPushesEntry = lazyPage(() => import("./HeldPushes").then(m => m.HeldPushesEntry));
+type AssistantTray = "needs" | "running" | "unread" | "followUp";
+/** Each entry's mark: Needs you waits on the user, In progress is work under way; Persona reviewing is neutral, since
+ *  nothing in it is the user's (#8678). */
+const TRAY_DOT: Record<AssistantTray, string> = { needs: "bg-attention", running: "bg-accent", unread: "bg-green", followUp: "bg-ink-3" };
+const EMPTY_FEED: FeedItem[] = [];
+const EMPTY_CARDS: TaskCardMetadata[] = [];
+
+/** An Agent that belongs to no task, working: one row of In progress that opens its page. */
+function RunningAgentRow({ session, activity }: { session: Session; activity?: BackgroundWork }) {
+  const detail = backgroundWorkLine(activity) ?? session.activity?.trim();
+  return (
+    <button type="button" data-running-agent={`${session.machine_id}/${session.session_id}`} onClick={() => openAgent(session.machine_id, session.session_id)} className="flex w-full min-w-0 items-center gap-3 px-3 py-2.5 text-left hover:bg-hover">
+      <span className="flex w-4 shrink-0 justify-center"><StatusMark state="working" /></span>
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-sm font-semibold">{sessionTitle(session)}</div>
+        {detail && <BackgroundWorkDetail activity={activity} detail={detail} />}
+      </div>
+      <span className="max-w-[40%] shrink-0 truncate text-right text-xs text-ink-2">{stateName("working")}</span>
+      <span className="flex w-4 shrink-0 justify-center"><Icon name="chevronRight" className="text-ink-3" /></span>
+    </button>
+  );
+}
+
+/** The conversation may have its own pending cards alongside task rows. */
+const NO_ASKS: Interaction[] = [];
+
+/** One of the conversation's own cards in Needs you (#4883): the card itself is in the chat above the composer, as on
+ *  iOS (ActionTrayContent's asks); its row says what it waits for and closes the tray onto it. */
+function OwnAskRow({ ix, onOpen }: { ix: Interaction; onOpen: () => void }) {
+  return (
+    <button type="button" data-own-ask={ix.id} onClick={onOpen} className="flex items-center gap-2 rounded-control bg-field px-3 py-2 text-left text-sm">
+      <StatusMark state="needs_you" />
+      <span className="min-w-0 flex-1 truncate">{cardLine(ix)}</span>
+      <span className="shrink-0 whitespace-nowrap text-xs text-ink-2">{interactionKicker(ix)}</span>
+    </button>
+  );
+}
+
+export const AssistantActionBar = memo(function AssistantActionBar({ conversation, manager: owner, ownAsks = NO_ASKS, sidebar = false }: { conversation: string; manager?: string; ownAsks?: Interaction[]; sidebar?: boolean }) {
+  useEffect(() => {
+    retryResultReads();
+    window.addEventListener("online", retryResultReads);
+    const timer = window.setInterval(retryResultReads, 15000);
+    return () => { window.removeEventListener("online", retryResultReads); clearInterval(timer); };
+  }, []);
+  const [tray, setTrayNow] = useState<AssistantTray | null>(null);
+  // the open tray filling the chat column (#4656), for going through many cards; closing or switching trays undoes it
+  const [expanded, setExpanded] = useState(false);
+  // the Needs you rows opened in place (#5569), by key; every row is folded again when the tray changes
+  const [openRows, setOpenRows] = useState<ReadonlySet<string>>(new Set());
+  const bar = useRef<HTMLDivElement>(null);
+  const lastOwn = useRef<string | null>(null);
+  const setTray = (next: AssistantTray | null) => {
+    setTrayNow(next);
+    setExpanded(false);
+    setOpenRows(new Set());
+    if (next) entryButtons.current[next]?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  };
+  const toggleRow = (key: string) => setOpenRows((rows) => {
+    const next = new Set(rows);
+    if (!next.delete(key)) next.add(key);
+    return next;
+  });
+  const [board, setBoard] = useState(false);
+
+  const trayId = useId();
+  const plans = useFeed((s) => s.plans);
+  const feed = useFeed((s) => s.feeds[conversation] ?? EMPTY_FEED);
+  const metadata = useFeed((s) => s.taskCards[conversation] ?? EMPTY_CARDS);
+  const deferred = useFeed((s) => s.later);
+  const todos = useStore((s) => s.todos);
+  const sessionRows = useStoreRows<Session>((s) => s.features.includes("sessions_list") ? s.sessionSummaries : Object.values(s.sessions).flat());
+  const interactions = useStore((s) => s.interactions);
+  const answered = useStore((s) => s.answered);
+  const main = useStore((s) => s.assistant?.main);
+  const lookup = useTaskLookup();
+  const linked = useLinkManager();
+  const shown = useShownManager();
+  const manager = owner ?? linked ?? shown;
+  // a minute's tick moves tasks across the 48 h shelving line while nothing else changes, as on the To-dos page
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => setTick((n) => n + 1), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+  const entries = useMemo(
+    () => assistantEntries({ conversation, main, todos, sessions: answeredSessions(sessionRows, interactions, answered), interactions, plans, feed, cards: metadata, deferred, lookup, manager, now: Date.now() }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- tick: re-read the clock once a minute
+    [conversation, main, todos, sessionRows, interactions, answered, plans, feed, metadata, deferred, lookup, manager, tick],
+  );
+  const isAsking = (item: NeedsYouItem) => (item.kind === "task" || item.kind === "agent") && item.asks.length > 0;
+  // While background rounds fold, rows other conversations supervise are grouped under them (#4314); with the
+  // switch off, or every row this conversation's, the tray is as it was.
+  const foldBackground = useStore((s) => s.assistant?.main_background_folded) !== false;
+  const conversations = useStore((s) => s.assistant?.conversations);
+  const groups = foldBackground ? needsYouBySupervisor(entries.needsYou, conversation) : [{ supervisor: conversation, items: entries.needsYou }];
+  const own = groups[0].items;
+  const asking = own.filter(isAsking);
+  const rest = own.filter((item) => !asking.includes(item));
+  const supervisorTitle = (id: string) => {
+    const row = conversations?.find((c) => c.session_id === id);
+    return row ? conversationTitle(row) : t("assistant-tasks.needs_group_another");
+  };
+  const counts = { needs: entries.needsYou.filter(i => i.kind === "task" || i.kind === "plan").length,
+    running: entries.running.filter(i => i.kind === "task").length, unread: entries.unread.length, followUp: entries.followUp.length };
+  // the card is in the chat already: close the tray onto it and bring it into view. A folded stack shows only its first
+  // card, so use its existing expander before looking for another one (#10347).
+  const scrollOwn = (id: string, keepBar = false) => {
+    const scope = bar.current?.closest("[data-chat-dock]") ?? document;
+    const card = [...scope.querySelectorAll<HTMLElement>("[data-card]")].find((el) => el.dataset.card === id);
+    if (!card) return false;
+    card.firstElementChild?.scrollIntoView?.({ block: "nearest" });
+    // Revealing another card can scroll the capsule row out of the dock's own scroll box; keep Next clickable for the
+    // following card and the wrap to the first (#10347). A Needs you row keeps its existing landing.
+    if (keepBar) bar.current?.scrollIntoView?.({ block: "nearest" });
+    return true;
+  };
+  const openOwn = (id: string, keepBar = false) => {
+    setTray(null);
+    requestAnimationFrame(() => {
+      if (scrollOwn(id, keepBar)) return;
+      const dock = bar.current?.closest("[data-chat-dock]");
+      // On a narrow screen a keyboard or short height first folds the whole stack to one row; that row is the first
+      // expander, then the position chip opens the other cards. Desktop starts at the position-chip step.
+      dock?.querySelector<HTMLButtonElement>("[data-chat-cards-position][aria-expanded='false'], [data-chat-cards-fold]")?.click();
+      requestAnimationFrame(() => {
+        if (scrollOwn(id, keepBar)) return;
+        const queue = dock?.querySelector<HTMLButtonElement>("[data-chat-cards-position][aria-expanded='false']");
+        if (!queue) return;
+        queue.click();
+        requestAnimationFrame(() => scrollOwn(id, keepBar));
+      });
+    });
+  };
+  const openNextOwn = () => {
+    if (!ownAsks.length) return;
+    const previous = ownAsks.findIndex((ix) => ix.id === lastOwn.current);
+    const next = ownAsks[(previous + 1) % ownAsks.length];
+    lastOwn.current = next.id;
+    openOwn(next.id, true);
+  };
+  useEffect(() => {
+    const needs = (event: Event) => { if ((event as CustomEvent).detail === conversation) setTray("needs"); };
+    window.addEventListener("persona:task-pending", needs);
+    window.addEventListener("persona:task-start", needs);
+    return () => {
+      window.removeEventListener("persona:task-pending", needs);
+      window.removeEventListener("persona:task-start", needs);
+    };
+  }, [conversation]);
+  const labels = { needs: t("assistant-tasks.tray_needs_you"), running: t("assistant-tasks.tray_running"),
+    unread: t("sidebar-task-results.unread"), followUp: t("sidebar-task-results.follow_up") };
+  const entryKeys: AssistantTray[] = ["running", "unread", "needs", "followUp"];
+  const entryButtons = useRef<Partial<Record<AssistantTray, HTMLButtonElement | null>>>({});
+  // Esc closes the open tray from its entry, its header and its rows, and hands the focus back to the entry; it stops
+  // there, never on to the window, where the chat's Esc would stop a working turn. Not while a menu or dialog is open
+  // over it (theirs), and not from a field being typed in or a waiting card in the tray: a card's Esc goes back to the
+  // composer (lib/card-keys.ts) and closing the tray under it would throw away an answer being written.
+  const onTrayKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "Escape" || !tray || e.nativeEvent.isComposing || !e.currentTarget.contains(e.target as Node)) return;
+    if (document.querySelector("[role=dialog],[role=menu]")) return;
+    const target = e.target instanceof HTMLElement ? e.target : null;
+    if (target && (target.isContentEditable || target.closest(`${EDITABLE}, [data-card-keys]`))) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const entry = entryButtons.current[tray];
+    setTray(null);
+    entry?.focus();
+  };
+  return (
+    // shrinks with the dock (ChatView's DOCK_MAX): an open tray gives up its height and scrolls inside, instead of
+    // standing taller than the dock and leaving its bottom (a card's answer row) and the entries under the composer
+    <div ref={bar} className={cx("flex min-h-0 flex-col gap-2", ownAsks.length > 0 && !tray ? "shrink-0" : "shrink")} data-assistant-actionbar onKeyDownCapture={onTrayKey}>
+      {tray && (
+        // its height follows what is visible (styles.css: an open tray lets the dock take most of it); the header stays
+        // and the list scrolls under it, so a plan card's Start (sticky to the list's bottom) is never under the header
+        <section id={trayId} aria-label={labels[tray]} data-expanded={expanded || undefined} className="assistant-action-tray flex min-h-0 flex-col overflow-hidden rounded-card bg-surface shadow-card">
+          <div className="flex shrink-0 items-center gap-2 bg-surface px-3 py-2 text-sm"><h2 className="min-w-0 flex-1 truncate font-semibold">{labels[tray]}</h2><Button onClick={() => setBoard(true)}>{t("assistant-tasks.all")}</Button><IconButton icon={expanded ? "collapse" : "expand"} label={t(expanded ? "assistant-tasks.tray_restore" : "assistant-tasks.tray_expand")} onClick={() => setExpanded((v) => !v)} /><IconButton icon="x" label={t("ui-atoms.close")} onClick={() => setTray(null)} /></div>
+          <div data-tray-list className="min-h-0 grow overflow-y-auto overscroll-contain">
+          {tray !== "needs" && <div className="divide-y divide-line">
+            {entries[tray].map(item => item.kind === "task"
+              ? item.reason === "parked" || item.reason === "external" ? <ParkedTaskRow key={item.key} todo={item.todo} countsOpen={item.countsOpen} />
+              : <ProgressTaskRow key={item.key} card={item.card} rowTodo={item.todo} reason={item.reason} reasonLabel={item.reason && t(`sidebar-task-results.${item.reason}`)} conversation={conversation} activity={item.activity} countsOpen={item.countsOpen} />
+              : <RunningAgentRow key={item.key} session={item.session} activity={item.activity} />)}
+            {!entries[tray].length && <p className="px-3 py-3 text-sm text-ink-2">{t(tray === "running" ? "assistant-tasks.tray_empty_progress" : "sidebar-task-results.empty")}</p>}
+          </div>}
+          {tray === "needs" && <div className="flex flex-col gap-2 p-2">
+            {asking.map((item) => <NeedsYouRow key={item.key} item={item} open={openRows.has(openKey(item))} onToggle={() => toggleRow(openKey(item))} />)}
+            {ownAsks.map((ix) => <OwnAskRow key={ix.id} ix={ix} onOpen={() => openOwn(ix.id)} />)}
+            {rest.map((item) => <NeedsYouRow key={item.key} item={item} open={openRows.has(openKey(item))} onToggle={() => toggleRow(openKey(item))} />)}
+            {groups.slice(1).map((group) => (
+              <section key={group.supervisor} data-needs-supervisor={group.supervisor} aria-label={supervisorTitle(group.supervisor)} className="flex flex-col gap-2">
+                <h3 className="truncate px-1 pt-1 text-xs text-ink-2">{supervisorTitle(group.supervisor)}</h3>
+                {[...group.items.filter(isAsking), ...group.items.filter((item) => !isAsking(item))].map((item) => <NeedsYouRow key={item.key} item={item} open={openRows.has(openKey(item))} onToggle={() => toggleRow(openKey(item))} />)}
+              </section>
+            ))}
+            {!entries.needsYou.length && !ownAsks.length && <p className="px-1 py-2 text-sm text-ink-2">{t("assistant-tasks.tray_empty_pending")}</p>}
+          </div>}
+          </div>
+        </section>
+      )}
+      {/* The entries are the dock's old "All" / task capsules (DOCK_CAPSULE), content-wide at the leading edge; the
+          open tray is the selected capsule. The scroller pads by the focus ring's width and takes it back, as the
+          dock's did, so a large font scrolls sideways instead of clipping the ring. */}
+      <div className={sidebar ? "grid grid-cols-2 gap-1 p-1" : "scrollbar-none -my-1 flex min-w-0 shrink-0 items-center gap-2 overflow-x-auto py-1"}>
+        {ownAsks.length > 0 && (
+          <button type="button" data-next-own-ask onClick={openNextOwn} className={cx(DOCK_CAPSULE, "gap-2 bg-field font-medium text-ink hover:bg-hover")}>
+            <span className="whitespace-nowrap">{t("assistant-tasks.next_unanswered")}</span>
+            <span className="tabular-nums text-ink-2">{ownAsks.length}</span>
+          </button>
+        )}
+        {entryKeys.map((key) => {
+          const open = tray === key;
+          // An empty entry is drawn quiet (grey), Needs you and In progress alike, and still opens its "nothing here" line.
+          const quiet = !counts[key];
+          return (
+            <button
+              key={key}
+              ref={(el) => void (entryButtons.current[key] = el)}
+              type="button"
+              data-tray-entry={key}
+              aria-expanded={open}
+              aria-controls={open ? trayId : undefined}
+              onClick={() => setTray(open ? null : key)}
+              className={cx(DOCK_CAPSULE, "gap-2 font-medium", open ? "bg-ink text-surface" : quiet ? "bg-field text-ink-3 hover:bg-hover" : key === "followUp" ? "bg-field text-ink-2 hover:bg-hover" : "bg-field text-ink hover:bg-hover")}
+            >
+              <span aria-hidden className={cx("size-2 shrink-0 rounded-full", quiet ? "bg-ink-3" : TRAY_DOT[key])} />
+              <span>{labels[key]}</span>
+              {counts[key] > 0 && <span className={cx("tabular-nums", !open && "text-ink-2")}>{counts[key]}</span>}
+            </button>
+          );
+        })}
+        {!sidebar && main === conversation && <Suspense fallback={null}><HeldPushesEntry className={cx(DOCK_CAPSULE, "gap-2 bg-field font-medium text-ink-2 hover:bg-hover")} /></Suspense>}
+      </div>
+      {board && <Suspense fallback={null}><TaskBoard open conversation={conversation} onClose={() => setBoard(false)} /></Suspense>}
+    </div>
+  );
+});

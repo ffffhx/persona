@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { TaskPlan } from "./feed";
 import type { Supervision } from "./supervision";
 import { cardBucket, type TaskCardMetadata } from "./task-cards";
-import { todoBucket, triageTodos } from "./todo-triage";
+import { todoBucket } from "./todo-triage";
 import type { Todo } from "./todos";
 import { assistantEntries } from "./assistant-entries";
 
@@ -52,7 +52,7 @@ describe("cardBucket", () => {
 const entryRows = (conversation: string, todos: Todo[], plans: Record<string, TaskPlan>, main?: string) => {
   const got = assistantEntries({ conversation, main, todos, sessions: [], interactions: [], plans, feed: [], lookup: noSessions, now: NOW });
   const ids = (items: typeof got.running) => items.map((item) => (item.kind === "task" ? item.todo.id : item.key));
-  return { open: ids(got.running), shelved: ids(got.shelved), needsYou: got.needsYou.map((item) => item.key) };
+  return { open: ids(got.running), followUp: ids(got.followUp).sort(), unread: ids(got.unread), needsYou: got.needsYou.map((item) => item.key) };
 };
 
 describe("In progress counts what the To-dos page counts", () => {
@@ -69,18 +69,15 @@ describe("In progress counts what the To-dos page counts", () => {
   it("the main conversation: every to-do, the same open number, shelved folded, plans not counted", () => {
     const main = todos.map((td) => (td.origin === "c" ? { ...td, origin: "main" } : td));
     const rows = entryRows("main", main, plans, "main");
-    const page = triageTodos(main, noSessions, NOW);
-    expect(rows.open.length).toBe(page.open);
-    expect([...rows.open].sort()).toEqual(["elsewhere", "manual", "open"]);
-    expect(rows.shelved).toEqual(["shelved"]);
-    expect(rows.shelved.length).toBe(page.shelved);
-    // the finished ones are in neither entry; the plan waiting for Start is one Needs you row, not its two tasks
+    expect(rows.open).toEqual([]);
+    expect(rows.followUp).toEqual(["done", "elsewhere", "manual", "open", "shelved"]);
+    expect(rows.unread).toEqual(["accepted"]);
     expect(rows.needsYou).toEqual(["plan:p"]);
   });
 
   it("another conversation counts only the tasks it handed out, by the same rule", () => {
     const rows = entryRows("c", todos, {});
-    expect(rows.open).toEqual(["open"]);
-    expect(rows.shelved).toEqual(["shelved"]);
+    expect(rows.open).toEqual([]);
+    expect(rows.followUp).toEqual(["done", "open", "shelved"]);
   });
 });

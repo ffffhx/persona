@@ -97,8 +97,12 @@ export function taskRoute(id: string, s: State = getState()): Route {
 
 /** Opens a task from a conversation: in the side panel (its Agent's chat, TaskPanel), or as a page, its most pressing
  *  Agent's, or the to-do's while no Agent is on it. */
-export function openTask(id: string) {
-  if (agentOpenMode() === "panel") openPanel({ kind: "task", todo: id });
+export function openTask(id: string, manager?: string) {
+  if (manager && getState().todos.some(t => t.id === id && t.manager !== manager)) {
+    openPanel({ kind: "task", todo: id, manager });
+    return;
+  }
+  if (agentOpenMode() === "panel") openPanel({ kind: "task", todo: id, manager });
   else leaveChat(taskRoute(id));
 }
 

@@ -6,7 +6,7 @@ import { useSyncExternalStore } from "react";
 import { api, ApiError, enc } from "./api";
 import { formatDate, t } from "../i18n";
 import { parseAPIError } from "./api-errors";
-import { getState, onHubEvent, putTodo, refreshTodos, todosPushed } from "./store";
+import { dropTodo, getState, onHubEvent, putBoundTodos, putTodo, refreshTodos, todosPushed } from "./store";
 import { applySnapshot } from "./assistant-views";
 import type { AssistantView, ViewAction } from "./extension-wire";
 import { isResumed } from "./reconnect";
@@ -24,6 +24,8 @@ export type TaskWorkspace = "new" | "none" | { existing: string } | { new: { bra
 export interface TaskWorkspaceResolved { machine: string; path: string; branch?: string; workspace_id?: string; created?: boolean }
 
 export interface PlanTask {
+  start?: { state: "remedying" | "started" | "failed"; at?: string };
+  queue?: { reason: string };
   title: string;
   prompt: string;
   machine: string;
@@ -59,6 +61,7 @@ export interface PlanTask {
 }
 
 export interface TaskPlan {
+  updated_at?: string;
   id: string;
   conversation: string;
   tasks: PlanTask[];
@@ -422,8 +425,22 @@ const draftOwners = new WeakMap<FeedItem, string>();
 const feedKey = (item: FeedItem) => `${item.conversation}/${item.id}`;
 const currentCard = (card: FeedItem) => st.feeds[card.conversation]?.find((it) => it.id === card.id) ?? card;
 const listeners = new Set<() => void>();
-function set(patch: Partial<FeedState>) {
+function set(patch: Partial<FeedState>, owner?: string) {
+  const before = st.plans;
   st = { ...st, ...patch };
+  if (patch.plans) {
+    const bound: Todo[] = [];
+    for (const plan of Object.values(patch.plans)) {
+      if (before[plan.id]?.state !== "open" || plan.state !== "started") continue;
+      for (const slot of plan.tasks) {
+        if (!slot.todo_id) continue;
+        bound.push({ id: slot.todo_id, title: slot.title, plan_id: plan.id, origin: plan.conversation,
+          manager: owner || conversationHeaders(plan.conversation)?.[MANAGER_HEADER] || defaultManager(),
+          created_at: slot.start?.at || "", updated_at: slot.start?.at || "", agents: [] });
+      }
+    }
+    if (bound.length) putBoundTodos(bound);
+  }
   listeners.forEach((l) => l());
 }
 
@@ -479,7 +496,7 @@ export function draftPlaceholder(text: string): string | undefined {
   return /【[^】\n]*】|\{\{[^}\n]*\}\}/.exec(text)?.[0];
 }
 
-function received(items: FeedItem[], plans?: Record<string, TaskPlan>) {
+function received(items: FeedItem[], plans?: Record<string, TaskPlan>, owner?: string) {
   items = items.filter((it) => !deletedConversationID(it.conversation));
   const feeds = { ...st.feeds };
   // one merge per conversation: merging item by item re-sorted the whole feed once per item of a 500-item page
@@ -496,7 +513,7 @@ function received(items: FeedItem[], plans?: Record<string, TaskPlan>) {
     byConversation.set(it.conversation, group);
   }
   for (const [c, group] of byConversation) feeds[c] = mergeInto(feeds[c] ?? [], [...group.values()]);
-  set({ feeds, plans: plans ? { ...st.plans, ...plans } : st.plans });
+  set({ feeds, plans: plans ? { ...st.plans, ...plans } : st.plans }, owner);
   if (items.some((i) => i.kind === "task" || i.kind === "receipt")) todosPushed();
 }
 
@@ -554,7 +571,7 @@ async function readFeedPages(conversation: string) {
     const items = res.items ?? [];
     if (owner) for (const it of items) draftOwners.set(it, owner);
     // A write or push accepted after this read started wins over the captured response.
-    received(items.filter((it) => (itemRevisions.get(feedKey(it)) ?? 0) <= readingAt), res.plans ?? undefined);
+    received(items.filter((it) => (itemRevisions.get(feedKey(it)) ?? 0) <= readingAt), res.plans ?? undefined, owner);
     if (res.task_cards?.length) set({ taskCards: { ...st.taskCards, [conversation]: upsertTaskCards(st.taskCards[conversation] ?? [], res.task_cards) } });
     // the cards' snapshot comes whole with every page: what an event missed comes back here
     applySnapshot(conversation, res);
@@ -597,7 +614,7 @@ onHubEvent("hello", (m) => {
 });
 onHubEvent("task_plan", (m) => {
   const p = m.plan as TaskPlan | undefined;
-  if (p && !deletedConversationID(p.conversation)) set({ plans: { ...st.plans, [p.id]: p } });
+  if (p && !deletedConversationID(p.conversation)) set({ plans: { ...st.plans, [p.id]: p } }, typeof m.manager === "string" ? m.manager : undefined);
 });
 
 // ── actions ──
@@ -683,8 +700,10 @@ export async function startPlan(plan: TaskPlan, remember: boolean, edits?: Parti
   set({ busy: { ...st.busy, [plan.id]: true } });
   try {
     const json = { tasks: edits, remember, ...(scheduleGrant ? { schedule_grant: true } : {}) };
-    const res = await api<{ plan: TaskPlan }>(`/task-plans/${enc(plan.id)}/start`, { method: "POST", json, headers: conversationHeaders(plan.conversation) });
-    set({ plans: { ...st.plans, [res.plan.id]: res.plan } });
+    const headers = conversationHeaders(plan.conversation);
+    const owner = headers?.[MANAGER_HEADER] || managerHeaderFor(`/task-plans/${enc(plan.id)}/start`) || defaultManager();
+    const res = await api<{ plan: TaskPlan }>(`/task-plans/${enc(plan.id)}/start`, { method: "POST", json, headers: { [MANAGER_HEADER]: owner } });
+    set({ plans: { ...st.plans, [res.plan.id]: res.plan } }, owner);
     void refreshTodos();
   } finally {
     set({ busy: { ...st.busy, [plan.id]: false } });
@@ -718,8 +737,11 @@ export async function retryTask(todo: Todo, on?: { launcher: string; model?: str
   if (st.busy[key]) return;
   set({ busy: { ...st.busy, [key]: true } });
   try {
-    const res = await api<{ todo: Todo }>(`/todos/${enc(todo.id)}/retry`, on ? { method: "POST", json: on } : { method: "POST" });
-    if (res.todo) putTodo(res.todo);
+    const manager = todo.manager || defaultManager();
+    const res = await api<{ todo: Todo }>(`/todos/${enc(todo.id)}/retry`, {
+      method: "POST", headers: { [MANAGER_HEADER]: manager }, json: on,
+    });
+    if (res.todo) putTodo({ ...res.todo, manager });
     void refreshTodos();
   } finally {
     set({ busy: { ...st.busy, [key]: false } });
@@ -787,12 +809,13 @@ export function startInFlight(todo: Todo, plans: Record<string, TaskPlan>): bool
  */
 export async function removeTask(todo: Todo, ask: (message: string) => boolean = (m) => confirm(m)): Promise<boolean> {
   if ((todo.agents ?? []).length > 0 && !ask(t("lib-feed.remove_confirm", { title: todo.title }))) return false;
-  await deleteTodo(todo.id);
+  await deleteTodo(todo.id, todo.manager);
+  dropTodo(todo.id, todo.manager);
   const routes = { ...st.routes };
-  for (const [c, route] of Object.entries(routes)) if (routeTodoId(route) === todo.id) delete routes[c];
+  for (const [c, route] of Object.entries(routes)) if (routeTodoId(route) === todo.id && (routedConversationManager(c) || conversationManager(c) || defaultManager()) === (todo.manager || defaultManager())) delete routes[c];
   set({ routes });
   const panel = getPanel();
-  if (panel?.kind === "task" && panel.todo === todo.id) closePanel();
+  if (panel?.kind === "task" && panel.todo === todo.id && (panel.manager || defaultManager()) === (todo.manager || defaultManager())) closePanel();
   await refreshTodos();
   return true;
 }
