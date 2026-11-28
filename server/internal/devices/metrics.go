@@ -413,8 +413,9 @@ func (d *Devices) metricsRoutes(mux *http.ServeMux) {
 			return
 		}
 		loc := d.location()
+		yesterday, yesterdayStored := d.yesterdayByMachine(r.Context(), now, loc)
 		for i := range list {
-			list[i].Usage = d.usage.card(list[i].MachineID, now, loc)
+			list[i].Usage = d.usageCard(list[i].MachineID, now, loc, yesterday, yesterdayStored)
 		}
 		writeJSON(w, map[string]any{"machines": list, "step": 60})
 	})

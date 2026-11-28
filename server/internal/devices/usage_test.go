@@ -100,8 +100,114 @@ func TestUsageCard(t *testing.T) {
 	if c.PerMinute != 500 {
 		t.Fatalf("per minute = %d", c.PerMinute)
 	}
+	if len(c.Models) != 1 || c.Models[0].Name != "m" || c.Models[0].Total() != 250 || c.Models[0].CacheRead != 90 {
+		t.Fatalf("models = %+v", c.Models)
+	}
+	if c.Yesterday == nil || c.Yesterday.Output != 1007 || c.YesterdayPartial || len(c.YesterdayModels) != 1 || c.YesterdayModels[0].Name != "m" || c.YesterdayModels[0].Total() != 1007 {
+		t.Fatalf("yesterday = %+v models = %+v partial = %v", c.Yesterday, c.YesterdayModels, c.YesterdayPartial)
+	}
 	if !book.knowsLaunchers("a") || book.card("nobody", now, loc) != nil {
 		t.Fatal("launchers known / an unknown machine")
+	}
+}
+
+type usageModelStoreStub struct {
+	*usageMemStore
+	mu    sync.Mutex
+	rows  []db.UsageModelRow
+	calls int
+	from  time.Time
+	to    time.Time
+}
+
+func (s *usageModelStoreStub) UsageByMachineModel(_ context.Context, from, to time.Time) ([]db.UsageModelRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls++
+	s.from, s.to = from, to
+	return slices.Clone(s.rows), nil
+}
+
+func TestUsageCardModelsAndYesterdayFromStore(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 11, 27, 22, 10, 0, 0, loc)
+	minute := now.Unix() / 60 * 60
+
+	st := &usageModelStoreStub{
+		usageMemStore: &usageMemStore{memStore: newMemStore(), done: make(chan struct{}, 8)},
+		rows: []db.UsageModelRow{
+			{Machine: "mac", Model: "gemini-4-neon-high", Input: 20, CacheRead: 380, Output: 100, Requests: 5},
+			{Machine: "mac", Model: "gpt-6.2-astra", Input: 10, CacheRead: 90, Output: 50, Requests: 2},
+			{Machine: "offline-box", Model: "deepseek-flash", Input: 5, CacheRead: 95, Output: 20, Requests: 1},
+		},
+	}
+	d := newTestDevices(t)
+	d.opts.Store = st
+	d.opts.Location = func() *time.Location { return loc }
+
+	// In-memory today buckets on "mac" across AGY Neon, DeepSeek, Codex, plus a partial late-yesterday bucket.
+	b, _ := json.Marshal(map[string]any{"full": true, "launchers": true, "buckets": []proto.UsageBucket{
+		{Minute: minute, Model: "gemini-4-neon-high", Agent: "agy", Input: 30, CacheRead: 570, Output: 100, Requests: 4},
+		{Minute: minute - 60, Model: "deepseek-flash", Agent: "claude", Input: 10, CacheRead: 190, Output: 20, Requests: 2},
+		{Minute: minute - 120, Model: "gpt-6.2-astra", Agent: "codex", Input: 5, CacheRead: 45, Output: 10, Requests: 1},
+		// Late yesterday bucket in memory (only 22:00 yesterday): store should supersede it with full day.
+		{Minute: time.Date(2026, 11, 26, 22, 0, 0, 0, loc).Unix(), Model: "gemini-4-neon-high", Agent: "agy", Output: 1, Requests: 1},
+	}})
+	d.usage.apply("mac", b, now)
+
+	// Without store: memory card marks YesterdayPartial at 22:10 because 26h window starts at 20:10 yesterday.
+	memCard := d.usage.card("mac", now, loc)
+	if !memCard.YesterdayPartial || memCard.Yesterday == nil || memCard.Yesterday.Total() != 1 {
+		t.Fatalf("memory card yesterday = %+v partial=%v", memCard.Yesterday, memCard.YesterdayPartial)
+	}
+
+	// With store: full yesterday per-model comes from UsageByMachineModel and is cached within TTL.
+	y1, ok := d.yesterdayByMachine(context.Background(), now, loc)
+	if !ok || st.calls != 1 {
+		t.Fatalf("yesterdayByMachine ok=%v calls=%d", ok, st.calls)
+	}
+	wantFrom := time.Date(2026, 11, 26, 0, 0, 0, 0, loc)
+	wantTo := time.Date(2026, 11, 27, 0, 0, 0, 0, loc)
+	if !st.from.Equal(wantFrom) || !st.to.Equal(wantTo) {
+		t.Fatalf("query range = [%v, %v), want [%v, %v)", st.from, st.to, wantFrom, wantTo)
+	}
+
+	macCard := d.usageCard("mac", now, loc, y1, ok)
+	if macCard == nil || macCard.YesterdayPartial {
+		t.Fatalf("mac card = %+v", macCard)
+	}
+	if macCard.Today.Total() != 980 || len(macCard.Models) != 3 {
+		t.Fatalf("mac today = %+v models = %+v", macCard.Today, macCard.Models)
+	}
+	if macCard.Models[0].Name != "gemini-4-neon-high" || macCard.Models[0].Total() != 700 ||
+		macCard.Models[1].Name != "deepseek-flash" || macCard.Models[1].Total() != 220 ||
+		macCard.Models[2].Name != "gpt-6.2-astra" || macCard.Models[2].Total() != 60 {
+		t.Fatalf("mac models order/totals = %+v", macCard.Models)
+	}
+	if macCard.Yesterday == nil || macCard.Yesterday.Total() != 650 || len(macCard.YesterdayModels) != 2 ||
+		macCard.YesterdayModels[0].Name != "gemini-4-neon-high" || macCard.YesterdayModels[0].Total() != 500 ||
+		macCard.YesterdayModels[1].Name != "gpt-6.2-astra" || macCard.YesterdayModels[1].Total() != 150 {
+		t.Fatalf("mac yesterday = %+v models = %+v", macCard.Yesterday, macCard.YesterdayModels)
+	}
+
+	// Machine with yesterday usage only (offline today) still gets a UsageCard so fleet yesterday stays accurate.
+	offCard := d.usageCard("offline-box", now, loc, y1, ok)
+	if offCard == nil || offCard.Today.Total() != 0 || offCard.Yesterday == nil || offCard.Yesterday.Total() != 120 ||
+		len(offCard.YesterdayModels) != 1 || offCard.YesterdayModels[0].Name != "deepseek-flash" {
+		t.Fatalf("offline card = %+v", offCard)
+	}
+	// Machine with neither today nor yesterday stays nil.
+	if d.usageCard("unused", now, loc, y1, ok) != nil {
+		t.Fatal("unused machine should stay nil")
+	}
+
+	// Second call within TTL hits cache.
+	if _, ok := d.yesterdayByMachine(context.Background(), now.Add(30*time.Second), loc); !ok || st.calls != 1 {
+		t.Fatalf("expected cache hit, calls=%d", st.calls)
+	}
+	// Call past TTL refreshes.
+	if _, ok := d.yesterdayByMachine(context.Background(), now.Add(2*time.Minute), loc); !ok || st.calls != 2 {
+		t.Fatalf("expected cache refresh, calls=%d", st.calls)
 	}
 }
 

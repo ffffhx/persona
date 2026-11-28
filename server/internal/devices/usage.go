@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
@@ -467,13 +468,148 @@ func (d *Devices) usageRoutes(mux *http.ServeMux) {
 	})
 }
 
-// UsageCard is a machine's tokens on its card in 机器 (GET /api/v1/metrics): today's sums, every token per minute
-// now (over the last two to three minutes, as the island's TPM), and the last hour by minute (the sparkline).
+// UsageCard is a machine's tokens on its card in 机器 (GET /api/v1/metrics): today's sums (total and per model),
+// yesterday's sums for comparison, every token per minute now (over the last two to three minutes, as the island's
+// TPM), and the last hour by minute (the sparkline).
 type UsageCard struct {
-	Today     UsageTokens `json:"today"`
-	PerMinute int64       `json:"per_minute"`
+	Today            UsageTokens  `json:"today"`
+	Models           []UsageShare `json:"models,omitempty"`
+	Yesterday        *UsageTokens `json:"yesterday,omitempty"`
+	YesterdayModels  []UsageShare `json:"yesterday_models,omitempty"`
+	YesterdayPartial bool         `json:"yesterday_partial,omitempty"`
+	PerMinute        int64        `json:"per_minute"`
 	// Recent: every token of each of the last 60 minutes, oldest first; the last is the minute now.
 	Recent []int64 `json:"recent"`
+}
+
+type usageModelRangeStore interface {
+	UsageByMachineModel(ctx context.Context, from, to time.Time) ([]db.UsageModelRow, error)
+}
+
+const yesterdayUsageCacheTTL = time.Minute
+
+type machineYesterdayUsage struct {
+	total  UsageTokens
+	models []UsageShare
+}
+
+type yesterdayUsageCache struct {
+	mu       sync.Mutex
+	dayStart int64
+	zone     string
+	fetched  time.Time
+	byMach   map[string]machineYesterdayUsage
+}
+
+func sortUsageShares(m map[string]*UsageShare) []UsageShare {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make([]UsageShare, 0, len(m))
+	for _, s := range m {
+		out = append(out, *s)
+	}
+	slices.SortFunc(out, func(a, b UsageShare) int {
+		return cmp.Or(cmp.Compare(b.Total(), a.Total()), cmp.Compare(a.Name, b.Name))
+	})
+	return out
+}
+
+func addUsageShare(m map[string]*UsageShare, model string, tok UsageTokens) {
+	if tok.Total() == 0 && tok.Requests == 0 {
+		return
+	}
+	if model == "" {
+		model = "unknown"
+	}
+	s := m[model]
+	if s == nil {
+		s = &UsageShare{Name: model}
+		m[model] = s
+	}
+	s.plus(tok)
+}
+
+// yesterdayByMachine loads yesterday's full-day per-machine, per-model totals from the persistent store, cached for
+// yesterdayUsageCacheTTL per calendar day and timezone. Returns (nil, false) when no store is available or the query fails.
+func (d *Devices) yesterdayByMachine(ctx context.Context, now time.Time, loc *time.Location) (map[string]machineYesterdayUsage, bool) {
+	st, ok := d.opts.Store.(usageModelRangeStore)
+	if !ok {
+		return nil, false
+	}
+	y, mo, dd := now.In(loc).Date()
+	todayStart := time.Date(y, mo, dd, 0, 0, 0, 0, loc)
+	yesterdayStart := time.Date(y, mo, dd-1, 0, 0, 0, 0, loc)
+	zone := loc.String()
+
+	d.yesterdayUsage.mu.Lock()
+	if d.yesterdayUsage.byMach != nil &&
+		d.yesterdayUsage.dayStart == todayStart.Unix() &&
+		d.yesterdayUsage.zone == zone &&
+		now.Sub(d.yesterdayUsage.fetched) < yesterdayUsageCacheTTL &&
+		!now.Before(d.yesterdayUsage.fetched) {
+		cached := d.yesterdayUsage.byMach
+		d.yesterdayUsage.mu.Unlock()
+		return cached, true
+	}
+	d.yesterdayUsage.mu.Unlock()
+
+	rows, err := st.UsageByMachineModel(ctx, yesterdayStart, todayStart)
+	if err != nil {
+		d.logf("usage yesterday by model: %v", err)
+		return nil, false
+	}
+	byMachModels := map[string]map[string]*UsageShare{}
+	byMachTotal := map[string]UsageTokens{}
+	for _, r := range rows {
+		tok := UsageTokens{Input: r.Input, CacheWrite: r.CacheWrite, CacheRead: r.CacheRead, Output: r.Output, Requests: r.Requests}
+		t := byMachTotal[r.Machine]
+		t.plus(tok)
+		byMachTotal[r.Machine] = t
+		mm := byMachModels[r.Machine]
+		if mm == nil {
+			mm = map[string]*UsageShare{}
+			byMachModels[r.Machine] = mm
+		}
+		addUsageShare(mm, r.Model, tok)
+	}
+	res := make(map[string]machineYesterdayUsage, len(byMachTotal))
+	for mach, tot := range byMachTotal {
+		res[mach] = machineYesterdayUsage{total: tot, models: sortUsageShares(byMachModels[mach])}
+	}
+
+	d.yesterdayUsage.mu.Lock()
+	d.yesterdayUsage.dayStart = todayStart.Unix()
+	d.yesterdayUsage.zone = zone
+	d.yesterdayUsage.fetched = now
+	d.yesterdayUsage.byMach = res
+	d.yesterdayUsage.mu.Unlock()
+	return res, true
+}
+
+// usageCard builds a machine's UsageCard combining live in-memory today metrics with persistent yesterday sums when available.
+func (d *Devices) usageCard(machine string, now time.Time, loc *time.Location, yesterday map[string]machineYesterdayUsage, yesterdayStored bool) *UsageCard {
+	c := d.usage.card(machine, now, loc)
+	if !yesterdayStored {
+		return c
+	}
+	y := yesterday[machine]
+	if c == nil {
+		if y.total.Total() == 0 && y.total.Requests == 0 {
+			return nil
+		}
+		tot := y.total
+		return &UsageCard{
+			Yesterday:       &tot,
+			YesterdayModels: slices.Clone(y.models),
+			Recent:          []int64{},
+		}
+	}
+	tot := y.total
+	c.Yesterday = &tot
+	c.YesterdayModels = slices.Clone(y.models)
+	c.YesterdayPartial = false
+	return c
 }
 
 // card is a machine's UsageCard from memory; nil when its node never reported usage.
@@ -485,10 +621,16 @@ func (u *usageBook) card(machine string, now time.Time, loc *time.Location) *Usa
 		return nil
 	}
 	y, mo, dd := now.In(loc).Date()
-	today := time.Date(y, mo, dd, 0, 0, 0, 0, loc).Unix()
+	todayTime := time.Date(y, mo, dd, 0, 0, 0, 0, loc)
+	yesterdayTime := time.Date(y, mo, dd-1, 0, 0, 0, 0, loc)
+	today := todayTime.Unix()
+	yesterday := yesterdayTime.Unix()
 	minute := now.Unix() / 60 * 60
 	from := minute - tpmSpan*60
 	c := &UsageCard{Recent: make([]int64, 60)}
+	todayModels := map[string]*UsageShare{}
+	yesterdayModels := map[string]*UsageShare{}
+	var yesterdayTotal UsageTokens
 	var recent int64
 	for k, b := range m.buckets {
 		tokens := b.Input + b.CacheWrite + b.CacheRead + b.Output
@@ -500,8 +642,16 @@ func (u *usageBook) card(machine string, now time.Time, loc *time.Location) *Usa
 		}
 		if k.minute >= today {
 			c.Today.add(b)
+			addUsageShare(todayModels, b.Model, UsageTokens{Input: b.Input, CacheWrite: b.CacheWrite, CacheRead: b.CacheRead, Output: b.Output, Requests: b.Requests})
+		} else if k.minute >= yesterday {
+			yesterdayTotal.add(b)
+			addUsageShare(yesterdayModels, b.Model, UsageTokens{Input: b.Input, CacheWrite: b.CacheWrite, CacheRead: b.CacheRead, Output: b.Output, Requests: b.Requests})
 		}
 	}
+	c.Models = sortUsageShares(todayModels)
+	c.Yesterday = &yesterdayTotal
+	c.YesterdayModels = sortUsageShares(yesterdayModels)
+	c.YesterdayPartial = now.Add(-usageNodeWindow).After(yesterdayTime)
 	c.PerMinute = int64(float64(recent) / (float64(now.Unix()-from) / 60))
 	return c
 }
