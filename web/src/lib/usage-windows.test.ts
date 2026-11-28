@@ -169,3 +169,23 @@ describe("accounts with several sources and per-model windows (#2595)", () => {
     expect(sidebarWindows(twoModels).map((w) => `${w.label}:${w.model}`)).toEqual(["7d:Alpha", "7d:Beta"]);
   });
 });
+
+it("expires offline balances by sample time even with synthetic or newer probes", () => {
+  const base = account("balance", 0);
+  const balance = { available: true, total: "7", currency: "USD" };
+  const report = (id: string, sampled_at: string, probe: UsageAccount["probe"]): UsageAccount => ({
+    ...base, id, windows: [], balance, sampled_at, probe,
+  });
+  const legacy = { refresh_seconds: 300 };
+  const failed = { ...legacy, reason: "timeout", at: at(0) };
+  const missing = "0001-01-01T00:00:00Z";
+  const data = [
+    report("legacy", at(-30 * 24 * H), legacy), report("failed", at(-30 * 24 * H), failed),
+    report("boundary", at(-72 * H), failed),
+    { ...report("recent failure", missing, failed), balance: undefined },
+    { ...report("undated", missing, legacy), retain_until: at(72 * H) },
+  ];
+  expect(liveAccounts(data, NOW).map(a => a.id)).toEqual(["boundary", "recent failure", "undated"]);
+  expect(liveAccounts(data, NOW + 1).map(a => a.id)).toEqual(["recent failure", "undated"]);
+  expect(liveAccounts(data, NOW + 72 * H + 1)).toEqual([]);
+});

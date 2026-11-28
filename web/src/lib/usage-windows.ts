@@ -32,6 +32,8 @@ export interface UsageAccount {
   sampled_at: string;
   probe?: { at?: string; reason?: string; refresh_seconds: number };
   stale?: boolean;
+  /** Cleanup deadline for legacy reports with no observation time. */
+  retain_until?: string;
   /** When it turns stale if nothing newer comes (#1905): kept numbers are judged again against it (`liveAccounts`). */
   stale_at?: string;
   /** Where the numbers came from (#2595): an agent's files on one of the computers, and/or account-pool gateways by name. */
@@ -133,8 +135,11 @@ export function liveAccounts(accounts: UsageAccount[], now = Date.now()): UsageA
   const out: UsageAccount[] = [];
   for (const a of accounts) {
     const sampled = Date.parse(a.sampled_at);
-    if (!a.probe && Number.isFinite(sampled) && now - sampled > SAMPLE_MAX_AGE_MS) continue;
-    const windows = a.windows.filter((w) => !w.resets_at || Date.parse(w.resets_at) > now);
+    const observed = sampled > 0 ? sampled : Date.parse(a.probe?.at ?? "");
+    const deadline = Number.isFinite(observed) ? observed + SAMPLE_MAX_AGE_MS : Date.parse(a.retain_until ?? "");
+    if (now > deadline) continue;
+    const windows = a.windows.filter(w => (!w.resets_at || Date.parse(w.resets_at) > now)
+      && !(w.sampled_at && now - Date.parse(w.sampled_at) > SAMPLE_MAX_AGE_MS));
     const staleAt = a.stale_at ? Date.parse(a.stale_at) : NaN;
     const stale = Boolean(a.stale) || (Number.isFinite(staleAt) && now >= staleAt);
     if (windows.length || a.balance || a.probe) out.push({ ...a, windows, ...(stale ? { stale } : {}) });

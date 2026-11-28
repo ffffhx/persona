@@ -190,7 +190,16 @@ func (u *usageWindowsHub) poll(ctx context.Context, sources []usageSource, now t
 func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAccount {
 	var live []proto.UsageAccount
 	for _, a := range in {
-		if a.Probe == nil && now.Sub(a.SampledAt) > usageHubMaxAge {
+		// A failed probe or heartbeat cannot extend the life of a known sample.
+		at := a.SampledAt
+		if at.IsZero() && a.Probe != nil && a.Probe.At != nil {
+			at = *a.Probe.At
+		}
+		if at.IsZero() {
+			if a.RetainUntil == nil || now.After(*a.RetainUntil) {
+				continue
+			}
+		} else if now.Sub(at) > usageHubMaxAge {
 			continue
 		}
 		var wins []proto.UsageWindow
@@ -280,7 +289,7 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 		members := groups[r]
 		sort.SliceStable(members, func(i, j int) bool { return members[i].SampledAt.After(members[j].SampledAt) })
 		newest := members[0]
-		acct := proto.UsageAccount{Provider: newest.Provider, Name: newest.Name, Plan: newest.Plan, Balance: newest.Balance, SampledAt: newest.SampledAt, Problem: newest.Problem}
+		acct := proto.UsageAccount{Provider: newest.Provider, Name: newest.Name, Plan: newest.Plan, Balance: newest.Balance, RetainUntil: newest.RetainUntil, SampledAt: newest.SampledAt, Problem: newest.Problem}
 		// A gateway's name is one somebody gave the account; the machines only know "Codex Pro".
 		naming := -1
 		for i, m := range members {
@@ -345,6 +354,9 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 			}
 		}
 		for k, w := range bySlot {
+			if at := windowTimes[k]; !at.IsZero() && now.Sub(at) > usageHubMaxAge {
+				continue
+			}
 			if acct.Probe != nil {
 				at := windowTimes[k]
 				if !at.IsZero() {
@@ -565,6 +577,7 @@ func readAgyQuotaBalances(personaHome string, now time.Time) []proto.UsageAccoun
 	}
 	var out []proto.UsageAccount
 	for mid, m := range snap.Machines {
+		start := len(out)
 		machineName := cmp.Or(strings.TrimSpace(m.MachineName), strings.TrimSpace(m.MachineID), mid)
 		for idx, b := range m.Balances {
 			total := strings.TrimSpace(b.Total)
@@ -621,6 +634,15 @@ func readAgyQuotaBalances(personaHome string, now time.Time) []proto.UsageAccoun
 				Windows: c.liveWindows(now), Local: true, Machines: []string{machineName},
 				Probe: reporterProbe(c.Probe), Origin: ref, Ref: ref,
 			})
+		}
+		// Without either clock, bound display by this snapshot's arrival, without
+		// reporting the arrival as a successful probe or sample.
+		until := m.ReportedAt.Add(usageHubMaxAge)
+		for i := start; i < len(out); i++ {
+			a := &out[i]
+			if a.SampledAt.IsZero() && a.Probe.At == nil {
+				a.RetainUntil = &until
+			}
 		}
 	}
 	return out

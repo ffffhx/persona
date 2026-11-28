@@ -485,3 +485,48 @@ func TestOldNodeEchoCannotRefreshAnOlderReporterWindow(t *testing.T) {
 		}
 	}
 }
+
+func TestReporterRetentionUsesSampleBeforeProbeOrHeartbeat(t *testing.T) {
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	const payload = `{"machines":{"mac":{"reported_at":"2026-11-28T10:00:00Z",
+		"balances":[
+			{"name":"old legacy","total":"9","updated_at":"2026-10-29T10:00:00Z"},
+			{"name":"old with recent failure","total":"8","updated_at":"2026-10-29T10:00:00Z","probe":{"at":"2026-11-28T09:59:00Z","reason":"timeout"}},
+			{"name":"three day boundary","total":"7","updated_at":"2026-11-25T10:00:00Z"},
+			{"name":"recent failure","probe":{"at":"2026-11-28T09:58:00Z","reason":"network"}},
+			{"name":"old failure","probe":{"at":"2026-10-29T10:00:00Z","reason":"timeout"}},
+			{"name":"undated legacy","total":"6"}
+		]}}}`
+	dir := t.TempDir()
+	path := filepath.Join(dir, "extensions", "data", "agyquota")
+	if err := os.MkdirAll(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "snapshot.json"), []byte(payload), 0600); err != nil {
+		t.Fatal(err)
+	}
+	at := func(tick time.Time) []proto.UsageAccount {
+		return mergeUsageAccounts(readAgyQuotaBalances(dir, tick), tick)
+	}
+	got := at(now)
+	if len(got) != 3 {
+		t.Fatalf("unexpected retained accounts: %+v", got)
+	}
+	for _, a := range got {
+		switch a.Name {
+		case "recent failure", "undated legacy":
+			if !a.SampledAt.IsZero() {
+				t.Fatal(a)
+			}
+		case "three day boundary":
+		default:
+			t.Fatal(a.Name)
+		}
+	}
+	if got := at(now.Add(time.Second)); len(got) != 2 {
+		t.Fatal(got)
+	}
+	if got := at(now.Add(usageHubMaxAge + time.Second)); len(got) != 0 {
+		t.Fatal(got)
+	}
+}
