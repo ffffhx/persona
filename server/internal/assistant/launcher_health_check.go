@@ -41,6 +41,9 @@ func (s *Service) probeObservedLauncherHealth(ctx context.Context, machine, laun
 	if res.Profile != "" && res.Profile != observed.Profile {
 		return healthResult{}, false
 	}
+	if res.ErrorCode == proto.CodeAgyProfileProtected {
+		return healthResult{protected: true}, false // no native probe, hence no health measurement
+	}
 	return healthResult{ok: res.OK, agent: res.Agent, model: res.Model, millis: res.Millis, err: res.Error, source: healthSourceCheck, observed: &observed}, true
 }
 
@@ -300,6 +303,9 @@ func (s *Service) runHealthRecheck(ctx context.Context, machine, launcher string
 	defer func() {
 		s.health.mu.Lock()
 		delete(s.health.recheck, rc.key)
+		if rc.res.protected {
+			delete(s.health.recheckAt, rc.key) // the next dispatch may recheck the policy
+		}
 		close(rc.done)
 		s.health.mu.Unlock()
 	}()
@@ -326,7 +332,11 @@ func (s *Service) launcherUnusableNow(ctx context.Context, machine, launcher str
 	if r.Kind == errKindUsageLimit && time.Since(r.CheckedAt) < healthRecheckThrottle {
 		return r, bad
 	}
-	s.recheckLauncherNow(ctx, machine, launcher)
+	if probe, _, _ := s.recheckLauncherNow(ctx, machine, launcher); probe.protected {
+		// Keep the selected target: its start will return the current policy refusal.
+		// Rerouting on the older health failure could dispatch on another account.
+		return r, false
+	}
 	// The shared follow-up may have finished between the first read and the throttled claim. Decide from its
 	// published result, not the stale failure that led us here.
 	return s.launcherUnusable(ctx, machine, launcher)

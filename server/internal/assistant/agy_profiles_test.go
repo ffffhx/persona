@@ -146,10 +146,13 @@ func TestAgyProtectionOnDefaultTaskStart(t *testing.T) {
 	setModel(t, s, "agent.new", ModelBinding{Provider: "launcher.agy-ultra"})
 	// The fixture node refuses just the protected account. Exercise the Hub's real
 	// default resolution, failure bookkeeping and alternative launcher paths.
+	setSettings(t, s, func(v *Settings) { v.Main = "conv1"; v.MachineID = "server" })
+	until := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
+	data, _ := json.Marshal(map[string]string{"agy_profile": "ultra", "protected_until": until})
 	f.onStart = func(f *fakeHub, params map[string]any) {
 		f.failStart = nil
 		if params["launcher"] == "agy-ultra" {
-			f.failStart = &rpc.Error{Code: "agy_profile_protected", Message: message, Data: json.RawMessage(`{"agy_profile":"ultra"}`)}
+			f.failStart = &rpc.Error{Code: proto.CodeAgyProfileProtected, Message: message, Data: data}
 		}
 	}
 	task := defaultsTask()
@@ -173,11 +176,52 @@ func TestAgyProtectionOnDefaultTaskStart(t *testing.T) {
 	if got.Error != message || got.ErrorCode != "agy_profile_protected" || got.ErrorArgs["agy_profile"] != "ultra" || got.Reroute != nil {
 		t.Fatalf("default Ultra failure: %+v", got)
 	}
+	for _, launcher := range []string{"", "agy-pro"} {
+		args, _ := json.Marshal(map[string]string{"todo_id": todo.ID, "reason": "retry the failed start", "launcher": launcher})
+		if _, err := s.toolTaskRetry(ctx, "conv1", args); !refusedWith(err, proto.CodeAgyProfileProtected) || err.Error() != message {
+			t.Fatalf("assistant retry with launcher %q: %v", launcher, err)
+		}
+	}
 	if starts := startsOf(f); len(starts) != 1 || starts[0]["launcher"] != "agy-ultra" {
 		t.Fatalf("expected one default Ultra start, got %v", starts)
 	}
 	if _, found := s.launcherHealth(ctx, "box", "agy-ultra"); found || len(f.checkParams) != 0 {
 		t.Fatal("profile protection triggered a launcher health failure or check")
+	}
+	// A failure from an older companion has no deadline. Even if the default
+	// changes, rechecking that refusal must still go to the original launcher.
+	if err := s.patchPlanTask(ctx, id, 0, func(pt *PlanTask) { delete(pt.ErrorArgs, "protected_until") }); err != nil {
+		t.Fatal(err)
+	}
+	setModel(t, s, "agent.new", ModelBinding{Provider: "launcher.agy-pro"})
+	args, _ := json.Marshal(map[string]string{"todo_id": todo.ID, "reason": "recheck original profile"})
+	if _, err := s.toolTaskRetry(ctx, "conv1", args); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "legacy refusal to be rechecked", func() bool { return s.taskStarting.Load() == 0 })
+	if starts := startsOf(f); len(starts) != 2 || starts[1]["launcher"] != "agy-ultra" {
+		t.Fatalf("legacy retry: %v", starts)
+	}
+
+	// Once the reported deadline is past, the supervisor can try the original
+	// default again. The companion decides whether protection was extended.
+	if err := s.patchPlanTask(ctx, id, 0, func(pt *PlanTask) {
+		pt.ErrorArgs["protected_until"] = time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.onStart, f.failStart = nil, nil
+	f.mu.Unlock()
+	args, _ = json.Marshal(map[string]string{"todo_id": todo.ID, "reason": "hold expired"})
+	if _, err := s.toolTaskRetry(ctx, "conv1", args); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "original task to restart after expiry", func() bool {
+		return s.taskStarting.Load() == 0 && len(todoNow(s, todo.ID).Agents) == 1
+	})
+	if starts := startsOf(f); len(starts) != 3 || starts[2]["launcher"] != "agy-ultra" {
+		t.Fatalf("restart after expiry: %v", starts)
 	}
 	for _, launcher := range []string{"agy-pro", "claude"} {
 		other := defaultsTask()
@@ -185,5 +229,130 @@ func TestAgyProtectionOnDefaultTaskStart(t *testing.T) {
 		if _, sid, err := s.startTaskAgent(ctx, &other, false); err != nil || sid == "" || other.Launcher != launcher {
 			t.Fatalf("start with %s: session %q, launcher %q, error %v", launcher, sid, other.Launcher, err)
 		}
+	}
+}
+
+func TestAgyProtectionOnTaskCardFollowup(t *testing.T) {
+	const sid = "agy-ultra-11111111-2222-3333-4444-555555555555"
+	const message = "Ultra 正在保护期，暂时不接任务"
+	ctx := t.Context()
+	s, f := launcherFitHub(t)
+	todo, err := s.createTodo(ctx, "existing Ultra task", "fixture", "conv1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.linkTodoAgent(ctx, todo.ID, "box", sid, todo.Title, "/work", "agy"); err != nil {
+		t.Fatal(err)
+	}
+	f.setSessions("box", proto.Session{SessionID: sid, MachineID: "box", Agent: "agy", Launcher: "agy-ultra", Cwd: "/work", Status: proto.StatusIdle, TurnError: "interrupted turn"})
+	f.failSend = &rpc.Error{Code: proto.CodeAgyProfileProtected, Message: message}
+	for _, route := range []struct{ path, body string }{
+		{"/api/v1/todos/" + todo.ID + "/retry", ""},
+		{"/api/v1/assistant/conversations/conv1/route", fmt.Sprintf(`{"todo_id":%q,"text":"follow-up"}`, todo.ID)},
+	} {
+		status, body := serveJSON(t, s, "POST", route.path, "zh-Hans", route.body)
+		if status != 409 || body["code"] != proto.CodeAgyProfileProtected || body["error"] != message {
+			t.Fatalf("%s: %d %+v", route.path, status, body)
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var sends []string
+	for _, call := range f.calls {
+		switch call.Method {
+		case DeviceSessionStart, DeviceAssistantSend:
+			t.Fatalf("unexpected fallback: %s %s", call.Method, call.Params)
+		case DeviceSessionSend:
+			var p struct {
+				SessionID string `json:"session_id"`
+				Text      string
+			}
+			if err := json.Unmarshal(call.Params, &p); err != nil {
+				t.Fatal(err)
+			}
+			if p.SessionID != sid {
+				t.Fatalf("wrong session: %s", call.Params)
+			}
+			sends = append(sends, p.Text)
+		}
+	}
+	if !slices.Equal(sends, []string{continueText, "follow-up"}) {
+		t.Fatalf("sent: %v", sends)
+	}
+}
+
+func TestAgyProtectionOnLauncherCheck(t *testing.T) {
+	const message = "Ultra 正在保护期，暂时不接任务"
+	s, f, _ := modelService(t)
+	f.checks = map[string]proto.LauncherCheck{"server/agy-ultra": {Profile: "ultra", Error: message, ErrorCode: proto.CodeAgyProfileProtected}}
+	w := request(s, "POST", "/api/v1/launchers/agy-ultra/check?machine=server&purpose=assistant", "")
+	var result struct{ Check proto.LauncherCheck }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Check.OK || result.Check.ErrorCode != proto.CodeAgyProfileProtected || result.Check.Error != message {
+		t.Fatalf("manual check: %d %s", w.Code, w.Body)
+	}
+	if _, record := s.probeLauncherWithRetry(t.Context(), "server", "agy-ultra"); record || len(f.checkParams) != 2 {
+		t.Fatal("automatic probe retried or treated the protection refusal as a health result")
+	}
+	ctx := t.Context()
+	s.recordHealth(ctx, "server", "agy-ultra", healthResult{err: "earlier CLI failure", source: healthSourceCheck})
+	for range 2 {
+		if _, bad := s.launcherUnusableNow(ctx, "server", "agy-ultra"); bad {
+			t.Fatal("stale health failure could reroute a start after a protected check")
+		}
+	}
+	if len(f.checkParams) != 4 {
+		t.Fatalf("policy checks: got %d total checks", len(f.checkParams))
+	}
+}
+
+func TestAgyProtectionStopsScheduledFollowup(t *testing.T) {
+	const sid = "agy-ultra-11111111-2222-3333-4444-555555555555"
+	for _, source := range []string{"origin", "own", "new"} {
+		t.Run(source, func(t *testing.T) {
+			s, f, _ := modelService(t)
+			s.runRetry = 5 * time.Millisecond
+			f.launcherList = []proto.Launcher{{Name: "agy-ultra", Agent: "agy", Source: "agy", Assistant: true}}
+			setModel(t, s, "assistant", ModelBinding{Provider: "launcher.agy-ultra"})
+			f.setSessions("server", proto.Session{SessionID: sid, Status: proto.StatusIdle, Launcher: "agy-ultra", Agent: "agy", Assistant: true})
+			task := Task{ID: "fu", Title: "follow-up", Prompt: "fixture", Repeat: repeatOnce, MachineID: "server"}
+			switch source {
+			case "origin":
+				task.SessionID = sid
+			case "own":
+				task.RunSessionID, task.RunLauncher, task.RunMachineID = sid, "agy-ultra", "server"
+			}
+			setTasks(s, task)
+			refusal := &rpc.Error{Code: proto.CodeAgyProfileProtected, Message: "Ultra 正在保护期，暂时不接任务"}
+			attempts := make(chan string, 8)
+			f.onAssistantSend = func(_ *fakeHub, params map[string]any) {
+				id, _ := params["session_id"].(string)
+				attempts <- id
+			}
+			f.failAssistant = refusal
+			if _, err := runNow(t, s, task.ID); !refusedWith(err, refusal.Code) || err.Error() != refusal.Message {
+				t.Fatalf("run refusal: %v", err)
+			}
+			want := sid
+			if source == "new" {
+				want = ""
+			}
+			select {
+			case id := <-attempts:
+				if id != want {
+					t.Fatalf("sent to %q, want %q", id, want)
+				}
+			default:
+				t.Fatal("no dispatch")
+			}
+			select {
+			case id := <-attempts:
+				t.Fatalf("unexpected retry into %q", id)
+			case <-time.After(100 * time.Millisecond):
+			}
+			runs := waitRuns(t, s, 1)
+			if len(runs) != 1 || runs[0].Retried || runs[0].Status != runFailed || runs[0].Error != refusal.Message {
+				t.Fatalf("runs: %+v", runs)
+			}
+		})
 	}
 }

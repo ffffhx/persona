@@ -324,7 +324,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     if (!Number.isFinite(deadline) || !/(Z|[+-]\d{2}:\d{2})$/.test(until)) throw invalid()
     if (Date.now() < deadline) {
       const name = profile[0].toUpperCase() + profile.slice(1)
-      throw new RpcError(`${name} 正在保护期，暂时不接任务`, 'agy_profile_protected', { agy_profile: profile })
+      throw new RpcError(`${name} 正在保护期，暂时不接任务`, 'agy_profile_protected', { agy_profile: profile, protected_until: new Date(deadline).toISOString() })
     }
   }
 
@@ -1278,6 +1278,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   }
 
   async function send(params) {
+    checkProtection()
     return busyCall(async () => {
       const rawId = ownedId(params.session_id)
       const pid = toPersonaId(rawId)

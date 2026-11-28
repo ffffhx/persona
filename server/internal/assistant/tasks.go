@@ -857,6 +857,8 @@ func (s *Service) taskRoutes() {
 			apierr.WriteJSON(w, map[string]any{"todo": t})
 		case errors.Is(err, db.ErrTodoNotFound):
 			apierr.Write(w, http.StatusNotFound, err)
+		case refusedWith(err, proto.CodeAgyProfileProtected):
+			apierr.Call(w, err)
 		case errors.Is(err, errTaskNotRetryable), errors.Is(err, errTaskNotInPlan), errors.Is(err, errMachineOffline), errors.As(err, &refused):
 			apierr.Write(w, http.StatusConflict, err)
 		default:
@@ -958,6 +960,10 @@ func (s *Service) taskRoutes() {
 			}
 		} else {
 			it, err = s.routeToTask(r.Context(), r.PathValue("id"), in.TodoID, in.Text)
+		}
+		if refusedWith(err, proto.CodeAgyProfileProtected) {
+			apierr.Call(w, err)
+			return
 		}
 		if err != nil {
 			apierr.Write(w, http.StatusConflict, err)

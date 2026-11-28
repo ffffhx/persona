@@ -1911,6 +1911,12 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 	// context leaves out the live snapshot (schedule_grant.go cleanRound): only such a round may use the grant. Not a
 	// retry: it goes on in the round's conversation, which has its earlier work, and its plans ask.
 	clean := t.SessionID == "" && !retried && t.grantEligible() && t.liveGrant() != nil
+	failedStart := func(err error) (proto.Session, error) {
+		run.Status, run.Error = runFailed, err.Error()
+		s.recordRun(run)
+		s.oneOffNotStarted(ctx, t, run, err)
+		return proto.Session{}, err
+	}
 	if t.SessionID != "" {
 		if m, ok := s.device(ctx, t.MachineID); ok {
 			// A follow-up the assistant scheduled for itself is a turn of that conversation: it keeps the
@@ -1931,16 +1937,16 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 				startRun(&m)
 				return proto.Session{MachineID: t.MachineID, SessionID: t.SessionID}, nil
 			}
+			if refusedWith(err, proto.CodeAgyProfileProtected) {
+				return failedStart(err)
+			}
 			s.logf("task %s into %s: %v; starting a new conversation", t.ID, t.SessionID, err)
 		}
 	}
 	here := s.settings(ctx).MachineID
 	binding, err := s.resolveModel(ctx, "task."+t.ID)
 	if err != nil {
-		run.Status, run.Error = runFailed, err.Error()
-		s.recordRun(run)
-		s.oneOffNotStarted(ctx, t, run)
-		return proto.Session{}, err
+		return failedStart(err)
 	}
 	launcher := strings.TrimPrefix(binding.Provider, "launcher.")
 	if clean && s.launcherAgent(ctx, here, launcher) != "claude" {
@@ -1981,6 +1987,9 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 				startRun(&m)
 				return proto.Session{MachineID: t.RunMachineID, SessionID: t.RunSessionID}, nil
 			}
+			if refusedWith(err, proto.CodeAgyProfileProtected) {
+				return failedStart(err)
+			}
 			s.logf("task %s into its conversation %s: %v; starting a new one", t.ID, short(t.RunSessionID), err)
 		}
 	}
@@ -1998,10 +2007,7 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 	}
 	if err != nil {
 		s.logf("task %s: %v", t.ID, err)
-		run.Status, run.Error = runFailed, err.Error()
-		s.recordRun(run)
-		s.oneOffNotStarted(ctx, t, run)
-		return proto.Session{}, err
+		return failedStart(err)
 	}
 	run.MachineID, run.SessionID = sess.MachineID, sess.SessionID
 	s.noteRound(sess.MachineID, sess.SessionID, t.ID, time.Now().Add(-roundEarly)) // sent already: its prompt is older
@@ -2044,9 +2050,10 @@ func (s *Service) resumeOwn(ctx context.Context, machine, sid string, params map
 // (watchScheduledRun), and it is tried once more after runRetryDelay, as the task is then (deleted: not). A failed retry
 // is told too, and not tried again. A repeating task runs again at its next time and has its streak notice (#4658);
 // Run now is answered in the app.
-func (s *Service) oneOffNotStarted(ctx context.Context, t Task, run ScheduleRun) {
+func (s *Service) oneOffNotStarted(ctx context.Context, t Task, run ScheduleRun, cause error) {
+	retry := !run.Retried && !refusedWith(cause, proto.CodeAgyProfileProtected)
 	if t.Facts || t.Report {
-		s.briefNotStarted(ctx, t, run)
+		s.briefNotStarted(ctx, t, run, retry)
 		return
 	}
 	if t.Repeat != repeatOnce || run.Manual {
@@ -2058,7 +2065,7 @@ func (s *Service) oneOffNotStarted(ctx context.Context, t Task, run ScheduleRun)
 		name, _ = healthNotice(l)
 	}
 	s.push(ctx, Notification{Title: i18n.T(l, "assistant-schedule.run_failed", i18n.Args{"name": name}), Body: clip(oneLine(run.Error), 300)})
-	if run.Retried {
+	if !retry {
 		return
 	}
 	delay := runRetryDelay

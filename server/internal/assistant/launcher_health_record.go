@@ -90,6 +90,7 @@ func sameReset(a, b *time.Time) bool { return a == b || a != nil && b != nil && 
 
 // healthResult is one check's or start's outcome.
 type healthResult struct {
+	protected    bool // the selected account refused the check before running it
 	ok           bool
 	agent, model string
 	millis       int

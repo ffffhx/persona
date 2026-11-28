@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // A supervised task whose agent did not start because the new tab's shell stopped on a question (shell_waiting) or
@@ -264,6 +265,21 @@ func (s *Service) toolTaskRetry(ctx context.Context, self string, args json.RawM
 		return "", err
 	}
 	pt := p.Tasks[i]
+	if pt.ErrorCode == proto.CodeAgyProfileProtected {
+		// Do not reopen a protected task or run it elsewhere as a remedy. Without a
+		// deadline (older companions), only retry its original dispatch.
+		until, err := time.Parse(time.RFC3339Nano, pt.ErrorArgs["protected_until"])
+		if time.Now().Before(until) {
+			return "", &rpc.Error{Code: pt.ErrorCode, Message: pt.Error}
+		}
+		if err != nil {
+			original := pt.ErrorArgs["launcher"]
+			if original == "" || a.Launcher != "" && a.Launcher != original || a.Model != "" && a.Model != pt.Model {
+				return "", &rpc.Error{Code: pt.ErrorCode, Message: pt.Error}
+			}
+			a.Launcher, a.Model = original, pt.Model // the default may have changed since the refusal
+		}
+	}
 	pt.Permission = strings.TrimSpace(pt.Permission)
 	attempt := 1
 	if pt.Start != nil {

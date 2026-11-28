@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -449,5 +450,42 @@ func TestAgyProtectedStartRefusalOnNodeRoutes(t *testing.T) {
 	}
 	if calls := rt.got("session.send"); len(calls) != 0 {
 		t.Fatalf("sent a message after refusing the start: %s", calls)
+	}
+}
+
+func TestAgyProtectionReachesNodeCaller(t *testing.T) {
+	const message = "Ultra 正在保护期，暂时不接任务"
+	const sid = "agy-ultra-11111111-2222-3333-4444-555555555555"
+	withShellLaunchers(t)
+	n, hub := runtimeNode(t)
+	rt := dialRuntime(t, n, agyProfileHello(n.home))
+	rt.answer = func(method string, _ json.RawMessage) (any, error) {
+		switch method {
+		case "session.start":
+			return map[string]any{"session": proto.Session{SessionID: sid, Status: proto.StatusIdle, Cwd: n.home}}, nil
+		case "session.send", "launchers.check":
+			return nil, &rpc.Error{Code: proto.CodeAgyProfileProtected, Message: message}
+		}
+		return nil, fmt.Errorf("unexpected runtime call %s", method)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := hub.nodePeer.Call(ctx, "session.start", map[string]string{"launcher": "agy-ultra", "cwd": n.home}, nil); err != nil {
+		t.Fatal(err)
+	}
+	err := hub.nodePeer.Call(ctx, "session.send", map[string]string{"session_id": sid, "text": "continue"}, nil)
+	var refusal *rpc.Error
+	if !errors.As(err, &refusal) || refusal.Code != proto.CodeAgyProfileProtected || refusal.Message != message {
+		t.Fatalf("session.send refusal: %+v", err)
+	}
+	for _, purpose := range []string{"", "assistant"} {
+		var check proto.LauncherCheck
+		err := hub.nodePeer.Call(ctx, "launchers.check", map[string]string{"name": "agy-ultra", "purpose": purpose}, &check)
+		if err != nil || check.OK || check.Profile != "ultra" || check.Error != message || check.ErrorCode != proto.CodeAgyProfileProtected {
+			t.Fatalf("launchers.check (%q): %+v, %v", purpose, check, err)
+		}
+	}
+	if len(rt.got("session.start")) != 1 || len(rt.got("session.send")) != 1 || len(rt.got("launchers.check")) != 2 {
+		t.Fatalf("unexpected follow-up calls: %v", rt.calls)
 	}
 }

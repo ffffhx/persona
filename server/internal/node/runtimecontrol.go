@@ -402,10 +402,10 @@ func (n *Node) runtimeLauncherCheck(ctx context.Context, h *runtimeConn, name, c
 		params["model"] = model
 	}
 	if err := n.addAgyProfile(ctx, h, name, params); err != nil {
-		return proto.LauncherCheck{Agent: agyAgent, Error: err.Error()}, true
+		return proto.LauncherCheck{Agent: agyAgent, Error: err.Error(), ErrorCode: rpcCode(err)}, true
 	}
 	if err := h.peer.Call(ctx, "launchers.check", params, &result); err != nil {
-		result = proto.LauncherCheck{Error: err.Error()}
+		result = proto.LauncherCheck{Error: err.Error(), ErrorCode: rpcCode(err)}
 	}
 	if env, ok := params["env"].(map[string]string); ok && h.id() == agyRuntimeID {
 		result.Profile = proto.AgyHomeProfile(env["HOME"])
