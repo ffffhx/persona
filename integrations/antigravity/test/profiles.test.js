@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -177,4 +177,23 @@ test('bare IDs resume host-only or previous Pro-only history and disappear from 
   await next.ready
   await assert.rejects(next.peer.call('session.send', { session_id: oldId, text: 'continue' }), /unique original/)
   assert.equal((await next.peer.call('session.items', { session_id: session.session_id })).items[0].text, 'separate Pro conversation')
+})
+
+test('host config identity survives case variants and directory links', async (t) => {
+  const base = mkdtempSync(join(tmpdir(), 'agy-inode-'))
+  t.after(() => rmSync(base, { recursive: true, force: true }))
+  const home = join(base, 'server')
+  const config = join(home, '.gemini')
+  mkdirSync(config, { recursive: true })
+  const variant = join(base, 'SERVER')
+  if (!existsSync(variant)) symlinkSync(home, variant, 'dir')
+  assert.equal(statSync(variant).ino, statSync(home).ino)
+  const alias = join(base, 'linked-config')
+  symlinkSync(join(variant, '.gemini'), alias, 'dir')
+  for (const [name, parent] of [['case variant', join(variant, '.gemini')], ['symlink', alias]]) {
+    await t.test(name, () => {
+      assert.throws(() => createAgyRuntime({ home, agyDir: join(parent, 'missing', 'cli') }),
+        /legacy host CLI directory/, parent)
+    })
+  }
 })

@@ -95,3 +95,42 @@ func TestAgyHealthFollowsProfileAcrossRebind(t *testing.T) {
 		t.Fatal("lost Pro quota")
 	}
 }
+
+func TestAgyLateStartFailureRetainsOriginalProfile(t *testing.T) {
+	s, f, _ := modelService(t)
+	ctx := t.Context()
+	bind := func(method, route, profile string) {
+		body := fmt.Sprintf(`{"name":"team","agent":"agy","base_url":"https://fixture.invalid","model":"fixture","env":"HOME=~/.config/herdr-app/data/antigravity-profiles/%s/home"}`, profile)
+		if w := request(s, method, route, body); w.Code != 200 {
+			t.Fatal(w.Body.String())
+		}
+	}
+	bind("POST", "/api/v1/launchers", "ultra")
+	bind("PUT", "/api/v1/launchers/team", "pro")
+	s.StartEnded(ctx, StartEnded{MachineID: "server", Launcher: "team", Code: proto.CodeLauncherMissing, Error: "fixture", Data: json.RawMessage(`{"where":"terminal","agy_profile":"ultra"}`)})
+	if r, ok := s.launcherHealth(ctx, "server", "team"); ok {
+		t.Fatalf("late Ultra failure charged to %s", r.Profile)
+	}
+	s.StartEnded(ctx, StartEnded{MachineID: "other", Launcher: "team", Error: "Ultra quota exhausted", Data: json.RawMessage(`{"agy_profile":"ultra"}`)})
+	s.health.mu.Lock()
+	rc := s.health.recheck[profileHealthKey("other", "team", "ultra")]
+	s.health.mu.Unlock()
+	if rc != nil {
+		select {
+		case <-rc.done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("follow-up check did not finish")
+		}
+	}
+	if r, found := s.launcherHealth(ctx, "other", "team"); found || len(f.checkParams) != 0 {
+		t.Fatalf("stale failure probed new account: %+v, checks=%d", r, len(f.checkParams))
+	}
+	bind("PUT", "/api/v1/launchers/team", "ultra")
+	if r, ok := s.launcherHealth(ctx, "server", "team"); !ok || r.Profile != "ultra" || r.Error != "fixture" {
+		t.Fatalf("missing original failure: %+v", r)
+	}
+	if r, ok := s.launcherHealth(ctx, "other", "team"); !ok || r.Profile != "ultra" || r.Error != "Ultra quota exhausted" {
+		t.Fatalf("lost Ultra failure: %+v", r)
+	}
+
+}

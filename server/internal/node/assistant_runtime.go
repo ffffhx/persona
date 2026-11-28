@@ -210,7 +210,7 @@ func (n *Node) runtimeStartWith(ctx context.Context, h *runtimeConn, params map[
 	var res struct {
 		Session proto.Session `json:"session"`
 	}
-	if err := h.peer.Call(cctx, "session.start", params, &res); err != nil {
+	if err := callRuntimeStart(cctx, h, params, &res); err != nil {
 		return nil, err
 	}
 	return n.listStarted(h, res.Session, "")

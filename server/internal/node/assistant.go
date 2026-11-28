@@ -443,6 +443,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 			return "", err
 		}
 	}
+	ctx = n.withAgyDispatch(ctx, rl)
 	onRuntime := n.assistantRuntime(rl)
 	if _, captured := agyDispatch(ctx, rl); captured {
 		onRuntime = n.runtimes.launcherRuntime("agy")

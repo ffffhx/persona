@@ -3,7 +3,7 @@ import { contextWrapped, wirePackageName } from '../../runtime-sdk/lib/compat.js
 // Antigravity (agy) runtime for Persona (docs/integrations/runtimes.md).
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join, normalize, resolve, sep } from 'node:path'
+import { basename, dirname, join, normalize, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { createRuntime, installCurrent, interactionId, page, RpcError, snippet, summaryOf, verifyPackage } from '../../runtime-sdk/index.js'
 import { isAssistantDir } from '../../runtime-sdk/lib/identity.js'
@@ -35,11 +35,29 @@ const SIGNED_OUT = /\b(?:sign(?:ed)?|log(?:ged)?)[ -]?in\b/i
 function physicalPath(path) {
   path = resolve(path)
   try {
-    return realpathSync(path)
+    return realpathSync.native(path)
   } catch (err) {
     if (err.code !== 'ENOENT' || dirname(path) === path) throw err
     if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error('Dangling Antigravity CLI directory symlink')
     return join(physicalPath(dirname(path)), basename(path))
+  }
+}
+
+// Walk existing ancestors by filesystem identity, including the parent of an uncreated path.
+function inConfigTree(path, root) {
+  const identity = statSync(root, { bigint: true, throwIfNoEntry: false })
+  const physicalRoot = physicalPath(root)
+  for (let dir = resolve(path); ; dir = dirname(dir)) {
+    if (dir === root || dir === physicalRoot) return true
+    if (identity) {
+      const entry = statSync(dir, { bigint: true, throwIfNoEntry: false })
+      if (entry && entry.dev === identity.dev && entry.ino === identity.ino) return true
+    } else if (basename(dir).toLowerCase() === basename(root).toLowerCase() &&
+        physicalPath(dirname(dir)) === dirname(physicalRoot)) {
+      // A missing reserved directory has no inode yet.
+      return true
+    }
+    if (dir === dirname(dir)) return false
   }
 }
 
@@ -158,9 +176,8 @@ export function createAgyRuntime(options = {}) {
     const profileHome = def.env.HOME
     const agyDir = (def === pro && options.agyDir) || join(profileHome, '.gemini', 'antigravity-cli')
     const path = physicalPath(agyDir)
-    const inTree = (dir, root) => dir === root || dir.startsWith(root + sep)
     const hostConfig = dirname(legacyDir)
-    if (inTree(resolve(agyDir), resolve(hostConfig)) || inTree(path, physicalPath(hostConfig)) || inTree(path, physicalPath(legacyDir))) {
+    if (inConfigTree(agyDir, hostConfig) || inConfigTree(path, hostConfig) || inConfigTree(path, legacyDir)) {
       throw new Error('Antigravity profile cannot use the legacy host CLI directory')
     }
     if (def === pro && path === physicalPath(join(ultra.env.HOME, '.gemini', 'antigravity-cli'))) {

@@ -127,7 +127,10 @@ const terminalBlockedReason = "not available in this computer's terminal: its sh
 // rules", #9386): a failure folds into it (foldLimit), a pass clears its answering model's families, an older result
 // only folds, any other failure leaves it, and every change advances the record's rev.
 func (s *Service) recordHealth(ctx context.Context, machine, launcher string, r healthResult) LauncherHealth {
-	profile := s.healthProfile(ctx, launcher)
+	return s.recordHealthForProfile(ctx, machine, launcher, s.healthProfile(ctx, launcher), r)
+}
+
+func (s *Service) recordHealthForProfile(ctx context.Context, machine, launcher, profile string, r healthResult) LauncherHealth {
 	b := &s.health
 	b.mu.Lock()
 	s.healthLoadLocked(ctx)
@@ -313,13 +316,21 @@ func (s *Service) recordStartFailure(ctx context.Context, machine, launcher stri
 		s.logf("launcher health: %s on %s: start ended without an answer (%v); not counted against the launcher", launcher, machine, err)
 		return
 	}
+	// A start without account evidence belongs only to the unscoped record.
+	var d struct {
+		Profile string `json:"agy_profile"`
+	}
+	var re *rpc.Error
+	if errors.As(err, &re) {
+		_ = json.Unmarshal(re.Data, &d)
+	}
 	if terminalMissing(err) {
-		s.recordHealth(ctx, machine, launcher, healthResult{err: err.Error(), source: healthSourceStart, kind: errKindNotInTerminal})
+		s.recordHealthForProfile(ctx, machine, launcher, d.Profile, healthResult{err: err.Error(), source: healthSourceStart, kind: errKindNotInTerminal})
 		return
 	}
-	s.recordHealth(ctx, machine, launcher, healthResult{err: err.Error(), source: healthSourceStart})
+	s.recordHealthForProfile(ctx, machine, launcher, d.Profile, healthResult{err: err.Error(), source: healthSourceStart})
 	// Reserve before launching the goroutine: a task's immediate detour must join this check, even before it runs.
-	if rc, run := s.claimHealthRecheck(ctx, machine, launcher); run {
+	if rc, run := s.claimHealthRecheck(ctx, machine, launcher, d.Profile); run {
 		go s.runHealthRecheck(context.WithoutCancel(ctx), machine, launcher, rc, true)
 	}
 }
@@ -503,7 +514,7 @@ var startRequestErr = lazyre.New(`^directory .* does not exist$|^invalid launche
 // An engine with no provider of the launcher's kind (launcher_kind_missing, #8140) is the request's: the launcher is
 // not broken, and its check, which runs it on the command line, would pass and clear any record of it.
 var startRefusalCodes = []string{"codex_needs_prompt", "codex_resume", "codex_read_only", "orca_resume", "open_elsewhere", "runtime_session",
-	"identity_conflict", "ultracode_unsupported", "readonly_unsupported", proto.CodeDirectoryUntypable, proto.CodeNodeOutdated,
+	"work_launcher_changed", "identity_conflict", "ultracode_unsupported", "readonly_unsupported", proto.CodeDirectoryUntypable, proto.CodeNodeOutdated,
 	proto.CodeLauncherKindMissing}
 
 // startRefused: the start failed on the request, not the launcher: the node checked it and said no before running

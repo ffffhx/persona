@@ -3,11 +3,13 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 type agyDispatchKey struct{}
@@ -15,6 +17,9 @@ type agyDispatchKey struct{}
 // Capture a custom AGY definition before choosing a runtime. A catalog replacement
 // between routing and RPC construction must never turn this request into a Pro default.
 func (n *Node) withAgyDispatch(ctx context.Context, name string) context.Context {
+	if _, already := agyDispatch(ctx, name); already {
+		return ctx
+	}
 	if name != "" && !proto.IsAgyProfileLauncher(name) {
 		if m, ok := n.managedLauncher(name); ok && m.AgentType() == agyAgent {
 			return context.WithValue(ctx, agyDispatchKey{}, m)
@@ -35,6 +40,43 @@ func (n *Node) agyProfileLauncher(name string) bool {
 	}
 	m, ok := n.managedLauncher(name)
 	return ok && m.AgentType() == agyAgent
+}
+
+// Resolve a withheld snapshot only from a pull for that exact catalog revision.
+// Hold the catalog lock while checking its identity and copying the result, never across RPC.
+func (n *Node) agyDispatchLauncher(ctx context.Context, name string) (proto.ManagedLauncher, error) {
+	snap, ok := agyDispatch(ctx, name)
+	if !ok {
+		snap, ok = n.managedLauncher(name)
+	}
+	if !ok || snap.AgentType() != agyAgent {
+		return proto.ManagedLauncher{}, agyDispatchChanged(name)
+	}
+	if !snap.Withheld {
+		m, exists := n.managedLauncher(name)
+		if !exists || m.Withheld || m.AgentType() != agyAgent || m.Rev != snap.Rev || m.Env != snap.Env || m.Model != snap.Model {
+			return proto.ManagedLauncher{}, agyDispatchChanged(name)
+		}
+		return snap, nil
+	}
+	if snap.Rev == "" {
+		return proto.ManagedLauncher{}, agyDispatchChanged(name)
+	}
+	if err := n.ensureManaged(ctx, name); err != nil {
+		return proto.ManagedLauncher{}, err
+	}
+	n.managed.mu.Lock()
+	defer n.managed.mu.Unlock()
+	catalog := n.managed.byID[name]
+	full := n.managed.full[name]
+	if !catalog.Withheld || catalog.Rev != snap.Rev || full.Rev != snap.Rev || full.AgentType() != agyAgent {
+		return proto.ManagedLauncher{}, agyDispatchChanged(name)
+	}
+	return full, nil
+}
+
+func agyDispatchChanged(name string) error {
+	return workStartRefused("work_launcher_changed", fmt.Sprintf("Antigravity launcher %q changed during dispatch; retry", name))
 }
 
 // runtimeOf is the runtime that runs launcher name in a terminal host's start: the one offering it, unless the login
@@ -84,6 +126,7 @@ func (n *Node) startRuntime(name string) (h *runtimeConn, model string) {
 // runtimeStart starts a session in the runtime a start in ctx with the launcher goes to (startRuntimeIn: on a host
 // whose engine runtime runs only its own launchers, that runtime for every name it offers); false when none does.
 func (n *Node) runtimeStart(ctx context.Context, p runtimeStartParams) (*proto.Session, *proto.StartInstead, error, bool) {
+	ctx = n.withAgyDispatch(ctx, p.Launcher)
 	h, model := n.startRuntimeIn(ctx, p.Launcher)
 	if h == nil {
 		return nil, nil, nil, false
@@ -115,20 +158,9 @@ func (n *Node) addAgyProfile(ctx context.Context, h *runtimeConn, name string, p
 		return fmt.Errorf("the connected Antigravity runtime lacks profile support")
 	}
 	if name != "" && !proto.IsAgyProfileLauncher(name) {
-		snap, captured := agyDispatch(ctx, name)
-		m, managed := n.managedLauncher(name)
-		if !managed || m.AgentType() != agyAgent || captured && (m.Rev != snap.Rev || !snap.Withheld && (snap.Env != m.Env || snap.Model != m.Model || m.Withheld)) {
-			return fmt.Errorf("Antigravity launcher %q changed during dispatch; retry", name)
-		}
-		if m.Withheld {
-			rev := m.Rev
-			if err := n.ensureManaged(ctx, name); err != nil {
-				return err
-			}
-			m, managed = n.managedLauncher(name)
-			if !managed || m.Withheld || m.Rev != rev || m.AgentType() != agyAgent {
-				return fmt.Errorf("Antigravity launcher %q changed during dispatch; retry", name)
-			}
+		m, err := n.agyDispatchLauncher(ctx, name)
+		if err != nil {
+			return err
 		}
 		for _, kv := range launcherEnvVars(m.Env) {
 			if kv[0] == "HOME" {
@@ -144,6 +176,30 @@ func (n *Node) addAgyProfile(ctx context.Context, h *runtimeConn, name string, p
 		params["launcher"] = name
 	}
 	return nil
+}
+
+// Copy the account that actually went on the wire into the failure callback.
+func callRuntimeStart(ctx context.Context, h *runtimeConn, params map[string]any, res any) error {
+	err := h.peer.Call(ctx, "session.start", params, res)
+	var re *rpc.Error
+	if h.id() != agyRuntimeID || !errors.As(err, &re) {
+		return err
+	}
+	env, ok := params["env"].(map[string]string)
+	if !ok {
+		return err
+	}
+	var data map[string]json.RawMessage
+	if len(re.Data) > 0 && json.Unmarshal(re.Data, &data) != nil {
+		data = map[string]json.RawMessage{"cause_data": re.Data}
+	}
+	if data == nil {
+		data = map[string]json.RawMessage{}
+	}
+	data["agy_profile"], _ = json.Marshal(proto.AgyHomeProfile(env["HOME"]))
+	out := *re
+	out.Data, _ = json.Marshal(data)
+	return &out
 }
 
 // runtimeStartOn starts a session in runtime h (session.start): the directory, the first message, the launcher picked
@@ -187,7 +243,7 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 		Session json.RawMessage     `json:"session"`
 		Instead *proto.StartInstead `json:"instead"`
 	}
-	if err := h.peer.Call(ctx, "session.start", params, &res); err != nil {
+	if err := callRuntimeStart(ctx, h, params, &res); err != nil {
 		return nil, nil, err
 	}
 	var s proto.Session

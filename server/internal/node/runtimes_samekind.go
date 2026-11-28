@@ -38,9 +38,33 @@ func (n *Node) exclusiveRuntime(ctx context.Context) *runtimeConn {
 	return h
 }
 
+// hostProvider is the provider the host advertises under this name. The three
+// reserved profile names and assistant-purpose requests stay with the local companion.
+func (n *Node) hostProvider(ctx context.Context, name string) *runtimeConn {
+	if proto.IsAgyProfileLauncher(name) || assistantLauncherPurpose(ctx) {
+		return nil
+	}
+	h := n.exclusiveRuntime(ctx)
+	// Older Paseo bridges also run their own named provider on a collision with a local AGY definition.
+	if h == nil && n.startKind(ctx) == proto.EnginePaseo && n.hostEnabled(proto.EnginePaseo) {
+		if _, captured := agyDispatch(ctx, name); captured || n.agyProfileLauncher(name) {
+			h = n.engineRuntime(ctx)
+		}
+	}
+	if h != nil {
+		if _, own := h.launcherNamed(name); own {
+			return h
+		}
+	}
+	return nil
+}
+
 // runtimeOfIn is the runtime that runs launcher name in a start in ctx: the start host's engine runtime for a name it
 // offers when it runs only its own launchers (exclusiveRuntime), whatever else has the name; else runtimeOf.
 func (n *Node) runtimeOfIn(ctx context.Context, name string) *runtimeConn {
+	if h := n.hostProvider(ctx, name); h != nil {
+		return h
+	}
 	if _, captured := agyDispatch(ctx, name); captured {
 		h := n.runtimes.launcherRuntime("agy")
 		if h != nil && assistantLauncherPurpose(ctx) && !h.assistant() {
@@ -51,24 +75,17 @@ func (n *Node) runtimeOfIn(ctx context.Context, name string) *runtimeConn {
 	if assistantLauncherPurpose(ctx) {
 		return n.assistantRuntime(name)
 	}
-	if h := n.exclusiveRuntime(ctx); h != nil && !n.agyProfileLauncher(name) {
-		if _, own := h.launcherNamed(name); own {
-			return h
-		}
-	}
 	return n.runtimeOf(name)
 }
 
 // startRuntimeIn is startRuntime for a start in ctx: the start host's exclusive engine runtime for a name it offers,
 // else what a terminal host's start would go to.
 func (n *Node) startRuntimeIn(ctx context.Context, name string) (*runtimeConn, string) {
+	if h := n.hostProvider(ctx, name); h != nil {
+		return h, ""
+	}
 	if m, captured := agyDispatch(ctx, name); captured {
 		return n.runtimes.launcherRuntime("agy"), m.Model
-	}
-	if h := n.exclusiveRuntime(ctx); h != nil && !n.agyProfileLauncher(name) {
-		if _, own := h.launcherNamed(name); own {
-			return h, ""
-		}
 	}
 	return n.startRuntime(name)
 }

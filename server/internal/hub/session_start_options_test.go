@@ -86,13 +86,14 @@ func TestWorkSessionHealthIgnoresValidationRefusals(t *testing.T) {
 	if notices.Len() != 0 {
 		t.Fatalf("validation went to launcher health: %s", &notices)
 	}
-	h.startEnded("box", "", params, &rpc.Error{Code: "terminal_not_ready", Message: "terminal could not start"})
+	details := json.RawMessage(`{"agy_profile":"ultra"}`)
+	h.startEnded("box", "", params, &rpc.Error{Code: "terminal_not_ready", Message: "terminal could not start", Data: details})
 	var event struct {
 		Event  string                   `json:"event"`
 		Params assistantwire.StartEnded `json:"params"`
 	}
 	if err := json.Unmarshal(notices.Bytes(), &event); err != nil || event.Event != assistantwire.EventStartEnded ||
-		event.Params.OK || event.Params.MachineID != "box" || event.Params.Launcher != "work" || event.Params.Code != "terminal_not_ready" {
+		event.Params.OK || event.Params.MachineID != "box" || event.Params.Launcher != "work" || event.Params.Code != "terminal_not_ready" || !bytes.Equal(event.Params.Data, details) {
 		t.Fatalf("real failure was not reported: %s (%v)", &notices, err)
 	}
 }

@@ -3,12 +3,15 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 func agyProfileHello(home string) map[string]any {
@@ -288,5 +291,130 @@ func TestAgyBareSessionAfterNodeRestart(t *testing.T) {
 	}
 	if _, _, ok := n.runtimes.belongs("agy-other-plugin"); ok {
 		t.Fatal("claimed unrelated ID")
+	}
+}
+
+func TestAgyFailureCarriesDispatchedProfile(t *testing.T) {
+	n, _ := runtimeNode(t)
+	rt := dialRuntime(t, n, agyProfileHello(n.home))
+	m := proto.ManagedLauncher{Name: "team", Agent: "agy", Env: "HOME=~/.config/herdr-app/data/antigravity-profiles/ultra/home"}
+	n.setManaged([]proto.ManagedLauncher{m})
+	rt.answer = func(method string, _ json.RawMessage) (any, error) {
+		if method == "session.start" {
+			m.Env = "HOME=~/.config/herdr-app/data/antigravity-profiles/pro/home"
+			n.setManaged([]proto.ManagedLauncher{m})
+			return nil, &rpc.Error{Code: "account_unavailable", Message: "fixture", Data: json.RawMessage(`{"detail":"original"}`)}
+		}
+		return map[string]any{}, nil
+	}
+	_, err := nodeCall(t, n, "session.start", map[string]any{"launcher": "team", "cwd": n.home})
+	var re *rpc.Error
+	var d map[string]string
+	if !errors.As(err, &re) || json.Unmarshal(re.Data, &d) != nil || d["agy_profile"] != "ultra" || d["detail"] != "original" || re.Code != "account_unavailable" {
+		t.Fatalf("failure metadata = %v (%v)", d, err)
+	}
+}
+
+func TestAgyPullChangedDuringDispatch(t *testing.T) {
+	n, hub := runtimeNode(t)
+	rt := dialRuntime(t, n, agyProfileHello(n.home))
+	m := proto.ManagedLauncher{Name: "team", Agent: "agy", Withheld: true, Delivery: proto.DeliveryOnDemand, Rev: "ultra-revision"}
+	n.setCatalog([]proto.ManagedLauncher{m})
+	rt.answer = func(_ string, _ json.RawMessage) (any, error) {
+		return map[string]any{"session": map[string]any{"session_id": "agy-pro-retry", "cwd": n.home, "status": "idle"}}, nil
+	}
+	hub.mu.Lock()
+	hub.answer = func(method string, _ json.RawMessage) (any, error, bool) {
+		if method != "launchers.pull" {
+			return nil, nil, false
+		}
+		latest := m
+		latest.Withheld = false
+		latest.Rev = "pro-revision"
+		latest.Env = "HOME=~/.config/herdr-app/data/antigravity-profiles/pro/home"
+		return map[string]any{"launcher": latest}, nil, true
+	}
+	hub.mu.Unlock()
+	_, err := nodeCall(t, n, "session.start", map[string]any{"launcher": "team", "cwd": n.home})
+	if err == nil || !strings.Contains(err.Error(), "retry") || len(rt.got("session.start")) != 0 {
+		t.Fatalf("stale pull: starts=%d error=%v", len(rt.got("session.start")), err)
+	}
+	if got, _ := n.managedLauncher("team"); !got.Withheld {
+		t.Fatal("cached a different revision")
+	}
+	t.Logf("rejected stale pull: starts=0; %v", err)
+	current := m
+	current.Rev = "pro-revision"
+	n.setCatalog([]proto.ManagedLauncher{current})
+	_, err = nodeCall(t, n, "session.start", map[string]any{"launcher": "team", "cwd": n.home})
+	starts := rt.got("session.start")
+	var req struct{ Env map[string]string }
+	if err != nil || len(starts) != 1 || json.Unmarshal(starts[0], &req) != nil || proto.AgyHomeProfile(req.Env["HOME"]) != "pro" {
+		t.Fatalf("fresh retry: starts=%d env=%v err=%v", len(starts), req.Env, err)
+	}
+
+}
+
+func TestAgyWithheldSnapshotRequiresOriginalCatalog(t *testing.T) {
+	n, _ := runtimeNode(t)
+	rt := dialRuntime(t, n, agyProfileHello(n.home))
+	for _, rev := range []string{"", "fixture-revision"} {
+		old := proto.ManagedLauncher{Name: "team", Agent: "agy", Withheld: true, Rev: rev, Delivery: proto.DeliveryOnDemand}
+		n.setCatalog([]proto.ManagedLauncher{old})
+		ctx := n.withAgyDispatch(t.Context(), "team")
+		chosen, _ := n.startRuntimeIn(ctx, "team")
+		entry := old
+		entry.Env = "HOME=~/.config/herdr-app/data/antigravity-profiles/pro/home"
+		n.setManaged([]proto.ManagedLauncher{entry})
+		_, _, err := n.runtimeStartOn(ctx, chosen, runtimeStartParams{Launcher: "team", Cwd: n.home})
+		if err == nil || !strings.Contains(err.Error(), "retry") || len(rt.got("session.start")) != 0 {
+			t.Fatalf("replaced catalog revision %q: starts=%d err=%v", rev, len(rt.got("session.start")), err)
+		}
+	}
+}
+
+func TestAgyManagedNameOnPaseo(t *testing.T) {
+	for _, sameKind := range []bool{false, true} {
+		for _, online := range []bool{false, true} {
+			t.Run(fmt.Sprintf("same_kind_%t/local_online_%t", sameKind, online), func(t *testing.T) {
+				n, _ := runtimeNode(t)
+				if err := n.useEngine(t.Context(), proto.EnginePaseo); err != nil {
+					t.Fatal(err)
+				}
+				hello := paseoEngineHello()
+				hello["caps"].(map[string]any)["same_kind"] = sameKind
+				host := dialRuntime(t, n, hello)
+				if online {
+					dialRuntime(t, n, agyProfileHello(n.home))
+				}
+				const name = "paseo-claude"
+				n.setManaged([]proto.ManagedLauncher{{Name: name, Agent: "agy", Model: "local-only", Env: "HOME=~/.config/herdr-app/data/antigravity-profiles/ultra/home"}})
+				if !online && sameKind {
+					n.setCatalog([]proto.ManagedLauncher{{Name: name, Agent: "agy", Withheld: true, Rev: "fixture", Delivery: proto.DeliveryOnDemand}})
+				}
+				if sameKind {
+					raw, err := nodeCall(t, n, "launchers.list", map[string]any{"host": proto.EnginePaseo})
+					var list struct{ Launchers []proto.Launcher }
+					if err != nil || json.Unmarshal(raw, &list) != nil || !slices.ContainsFunc(list.Launchers, func(l proto.Launcher) bool { return l.Name == name && l.Source == "paseo" }) {
+						t.Fatalf("picker lacks Paseo provider: %s %v", raw, err)
+					}
+				}
+				host.answer = func(method string, _ json.RawMessage) (any, error) {
+					return map[string]any{"session": map[string]any{"session_id": "paseo-managed", "status": "idle", "cwd": "/w"}}, nil
+				}
+				_, err := nodeCall(t, n, "session.start", map[string]any{"launcher": name, "cwd": "/w"})
+				starts := host.got("session.start")
+				if err != nil || len(starts) != 1 {
+					t.Fatalf("Paseo starts=%d error=%v", len(starts), err)
+				}
+				var p map[string]any
+				if err := json.Unmarshal(starts[0], &p); err != nil || p["launcher"] != name || p["model"] != nil || p["env"] != nil || p["shell_launcher"] != nil {
+					t.Fatalf("Paseo RPC = %v", p)
+				}
+				if h := n.runtimeOfIn(n.withAgyDispatch(t.Context(), name), name); h == nil || h.id() != "paseo" {
+					t.Fatal("picker and start disagree on provider")
+				}
+			})
+		}
 	}
 }

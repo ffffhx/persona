@@ -852,7 +852,7 @@ func (n *Node) handle(ctx context.Context, method string, params json.RawMessage
 	switch method {
 	case "session.start", devicewire.MethodStartWorkSession, "assistant.send":
 		ctx = n.withAgyDispatch(ctx, p.Launcher)
-	case "launchers.models", "launchers.check":
+	case "launchers.models", "launchers.check", "session.start.options":
 		ctx = n.withAgyDispatch(ctx, p.Name)
 	}
 	hasSelectedSkills := false
@@ -1030,8 +1030,12 @@ func (n *Node) handle(ctx context.Context, method string, params json.RawMessage
 	// A Persona-managed provider whose secrets this computer has not fetched yet: fetched before anything runs it
 	// (managed.go; the manager refuses one out of this computer's scope).
 	if name := managedUser(method, p.Launcher, p.Name); name != "" {
-		if err := n.ensureManaged(ctx, name); err != nil {
-			return nil, err
+		// A same-name Paseo provider uses its own credentials even when the local AGY entry is withheld.
+		_, agy := agyDispatch(ctx, name)
+		if !agy || method == "assistant.send" || n.hostProvider(withLauncherPurpose(withStartHost(ctx, p.Host), p.Purpose), name) == nil {
+			if err := n.ensureManaged(ctx, name); err != nil {
+				return nil, err
+			}
 		}
 	}
 	switch method {
