@@ -410,16 +410,16 @@ func TestMCPAssistantOnlyFromTheAssistantsProcesses(t *testing.T) {
 	}
 	n, hub := runtimeNode(t)
 	ask := mcpRelay(t, n, hub)
-	check := func(req map[string]any, assistant bool, session string) {
+	check := func(req map[string]any, assistant bool, session any) {
 		t.Helper()
 		if got := ask(req); got["assistant"] != assistant || got["session_id"] != session {
-			t.Errorf("%v: relayed %v, want assistant %v and session %q", req, got, assistant, session)
+			t.Errorf("%v: relayed %v, want assistant %v and session %v", req, got, assistant, session)
 		}
 	}
 	self := &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}
 
 	// This test is no assistant process, whatever its server says: an agent with the assistant's environment.
-	check(mcpTools(true, ""), false, "")
+	check(mcpTools(true, ""), false, nil) // anonymous socket discovery omits session_id
 	check(mcpTools(true, "s1"), false, "s1")
 	check(mcpCall(true, "s1"), false, "s1")
 
@@ -494,7 +494,9 @@ func TestMCPAssistantFromARuntime(t *testing.T) {
 		session string
 		ok      bool
 	}{{"session-r", true}, {"", false}, {"0d000000-0000-4000-8000-00000000000a", false}, {"session-p", false}, {"session-w", false}, {"proc-k", false}} {
-		if got := ask(mcpTools(true, c.session)); got["assistant"] != c.ok || got["session_id"] != c.session {
+		got := ask(mcpTools(true, c.session))
+		session, named := got["session_id"].(string)
+		if got["assistant"] != c.ok || session != c.session || named != (c.session != "") {
 			t.Errorf("%q: relayed %v, want assistant %v", c.session, got, c.ok)
 		}
 	}

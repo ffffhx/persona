@@ -1,0 +1,212 @@
+package node
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/devices"
+	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/mcpserver"
+	"github.com/nwverse/persona/server/internal/nodeclient"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
+)
+
+type discoveryBus struct{}
+
+func (discoveryBus) Call(context.Context, string, any, any) error { return nil }
+func (discoveryBus) Notify(string, any) error                     { return nil }
+
+// Keep the first sessions.list in flight until the test releases it. The relay
+// lets a test delay a tools query *after* serveSock has resolved its pane.
+type discoveryLink struct {
+	node    *Node
+	host    *setHost
+	listed  chan struct{}
+	release func()
+}
+
+func reconnectDiscovery(t *testing.T, hostErr error, relay func(discoveryLink, json.RawMessage, func() error) error) discoveryLink {
+	t.Helper()
+	n, hub := runtimeNode(t)
+	h := newSetHost(host.Herdr, claudeIn(herdrPane, sidShared, proto.StatusWorking))
+	h.err = hostErr
+	n.hosts = host.NewRegistry(h)
+	n.useBotmux(false, false)
+
+	// listenOnce and the MCP client both use the same private socket.
+	dir := filepath.Dir(n.runtimeSock)
+	t.Setenv("PERSONA_HOME", dir)
+	if _, err := n.listenOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	manager, wire := net.Pipe()
+	peer := rpc.New("n", wire)
+	started, release, listed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	link := discoveryLink{n, h, listed, unblock}
+	peer.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
+		switch method {
+		case "node.info":
+			return proto.NodeInfo{Hostname: "box", Version: "test"}, nil
+		case "sessions.list":
+			close(started)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			var out json.RawMessage
+			err := hub.nodePeer.Call(ctx, method, params, &out)
+			return out, err
+		}
+		return struct{}{}, nil
+	}
+	go peer.Serve(ctx, wire)
+	hub.mu.Lock()
+	hub.answer = func(method string, params json.RawMessage) (any, error, bool) {
+		if method != "mcp.tools" {
+			return nil, nil, false
+		}
+		var out json.RawMessage
+		send := func() error { return peer.Call(ctx, method, params, &out) }
+		err := relay(link, params, send)
+		return out, err, true
+	}
+	hub.mu.Unlock()
+	d := devices.New(devices.Options{
+		Hub: discoveryBus{},
+		DialNode: func(string) func(context.Context) (net.Conn, error) {
+			return func(context.Context) (net.Conn, error) { return manager, nil }
+		},
+		OnConnected: func(string) { close(listed) },
+		Answer: func(_ context.Context, machine, method string, raw json.RawMessage) (any, bool, error) {
+			if method != "mcp.tools" {
+				return nil, false, nil
+			}
+			var p struct {
+				Session string `json:"session_id"`
+			}
+			if err := json.Unmarshal(raw, &p); err != nil {
+				return nil, true, err
+			}
+			tools := []proto.Tool{{Name: "phone_contacts"}}
+			if machine == "box" && p.Session == sidShared {
+				tools = append(tools, proto.Tool{Name: "task_spawn"})
+			}
+			return map[string]any{"tools": tools}, true, nil
+		},
+	})
+	done := make(chan struct{})
+	go func() { defer close(done); _ = d.Run(ctx) }()
+	t.Cleanup(func() { unblock(); cancel(); wire.Close(); <-done })
+	d.Configure(devicewire.Config{Machines: []json.RawMessage{json.RawMessage(`{"id":"box","kind":"ssh"}`)}})
+	awaitDiscovery(t, started)
+	return link
+}
+
+func awaitDiscovery(t *testing.T, ch <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for discovery fixture")
+	}
+}
+
+// Issue just one stdio tools/list and inspect its first response.
+func firstPaneToolList(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{"PERSONA_SESSION_ID", "JARVIS_SESSION_ID", "CLAUDE_SESSION_ID", "PERSONA_ASSISTANT", "JARVIS_ASSISTANT", "PERSONA_GUEST", "JARVIS_GUEST", "HERDR_SESSION", "HERDR_SOCKET_PATH"} {
+		t.Setenv(key, "")
+	}
+	t.Setenv(nodeclient.HerdrPaneEnv, herdrPane)
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	go mcpserver.Serve(t.Context(), "test", server, server)
+	client.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := client.Write([]byte("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n")); err != nil {
+		t.Fatal(err)
+	}
+	var reply struct {
+		Result struct{ Tools []proto.Tool }
+		Error  json.RawMessage
+	}
+	if err := json.NewDecoder(client).Decode(&reply); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range reply.Result.Tools {
+		if tool.Name == "task_spawn" {
+			return
+		}
+	}
+	t.Fatalf("first tools/list: tools=%v error=%s", reply.Result.Tools, reply.Error)
+}
+
+func TestFirstToolListDelayedEmptyPane(t *testing.T) {
+	var first sync.Once
+	reconnectDiscovery(t, nil, func(link discoveryLink, raw json.RawMessage, send func() error) error {
+		first.Do(func() {
+			var p map[string]any
+			if json.Unmarshal(raw, &p) != nil || p["session_id"] != "" {
+				t.Errorf("expected an already resolved empty session on the wire, got %s", raw)
+			}
+			link.release()
+			select {
+			case <-link.listed:
+			case <-t.Context().Done():
+			}
+		})
+		return send()
+	})
+	firstPaneToolList(t)
+}
+
+func TestFirstToolListAfterIncompleteHostSnapshot(t *testing.T) {
+	var first sync.Once
+	link := reconnectDiscovery(t, errors.New("host temporarily unavailable"), func(link discoveryLink, _ json.RawMessage, send func() error) error {
+		err := send()
+		first.Do(func() {
+			if err == nil {
+				t.Error("manager accepted the unresolved pane")
+			}
+			link.host.mu.Lock()
+			link.host.err = nil
+			link.host.mu.Unlock()
+			if refreshErr := link.node.refreshHosts(t.Context()); refreshErr != nil {
+				t.Error(refreshErr)
+			}
+		})
+		return err
+	})
+	link.release()
+	awaitDiscovery(t, link.listed)
+	if session := link.node.paneCaller(herdrPane); session != "" {
+		t.Fatalf("first host snapshot unexpectedly resolved the pane: %q", session)
+	}
+	firstPaneToolList(t)
+}
+
+func TestDSHRegistersPublicToolsWhileInventoryPending(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("DSH runtime requires node")
+	}
+	link := reconnectDiscovery(t, nil, func(_ discoveryLink, _ json.RawMessage, send func() error) error { return send() })
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	script := "../../../integrations/dsh/test/fixtures/register-public-tools.mjs"
+	if output, err := exec.CommandContext(ctx, node, script, link.node.runtimeSock).CombinedOutput(); err != nil {
+		t.Fatalf("DSH registration while first list is blocked: %v\n%s", err, output)
+	}
+}

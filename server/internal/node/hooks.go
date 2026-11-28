@@ -216,7 +216,7 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 		}
 		// A guest's (its MCP server says so, or this node knows it is one): the hub gives it only its own tools.
 		guest := req.Guest || n.guestOf(session) != nil
-		params := mcpToolsParams(req.Input, session, assistant, guest)
+		params := mcpToolsParams(req.Input, session, req.Pane, assistant, guest)
 		// A supervision round's process asks for its narrower set (assistant_round.go); a manager that does not know
 		// it gives the whole list.
 		if req.ToolSet != "" {
