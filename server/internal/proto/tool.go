@@ -2,20 +2,24 @@ package proto
 
 import "encoding/json"
 
+// CodeRecheckMCPPane asks a Node that offered a recheck to resolve its pane once more.
+const CodeRecheckMCPPane = "recheck_mcp_pane"
+
 // MCPToolsRequest is a node's mcp.tools query to its manager.
 type MCPToolsRequest struct {
-	// A nil SessionID omits the field for anonymous discovery. A pane lookup
-	// keeps its result, including an empty string, until this request ends.
-	SessionID  *string `json:"session_id,omitempty"`
-	Assistant  bool    `json:"assistant"`
-	Guest      bool    `json:"guest"`
-	LeaderOnly bool    `json:"leader_only,omitempty"`
-	Revision   string  `json:"revision,omitempty"`
-	ToolSet    string  `json:"tool_set,omitempty"`
+	// Older nodes also encode anonymous discovery as an explicit empty string.
+	// Only a node setting RecheckPane can handle a request to repeat its lookup.
+	RecheckPane bool    `json:"recheck_pane,omitempty"`
+	SessionID   *string `json:"session_id,omitempty"`
+	Assistant   bool    `json:"assistant"`
+	Guest       bool    `json:"guest"`
+	LeaderOnly  bool    `json:"leader_only,omitempty"`
+	Revision    string  `json:"revision,omitempty"`
+	ToolSet     string  `json:"tool_set,omitempty"`
 }
 
-// UnresolvedPane reports whether the MCP client needs to ask its node to look up the pane again.
-func (r MCPToolsRequest) UnresolvedPane() bool {
+// EmptyCallerSession also matches legacy anonymous discovery. Only RecheckPane opts into a retry.
+func (r MCPToolsRequest) EmptyCallerSession() bool {
 	return r.SessionID != nil && *r.SessionID == "" && !r.Assistant && !r.Guest && !r.LeaderOnly
 }
 

@@ -37,14 +37,14 @@ func TestUnresolvedMCPDiscoveryDuringReconnect(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("no initial session list")
 	}
-	list := func(params map[string]string) (string, error) {
+	list := func(params map[string]any) (string, error) {
 		var out struct{ Caller string }
 		err := n.current().Call(t.Context(), "mcp.tools", params, &out)
 		return out.Caller, err
 	}
-	unresolved := map[string]string{"session_id": ""}
-	known := map[string]string{"session_id": "known"}
-	anonymous := map[string]string{}
+	unresolved := map[string]any{"session_id": "", "recheck_pane": true}
+	known := map[string]any{"session_id": "known"}
+	anonymous := map[string]any{}
 	if who, err := list(anonymous); err != nil || who != "" {
 		t.Fatalf("anonymous caller during reconnect: %q %v", who, err)
 	}
@@ -66,7 +66,7 @@ func TestUnresolvedMCPDiscoveryDuringReconnect(t *testing.T) {
 	if _, err := list(unresolved); err == nil {
 		t.Fatal("an unresolved pane was accepted after the initial list")
 	}
-	if _, err := list(map[string]string{"session_id": "", "guest": "invalid"}); err == nil {
+	if _, err := list(map[string]any{"session_id": "", "guest": "invalid"}); err == nil {
 		t.Fatal("malformed discovery was accepted as anonymous")
 	}
 	if who, err := list(anonymous); err != nil || who != "" {

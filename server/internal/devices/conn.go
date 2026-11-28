@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -267,14 +268,20 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 	// Every event goes on to the hub, the forwarded ports' bytes among them (the hub is their end, ports.go there).
 	c := &nodeConn{path: p, via: via, pipe: l, peer: peer, served: make(chan error, 1), cancel: cancel}
 	peer.OnClose = func(err error, inflight []string) { m.logCutOff(via, err, inflight) }
+	warnLegacyDiscovery := sync.OnceFunc(func() {
+		m.d.logf("[%s] mcp.tools: empty session without pane recheck support; allowing anonymous discovery", m.cfg.ID)
+	})
 	peer.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 		if method == "mcp.tools" && len(params) != 0 {
 			var query proto.MCPToolsRequest
 			if err := json.Unmarshal(params, &query); err != nil {
 				return nil, fmt.Errorf("mcp.tools: %w", err)
 			}
-			if query.UnresolvedPane() {
-				return nil, errors.New("calling pane has no session yet")
+			if query.EmptyCallerSession() {
+				if query.RecheckPane {
+					return nil, &rpc.Error{Code: proto.CodeRecheckMCPPane, Message: "calling pane has no session yet"}
+				}
+				warnLegacyDiscovery()
 			}
 		}
 		if method == "state.load" {

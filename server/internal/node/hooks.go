@@ -208,27 +208,8 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 	case "secret.env": // personad launch --ticket (secretenv.go)
 		resp = n.secretEnvFor(req)
 	case "mcp.tools":
-		var res map[string]any
-		// The assistant's only when the node says so too (clicall.go mcpSession).
 		session, assistant := n.mcpSession(c, req)
-		if session == "" && !assistant {
-			session = n.paneCaller(req.Pane) // an agent's: the hub tells a task leader's tools from any other's by it
-		}
-		// A guest's (its MCP server says so, or this node knows it is one): the hub gives it only its own tools.
-		guest := req.Guest || n.guestOf(session) != nil
-		params := mcpToolsParams(req.Input, session, req.Pane, assistant, guest)
-		// A supervision round's process asks for its narrower set (assistant_round.go); a manager that does not know
-		// it gives the whole list.
-		params.ToolSet = req.ToolSet
-		if err := n.peer.Call(ctx, "mcp.tools", params, &res); err != nil {
-			resp = map[string]any{"tools": []proto.Tool{}, "error": err.Error()}
-		} else {
-			if res == nil {
-				res = map[string]any{}
-			}
-			res["session"] = session
-			resp = res
-		}
+		resp = n.discoverMCPTools(ctx, req, session, assistant)
 	case "cli.call": // personad tg: the node, not the caller, says whether it is the assistant (clicall.go)
 		resp = n.cliCall(ctx, c, req)
 	case "mcp.call":

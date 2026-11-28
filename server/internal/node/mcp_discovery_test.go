@@ -7,7 +7,9 @@ import (
 	"net"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,7 +35,7 @@ type discoveryLink struct {
 	release func()
 }
 
-func reconnectDiscovery(t *testing.T, h *setHost, relay func(discoveryLink, json.RawMessage, func() error) error) discoveryLink {
+func reconnectDiscovery(t *testing.T, h host.Host, relay func(discoveryLink, json.RawMessage, func() error) error) discoveryLink {
 	t.Helper()
 	n, hub := runtimeNode(t)
 	n.hosts = host.NewRegistry(h)
@@ -121,7 +123,7 @@ func awaitDiscovery(t *testing.T, ch <-chan struct{}) {
 }
 
 // Issue just one stdio tools/list and inspect its first response.
-func firstPaneToolList(t *testing.T) {
+func firstPaneToolList(t *testing.T, want ...string) {
 	t.Helper()
 	for _, key := range []string{"PERSONA_SESSION_ID", "JARVIS_SESSION_ID", "CLAUDE_SESSION_ID", "PERSONA_ASSISTANT", "JARVIS_ASSISTANT", "PERSONA_GUEST", "JARVIS_GUEST", "HERDR_SESSION", "HERDR_SOCKET_PATH"} {
 		t.Setenv(key, "")
@@ -142,12 +144,13 @@ func firstPaneToolList(t *testing.T) {
 	if err := json.NewDecoder(client).Decode(&reply); err != nil {
 		t.Fatal(err)
 	}
+	var names []string
 	for _, tool := range reply.Result.Tools {
-		if tool.Name == "task_spawn" {
-			return
-		}
+		names = append(names, tool.Name)
 	}
-	t.Fatalf("first tools/list: tools=%v error=%s", reply.Result.Tools, reply.Error)
+	if len(reply.Error) != 0 || !slices.Equal(names, want) {
+		t.Fatalf("first tools/list: tools=%v error=%s, want %v", names, reply.Error, want)
+	}
 }
 
 func TestMCPDiscoveryDelayedEmptyPane(t *testing.T) {
@@ -170,7 +173,7 @@ func TestMCPDiscoveryDelayedEmptyPane(t *testing.T) {
 		})
 		return send()
 	})
-	firstPaneToolList(t)
+	firstPaneToolList(t, "phone_contacts", "task_spawn")
 }
 
 func TestMCPDiscoveryAfterIncompleteHostSnapshot(t *testing.T) {
@@ -211,7 +214,7 @@ func TestMCPDiscoveryAfterIncompleteHostSnapshot(t *testing.T) {
 			if session := link.node.paneCaller(herdrPane); session != "" {
 				t.Fatalf("first host snapshot unexpectedly resolved the pane: %q", session)
 			}
-			firstPaneToolList(t)
+			firstPaneToolList(t, "phone_contacts", "task_spawn")
 		})
 	}
 }
@@ -241,5 +244,56 @@ func TestMCPDiscoveryDSHRegistersPublicToolsWhileInventoryPending(t *testing.T) 
 	case <-link.listed:
 		t.Fatal("initial inventory completed before DSH registered its public tools")
 	default:
+	}
+}
+
+func TestMCPDiscoveryLegacyAnonymousNode(t *testing.T) {
+	link := reconnectDiscovery(t, newSetHost(host.Herdr), func(_ discoveryLink, _ json.RawMessage, send func() error) error { return send() })
+	// The pre-pane Node always included session_id, even outside any terminal.
+	query := json.RawMessage(`{"assistant":false,"session_id":"","guest":false,"revision":""}`)
+	list := func() {
+		t.Helper()
+		var out struct{ Tools []proto.Tool }
+		if err := link.node.peer.Call(t.Context(), "mcp.tools", query, &out); err != nil {
+			t.Fatal(err)
+		}
+		if len(out.Tools) != 1 || out.Tools[0].Name != "phone_contacts" {
+			t.Fatalf("legacy anonymous tools = %v", out.Tools)
+		}
+	}
+	list()
+	link.release()
+	awaitDiscovery(t, link.listed)
+	list()
+}
+
+type discoveryShellHost struct{ bareHost }
+
+func (*discoveryShellHost) Snapshot(context.Context) (*host.Layout, error) {
+	return &host.Layout{Panes: []host.Agent{{PaneID: herdrPane, Title: "zsh"}}}, nil
+}
+
+func TestMCPDiscoveryShellWithoutAgent(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		host        host.Host
+		wantQueries int32
+	}{
+		{"listed shell", &discoveryShellHost{bareHost{kind: host.Herdr}}, 1},
+		{"pane never identified", newSetHost(host.Herdr), 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var queries atomic.Int32
+			link := reconnectDiscovery(t, tc.host, func(_ discoveryLink, _ json.RawMessage, send func() error) error {
+				queries.Add(1)
+				return send()
+			})
+			link.release()
+			awaitDiscovery(t, link.listed)
+			firstPaneToolList(t, "phone_contacts")
+			if got := queries.Load(); got != tc.wantQueries {
+				t.Fatalf("first tools/list took %d queries, want %d", got, tc.wantQueries)
+			}
+		})
 	}
 }
