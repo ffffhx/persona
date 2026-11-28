@@ -19,8 +19,9 @@ import (
 // known too; its tests render every template and parse the result, which keeps the two in step.
 
 var (
-	noticeHeadRe     = lazyre.New(`^🔔 任务「(.+)」(做完了|在等用户|被模型服务出错打断了|没开起来)(?:（(.+)）)?$`)
-	conclusionHeadRe = lazyre.New(`^🔔 (?:「(.+?)」· )?任务「(.+)」(已完成|无法完成)$`)
+	noticeHeadRe         = lazyre.New(`^🔔 任务「(.+)」(做完了|在等用户|被模型服务出错打断了|没开起来)(?:（(.+)）)?$`)
+	conclusionHeadRe     = lazyre.New(`^🔔 (?:「(.+?)」· )?任务「(.+)」(已完成|无法完成)$`)
+	leaderDecisionHeadRe = lazyre.New(`^🔔 「(.+?)」· 待你决定：(.+)$`)
 	followupHeadRe   = lazyre.New(`^⏰ (.+)（(你之前安排的跟进|定时任务(?:，每 [^）]+)?)）$`)
 	wakeHeadRe       = lazyre.New(`^⏰（Persona 叫醒你，第 \d+ 次）你上一轮停下时说在等「(.*?)」`)
 	superviseRe      = lazyre.New(`^📋 督办：你派出去的任务有 (\d+) 个要你处理$`)
@@ -34,6 +35,10 @@ const noticeMarker = "这是 Persona 的任务通知"
 
 // conclusionMarker is in every accepted-task conclusion relayed back to the main conversation (assistant/task_conclusion).
 const conclusionMarker = "这是 Persona 的任务结论回流"
+
+// leaderDecisionMarker is in every leader decision (ask_user / needs_user) relayed to the main conversation
+// (assistant/leader_decision).
+const leaderDecisionMarker = "这是 Persona 的主管决策同步"
 
 // superviseMarker is in every supervise (follow-up) message (assistant/supervise, #3124).
 const superviseMarker = "这是 Persona 的督办消息"
@@ -62,9 +67,10 @@ const askLaterMarker = "（这是 Persona 的通知，不是用户在这里发�
 // askAnswered, askExpired and askSpoke start ask_later's sections for an answered card, one that ran out and made a
 // to-do or took the defaults, and one that ran out after the user wrote in the conversation; any other ended unanswered.
 const (
-	askAnswered = "用户在卡片上回答了："
-	askExpired  = "卡片到点没人回："
-	askSpoke    = "卡片到点了，没人在卡片上回答。"
+	askAnswered      = "用户在卡片上回答了："
+	askRelayedPrefix = "主对话转达了用户的回复（"
+	askExpired       = "卡片到点没人回："
+	askSpoke         = "卡片到点了，没人在卡片上回答。"
 )
 
 // askAnswerCap is how many characters of the answers the line keeps.
@@ -118,6 +124,10 @@ func ParseInjected(text string) *proto.Injected {
 				line = "「" + m[1] + "」· " + line
 			}
 			return &proto.Injected{Kind: proto.InjectedTaskNotice, State: state, Title: m[2], Line: line}
+		}
+		if m := leaderDecisionHeadRe.FindStringSubmatch(head); m != nil && strings.Contains(rest, leaderDecisionMarker) {
+			return &proto.Injected{Kind: proto.InjectedTaskNotice, State: "needs", Title: m[2],
+				Line: "「" + m[1] + "」· 待你决定：" + m[2]}
 		}
 		return nil
 	case strings.HasPrefix(head, limitContinueHead):
@@ -221,7 +231,8 @@ func askLaterInjected(rest string) *proto.Injected {
 	lines := strings.Split(rest, "\n")
 	for i, l := range lines {
 		switch {
-		case l == askAnswered:
+		case l == askAnswered || strings.HasPrefix(l, askRelayedPrefix):
+			relayed := strings.HasPrefix(l, askRelayedPrefix)
 			var answers []string
 			for _, l := range lines[i+1:] {
 				if strings.HasPrefix(l, "- ") {
@@ -238,6 +249,9 @@ func askLaterInjected(rest string) *proto.Injected {
 				}
 			}
 			title := clipRunes(strings.Join(answers, " · "), askAnswerCap)
+			if relayed {
+				return &proto.Injected{Kind: proto.InjectedSystem, State: "ask_relayed", Title: title, Line: "主对话代答了：" + title}
+			}
 			return &proto.Injected{Kind: proto.InjectedSystem, State: "ask_answered", Title: title, Line: "你回答了：" + title}
 		case strings.HasPrefix(l, askExpired), strings.HasPrefix(l, askSpoke):
 			return &proto.Injected{Kind: proto.InjectedSystem, State: "ask_expired", Line: "问题到时间了，卡片上没有回答"}

@@ -85,6 +85,8 @@ func injectedLine(l i18n.Lang, in *proto.Injected) string {
 			return i18n.T(l, "injected.inbox_update", args)
 		case "ask_answered":
 			return i18n.T(l, "injected.ask_answered", args)
+		case "ask_relayed":
+			return i18n.T(l, "injected.ask_relayed", args)
 		case "ask_expired", "ask_closed":
 			return i18n.T(l, "injected."+in.State)
 		}

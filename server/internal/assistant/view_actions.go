@@ -459,6 +459,8 @@ func (s *Service) deliverViewAction(parent context.Context, conversation, key st
 			if errors.Is(err, apierr.ErrOffline) || errors.Is(err, ErrNoDevice) {
 				status = "pending"
 			}
+		} else {
+			s.recordOwnerDelivered(ctx, a.Conversation, time.Now())
 		}
 	}
 	finish, cancelFinish := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
