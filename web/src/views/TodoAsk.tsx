@@ -3,7 +3,7 @@
 // POST /todos/{id}/accept, the route the briefing's Accept takes (Brief.tsx) — OK takes a decision's recommendation, Got it
 // acknowledges a conclusion, Accept verifies a deployed to-do. A decision that recommends nothing has no button: it is
 // answered in the conversation the task came from.
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { t } from "../i18n";
 import { errorText } from "../lib/api";
 import { acceptBrief, setRoute } from "../lib/feed";
@@ -93,18 +93,38 @@ function conciseAsk(todo: Pick<Todo, "supervision">, ask: TodoAsk): { line: stri
   return { line: ask.verdict };
 }
 
+// Observe the verdict that belongs to this ask. A folded substitute or a different round cannot acknowledge it.
+function useAskVerdict(todo: Todo, ask: TodoAsk) {
+  const node = useRef<HTMLSpanElement>(null);
+  const result = ask.outcome === "done" && todo.task_results?.find(r => r.ask_round === ask.asked_at && r.text.trim() && ask.verdict.includes(r.text));
+  useEffect(() => {
+    const el = node.current;
+    if (!el || !result || result.seen) return;
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    void import("../lib/task-result-read").then(({ observeResult, readResult }) => {
+      if (!disposed) stop = observeResult(el, () => readResult(todo, result.id));
+    });
+    return () => { disposed = true; stop?.(); };
+  }, [todo, result]);
+  const { line, folded } = result ? { line: ask.verdict, folded: undefined } : conciseAsk(todo, ask);
+  const start = result ? line.lastIndexOf(result.text) : -1;
+  const verdict = result && start >= 0 ? <>{line.slice(0, start)}<span ref={node}>{result.text}</span>{line.slice(start + result.text.length)}</> : line;
+  return { line, folded, verdict };
+}
+
 function AskLine({ todo, ask, className }: { todo: Todo; ask: TodoAsk; className?: string }) {
   const { taking, take } = useTakeAsk(todo, ask);
   const what = askTake(ask);
   const tone = askTone(ask);
-  const { line } = conciseAsk(todo, ask);
+  const { line, verdict } = useAskVerdict(todo, ask);
   const recommend = ask.recommend ? t("assistant-brief.recommend", { option: ask.recommend }) : "";
   return (
     <div data-testid="todo-ask" data-ask={ask.outcome || "deployed"} className={cx("flex min-w-0 items-start gap-2 text-[12px]", className)}>
       {/* the verdict starts with its own mark (✅ ⛔ 🤔, as its Lark card says it): no icon beside it */}
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className={cx("truncate font-medium", TONE[tone])} title={line}>
-          {line}
+        <span className={cx(typeof verdict === "string" ? "truncate" : "overflow-hidden whitespace-nowrap", "font-medium", TONE[tone])} title={line}>
+          {verdict}
         </span>
         {recommend && (
           <span className="truncate text-ink-2" title={recommend}>
@@ -158,7 +178,7 @@ function AskPanel({ todo, ask }: { todo: Todo; ask: TodoAsk }) {
   const what = askTake(ask);
   const tone = askTone(ask);
   const decide = ask.outcome === "decide";
-  const { line, folded } = conciseAsk(todo, ask);
+  const { folded, verdict } = useAskVerdict(todo, ask);
   return (
     <section
       aria-label={stateName("needs_you")}
@@ -170,7 +190,7 @@ function AskPanel({ todo, ask }: { todo: Todo; ask: TodoAsk }) {
         <Icon name={ICON[tone]} size={13} stroke={2.2} className={TONE[tone]} />
         <span className="text-[12.5px] font-semibold text-ink-2">{stateName("needs_you")}</span>
       </div>
-      <p className={cx("mt-2 text-[13.5px] font-medium leading-[1.55] select-text [overflow-wrap:anywhere]", TONE[tone])}>{line}</p>
+      <p className={cx("mt-2 text-[13.5px] font-medium leading-[1.55] select-text [overflow-wrap:anywhere]", TONE[tone])}>{verdict}</p>
       {folded && (
         <div className="mt-1.5">
           <button

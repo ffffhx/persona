@@ -49,7 +49,7 @@ describe("task wait information", () => {
     const newer = { ...makeTodo({ kind: "person_reply", target: "Design team", wake: "They reply",
       contact: { ...contact, sent_at: "2026-11-17T08:00:00Z" } }), id: "newer", origin: "conversation-1" };
     const entries = assistantEntries({ conversation: "conversation-1", main: "conversation-1", todos: [newer, older],
-      sessions: [], interactions: [], plans: {}, feed: [], now: NOW }).parked;
+      sessions: [], interactions: [], plans: {}, feed: [], now: NOW }).followUp;
     const items = ["newer", "older"].map((id) => entries.find((item) => item.kind === "task" && item.todo.id === id)!);
     expect(items).not.toContain(undefined);
     await act(async () => root.render(<ParkedTaskRows items={items} />));

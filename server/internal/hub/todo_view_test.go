@@ -409,3 +409,65 @@ func TestTodoItemRelayedToItsManager(t *testing.T) {
 		t.Fatalf("m-0c0c0c got %+v", last)
 	}
 }
+
+func TestPartialTodoListCannotCertifyDeletion(t *testing.T) {
+	for _, status := range []int{200, 206, 503} {
+		answer := listOf("M", status, `{"todos":[]}`)
+		if got := completeTodoAnswer(&answer); got != (status == 200) {
+			t.Fatalf("status %d complete=%t", status, got)
+		}
+	}
+}
+
+// Both managers own X. Even if the last list cached B, the stamped delete removes only A's X.
+func TestSidebarDeleteSameID(t *testing.T) {
+	h, srv, _ := newBusHub(t)
+	type owner struct {
+		mu     sync.Mutex
+		exists bool
+	}
+	connect := func(id string) *owner {
+		o := &owner{exists: true}
+		connectGuardManager(t, h, srv.URL, id, func(method string, raw json.RawMessage) (any, error) {
+			if method != assistantwire.MethodHTTP {
+				return map[string]any{}, nil
+			}
+			var r assistantwire.HTTPRequest
+			if err := json.Unmarshal(raw, &r); err != nil {
+				return nil, err
+			}
+			o.mu.Lock()
+			defer o.mu.Unlock()
+			body := `{"todos":[]}`
+			if r.Method == http.MethodDelete && r.Path == "/api/v1/todos/X" {
+				o.exists = false
+				body = `{}`
+			} else if o.exists {
+				body = `{"todos":[{"id":"X"}]}`
+			}
+			return assistantwire.HTTPResponse{Status: http.StatusOK, Body: []byte(body)}, nil
+		})
+		return o
+	}
+	a, b := connect(assistantwire.AssistantID), connect("m-0c0c0c")
+	todoViewGet(t, h, srv, "/api/v1/todos", nil)
+	h.noteTodoOwner("X", "m-0c0c0c")
+	req, err := http.NewRequest(http.MethodDelete, srv.URL+"/api/v1/todos/X", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	req.Header.Set("X-Persona-Manager", assistantwire.AssistantID)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if resp.StatusCode != http.StatusOK || a.exists || !b.exists {
+		t.Fatalf("DELETE A/X returned %d; remaining A=%t B=%t", resp.StatusCode, a.exists, b.exists)
+	}
+}

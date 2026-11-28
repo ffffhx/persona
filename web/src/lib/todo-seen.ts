@@ -23,11 +23,15 @@ export async function setTodoSeen(id: string, seen: boolean, after = 0): Promise
   if (!cur) return;
   // putTodo: a /todos answer asked for before this is older and must not put the old mark back
   putTodo({ ...cur, seen_at: seen ? new Date(Math.max(Date.now(), after)).toISOString() : null });
+  const mergeMark = (mark: Todo["seen_at"]) => {
+    const fresh = getState().todos.find(t => t.id === cur.id && t.manager === cur.manager);
+    if (fresh) putTodo({ ...fresh, seen_at: mark ?? null });
+  };
   try {
     const r = await api<{ todo: Todo }>(`/todos/${enc(id)}/seen`, { method: seen ? "PUT" : "DELETE" });
-    putTodo({ ...r.todo, seen_at: r.todo.seen_at ?? null });
+    mergeMark(r.todo.seen_at);
   } catch (e) {
-    putTodo({ ...cur, seen_at: cur.seen_at ?? null });
+    mergeMark(cur.seen_at);
     throw e;
   }
 }

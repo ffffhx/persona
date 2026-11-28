@@ -63,6 +63,7 @@ export interface TaskReview {
 }
 
 export interface Supervision {
+  waits?: { at: string };
   supervisor: string;
   done_when?: string[];
   /** Latest per-entry reports/checks. Absent on older hubs; done_when owns text and order. */

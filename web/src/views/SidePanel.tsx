@@ -163,7 +163,7 @@ function body(p: Panel) {
     case "conversation-tasks":
       return <ConversationTasksPanel key={JSON.stringify([p.manager, p.mid, p.sid])} sid={p.sid} manager={p.manager} onClose={closePanel} />;
     case "task":
-      return <TaskPanel key={p.todo} todoId={p.todo} onClose={closePanel} />;
+      return <TaskPanel key={JSON.stringify([p.manager, p.todo])} manager={p.manager} todoId={p.todo} onClose={closePanel} />;
     case "agent":
       // never a subagent's own conversation: openPanel opens its parent's instead (#5030, lib/subagent-link.ts)
       return <AgentPanel key={`${p.mid}/${p.sid}`} mid={p.mid} sid={p.sid} onClose={closePanel} />;

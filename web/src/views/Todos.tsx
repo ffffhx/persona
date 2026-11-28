@@ -209,9 +209,10 @@ export function TodosView({
   // none, the open one, which it follows. Each stays set after its dialog closes, so the dialog leaves with the to-do
   // it showed.
   const [handoverId, setHandoverId] = useState<string>();
-  const [deleteId, setDeleteId] = useState<string>();
+  const [deleteTarget, setDeleteTarget] = useState<Todo>();
+  const deleteId = deleteTarget?.id;
   // A row's menu (#4429), where it opens and whether the row's checkbox showed the to-do open; the day picker it opens
-  const [rowMenu, setRowMenu] = useState<{ id: string; at: MenuAt; open: boolean } | null>(null);
+  const [rowMenu, setRowMenu] = useState<{ id: string; manager?: string; at: MenuAt; open: boolean } | null>(null);
   const [dueFor, setDueFor] = useState<string>();
   const [deleting, setDeleting] = useState(false);
   const [retrying, setRetrying] = useState(false);
@@ -446,7 +447,7 @@ export function TodosView({
     toast(t("todos.seen_moved"), "ok", { label: t("lib-agents.undo"), run: () => void setTodoSeen(id, false).catch(failed) });
   }, []);
   const opened = seenOn && selectedId !== undefined ? todos.find((td) => td.id === selectedId) : undefined;
-  const openedJustDone = opened !== undefined && triage(opened, lookup, Date.now(), restored.get(opened.id) ?? 0, superseded.has(opened.id)).section === "just_done";
+  const openedJustDone = opened !== undefined && !opened.task_results && triage(opened, lookup, Date.now(), restored.get(opened.id) ?? 0, superseded.has(opened.id)).section === "just_done";
   useEffect(() => {
     if (openedJustDone && !decided.current.has(selectedId!)) seenOnLeave.current = selectedId;
   }, [openedJustDone, selectedId]);
@@ -602,15 +603,15 @@ export function TodosView({
     setHandoverId(id);
     setHandoverOpen(true);
   };
-  const askDelete = (id: string) => {
-    setDeleteId(id);
+  const askDelete = (todo: Todo) => {
+    setDeleteTarget(todo);
     setDeleteConfirm(true);
   };
   // stable, so the memoized rows keep the same props
-  const openRowMenu = useCallback((todo: Todo, at: MenuAt, open: boolean) => setRowMenu({ id: todo.id, at, open }), []);
-  const menuTodo = rowMenu ? todos.find((x) => x.id === rowMenu.id) : undefined;
+  const openRowMenu = useCallback((todo: Todo, at: MenuAt, open: boolean) => setRowMenu({ id: todo.id, manager: todo.manager, at, open }), []);
+  const menuTodo = rowMenu ? todos.find((x) => x.id === rowMenu.id && x.manager === rowMenu.manager) : undefined;
   const handoverTodo = handoverId ? todos.find((x) => x.id === handoverId) : activeTodo;
-  const deleteTodoShown = todos.find((x) => x.id === deleteId);
+  const deleteTodoShown = todos.find((x) => x.id === deleteId && x.manager === deleteTarget?.manager);
   const dueTodo = todos.find((x) => x.id === dueFor);
   // the to-do went (deleted elsewhere, another assistant): its menu and the dialogs opened for it go with it, and do
   // not come back with it
@@ -636,7 +637,7 @@ export function TodosView({
     const id = deleteTodoShown.id;
     setDeleting(true);
     try {
-      await deleteTodo(id);
+      await deleteTodo(id, deleteTodoShown.manager);
     } catch (e) {
       toast(t("todos.delete_failed", { error: errorText(e) }), "error");
       return;
@@ -645,7 +646,7 @@ export function TodosView({
     }
     // The todo is gone on the hub: close and drop it now, not after refresh() (seconds on a busy hub), so it cannot
     // be deleted a second time (the hub answers 404 for it).
-    dropTodo(id);
+    dropTodo(id, deleteTodoShown.manager);
     setDeleteConfirm(false);
     // a row's menu can delete another to-do than the one open: that one stays open
     if (id === activeTodo?.id || id === selectedId) {
@@ -751,7 +752,7 @@ export function TodosView({
                 open={checksAsOpen(selectedTodo, sectionOf.get(selectedTodo.id))}
                 onToggleDone={(open) => toggleDone(selectedTodo, open)}
                 onOpenHandover={() => openHandover()}
-                onDeleteClick={() => askDelete(selectedTodo.id)}
+                onDeleteClick={() => askDelete(selectedTodo)}
               />
             </div>
           )}
@@ -1003,7 +1004,7 @@ export function TodosView({
               open={checksAsOpen(activeTodo, sectionOf.get(activeTodo.id))}
               onToggleDone={(open) => toggleDone(activeTodo, open)}
               onOpenHandover={() => openHandover()}
-              onDeleteClick={() => askDelete(activeTodo.id)}
+              onDeleteClick={() => askDelete(activeTodo)}
             />
           ) : (
             <div className="flex flex-1 items-center justify-center text-[13px] text-ink-3">
@@ -1038,7 +1039,7 @@ export function TodosView({
             save: (patch) => void savePlan(menuTodo.id, patch),
             pickDue: () => setDueFor(menuTodo.id),
             handOver: () => openHandover(menuTodo.id),
-            remove: () => askDelete(menuTodo.id),
+            remove: () => askDelete(menuTodo),
           })}
         />
       )}
@@ -1933,6 +1934,7 @@ function askText(ix: Interaction | undefined): string {
 const TodoRequestGraph = lazy(() => import("./TodoRequestGraph"));
 const TaskBriefPanel = lazy(() => import("./assistant/TaskBrief").then((m) => ({ default: m.TaskBriefPanel })));
 const TaskBriefHistory = lazy(() => import("./assistant/TaskBrief").then((m) => ({ default: m.TaskBriefHistory })));
+const TaskResultReads = lazy(() => import("./assistant/TaskResultReads"));
 const BriefResultExtras = lazy(() => import("./assistant/TaskBrief").then((m) => ({ default: m.BriefResultExtras })));
 // the question a failed start's tab stopped on, answered on its page (#10365): only for such a failure
 const ShellQuestion = lazy(() => import("./ShellQuestionCard"));
@@ -2175,6 +2177,7 @@ function TodoDetail({
   return (
     // a page's reading width (DESIGN_SYSTEM 2.5 "Widths", as the inbox's detail): a wide window centers it (audit item 75)
     <div className="mx-auto flex min-h-full w-full max-w-[760px] flex-col p-6 sm:p-8" data-testid="todo-detail">
+      {!!todo.task_results?.length && <Suspense fallback={null}><TaskResultReads todo={todo} /></Suspense>}
       {/* Title Row with ⋯ menu */}
       <div className="flex items-center justify-between gap-3">
         <input

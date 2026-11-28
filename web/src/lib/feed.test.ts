@@ -21,12 +21,15 @@ import {
   sendRouted,
   setRoute,
   startFailure,
+  startPlan,
   startInFlight,
   type FeedItem,
   type TaskPlan,
 } from "./feed";
 import { conversationCards } from "./assistant-views";
 import { retryOnLauncher, TASK_RETRY_LAUNCHER_FEATURE } from "./start-retry";
+import { assistantEntries } from "./assistant-entries";
+import { defaultManager } from "./manager-choice";
 import { getPanel, openPanel } from "./panel";
 import { getState, markConversationDeleted, refreshTodos, reset } from "./store";
 import type { Todo } from "./todos";
@@ -313,7 +316,7 @@ describe("routing the next message to a task", () => {
   it("gives the conversation back to Persona once the kept task is gone", async () => {
     const fetcher = vi.fn()
       .mockResolvedValueOnce({ ok: false, status: 409, text: async () => JSON.stringify({ error: "这个任务没有在跑的 Agent" }) })
-      .mockResolvedValueOnce({ ok: true, status: 200, text: async () => JSON.stringify({ todos: [] }) });
+      .mockResolvedValueOnce({ ok: true, status: 200, text: async () => JSON.stringify({ todos: [], complete_managers: ["assistant"] }) });
     await tasks("task-gone");
     vi.stubGlobal("fetch", fetcher);
     setRoute("route-gone", "task-gone");
@@ -524,4 +527,36 @@ it("discards a feed response arriving after deletion, including its plan and car
   expect(getFeedState().plans.late).toBeUndefined();
   expect(getFeedState().taskCards[sid]).toBeUndefined();
   reset();
+});
+
+it("R2-6 atomically swaps Start for its bound task while GET /todos is still pending", async () => {
+  const plan: TaskPlan = {id:"atomic", conversation:"atomic-main", state:"open", tasks:[{title:"deliver",machine:"M",cwd:"",prompt:""}]};
+  const bound = {...plan,state:"started",tasks:[{...plan.tasks[0],todo_id:"bound"}]};
+  const full: Todo = {id:"bound",title:"deliver",plan_id:plan.id,origin:plan.conversation,created_at:"",updated_at:"",task_results:[{id:"done",text:"report"}]};
+  const state = getFeedState();
+  state.plans[plan.id] = plan;
+  const rows = () => {
+    const lists = assistantEntries({conversation:plan.conversation,main:plan.conversation,manager:defaultManager(),
+      todos:getState().todos,sessions:[],interactions:[],feed:[],plans:stateNow()});
+    return Object.values(lists).flat().filter(row => row.kind === "plan" && row.plan.id === plan.id || row.kind === "task" && row.todo.id === full.id)
+      .map(row => row.kind);
+  };
+  const stateNow = () => getFeedState().plans;
+  let release!: (r: Response) => void;
+  vi.stubGlobal("fetch", vi.fn(async (url:string) => String(url).includes("/start")
+    ? new Response(JSON.stringify({plan:bound})) : new Promise<Response>(r => { release = r; })));
+  try {
+    expect(rows()).toEqual(["plan"]);
+    await startPlan(plan,false);
+    expect(rows()).toEqual(["task"]);
+    release(new Response(JSON.stringify({todos:[full],complete_managers:[defaultManager()]})));
+    await vi.waitFor(() => expect(getState().todos.find(t=>t.id===full.id)?.task_results).toEqual(full.task_results));
+    expect(rows()).toEqual(["task"]);
+    getFeedState().plans[plan.id] = plan; // the reverse order: /todos arrived before the plan push
+    expect(rows()).toEqual(["task"]);
+  } finally {
+    delete getFeedState().plans[plan.id];
+    vi.unstubAllGlobals();
+    reset();
+  }
 });

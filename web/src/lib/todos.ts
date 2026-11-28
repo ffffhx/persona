@@ -1,5 +1,5 @@
 import { formatDate, t } from "../i18n";
-import { currentHeaders, noteItemManager } from "./manager-choice";
+import { currentHeaders, defaultManager, stampedHeaders } from "./manager-choice";
 import { acceptanceStands, reviewState, type Supervision } from "./supervision";
 import type { LineageStep, TaskBrief } from "./brief";
 import type { RuleSuggestion } from "./rule-suggestion";
@@ -38,10 +38,17 @@ export interface TodoSpace {
   linked_at: string;
 }
 
+export interface TaskResult {
+  ask_round?: string;
+  id: string; text: string; seen?: boolean; legacy?: boolean; machine_id?: string; session_id?: string; item_id?: string;
+}
+
 /** What the hub last read of a PR on GitHub (pr_status.go). */
 export interface PRFacts { url: string; state: "open" | "merged" | "closed"; draft: boolean; review: "required" | "approved" | "changes_requested" | "pending"; checks: "failure" | "pending" | "success" | "none"; conflicts: boolean; checked_at: string }
 
 export interface Todo {
+  task_results?: TaskResult[];
+  cancelled_at?: string;
   id: string;
   title: string;
   notes?: string;
@@ -788,9 +795,8 @@ export async function updateTodo(id: string, patch: TodoPatch): Promise<Todo> {
   return r.todo;
 }
 
-export async function deleteTodo(id: string): Promise<void> {
-  await api(`/todos/${enc(id)}`, { method: "DELETE" });
-  noteItemManager(`/todos/${encodeURIComponent(id)}`, undefined);
+export async function deleteTodo(id: string, manager = defaultManager()): Promise<void> {
+  await api(`/todos/${enc(id)}`, { method: "DELETE", headers: stampedHeaders(manager) });
 }
 
 export async function linkAgentToTodo(todoId: string, mid: string, sid: string): Promise<void> {
