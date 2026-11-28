@@ -136,3 +136,11 @@ describe("UI 6：样式", () => {
     expect(html).toContain("var(--hue-green)");
   });
 });
+
+it("wraps diagnostic text in a compact overview stat instead of clipping its last word", () => {
+  const reason = "Last probe failed · Authorization expired (invalid_grant)";
+  const card = doc(draw([{ type: "stat_grid", stats: [{ label: "AGY", value: "42%", detail: reason }] }], { compact: true }));
+  const detail = Array.from(card.querySelectorAll("div")).find(el => el.firstChild?.nodeType === Node.TEXT_NODE && el.textContent === reason);
+  expect(detail?.classList.contains("truncate")).toBe(false);
+  expect(detail?.classList.contains("[overflow-wrap:anywhere]")).toBe(true);
+});

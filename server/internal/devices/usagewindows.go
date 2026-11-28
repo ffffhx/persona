@@ -190,7 +190,16 @@ func (u *usageWindowsHub) poll(ctx context.Context, sources []usageSource, now t
 func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAccount {
 	var live []proto.UsageAccount
 	for _, a := range in {
-		if now.Sub(a.SampledAt) > usageHubMaxAge {
+		// A failed probe or heartbeat cannot extend the life of a known sample.
+		at := a.SampledAt
+		if at.IsZero() && a.Probe != nil && a.Probe.At != nil {
+			at = *a.Probe.At
+		}
+		if at.IsZero() {
+			if a.RetainUntil == nil || now.After(*a.RetainUntil) {
+				continue
+			}
+		} else if now.Sub(at) > usageHubMaxAge {
 			continue
 		}
 		var wins []proto.UsageWindow
@@ -200,7 +209,7 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 			}
 			wins = append(wins, w)
 		}
-		if len(wins) == 0 && a.Balance == nil {
+		if len(wins) == 0 && a.Balance == nil && a.Probe == nil {
 			continue
 		}
 		a.Windows = wins
@@ -280,7 +289,7 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 		members := groups[r]
 		sort.SliceStable(members, func(i, j int) bool { return members[i].SampledAt.After(members[j].SampledAt) })
 		newest := members[0]
-		acct := proto.UsageAccount{Provider: newest.Provider, Name: newest.Name, Plan: newest.Plan, Balance: newest.Balance, SampledAt: newest.SampledAt, Problem: newest.Problem}
+		acct := proto.UsageAccount{Provider: newest.Provider, Name: newest.Name, Plan: newest.Plan, Balance: newest.Balance, RetainUntil: newest.RetainUntil, SampledAt: newest.SampledAt, Problem: newest.Problem}
 		// A gateway's name is one somebody gave the account; the machines only know "Codex Pro".
 		naming := -1
 		for i, m := range members {
@@ -296,9 +305,30 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 			minutes int
 			model   string
 		}
+		// Old nodes can relay the same reporter snapshot without per-window times.
+		// Reuse the explicit observation for that exact account sample and slot.
+		type observation struct {
+			slot
+			accountAt int64
+		}
+		explicit := map[observation]time.Time{}
+		for _, m := range members {
+			for _, w := range m.Windows {
+				if w.SampledAt != nil {
+					k := observation{slot{w.WindowMinutes, w.Model}, m.SampledAt.UnixMilli()}
+					if w.SampledAt.After(explicit[k]) {
+						explicit[k] = *w.SampledAt
+					}
+				}
+			}
+		}
 		bySlot := map[slot]proto.UsageWindow{}
+		windowTimes := map[slot]time.Time{}
 		var sources, machines []string
 		for _, m := range members {
+			if p := m.Probe; p != nil && (acct.Probe == nil || p.At != nil && (acct.Probe.At == nil || p.At.After(*acct.Probe.At))) {
+				acct.Probe = p
+			}
 			if acct.Plan == "" && m.Plan != "" { // the newest sample that knows the plan names the account
 				acct.Plan = m.Plan
 				if naming < 0 {
@@ -310,12 +340,31 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 			machines = append(machines, m.Machines...)
 			for _, w := range m.Windows {
 				k := slot{w.WindowMinutes, w.Model}
-				if _, ok := bySlot[k]; !ok {
+				at := m.SampledAt
+				if w.SampledAt != nil {
+					at = *w.SampledAt
+				} else if known, ok := explicit[observation{k, m.SampledAt.UnixMilli()}]; ok {
+					at = known
+				}
+				prev, exists := windowTimes[k]
+				if !exists || at.After(prev) || at.Equal(prev) && w.SampledAt != nil && bySlot[k].SampledAt == nil {
+					windowTimes[k] = at
 					bySlot[k] = w
 				}
 			}
 		}
-		for _, w := range bySlot {
+		for k, w := range bySlot {
+			if at := windowTimes[k]; !at.IsZero() && now.Sub(at) > usageHubMaxAge {
+				continue
+			}
+			if acct.Probe != nil {
+				at := windowTimes[k]
+				if !at.IsZero() {
+					w.SampledAt = &at
+					deadline := at.Add(accountStaleAfter(acct, false))
+					w.StaleAt = &deadline
+				}
+			}
 			acct.Windows = append(acct.Windows, w)
 		}
 		if acct.Windows == nil {
@@ -334,9 +383,12 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 		gateway := len(newest.Sources) > 0 && !newest.Local
 		after := accountStaleAfter(acct, gateway)
 		// stale now (a gateway may say so itself), and when it will be if nothing newer comes (#1905)
-		acct.Stale = now.Sub(acct.SampledAt) > after || gateway && newest.Stale
-		staleAt := acct.SampledAt.Add(after)
-		acct.StaleAt = &staleAt
+		acct.Stale = gateway && newest.Stale
+		if !acct.SampledAt.IsZero() {
+			staleAt := acct.SampledAt.Add(after)
+			acct.StaleAt = &staleAt
+			acct.Stale = acct.Stale || !now.Before(staleAt)
+		}
 		out = append(out, acct)
 	}
 
@@ -453,6 +505,12 @@ func usageAccountID(a proto.UsageAccount) string {
 // window reset or Codex weekly-only) use usageHubLongWindowStaleAfter (48h) so idle accounts are not flagged expired
 // after 30 minutes while their 7-day window still has days remaining.
 func accountStaleAfter(acct proto.UsageAccount, gateway bool) time.Duration {
+	if acct.Probe != nil {
+		if acct.Probe.RefreshSeconds >= 60 && acct.Probe.RefreshSeconds <= 86400 {
+			return time.Duration(acct.Probe.RefreshSeconds) * time.Second
+		}
+		return 5 * time.Minute
+	}
 	if gateway {
 		return usageGatewayStaleAfter
 	}
@@ -467,8 +525,23 @@ func accountStaleAfter(acct proto.UsageAccount, gateway bool) time.Duration {
 	return usageHubLongWindowStaleAfter
 }
 
-// readAgyQuotaBalances reads non-secret prepaid balance entries (e.g. DeepSeek API balance) and actively probed Codex
-// windows stored by the local agyquota extension so pay-as-you-go accounts and fresh Codex probes join usage.windows.
+type reportedWindows struct {
+	ID        string    `json:"id"`
+	Provider  string    `json:"provider"`
+	Name      string    `json:"name"`
+	Plan      string    `json:"plan"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Windows   []struct {
+		Label     string     `json:"label"`
+		Minutes   int        `json:"minutes"`
+		Used      float64    `json:"used"`
+		SampledAt *time.Time `json:"sampled_at"`
+		ResetsAt  *time.Time `json:"resets_at"`
+	} `json:"windows"`
+	Probe *proto.UsageProbe `json:"probe,omitempty"`
+}
+
+// readAgyQuotaBalances adds the extension’s AGY windows, balance reports and Codex samples to usage.windows.
 func readAgyQuotaBalances(personaHome string, now time.Time) []proto.UsageAccount {
 	if strings.TrimSpace(personaHome) == "" {
 		return nil
@@ -483,30 +556,20 @@ func readAgyQuotaBalances(personaHome string, now time.Time) []proto.UsageAccoun
 			MachineName string    `json:"machine_name"`
 			ReportedAt  time.Time `json:"reported_at"`
 			Balances    []struct {
-				ID        string    `json:"id"`
-				Provider  string    `json:"provider"`
-				Name      string    `json:"name"`
-				Plan      string    `json:"plan"`
-				Available bool      `json:"available"`
-				Currency  string    `json:"currency"`
-				Total     string    `json:"total"`
-				Granted   string    `json:"granted"`
-				ToppedUp  string    `json:"topped_up"`
-				UpdatedAt time.Time `json:"updated_at"`
+				Probe     *proto.UsageProbe `json:"probe,omitempty"`
+				ID        string            `json:"id"`
+				Provider  string            `json:"provider"`
+				Name      string            `json:"name"`
+				Plan      string            `json:"plan"`
+				Available bool              `json:"available"`
+				Currency  string            `json:"currency"`
+				Total     string            `json:"total"`
+				Granted   string            `json:"granted"`
+				ToppedUp  string            `json:"topped_up"`
+				UpdatedAt time.Time         `json:"updated_at"`
 			} `json:"balances"`
-			CodexAccounts []struct {
-				ID        string    `json:"id"`
-				Provider  string    `json:"provider"`
-				Name      string    `json:"name"`
-				Plan      string    `json:"plan"`
-				UpdatedAt time.Time `json:"updated_at"`
-				Windows   []struct {
-					Label    string     `json:"label"`
-					Minutes  int        `json:"minutes"`
-					Used     float64    `json:"used"`
-					ResetsAt *time.Time `json:"resets_at"`
-				} `json:"windows"`
-			} `json:"codex_accounts"`
+			Accounts      []reportedWindows `json:"accounts"`
+			CodexAccounts []reportedWindows `json:"codex_accounts"`
 		} `json:"machines"`
 	}
 	if json.Unmarshal(data, &snap) != nil {
@@ -514,22 +577,19 @@ func readAgyQuotaBalances(personaHome string, now time.Time) []proto.UsageAccoun
 	}
 	var out []proto.UsageAccount
 	for mid, m := range snap.Machines {
+		start := len(out)
 		machineName := cmp.Or(strings.TrimSpace(m.MachineName), strings.TrimSpace(m.MachineID), mid)
 		for idx, b := range m.Balances {
 			total := strings.TrimSpace(b.Total)
-			if total == "" {
+			if total == "" && b.Probe == nil {
 				continue
 			}
 			sampled := b.UpdatedAt
-			if sampled.IsZero() {
-				sampled = m.ReportedAt
-			}
-			if sampled.IsZero() || now.Sub(sampled) > usageHubMaxAge {
-				continue
-			}
+
 			provider := cmp.Or(strings.TrimSpace(b.Provider), "claude")
 			name := cmp.Or(strings.TrimSpace(b.Name), strings.TrimSpace(b.ID), "Balance")
-			out = append(out, proto.UsageAccount{
+			account := proto.UsageAccount{
+				Probe:     reporterProbe(b.Probe),
 				Provider:  provider,
 				Name:      name,
 				Plan:      strings.TrimSpace(b.Plan),
@@ -538,56 +598,73 @@ func readAgyQuotaBalances(personaHome string, now time.Time) []proto.UsageAccoun
 				Local:     true,
 				Machines:  []string{machineName},
 				Origin:    fmt.Sprintf("agyquota:%s/%s/%d", mid, cmp.Or(b.ID, name), idx),
-				Balance: &proto.UsageBalance{
+			}
+			if total != "" {
+				account.Balance = &proto.UsageBalance{
 					Available: b.Available,
 					Currency:  strings.ToUpper(strings.TrimSpace(b.Currency)),
 					Total:     total,
 					Granted:   strings.TrimSpace(b.Granted),
 					ToppedUp:  strings.TrimSpace(b.ToppedUp),
-				},
-			})
+				}
+			}
+			out = append(out, account)
 		}
 		for idx, c := range m.CodexAccounts {
 			sampled := c.UpdatedAt
-			if sampled.IsZero() {
-				sampled = m.ReportedAt
-			}
-			if sampled.IsZero() || now.Sub(sampled) > usageHubMaxAge {
+
+			wins := c.liveWindows(now)
+			if len(wins) == 0 && c.Probe == nil {
 				continue
 			}
-			var wins []proto.UsageWindow
-			for _, w := range c.Windows {
-				if w.Minutes <= 0 || w.Used < 0 || w.Used > 100 {
-					continue
-				}
-				if w.ResetsAt != nil && !w.ResetsAt.After(now) {
-					continue
-				}
-				wins = append(wins, proto.UsageWindow{
-					Label:         cmp.Or(strings.TrimSpace(w.Label), proto.WindowLabel(w.Minutes)),
-					WindowMinutes: w.Minutes,
-					UsedPercent:   w.Used,
-					ResetsAt:      w.ResetsAt,
-				})
-			}
-			if len(wins) == 0 {
-				continue
-			}
-			provider := cmp.Or(strings.TrimSpace(c.Provider), "codex")
 			name := cmp.Or(strings.TrimSpace(c.Name), "Codex")
 			out = append(out, proto.UsageAccount{
-				Provider:  provider,
-				Name:      name,
-				Plan:      strings.TrimSpace(c.Plan),
-				Windows:   wins,
-				SampledAt: sampled.UTC(),
-				Local:     true,
-				Machines:  []string{machineName},
-				Origin:    fmt.Sprintf("agyquota-codex:%s/%s/%d", mid, cmp.Or(c.ID, name), idx),
+				Probe: reporterProbe(c.Probe), Provider: cmp.Or(strings.TrimSpace(c.Provider), "codex"), Name: name, Plan: strings.TrimSpace(c.Plan),
+				SampledAt: sampled.UTC(), Windows: wins, Local: true, Machines: []string{machineName},
+				Origin: fmt.Sprintf("agyquota-codex:%s/%s/%d", mid, cmp.Or(c.ID, name), idx),
 			})
+		}
+		for _, c := range m.Accounts {
+			if len(c.Windows) == 0 && c.UpdatedAt.IsZero() && c.Probe == nil {
+				continue
+			}
+			ref := "agyquota/" + mid + ":" + c.ID
+			out = append(out, proto.UsageAccount{
+				Provider: "agy", Name: "AGY " + cmp.Or(c.Name, c.ID), SampledAt: c.UpdatedAt.UTC(),
+				Windows: c.liveWindows(now), Local: true, Machines: []string{machineName},
+				Probe: reporterProbe(c.Probe), Origin: ref, Ref: ref,
+			})
+		}
+		// Without either clock, bound display by this snapshot's arrival, without
+		// reporting the arrival as a successful probe or sample.
+		until := m.ReportedAt.Add(usageHubMaxAge)
+		for i := start; i < len(out); i++ {
+			a := &out[i]
+			if a.SampledAt.IsZero() && a.Probe.At == nil {
+				a.RetainUntil = &until
+			}
 		}
 	}
 	return out
+}
+
+func (c reportedWindows) liveWindows(now time.Time) []proto.UsageWindow {
+	var wins []proto.UsageWindow
+	for _, w := range c.Windows {
+		if w.Minutes <= 0 || w.Used < 0 || w.Used > 100 || w.ResetsAt != nil && !w.ResetsAt.After(now) {
+			continue
+		}
+		wins = append(wins, proto.UsageWindow{Label: cmp.Or(strings.TrimSpace(w.Label), proto.WindowLabel(w.Minutes)), WindowMinutes: w.Minutes, UsedPercent: w.Used, ResetsAt: w.ResetsAt, SampledAt: w.SampledAt})
+	}
+	return wins
+}
+
+// The reporter used a five-minute refresh before it recorded individual attempts.
+func reporterProbe(p *proto.UsageProbe) *proto.UsageProbe {
+	if p == nil {
+		return &proto.UsageProbe{RefreshSeconds: 300}
+	}
+	return p
 }
 
 // usageWindowRoutes: GET /api/v1/usage/windows, the accounts' windows for the sidebar's usage bars. Read-only, from

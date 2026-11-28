@@ -510,7 +510,7 @@ function StatGrid({ item, compact }: { item: UIItem; compact?: boolean }) {
               </div>
               {/* UI version 6: the stat's trend, under its number (beside it, a narrow column would cut the number short) */}
               {st.spark && <Sparkline spark={st.spark} width={64} height={18} className="mt-1" />}
-              {st.detail && <div className={cx("mt-0.5 truncate text-[11.5px] tabular-nums", tone === "neutral" ? "text-ink-3" : TEXT[tone])}>{st.detail}</div>}
+              {st.detail && <div className={cx("mt-0.5 whitespace-normal [overflow-wrap:anywhere] text-[11.5px] tabular-nums", tone === "neutral" ? "text-ink-3" : TEXT[tone])}>{st.detail}</div>}
             </div>
           );
         })}

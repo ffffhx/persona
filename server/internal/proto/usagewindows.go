@@ -12,6 +12,8 @@ import (
 
 // UsageWindow is one rate-limit window of one account.
 type UsageWindow struct {
+	SampledAt *time.Time `json:"sampled_at,omitempty"` // Last observation of this individual window.
+	StaleAt   *time.Time `json:"stale_at,omitempty"`
 	// Label is the window's length as people say it: "5h", "7d" (see WindowLabel).
 	Label         string  `json:"label"`
 	WindowMinutes int     `json:"window_minutes"`
@@ -32,6 +34,14 @@ type UsageBalance struct {
 	ToppedUp  string `json:"topped_up,omitempty"`
 }
 
+// UsageProbe describes a reporter check independently of the last usable sample.
+// Older snapshots have no attempt time. Reason is empty on success.
+type UsageProbe struct {
+	At             *time.Time `json:"at,omitempty"`
+	Reason         string     `json:"reason,omitempty"`
+	RefreshSeconds int        `json:"refresh_seconds"`
+}
+
 // UsageAccount is one subscription account as one source saw it (a node's answer) or as the hub merged it.
 type UsageAccount struct {
 	// ID is set by the hub: a short digest of the provider and the windows' identity, stable while the windows are.
@@ -44,6 +54,7 @@ type UsageAccount struct {
 	// Balance is present for pay-as-you-go accounts that report a real remaining monetary balance instead of
 	// percentage rate-limit windows.
 	Balance *UsageBalance `json:"balance,omitempty"`
+	Probe   *UsageProbe   `json:"probe,omitempty"`
 	// SampledAt is when the source wrote the newest of these numbers (not when we read them).
 	SampledAt time.Time `json:"sampled_at"`
 	// Stale: the sample is older than the collector's schedule allows (its source has not been written to for a
@@ -53,6 +64,8 @@ type UsageAccount struct {
 	// A client that keeps this answer while refreshes fail judges stale itself, Stale || now >= StaleAt, so old numbers
 	// fade however long ago it last heard from the hub, and no client hard-codes the thresholds.
 	StaleAt *time.Time `json:"stale_at,omitempty"`
+	// RetainUntil bounds offline display for legacy reports that lack both a sample and a probe time.
+	RetainUntil *time.Time `json:"retain_until,omitempty"`
 
 	// Where the numbers came from (#2595), set by the hub. Local: an agent's own files on one of the machines
 	// (docs/server/usage-windows.md); Sources: the names of the account-pool gateways that reported it

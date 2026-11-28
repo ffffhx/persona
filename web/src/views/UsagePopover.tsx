@@ -7,7 +7,7 @@ import { navigate } from "../lib/router";
 import { getState } from "../lib/store";
 import { balanceTone, formatBalanceAmount, pace, planNote, remainingPercent, remainingTone, resetLabel, sampleAge, sourceNames, windowKey, type PaceState, type UnconnectedProvider, type UsageAccount, type UsageBalance, type UsageWindow } from "../lib/usage-windows";
 import { cx, EASE } from "../ui/atoms";
-import { Meter, remainingTextClass } from "./UsageBars";
+import { Meter, probeText, remainingTextClass } from "./UsageBars";
 
 const PACE_TEXT: Record<PaceState, string> = { over: "text-orange", under: "text-green", on: "text-ink-3" };
 const paceLabel = (s: PaceState) => (s === "over" ? tr("usage.pace_over") : s === "under" ? tr("usage.pace_under") : tr("usage.pace_on"));
@@ -96,12 +96,13 @@ function AccountSection({ a, now }: { a: UsageAccount; now: number }) {
   const from = sourceNames(a);
   const plan = planNote(a);
   const problem = problemText(a);
+  const status = probeText(a);
   return (
     <section aria-label={a.name} className={cx("flex flex-col gap-2", a.stale && "opacity-70")}>
       <header className="flex flex-col gap-0.5">
         <div className="flex items-baseline gap-2">
           <h3 className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-ink">{a.name}</h3>
-          <span className="shrink-0 whitespace-nowrap text-[11px] text-ink-3">{a.stale ? tr("usage.stale_age", { age: sampleAge(a.sampled_at, now) }) : sampleAge(a.sampled_at, now)}</span>
+          {(Date.parse(a.sampled_at) > 0) && <span className="shrink-0 whitespace-nowrap text-[11px] text-ink-3">{a.stale ? tr("usage.stale_age", { age: sampleAge(a.sampled_at, now) }) : sampleAge(a.sampled_at, now)}</span>}
         </div>
         {(from.length > 0 || plan) && (
           <div data-usage-source className="flex min-w-0 items-baseline gap-1.5 text-[11px] text-ink-3">
@@ -110,6 +111,7 @@ function AccountSection({ a, now }: { a: UsageAccount; now: number }) {
             <span className="min-w-0 truncate" title={tr("usage.sources_title", { sources: from.join(" · ") })}>{from.join(" · ")}</span>
           </div>
         )}
+        {status && <small>{status}</small>}
         {problem && <div className="text-[11px] leading-snug text-orange">{problem}</div>}
       </header>
       {a.windows.map((w) => (
@@ -166,6 +168,7 @@ function WindowRow({ name, w, now }: { name: string; w: UsageWindow; now: number
         {p && p.state !== "on" && <span className={cx("shrink-0 whitespace-nowrap", PACE_TEXT[p.state])}>{paceLabel(p.state)}</span>}
         <span className="min-w-0 flex-1 truncate text-right text-ink-3">{resetLabel(w.resets_at, now)}</span>
       </div>
+      {w.stale_at && now >= Date.parse(w.stale_at) && <small>{tr("usage.probe_expired")}</small>}
       <Meter used={w.used_percent} expected={p?.expected} label={label} tall />
     </div>
   );

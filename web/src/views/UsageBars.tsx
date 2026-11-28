@@ -2,7 +2,7 @@
 // a popover with every window of every account, its reset countdown, when it was sampled and whether use is ahead of or
 // behind an even pace. Hidden entirely while the hub has no data.
 import { type ComponentType, useEffect, useRef, useState } from "react";
-import { t as tr } from "../i18n";
+import { formatDate, t as tr } from "../i18n";
 import { balanceTone, formatBalanceAmount, liveAccounts, remainingPercent, remainingTone, resetLabel, sidebarWindows, sourceNames, topAccounts, useUsageWindows, windowKey, type RemainingTone, type UnconnectedProvider, type UsageAccount } from "../lib/usage-windows";
 import { cx, useNow } from "../ui/atoms";
 import { lazyOverlay } from "./LazyOverlay";
@@ -28,6 +28,27 @@ export function Meter({ used, expected, label, tall }: { used: number; expected?
     </div>
   );
 }
+
+/** Keep the attempt clock separate from the last usable numbers, including pre-probe snapshots. */
+export function probeText(a: UsageAccount): string {
+  const p = a.probe;
+  if (!p) return a.stale ? tr("usage.stale_title") : "";
+  if (!(Date.parse(p.at || a.sampled_at) > 0)) return tr("usage.probe_unknown");
+  const time = formatDate(p.at || a.sampled_at, { dateStyle: "short", timeStyle: "medium" });
+  const resultKey = !p.at ? "usage.probe_sample" : p.reason ? "usage.probe_failure" : "usage.probe_success";
+  const result = tr(resultKey, { time });
+  const reason = p.reason ? tr(probeReasons[p.reason] ?? "usage.probe_error") : "";
+  return [result, a.stale && tr("usage.probe_expired"), reason].filter(Boolean).join(" · ");
+}
+
+const probeReasons: Readonly<Record<string, string>> = {
+  invalid_grant: "usage.probe_invalid_grant",
+  rejected: "usage.probe_rejected",
+  network: "usage.probe_network",
+  rate_limit: "usage.probe_rate_limit",
+  timeout: "usage.probe_timeout",
+  not_logged_in: "usage.probe_not_logged_in",
+};
 
 const EMPTY_UNCONNECTED: readonly UnconnectedProvider[] = [];
 
@@ -68,16 +89,20 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now: fixe
       >
         {top.map((a) => {
           const from = sourceNames(a);
+          const status = probeText(a);
           const title = [from.length ? tr("usage.sources_title", { sources: from.join(" · ") }) : "", a.stale ? tr("usage.stale_title") : ""].filter(Boolean).join(" · ");
           if (!a.windows.length && a.balance) {
             const amount = formatBalanceAmount(a.balance, a.balance.total);
             const tone = balanceTone(a.balance);
             return (
-              <span key={a.id} data-usage-balance={a.id} className={cx("flex items-baseline gap-2", a.stale && "opacity-60")} title={title || undefined}>
-                <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink-3">{a.name}</span>
-                <span className={cx("shrink-0 text-[11.5px] tabular-nums", TONE_TEXT[tone])}>
-                  {a.balance.available ? tr("usage.balance_remaining", { amount }) : tr("usage.balance_unavailable")}
+              <span key={a.id} data-usage-balance={a.id} className={cx("flex flex-col gap-1", a.stale && "opacity-60")} title={title || undefined}>
+                <span className="flex items-baseline gap-2">
+                  <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink-3">{a.name}</span>
+                  <span className={cx("shrink-0 text-[11.5px] tabular-nums", TONE_TEXT[tone])}>
+                    {a.balance.available ? tr("usage.balance_remaining", { amount }) : tr("usage.balance_unavailable")}
+                  </span>
                 </span>
+                {status && <small>{status}</small>}
               </span>
             );
           }
@@ -85,6 +110,7 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now: fixe
           return (
             <span key={a.id} data-usage-account={a.id} className={cx("flex flex-col gap-1", a.stale && "opacity-60")} title={title || undefined}>
               <span className="truncate text-[11.5px] font-medium leading-tight text-ink-2">{a.name}</span>
+              {status && <small>{status}</small>}
               <span className="flex flex-col gap-1">
                 {wins.map((w) => {
                   const rem = remainingPercent(w.used_percent);
@@ -103,6 +129,7 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now: fixe
                         <span className={cx("shrink-0 tabular-nums", TONE_TEXT[tone])}>{tr("usage.remaining_compact", { percent: shown(rem) })}</span>
                         {reset && <span className="ml-auto shrink-0 text-right text-[10.5px] text-ink-3">{reset}</span>}
                       </span>
+                      {w.stale_at && now >= Date.parse(w.stale_at) && <small>{tr("usage.probe_expired")}</small>}
                       <Meter used={w.used_percent} label={label} />
                     </span>
                   );

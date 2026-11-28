@@ -270,3 +270,57 @@ describe("where the numbers came from (#2595)", () => {
     }
   });
 });
+
+describe("reporter probe outcomes", () => {
+  it.each([
+    ["", "成功"],
+    ["failed", "探测出错"],
+    ["timeout", "超时"],
+    ["invalid_grant", "认证失效（invalid_grant）"],
+    ["network", "网络错误"],
+    ["rate_limit", "限流（429）"],
+    ["not_logged_in", "未登录"],
+  ])("shows the attempt time and result in both views (%s)", (reason, label) => {
+    const a = account("agy", 15, 25, {
+      sampled_at: iso(-H),
+      stale: true,
+      probe: { at: iso(-60_000), refresh_seconds: 300, reason },
+    });
+    for (const View of [UsageBars, UsagePopover]) {
+      const html = renderToStaticMarkup(<View accounts={[a]} now={NOW} />);
+      expect(html).toContain("09:59:00");
+      expect(html).toContain(reason ? "失败" : "成功");
+      expect(html).toContain(label);
+      expect(html).toContain("已过期 · 刷新窗口内无新样本");
+    }
+  });
+  it("keeps a failed first attempt visible without inventing a sample or a balance", () => {
+    const a = account("ds", 0, 0, { windows: [], sampled_at: "0001-01-01T00:00:00Z", probe: { at: iso(0), reason: "network", refresh_seconds: 300 } });
+    const html = renderToStaticMarkup(<UsageBars accounts={[a]} now={NOW} />);
+    expect(html).toContain("网络错误");
+    expect(html).not.toContain("progressbar");
+    expect(html).not.toContain("0001");
+  });
+});
+
+it("labels only the expired window when a partial check refreshes the account", () => {
+  const a = account("agy", 12, 20, {probe:{at:iso(0),refresh_seconds:300}});
+  a.windows[0].stale_at = iso(-1);
+  a.windows[1].stale_at = iso(300_000);
+  for (const View of [UsageBars, UsagePopover]) {
+    const html = renderToStaticMarkup(<View accounts={[a]} now={NOW}/>);
+    expect(html.match(/已过期 · 刷新窗口内无新样本/g)).toHaveLength(1);
+    expect(html.indexOf("已过期")).toBeLessThan(html.lastIndexOf("7d"));
+  }
+});
+
+it("renders a legacy balance without claiming a successful or year-one sample", () => {
+  const a = account("legacy", 0, 0, {sampled_at:"0001-01-01T00:00:00Z",windows:[],
+    balance:{available:true,total:"18",currency:"CNY"},probe:{refresh_seconds:300}});
+  for (const View of [UsageBars, UsagePopover]) {
+    const html = renderToStaticMarkup(<View accounts={[a]} now={NOW}/>);
+    expect(html).toContain("无探测或采样时间记录");
+    expect(html).not.toContain("成功");
+    expect(html).not.toContain("年前");
+  }
+});
