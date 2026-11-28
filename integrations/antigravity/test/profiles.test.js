@@ -22,6 +22,7 @@ test('overlapping starts, follow-up calls and model discovery use the selected p
   // override, wrong token store or inherited host HOME fails the child before it can answer.
   writeFileSync(bin, `#!/bin/sh
 [ "$ANTIGRAVITY_CLI_CONFIG_DIR" = "$HOME/.gemini/antigravity-cli" ] || exit 9
+[ "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = 1 ] || exit 10
 exec "${process.execPath}" "${fake}" "$HOME" "$@"
 `)
   chmodSync(bin, 0o700)
