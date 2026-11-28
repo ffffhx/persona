@@ -440,6 +440,27 @@ end to end in `integrations/dsh/e2e/assistant.mjs`.
 
 ### Antigravity CLI
 
+The companion declares two account profiles in `integrations/antigravity/lib/runtime.js`.
+The paths below are relative to the node user's home.
+
+| Launcher | ACP process HOME |
+| --- | --- |
+| `agy-pro` | `~/.config/herdr-app/data/antigravity-profiles/pro/home` |
+| `agy-ultra` | `~/.config/herdr-app/data/antigravity-profiles/ultra/home` |
+| `agy` | The same home and ACP process as `agy-pro` |
+
+An AGY task with no launcher uses Pro. A managed AGY launcher can select either profile with
+a `HOME=...` line in its Env. The node expands a leading `~/` and sends only HOME to the local
+companion. An unknown HOME fails the start. Each profile reads its own settings, models and
+transcripts, and its sessions continue on that profile's ACP process. The explicit companion
+option `--agy-dir` overrides Pro's CLI data directory.
+
+To enable the definitions in a future node release, run `go generate ./internal/runtimepkg`
+from `server/` before building `./cmd/personad`. Use the rebuilt node and its matching companion.
+The companion advertises the launchers when it connects. A node using the built-in supervisor
+loads the embedded package. An independently supervised companion must also run the updated
+package. Profile homes must already contain the intended CLI account for authenticated work.
+
 The session's `last_text` preview contains assistant response text after the latest explicit user input. A new user
 input clears the previous reply preview, including input with no visible text. Thinking and tool records leave it empty
 until the assistant writes response text. This keeps user-authored questions out of awaiting-reply detection while

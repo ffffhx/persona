@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -145,7 +146,7 @@ func TestManagedAgyLauncherUsesUnderlyingRuntimeModels(t *testing.T) {
 	hello := paseoEngineHello()
 	hello["runtime"], hello["agent"], hello["launcher"] = "agy", "agy", "agy"
 	hello["caps"].(map[string]any)["models"] = true
-	hello["launchers"] = []map[string]any{{"name": "agy", "agent": "agy", "models": []map[string]any{{"id": "advertised-model"}}}}
+	hello["launchers"] = []map[string]any{{"name": "agy", "agent": "agy", "env": map[string]string{"HOME": filepath.Join(n.home, "pro")}, "models": []map[string]any{{"id": "advertised-model"}}}}
 	host := dialRuntime(t, n, hello)
 	host.answer = func(method string, _ json.RawMessage) (any, error) {
 		if method == "launchers.models" {

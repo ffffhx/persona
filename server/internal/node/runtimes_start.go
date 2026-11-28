@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -61,6 +62,51 @@ func (n *Node) runtimeStart(ctx context.Context, p runtimeStartParams) (*proto.S
 	return s, instead, err, true
 }
 
+// addAgyStartProfile forwards only HOME from the selected launcher to the local ACP
+// companion. A managed launcher's on-demand settings take precedence over its preset.
+func (n *Node) addAgyStartProfile(ctx context.Context, h *runtimeConn, name string, params map[string]any) error {
+	if h.id() != agyRuntimeID {
+		return nil
+	}
+	if h.isDaemon() {
+		return fmt.Errorf("Antigravity profile starts require a local runtime")
+	}
+	def, ok := h.launcherNamed(name)
+	if !ok || name == "" {
+		def, _ = h.launcherNamed("agy-pro")
+	}
+	var env struct {
+		Home string `json:"HOME"`
+	}
+	if json.Unmarshal(def.Env, &env) != nil || env.Home == "" {
+		return fmt.Errorf("the connected Antigravity runtime lacks profile support")
+	}
+	if m, managed := n.managedLauncher(name); managed && m.AgentType() == agyAgent {
+		if m.Withheld {
+			if err := n.ensureManaged(ctx, name); err != nil {
+				return err
+			}
+			m, managed = n.managedLauncher(name)
+			if !managed || m.Withheld || m.AgentType() != agyAgent {
+				return fmt.Errorf("Antigravity launcher %q changed during start", name)
+			}
+		}
+		for _, kv := range launcherEnvVars(m.Env) {
+			if kv[0] == "HOME" {
+				env.Home = proto.ExpandHome(kv[1], n.home)
+			}
+		}
+	}
+	if !filepath.IsAbs(env.Home) {
+		return fmt.Errorf("Antigravity launcher HOME must be absolute")
+	}
+	params["env"] = map[string]string{"HOME": filepath.Clean(env.Home)}
+	if name != "" {
+		params["launcher"] = name
+	}
+	return nil
+}
+
 // runtimeStartOn starts a session in runtime h (session.start): the directory, the first message, the launcher picked
 // and what the form chose with it (model, permission mode, effort), the kind of agent a launcher it does not have
 // starts (agent_type, caps.same_kind), the session to continue. Fields are sent only when set: a runtime that knows
@@ -88,6 +134,9 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 		if v != "" {
 			params[k] = v
 		}
+	}
+	if err := n.addAgyStartProfile(ctx, h, p.Launcher, params); err != nil {
+		return nil, nil, err
 	}
 	if p.Shell {
 		params["shell_launcher"] = true

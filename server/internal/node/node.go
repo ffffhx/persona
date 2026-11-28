@@ -1294,6 +1294,13 @@ func (n *Node) handle(ctx context.Context, method string, params json.RawMessage
 	case "session.start.options":
 		return n.workSessionOptions(ctx, p.Name, p.ConfiguredAgent, p.Host, p.Configured, true)
 	case "session.start", devicewire.MethodStartWorkSession:
+		if p.ResumeSessionID == "" && p.Launcher == "" && p.AgentType == agyAgent {
+			p.Launcher = "agy-pro"
+			h, _ := n.startRuntimeIn(withStartHost(ctx, p.Host), p.Launcher)
+			if h == nil || h.id() != agyRuntimeID || h.isDaemon() {
+				return nil, workStartRefused("work_launcher_unavailable", "The Antigravity profile runtime is unavailable.")
+			}
+		}
 		if p.ResumeSessionID != "" {
 			unlock := n.recovery.lock(p.ResumeSessionID)
 			defer unlock()
@@ -1418,6 +1425,11 @@ func (n *Node) handle(ctx context.Context, method string, params json.RawMessage
 			if s, instead, err, ok := n.runtimeStart(withStartHost(ctx, p.Host), rp); ok {
 				res, err := n.creationResult(s, err, p.ResumeSessionID, p.CreationID, p.Incarnation)
 				return withInstead(res, err, instead)
+			}
+			// A disconnected companion cannot apply an AGY profile in a terminal.
+			if m, ok := n.managedLauncher(p.Launcher); (ok && m.AgentType() == agyAgent) ||
+				(!ok && (p.Launcher == "agy" || p.Launcher == "agy-pro" || p.Launcher == "agy-ultra") && !shellLauncherNames()[p.Launcher]) {
+				return nil, workStartRefused("work_launcher_unavailable", "The Antigravity profile runtime is unavailable.")
 			}
 		}
 		if err := n.checkStartHost(p.Host); err != nil {

@@ -3,7 +3,7 @@ import { contextWrapped, wirePackageName } from '../../runtime-sdk/lib/compat.js
 // Antigravity (agy) runtime for Persona (docs/integrations/runtimes.md).
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, join, normalize } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { createRuntime, installCurrent, interactionId, page, RpcError, snippet, summaryOf, verifyPackage } from '../../runtime-sdk/index.js'
 import { isAssistantDir } from '../../runtime-sdk/lib/identity.js'
@@ -24,8 +24,6 @@ import {
   RUNTIME,
   stepsToItems,
   transcriptStatus,
-  toAgyId,
-  toPersonaId,
   workspacePathOf,
 } from './map.js'
 
@@ -33,9 +31,138 @@ import {
 const UNKNOWN_MODEL = /\bunknown model\b|\bmodel_not_found\b/i
 const SIGNED_OUT = /\b(?:sign(?:ed)?|log(?:ged)?)[ -]?in\b/i
 
+// ACP keeps its account for the life of the process. Each profile owns its client, model catalog
+// and native transcript directory. The runtime socket and the package update lifecycle are shared.
 export function createAgyRuntime(options = {}) {
   const home = options.home || homedir()
-  const agyDir = options.agyDir || process.env.ANTIGRAVITY_CLI_CONFIG_DIR || join(home, '.gemini', 'antigravity-cli')
+  const root = join(home, '.config', 'herdr-app', 'data', 'antigravity-profiles')
+  const log = options.log || ((m) => console.error(m))
+  const profiles = new Map()
+  const launchers = ['agy', 'agy-pro', 'agy-ultra'].map((name) => ({
+    name, agent: RUNTIME, models: [],
+    env: { HOME: join(root, name === 'agy-ultra' ? 'ultra' : 'pro', 'home') },
+  }))
+  const [alias, pro, ultra] = launchers
+  function selected(params) {
+    const def = launchers.find((l) => l.name === params.launcher) || pro
+    const profileHome = params.env?.HOME ?? def.env.HOME
+    const profile = profiles.get(normalize(profileHome))
+    if (!profile) throw new RpcError('Unknown Antigravity profile HOME', 'invalid_params')
+    return profile.driver
+  }
+  function session(id) {
+    const def = id?.startsWith('agy-ultra-') ? ultra : pro
+    return profiles.get(def.env.HOME).driver
+  }
+  const driver = {
+    listSessions: async () => (await Promise.all([...profiles.values()].map((p) => p.driver.listSessions()))).flat(),
+    start: (p) => selected(p).start(p),
+    models: (p) => selected(p).models(p),
+    check: (p) => selected(p).check(p),
+    cursor: (id) => session(id).cursor(id),
+    watchChanged: (id, ...args) => session(id).watchChanged(id, ...args),
+  }
+  for (const method of ['items', 'item', 'send', 'interrupt', 'rename', 'close', 'modes', 'rewind']) {
+    driver[method] = (p) => session(p.session_id)[method](p)
+  }
+
+  const update = options.update?.store && typeof options.update.name === 'string' && typeof options.update.hash === 'string'
+    ? { ...options.update, name: wirePackageName(options.update.name) }
+    : undefined
+  const idleCheckMs = options.idleCheckMs ?? 5000
+  let want = ''
+  const bad = new Set()
+  let installing = false
+  let exiting = false
+  let idleTimer
+  let stopped = false
+  let catalogTimer
+  const rt = createRuntime(driver, {
+    runtime: RUNTIME,
+    name: LABEL,
+    agent: RUNTIME,
+    version: '0.1.0',
+    launcher: 'agy',
+    modelSwitch: true,
+    launchers,
+    assistant: true,
+    socketPath: options.socketPath,
+    log,
+    ...(update ? { package: { name: update.name, hash: update.hash }, onUpdate: (offer) => void takeUpdate(offer) } : {}),
+    retryMs: options.retryMs,
+  })
+  for (const def of [pro, ultra]) {
+    const profileHome = def.env.HOME
+    const agyDir = (def === pro && options.agyDir) || join(profileHome, '.gemini', 'antigravity-cli')
+    const env = { HOME: profileHome, ANTIGRAVITY_CLI_CONFIG_DIR: agyDir }
+    const profile = createProfile(options, rt, def.name, env, def === pro ? PREFIX : 'agy-ultra-', (catalog) => {
+      Object.assign(def, catalog)
+      if (def === pro) Object.assign(alias, catalog)
+      rt.launchersChanged(launchers)
+    }, () => { if (want) void maybeExit() })
+    profiles.set(profileHome, profile)
+  }
+
+  function idle() {
+    return [...profiles.values()].every((p) => p.idle())
+  }
+  function stop() {
+    stopped = true
+    clearInterval(idleTimer)
+    clearInterval(catalogTimer)
+    rt.stop()
+    return Promise.all([...profiles.values()].map((p) => p.stop()))
+  }
+  async function maybeExit() {
+    if (!want || !update?.exit || stopped || exiting || !idle()) return
+    exiting = true
+    const target = want
+    clearInterval(idleTimer)
+    await stop()
+    update.exit(target)
+  }
+
+  async function takeUpdate(offer) {
+    if (!update || installing || stopped || exiting || offer?.name !== update.name ||
+        offer.hash === update.hash || offer.hash === want || bad.has(offer.hash)) return
+    installing = true
+    try {
+      const { hash, files } = verifyPackage(await rt.fetchPackage(update.name), update.name)
+      if (stopped || exiting || hash === update.hash || bad.has(hash)) return
+      installCurrent(update.store, hash, files)
+      log(`installed ${update.name} ${hash.slice(0, 12)} from the node (running ${update.hash.slice(0, 12)})`)
+      if (!update.exit) return
+      want = hash
+      clearInterval(idleTimer)
+      idleTimer = setInterval(() => { void maybeExit() }, idleCheckMs)
+      idleTimer.unref?.()
+      await maybeExit()
+    } catch (err) {
+      bad.add(offer.hash)
+      log(`${update.name} update to ${String(offer?.hash || '').slice(0, 12)} failed: ${err.message}`)
+    } finally {
+      installing = false
+    }
+  }
+
+  return {
+    start() {
+      const refresh = () => selected({}).models({ refresh: true }).catch((err) => log(`agy model discovery error: ${err.message}`))
+      void refresh()
+      catalogTimer = setInterval(refresh, 300_000)
+      catalogTimer.unref?.()
+      return rt.start()
+    },
+    stop,
+    idle,
+  }
+}
+
+function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdle) {
+  const agyDir = env.ANTIGRAVITY_CLI_CONFIG_DIR
+  const toPersonaId = (rawId) => prefix + rawId
+  const toAgyId = (pid) => pid.slice(prefix.length)
+  const home = options.home || homedir()
   const personadBin = daemonBinary(home, options)
   const agyBin = options.agyBin || join(home, '.local', 'bin', 'agy')
   const log = options.log || ((m) => console.error(m))
@@ -69,6 +196,7 @@ export function createAgyRuntime(options = {}) {
 
   const acp = new AgyAcpClient({
     bin: existsSync(agyBin) ? agyBin : 'agy',
+    env,
     log,
     onPermissionRequest: async (params) => handlePermissionRequest(params),
   })
@@ -76,7 +204,6 @@ export function createAgyRuntime(options = {}) {
   let catalog = []
   let catalogAt = 0
   let catalogFlight
-  let catalogTimer
   // One agy acp process can keep the model list it had when the account's plan lapsed or the CLI signed out (#10368).
   let discoveredGeneration = -1 // the agy acp generation running when the latest successful discovery began
   let signedOut = false // the latest discovery failed because the CLI is signed out
@@ -84,23 +211,13 @@ export function createAgyRuntime(options = {}) {
   let freshRejection // a replacement process rejected this model too: { generation, model, listed }
   const catalogAbort = new AbortController()
   let stopped = false
-  const update = options.update?.store && typeof options.update.name === 'string' && typeof options.update.hash === 'string'
-    ? { ...options.update, name: wirePackageName(options.update.name) }
-    : undefined
-  const idleCheckMs = options.idleCheckMs ?? 5000
-  let want = ''
-  const bad = new Set()
-  let installing = false
-  let exiting = false
-  let idleTimer
   let leases = 0 // runtime calls, turns and native reads that use agy acp, each held for its whole run (#10368)
   let recycling // while agy acp is being replaced: new users wait for it and start on the new process
-  const launchers = [{ name: 'agy', agent: RUNTIME, models: [] }]
 
   function publishModels(entries = catalog) {
     catalog = mapModels(entries, readAgySettings().model)
     const selected = catalog.find((model) => model.default)
-    rt.launchersChanged([{ name: 'agy', agent: RUNTIME, model: selected?.name || readAgySettings().model || '', models: catalog }])
+    publishCatalog({ model: selected?.name || readAgySettings().model || '', models: catalog })
   }
 
   async function models(params = {}) {
@@ -110,7 +227,7 @@ export function createAgyRuntime(options = {}) {
     }
     if (!catalogFlight) {
       const generation = acp.generation
-      catalogFlight = discoverModels(acp.bin, { signal: catalogAbort.signal }).then((entries) => {
+      catalogFlight = discoverModels(acp.bin, { env: { ...process.env, ...env }, signal: catalogAbort.signal }).then((entries) => {
         if (!stopped) {
           catalogAt = Date.now()
           discoveredGeneration = generation
@@ -145,7 +262,7 @@ export function createAgyRuntime(options = {}) {
       return await fn()
     } finally {
       leases--
-      if (want) void maybeExit()
+      onIdle()
     }
   }
 
@@ -242,39 +359,6 @@ export function createAgyRuntime(options = {}) {
     }
     rt.sessionsChanged()
   }
-
-  const rt = createRuntime(
-    {
-      listSessions,
-      items,
-      cursor,
-      item,
-      send,
-      interrupt,
-      start,
-      rename,
-      close,
-      modes,
-      models,
-      check,
-      rewind,
-      watchChanged,
-    },
-    {
-      runtime: RUNTIME,
-      name: LABEL,
-      agent: RUNTIME,
-      version: '0.1.0',
-      launcher: 'agy',
-      modelSwitch: true,
-      launchers,
-      assistant: true,
-      socketPath: options.socketPath,
-      log,
-      ...(update ? { package: { name: update.name, hash: update.hash }, onUpdate: (offer) => void takeUpdate(offer) } : {}),
-      retryMs: options.retryMs,
-    },
-  )
 
   acp.on('update', (params) => {
     const rawId = params?.sessionId
@@ -450,7 +534,7 @@ export function createAgyRuntime(options = {}) {
     } finally {
       asks.delete(ac)
       if (asks.size === 0 && permissionAsks.get(rawId) === asks) permissionAsks.delete(rawId)
-      if (want) setImmediate(() => { void maybeExit() })
+      setImmediate(onIdle)
     }
 
     if (res?.allow && allowOpt) {
@@ -838,7 +922,7 @@ export function createAgyRuntime(options = {}) {
         rev: Math.max(1, parsed.toSeq),
         last_text: (hasTranscript || steps.length > 0) ? parsed.lastText : snippet(summary?.Preview || ''),
         model: sessionModels.get(rawId),
-        launcher: 'agy',
+        launcher,
         agent_label: LABEL,
         ...(!running && (parsed.turnError || promptFailures.get(rawId)?.fields)),
       }
@@ -858,7 +942,7 @@ export function createAgyRuntime(options = {}) {
   // empty page here would take a new Claude Code session (no transcript yet) for an Antigravity one.
   function ownedId(sessionId) {
     const id = String(sessionId ?? '').trim()
-    if (!id.startsWith(PREFIX)) throw new RpcError(`Antigravity has no session ${id}`, 'not_found')
+    if (!id.startsWith(prefix)) throw new RpcError(`Antigravity has no session ${id}`, 'not_found')
     return toAgyId(id)
   }
 
@@ -895,7 +979,7 @@ export function createAgyRuntime(options = {}) {
 
   function mcpServersFor(pid, isAsst) {
     if (!existsSync(personadBin)) return []
-    return mcpServers(personadBin, pid, isAsst)
+    return mcpServers(personadBin, pid, isAsst, home)
   }
 
   /** A runtime call that uses agy acp, under a lease. A process from before the CLI signed in again is replaced first. */
@@ -1018,7 +1102,7 @@ export function createAgyRuntime(options = {}) {
         updated_at: new Date().toISOString(),
         rev: 1,
         model: sessionModels.get(rawId),
-        launcher: 'agy',
+        launcher,
         effort: sessionModes.get(rawId)?.effort,
         agent_label: LABEL,
         space_id: cwd,
@@ -1197,7 +1281,7 @@ export function createAgyRuntime(options = {}) {
             }
           } finally {
             leases--
-            if (want) void maybeExit()
+            onIdle()
           }
         })
       turn.promise = promise
@@ -1299,7 +1383,7 @@ export function createAgyRuntime(options = {}) {
       return { prompt: target.text, restore: 'conversation', code_restored: false, input_cleared: true }
     } finally {
       rewinding.delete(pid)
-      if (want) void maybeExit()
+      onIdle()
     }
   }
 
@@ -1328,45 +1412,10 @@ export function createAgyRuntime(options = {}) {
     return leases === 0 && !recycling && activeTurns.size === 0 && rewinding.size === 0 && checkTurns.size === 0 && !rt.busy()
   }
 
-  async function maybeExit() {
-    if (!want || !update?.exit || stopped || exiting || !idle()) return
-    exiting = true
-    const target = want
-    clearInterval(idleTimer)
-    await stop()
-    update.exit(target)
-  }
-
-  async function takeUpdate(offer) {
-    if (!update || installing || stopped || exiting || offer?.name !== update.name ||
-        offer.hash === update.hash || offer.hash === want || bad.has(offer.hash)) return
-    installing = true
-    try {
-      const { hash, files } = verifyPackage(await rt.fetchPackage(update.name), update.name)
-      if (stopped || exiting || hash === update.hash || bad.has(hash)) return
-      installCurrent(update.store, hash, files)
-      log(`installed ${update.name} ${hash.slice(0, 12)} from the node (running ${update.hash.slice(0, 12)})`)
-      if (!update.exit) return
-      want = hash
-      clearInterval(idleTimer)
-      idleTimer = setInterval(() => { void maybeExit() }, idleCheckMs)
-      idleTimer.unref?.()
-      await maybeExit()
-    } catch (err) {
-      bad.add(offer.hash)
-      log(`${update.name} update to ${String(offer?.hash || '').slice(0, 12)} failed: ${err.message}`)
-    } finally {
-      installing = false
-    }
-  }
-
   /** Resolves once agy is gone. */
   function stop() {
     stopped = true
-    clearInterval(idleTimer)
-    clearInterval(catalogTimer)
     catalogAbort.abort()
-    rt.stop()
     // A turn's transcript poll would otherwise keep running; acp.stop() fails the prompts themselves.
     for (const turn of activeTurns.values()) {
       clearInterval(turn.pollTimer)
@@ -1379,13 +1428,8 @@ export function createAgyRuntime(options = {}) {
   }
 
   return {
-    start: () => {
-      void models().catch((err) => log(`agy model discovery error: ${err.message}`))
-      catalogTimer = setInterval(() => { void models({ refresh: true }).catch((err) => log(`agy model discovery error: ${err.message}`)) }, 300_000)
-      catalogTimer.unref?.()
-      return rt.start()
-    },
-    stop,
+    driver: { listSessions, items, cursor, item, send, interrupt, start, rename, close, modes, models, check, rewind, watchChanged },
     idle,
+    stop,
   }
 }

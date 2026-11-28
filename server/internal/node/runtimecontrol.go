@@ -3,6 +3,7 @@ package node
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -20,6 +21,8 @@ import (
 // runtimeLauncher is one of a runtime's entries for the new-session form (runtime.hello's launchers).
 type runtimeLauncher struct {
 	Name string `json:"name"`
+	// Local AGY starts use the advertised HOME. Other runtimes own the format of their metadata.
+	Env json.RawMessage `json:"env,omitempty"`
 	// Model is shown next to it (the provider's default model).
 	Model string `json:"model,omitempty"`
 	// Agent is what it starts: "claude" for Claude Code (the form's Claude choices, the apps' Claude controls), else
@@ -112,6 +115,7 @@ func (h *runtimeConn) launcherList() []runtimeLauncher {
 				if l.Model != "" && entry.Model == "" {
 					entry.Model = l.Model
 				}
+				entry.Env = l.Env
 				entry.Agent = l.Agent
 				entry.Models = l.Models
 				entry.AutoAccept = l.AutoAccept

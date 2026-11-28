@@ -121,6 +121,9 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		if pickedEffort != "" {
 			startParams["effort"] = pickedEffort
 		}
+		if err := n.addAgyStartProfile(ctx, h, launcher, startParams); err != nil {
+			return "", err
+		}
 		s, err := n.runtimeStartWith(ctx, h, startParams)
 		if err != nil {
 			return "", err

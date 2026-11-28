@@ -12,6 +12,7 @@ export class AgyAcpClient extends EventEmitter {
   constructor(options = {}) {
     super()
     this.bin = options.bin || 'agy'
+    this.env = options.env
     this.args = options.args || ['acp']
     this.log = options.log || (() => {})
     this.onPermissionRequest = options.onPermissionRequest || null
@@ -50,7 +51,7 @@ export class AgyAcpClient extends EventEmitter {
     this.generation += 1
     const child = spawn(this.bin, [...this.args, '--log-file', nativeLog], {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, PATH: `${extraPath}:${process.env.PATH || ''}` },
+      env: { ...process.env, PATH: `${extraPath}:${process.env.PATH || ''}`, ...this.env },
     })
     this.proc = child
     this.nativeLogs.set(child, { directory, file: nativeLog })
