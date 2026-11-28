@@ -115,6 +115,9 @@ test('session.start checks the resolved profile before launching ACP and rereads
   await assert.rejects(start({ launcher: 'agy-ultra' }), protectedUltra)
   await assert.rejects(start({ launcher: 'managed', env: { HOME: homes['agy-ultra'] }, prompt: 'task' }), protectedUltra)
   await assert.rejects(start({ launcher: 'agy-ultra', assistant: true }), protectedUltra)
+  const ultra = { launcher: 'agy-ultra', cwd: home }
+  await assert.rejects(node.peer.call('launchers.check', { ...ultra, prompt: 'fixture' }), protectedUltra)
+  await assert.rejects(node.peer.call('launchers.models', { ...ultra, refresh: true }), protectedUltra)
   assert.equal(existsSync(join(homes['agy-ultra'], 'launched')), false)
   for (const params of [{}, { launcher: 'agy' }, { launcher: 'agy-pro' }]) {
     assert.equal(await start(params), 'agy-pro')

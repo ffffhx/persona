@@ -249,34 +249,12 @@ export function createAgyRuntime(options = {}) {
   }
 }
 
-function checkProfileProtection(home, profile) {
-  const file = process.env.AGY_PROFILE_PROTECTION_FILE || join(home, '.persona', 'agy-profile-protection.json')
-  let config
-  try {
-    config = JSON.parse(readFileSync(file, 'utf8'))
-  } catch (err) {
-    if (err.code === 'ENOENT') return
-    throw new RpcError('Cannot read AGY profile protection configuration', 'agy_protection_config_invalid')
-  }
-  const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
-  if (!object(config) || (config.protected_until !== undefined && !object(config.protected_until))) {
-    throw new RpcError('Invalid AGY profile protection configuration', 'agy_protection_config_invalid')
-  }
-  const until = config.protected_until?.[profile]
-  if (until === undefined) return
-  const deadline = typeof until === 'string' ? Date.parse(until) : NaN
-  if (!Number.isFinite(deadline)) throw new RpcError('Invalid AGY profile protection deadline', 'agy_protection_config_invalid')
-  if (Date.now() < deadline) {
-    const name = profile === 'ultra' ? 'Ultra' : 'Pro'
-    throw new RpcError(`${name} 正在保护期，暂时不接任务`, 'agy_profile_protected', { agy_profile: profile })
-  }
-}
-
 function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdle, sessionOwner) {
   const agyDir = env.ANTIGRAVITY_CLI_CONFIG_DIR
   const toPersonaId = (rawId) => prefix + rawId
   const toAgyId = (pid) => pid.startsWith(prefix) ? pid.slice(prefix.length) : pid.slice(PREFIX.length)
   const home = options.home || homedir()
+  const profile = launcher === 'agy' ? 'default' : launcher.slice(4)
   const personadBin = daemonBinary(home, options)
   const agyBin = options.agyBin || join(home, '.local', 'bin', 'agy')
   const log = options.log || ((m) => console.error(m))
@@ -328,6 +306,28 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   let leases = 0 // runtime calls, turns and native reads that use agy acp, each held for its whole run (#10368)
   let recycling // while agy acp is being replaced: new users wait for it and start on the new process
 
+  function checkProtection() {
+    const file = process.env.AGY_PROFILE_PROTECTION_FILE || join(home, '.persona', 'agy-profile-protection.json')
+    const invalid = () => new RpcError('Invalid AGY profile protection configuration', 'agy_protection_config_invalid')
+    let config
+    try {
+      config = JSON.parse(readFileSync(file, 'utf8'))
+    } catch (err) {
+      if (err.code === 'ENOENT') return
+      throw invalid()
+    }
+    const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+    if (!object(config) || (config.protected_until !== undefined && !object(config.protected_until))) throw invalid()
+    const until = config.protected_until?.[profile]
+    if (until === undefined) return
+    const deadline = typeof until === 'string' ? Date.parse(until) : NaN
+    if (!Number.isFinite(deadline) || !/(Z|[+-]\d{2}:\d{2})$/.test(until)) throw invalid()
+    if (Date.now() < deadline) {
+      const name = profile[0].toUpperCase() + profile.slice(1)
+      throw new RpcError(`${name} 正在保护期，暂时不接任务`, 'agy_profile_protected', { agy_profile: profile })
+    }
+  }
+
   function publishModels(entries = catalog) {
     catalog = mapModels(entries, readAgySettings().model)
     const selected = catalog.find((model) => model.default)
@@ -340,6 +340,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
       return { agent: RUNTIME, models: catalog }
     }
     if (!catalogFlight) {
+      checkProtection()
       const generation = acp.generation
       catalogFlight = discoverModels(acp.bin, { env: { ...process.env, ...env }, signal: catalogAbort.signal }).then((entries) => {
         if (!stopped) {
@@ -1113,6 +1114,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   }
 
   async function check(params) {
+    checkProtection()
     if (!params.cwd || !params.prompt) throw new Error('Availability checks require a temporary workspace and prompt')
     return busyCall(async () => {
       const started = Date.now()
@@ -1213,9 +1215,8 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   }
 
   async function start(params) {
-    // Only named profile drivers receive starts. Managed launchers and task defaults
-    // have already resolved to this driver's canonical launcher.
-    checkProfileProtection(home, launcher.slice('agy-'.length))
+    // Managed and default launchers have resolved to this profile.
+    checkProtection()
     return busyCall(async () => {
       const cwd = params.cwd || home
       const isAsst = Boolean(params.assistant) || isAssistantDir(cwd)
