@@ -236,7 +236,7 @@ func TestAgyManagedProbesAndStartsUseSameAccount(t *testing.T) {
 			}
 			raw, err := nodeCall(t, n, "launchers.check", args)
 			var check proto.LauncherCheck
-			if err != nil || json.Unmarshal(raw, &check) != nil || check.Model != p || check.OK != (p == "pro") {
+			if err != nil || json.Unmarshal(raw, &check) != nil || check.Model != p || check.Profile != p || check.OK != (p == "pro") {
 				t.Fatalf("check %s: %s %v", p, raw, err)
 			}
 		}
@@ -244,5 +244,49 @@ func TestAgyManagedProbesAndStartsUseSameAccount(t *testing.T) {
 		if err != nil || !strings.Contains(string(res), "agy-"+p+"-task") {
 			t.Fatalf("start %s: %s %v", p, res, err)
 		}
+	}
+}
+
+func TestAgyCatalogReplacementBeforeStartRPC(t *testing.T) {
+	withShellLaunchers(t)
+	n, _ := runtimeNode(t)
+	rt := dialRuntime(t, n, agyProfileHello(n.home))
+	for _, change := range []string{"removed", "rebound", "different agent"} {
+		t.Run(change, func(t *testing.T) {
+			m := proto.ManagedLauncher{Name: "team", Agent: "agy", Env: "HOME=~/.config/herdr-app/data/antigravity-profiles/ultra/home"}
+			n.setCatalog([]proto.ManagedLauncher{m})
+			ctx := n.withAgyDispatch(t.Context(), m.Name)
+			chosen, _ := n.startRuntimeIn(ctx, m.Name)
+			if chosen == nil {
+				t.Fatal("fixture did not select AGY")
+			}
+			switch change {
+			case "removed":
+				n.setCatalog(nil)
+			case "rebound":
+				m.Env = "HOME=~/.config/herdr-app/data/antigravity-profiles/pro/home"
+				n.setCatalog([]proto.ManagedLauncher{m})
+			case "different agent":
+				m.Agent = "codex"
+				n.setManaged([]proto.ManagedLauncher{m})
+			}
+			_, _, err := n.runtimeStartOn(ctx, chosen, runtimeStartParams{Launcher: m.Name, Cwd: n.home})
+			if err == nil || !strings.Contains(err.Error(), "retry") || len(rt.got("session.start")) != 0 {
+				t.Fatalf("changed launcher dispatched: %v", err)
+			}
+		})
+	}
+}
+
+func TestAgyBareSessionAfterNodeRestart(t *testing.T) {
+	n, _ := runtimeNode(t)
+	dialRuntime(t, n, agyProfileHello(n.home))
+	id := "agy-11111111-2222-3333-4444-555555555555"
+	owner, _, ok := n.runtimes.belongs(id)
+	if !ok || owner == nil || owner.id() != agyRuntimeID {
+		t.Fatal("unlisted historical ID never reaches ownership verification")
+	}
+	if _, _, ok := n.runtimes.belongs("agy-other-plugin"); ok {
+		t.Fatal("claimed unrelated ID")
 	}
 }

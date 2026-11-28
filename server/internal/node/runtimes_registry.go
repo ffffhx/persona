@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -273,6 +274,13 @@ func (b *runtimeRegistry) belongs(id string) (h *runtimeConn, label string, know
 		return o, "", true
 	}
 	k, ok := b.known[id]
+	// A first-generation Pro session can be listed under its scoped spelling after
+	// a restart. Ask the local companion to verify the bare UUID against its stores.
+	if !ok && strings.HasPrefix(id, "agy-") && uuidRe.MatchString(strings.ToLower(strings.TrimPrefix(id, "agy-"))) {
+		if agy := b.byRuntime(agyRuntimeID); agy != nil && !agy.isDaemon() {
+			return agy, "", true
+		}
+	}
 	if !ok || b.namesUnlisted(k.runtime, id) {
 		return nil, "", false
 	}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Launcher health (docs/server/launcher-health.md): every launcher on every machine is checked now and then with the same
@@ -90,6 +92,7 @@ const defaultRepairPermission = "bypassPermissions"
 
 // LauncherHealth is one launcher on one machine as last checked.
 type LauncherHealth struct {
+	Profile   string    `json:"profile,omitempty"` // AGY account that produced this evidence
 	Machine   string    `json:"machine"`
 	Launcher  string    `json:"launcher"`
 	Agent     string    `json:"agent,omitempty"` // claude, codex… (as the check ran it)
@@ -171,6 +174,7 @@ type healthBook struct {
 
 // healthRecheck is an on-demand launcher probe one start is running and concurrent starts wait for.
 type healthRecheck struct {
+	key     string
 	done    chan struct{}
 	res     healthResult
 	got     bool
@@ -178,6 +182,48 @@ type healthRecheck struct {
 }
 
 func healthKey(machine, launcher string) string { return machine + "/" + launcher }
+
+// profileHealthKey preserves pre-profile keys for other agents. Old AGY records
+// have no account evidence and cannot satisfy a profile-specific lookup.
+func profileHealthKey(machine, launcher, profile string) string {
+	key := healthKey(machine, launcher)
+	if profile != "" {
+		key += "/" + profile
+	}
+	return key
+}
+
+func (s *Service) healthProfile(ctx context.Context, name string) string {
+	if proto.IsAgyProfileLauncher(name) {
+		if name == "agy-ultra" {
+			return "ultra"
+		}
+		return "pro"
+	}
+	m, ok := s.managedNamed(ctx, name)
+	if !ok {
+		return ""
+	}
+	return s.managedHealthProfile(m)
+}
+
+func (s *Service) managedHealthProfile(m storedLauncher) string {
+	if m.AgentType() != "agy" {
+		return ""
+	}
+	if m.EnvSealed == "" {
+		return "pro"
+	}
+	env, err := s.openKey(m.EnvSealed)
+	if err != nil {
+		return "unknown"
+	}
+	home, ok := envValue(env, "HOME")
+	if !ok {
+		return "pro"
+	}
+	return proto.AgyHomeProfile(home)
+}
 
 // healthConfig is manager.json agents.launcher_health with its defaults.
 type healthConfig struct {
@@ -226,7 +272,7 @@ func (s *Service) healthLoadLocked(ctx context.Context) {
 	}
 	for i := range stored.Records {
 		r := stored.Records[i]
-		b.recs[healthKey(r.Machine, r.Launcher)] = &r
+		b.recs[profileHealthKey(r.Machine, r.Launcher, r.Profile)] = &r
 	}
 	for i := range stored.Repairs {
 		r := stored.Repairs[i]
@@ -289,6 +335,8 @@ func (s *Service) healthRecords(ctx context.Context, state, machine string) []La
 		}
 	}
 	b.mu.Unlock()
+	ctx = withSettingsMemo(ctx)
+	out = slices.DeleteFunc(out, func(r LauncherHealth) bool { return r.Profile != s.healthProfile(ctx, r.Launcher) })
 	sort.Slice(out, func(i, j int) bool {
 		return healthKey(out[i].Machine, out[i].Launcher) < healthKey(out[j].Machine, out[j].Launcher)
 	})
@@ -297,14 +345,15 @@ func (s *Service) healthRecords(ctx context.Context, state, machine string) []La
 
 // launcherHealth is launcher's record on machine.
 func (s *Service) launcherHealth(ctx context.Context, machine, launcher string) (LauncherHealth, bool) {
+	profile := s.healthProfile(ctx, launcher)
 	b := &s.health
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	s.healthLoadLocked(ctx)
-	if r := b.recs[healthKey(machine, launcher)]; r != nil {
+	if r := b.recs[profileHealthKey(machine, launcher, profile)]; r != nil {
 		return *r, true
 	}
-	return LauncherHealth{}, false
+	return LauncherHealth{Profile: profile}, false
 }
 
 // unusable: the record says the launcher does not work (its latest result, failed within healthStale). A usage limit

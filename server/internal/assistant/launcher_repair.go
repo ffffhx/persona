@@ -39,6 +39,9 @@ func (s *Service) repairMachine(ctx context.Context, d Device, cfg healthConfig)
 	b.mu.Unlock()
 	var todo []LauncherHealth
 	for _, r := range due {
+		if r.Profile != s.healthProfile(ctx, r.Launcher) {
+			continue
+		}
 		if r.Repairs >= healthMaxRepairs {
 			s.setHealthState(ctx, d.ID, r.Launcher, healthBlocked, fmt.Sprintf("still failing after %d repairs: %s", r.Repairs, r.Error), nil)
 			continue

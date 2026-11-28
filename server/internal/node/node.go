@@ -849,6 +849,12 @@ func (n *Node) handle(ctx context.Context, method string, params json.RawMessage
 			return nil, fmt.Errorf("bad params: %w", err)
 		}
 	}
+	switch method {
+	case "session.start", devicewire.MethodStartWorkSession, "assistant.send":
+		ctx = n.withAgyDispatch(ctx, p.Launcher)
+	case "launchers.models", "launchers.check":
+		ctx = n.withAgyDispatch(ctx, p.Name)
+	}
 	hasSelectedSkills := false
 	if method == "session.send" && !n.isAssistantSession(p.SessionID) {
 		refs, err := assistantskills.References(p.Text)
@@ -1428,7 +1434,7 @@ func (n *Node) handle(ctx context.Context, method string, params json.RawMessage
 				return withInstead(res, err, instead)
 			}
 			// A disconnected companion cannot apply an AGY profile in a terminal.
-			if n.agyProfileLauncher(p.Launcher) {
+			if _, captured := agyDispatch(ctx, p.Launcher); captured || n.agyProfileLauncher(p.Launcher) {
 				return nil, workStartRefused("work_launcher_unavailable", "The Antigravity profile runtime is unavailable.")
 			}
 		}

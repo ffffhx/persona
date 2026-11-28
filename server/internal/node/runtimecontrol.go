@@ -407,6 +407,9 @@ func (n *Node) runtimeLauncherCheck(ctx context.Context, h *runtimeConn, name, c
 	if err := h.peer.Call(ctx, "launchers.check", params, &result); err != nil {
 		result = proto.LauncherCheck{Error: err.Error()}
 	}
+	if env, ok := params["env"].(map[string]string); ok && h.id() == agyRuntimeID {
+		result.Profile = proto.AgyHomeProfile(env["HOME"])
+	}
 	launcher, _ := h.launcherNamed(name)
 	result.Agent = launcher.Agent
 	if result.Agent == "" {

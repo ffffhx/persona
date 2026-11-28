@@ -34,6 +34,9 @@ func (s *Service) probeLauncherHealth(ctx context.Context, machine, launcher str
 		s.logf("launcher health: check %s on %s: %v", launcher, machine, err)
 		return healthResult{}, false
 	}
+	if res.Profile != "" && res.Profile != observed.Profile {
+		return healthResult{}, false
+	}
 	return healthResult{ok: res.OK, agent: res.Agent, model: res.Model, millis: res.Millis, err: res.Error, source: healthSourceCheck, observed: &observed}, true
 }
 
@@ -269,7 +272,7 @@ func (s *Service) recheckLauncherNow(ctx context.Context, machine, launcher stri
 // throttled; run means the caller owns the probe, otherwise it joins the already reserved one.
 func (s *Service) claimHealthRecheck(ctx context.Context, machine, launcher string) (rc *healthRecheck, run bool) {
 	b := &s.health
-	key := healthKey(machine, launcher)
+	key := profileHealthKey(machine, launcher, s.healthProfile(ctx, launcher))
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	s.healthLoadLocked(ctx)
@@ -280,7 +283,7 @@ func (s *Service) claimHealthRecheck(ctx context.Context, machine, launcher stri
 	if at := b.recheckAt[key]; !at.IsZero() && time.Since(at) < healthRecheckThrottle {
 		return nil, false
 	}
-	rc = &healthRecheck{done: make(chan struct{})}
+	rc = &healthRecheck{key: key, done: make(chan struct{})}
 	b.recheck[key] = rc
 	b.recheckAt[key] = time.Now()
 	return rc, true
@@ -292,7 +295,7 @@ func (s *Service) claimHealthRecheck(ctx context.Context, machine, launcher stri
 func (s *Service) runHealthRecheck(ctx context.Context, machine, launcher string, rc *healthRecheck, recordFailure bool) {
 	defer func() {
 		s.health.mu.Lock()
-		delete(s.health.recheck, healthKey(machine, launcher))
+		delete(s.health.recheck, rc.key)
 		close(rc.done)
 		s.health.mu.Unlock()
 	}()

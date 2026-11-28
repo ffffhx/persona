@@ -95,6 +95,13 @@ func listedRCLauncher(l proto.Launcher) bool {
 		(l.Source == "" || machineSource(l.Source) || l.Agent == "agy" || l.Agent == "omp")
 }
 
+// runnableLauncherViews resolves names for model configuration. The management
+// page still shows shadowed managed entries so their owner can rename or remove them.
+func (s *Service) runnableLauncherViews(ctx context.Context) []LauncherView {
+	stored := slices.DeleteFunc(slices.Clone(s.storedLaunchers(ctx)), func(l storedLauncher) bool { return proto.IsAgyProfileLauncher(l.Name) })
+	return s.launcherViewsFrom(ctx, s.zshrcLaunchers(ctx, false), stored)
+}
+
 // launcherViews is the whole list: managed first (newest last), then ~/.zshrc ones by name; hidden ones flagged.
 func (s *Service) launcherViews(ctx context.Context) []LauncherView {
 	return s.launcherViewsOf(ctx, s.zshrcLaunchers(ctx, false))

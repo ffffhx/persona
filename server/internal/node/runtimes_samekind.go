@@ -41,6 +41,13 @@ func (n *Node) exclusiveRuntime(ctx context.Context) *runtimeConn {
 // runtimeOfIn is the runtime that runs launcher name in a start in ctx: the start host's engine runtime for a name it
 // offers when it runs only its own launchers (exclusiveRuntime), whatever else has the name; else runtimeOf.
 func (n *Node) runtimeOfIn(ctx context.Context, name string) *runtimeConn {
+	if _, captured := agyDispatch(ctx, name); captured {
+		h := n.runtimes.launcherRuntime("agy")
+		if h != nil && assistantLauncherPurpose(ctx) && !h.assistant() {
+			return nil
+		}
+		return h
+	}
 	if assistantLauncherPurpose(ctx) {
 		return n.assistantRuntime(name)
 	}
@@ -55,6 +62,9 @@ func (n *Node) runtimeOfIn(ctx context.Context, name string) *runtimeConn {
 // startRuntimeIn is startRuntime for a start in ctx: the start host's exclusive engine runtime for a name it offers,
 // else what a terminal host's start would go to.
 func (n *Node) startRuntimeIn(ctx context.Context, name string) (*runtimeConn, string) {
+	if m, captured := agyDispatch(ctx, name); captured {
+		return n.runtimes.launcherRuntime("agy"), m.Model
+	}
 	if h := n.exclusiveRuntime(ctx); h != nil && !n.agyProfileLauncher(name) {
 		if _, own := h.launcherNamed(name); own {
 			return h, ""

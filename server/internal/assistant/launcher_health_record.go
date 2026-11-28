@@ -127,10 +127,11 @@ const terminalBlockedReason = "not available in this computer's terminal: its sh
 // rules", #9386): a failure folds into it (foldLimit), a pass clears its answering model's families, an older result
 // only folds, any other failure leaves it, and every change advances the record's rev.
 func (s *Service) recordHealth(ctx context.Context, machine, launcher string, r healthResult) LauncherHealth {
+	profile := s.healthProfile(ctx, launcher)
 	b := &s.health
 	b.mu.Lock()
 	s.healthLoadLocked(ctx)
-	key := healthKey(machine, launcher)
+	key := profileHealthKey(machine, launcher, profile)
 	rec := b.recs[key]
 	limited := rec != nil && rec.Kind == errKindUsageLimit && rec.unusable()
 	kind := ""
@@ -157,6 +158,9 @@ func (s *Service) recordHealth(ctx context.Context, machine, launcher string, r 
 	if !r.at.IsZero() && r.at.Before(now) {
 		at = r.at.UTC()
 	}
+	if o := r.observed; o != nil && o.Profile != profile {
+		return keep(false)
+	}
 	if o := r.observed; o != nil && (rec == nil && !o.CheckedAt.IsZero() || rec != nil && (!rec.CheckedAt.Equal(o.CheckedAt) || rec.rev != o.rev)) {
 		return keep(limited && kind == errKindUsageLimit && foldLimit(rec, limitFamilies(r.err), limitResetOf(r, now)))
 	}
@@ -179,7 +183,7 @@ func (s *Service) recordHealth(ctx context.Context, machine, launcher string, r 
 		}
 	}
 	if rec == nil {
-		rec = &LauncherHealth{Machine: machine, Launcher: launcher}
+		rec = &LauncherHealth{Machine: machine, Launcher: launcher, Profile: profile}
 		b.recs[key] = rec
 	}
 	before, old := rec.State, *rec
@@ -241,10 +245,11 @@ func (s *Service) recordHealth(ctx context.Context, machine, launcher string, r 
 // latest repair, one more round of this run of failures. Nothing changes once a check passed meanwhile, nor for a
 // usage limit met meanwhile: it is neither repaired nor blocked, its reset clears it.
 func (s *Service) setHealthState(ctx context.Context, machine, launcher, state, why string, fixed *LauncherFixed) {
+	profile := s.healthProfile(ctx, launcher)
 	b := &s.health
 	b.mu.Lock()
 	s.healthLoadLocked(ctx)
-	rec := b.recs[healthKey(machine, launcher)]
+	rec := b.recs[profileHealthKey(machine, launcher, profile)]
 	if rec == nil || rec.State == healthOK || rec.Kind == errKindUsageLimit {
 		b.mu.Unlock()
 		return
@@ -271,11 +276,12 @@ func (s *Service) setHealthState(ctx context.Context, machine, launcher, state, 
 
 // repairWorked marks launcher's latest repair on machine as the one that fixed it (its check passed after).
 func (s *Service) repairWorked(ctx context.Context, machine, launcher string, fixed LauncherFixed) {
+	profile := s.healthProfile(ctx, launcher)
 	b := &s.health
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	s.healthLoadLocked(ctx)
-	if rec := b.recs[healthKey(machine, launcher)]; rec != nil && rec.State == healthOK {
+	if rec := b.recs[profileHealthKey(machine, launcher, profile)]; rec != nil && rec.State == healthOK {
 		fixed.OK = true
 		rec.Repair = &fixed
 		s.healthSaveLocked(ctx)
@@ -337,6 +343,9 @@ func (s *Service) recordStartSuccess(ctx context.Context, machine, launcher stri
 // failing record nothing is kept (a launcher the checks do not cover gets no entry), and a failed Test is not recorded:
 // the checks and the starts judge failures, and testing a launcher still being set up must not move starts off it.
 func (s *Service) recordTestPassed(ctx context.Context, machine, launcher string, res proto.LauncherCheck, observed LauncherHealth) {
+	if res.Profile != "" && res.Profile != observed.Profile {
+		return
+	}
 	if r, ok := s.launcherHealth(ctx, machine, launcher); !ok || r.State == healthOK {
 		return
 	}
@@ -356,12 +365,17 @@ func launcherSetupChanged(old, saved storedLauncher) bool {
 // keep them: not_in_terminal (the terminal's shell is not the provider's; only a start clears it) and a usage limit
 // with a known reset (it holds until then).
 func (s *Service) forgetLauncherFailures(ctx context.Context, launcher string) {
+	// Editing a shadowed managed entry has no effect on a canonical profile.
+	if proto.IsAgyProfileLauncher(launcher) {
+		return
+	}
+	profile := s.healthProfile(ctx, launcher)
 	b := &s.health
 	b.mu.Lock()
 	s.healthLoadLocked(ctx)
 	var dropped []string
 	for key, r := range b.recs {
-		if r.Launcher != launcher || r.State == healthOK || r.Kind == errKindNotInTerminal {
+		if r.Launcher != launcher || r.Profile != profile || r.State == healthOK || r.Kind == errKindNotInTerminal {
 			continue
 		}
 		if _, limited := r.limitReset(); limited && r.unusable() {

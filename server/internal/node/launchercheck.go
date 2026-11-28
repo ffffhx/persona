@@ -57,7 +57,8 @@ func (n *Node) launcherCheckWith(ctx context.Context, name string, o launcherChe
 		return proto.LauncherCheck{Agent: "codex", Error: codexAppCheckMsg}
 	}
 	agent := agyAgent
-	profile := n.agyProfileLauncher(name)
+	_, captured := agyDispatch(ctx, name)
+	profile := captured || n.agyProfileLauncher(name)
 	if !profile {
 		agent = n.launcherAgent(ctx, name)
 		if argv, ok := n.codexArgv(name); ok && n.codexOnSharedDaemon(argv) {

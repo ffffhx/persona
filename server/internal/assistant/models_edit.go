@@ -76,6 +76,9 @@ func (s *Service) modelProviderCompatible(p ModelPurpose, v ModelProvider, store
 	if externalProvider(v.ID) {
 		return false // a persisted main-chat pick is not a purpose configuration
 	}
+	if proto.IsAgyProfileLauncher(strings.TrimPrefix(v.ID, "launcher.")) {
+		stored = nil
+	}
 	compatible := v.Kind == p.Kind
 	if p.Kind == "launcher" && v.Kind == "api" { // a direct Messages API provider starts Claude on its gateway (#2455)
 		compatible = messagesAPI(v.API)

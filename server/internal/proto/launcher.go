@@ -2,6 +2,7 @@ package proto
 
 import (
 	"net/url"
+	"path"
 	"slices"
 	"strings"
 )
@@ -89,12 +90,13 @@ type LauncherDetail struct {
 
 // LauncherCheck is one "Test" run: a real one-word request through the launcher.
 type LauncherCheck struct {
-	OK     bool   `json:"ok"`
-	Agent  string `json:"agent,omitempty"`
-	Model  string `json:"model,omitempty"` // which model answered
-	Answer string `json:"answer,omitempty"`
-	Millis int    `json:"millis"`
-	Error  string `json:"error,omitempty"`
+	Profile string `json:"profile,omitempty"` // resolved local AGY profile
+	OK      bool   `json:"ok"`
+	Agent   string `json:"agent,omitempty"`
+	Model   string `json:"model,omitempty"` // which model answered
+	Answer  string `json:"answer,omitempty"`
+	Millis  int    `json:"millis"`
+	Error   string `json:"error,omitempty"`
 	// AssistantTurn: the check ran as the assistant runs a turn of conversation (launchers.check assistant_turn, a node
 	// with launcher_check_assistant_turn, Claude Code launchers only); absent, it was the plain check.
 	AssistantTurn bool `json:"assistant_turn,omitempty"`
@@ -508,4 +510,16 @@ func IsNoModeAgentType(agent string) bool { return slices.Contains(NoModeAgentTy
 // IsAgyProfileLauncher reports a name reserved for the local Antigravity companion.
 func IsAgyProfileLauncher(name string) bool {
 	return name == "agy" || name == "agy-pro" || name == "agy-ultra"
+}
+
+// AgyHomeProfile classifies the two supported launcher HOME paths without
+// exposing the machine's home directory in a health record.
+func AgyHomeProfile(home string) string {
+	dir := path.Clean(strings.ReplaceAll(home, "\\", "/"))
+	for _, profile := range []string{"pro", "ultra"} {
+		if strings.HasSuffix(dir, "/.config/herdr-app/data/antigravity-profiles/"+profile+"/home") {
+			return profile
+		}
+	}
+	return "unknown"
 }

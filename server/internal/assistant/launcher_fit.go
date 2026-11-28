@@ -247,7 +247,7 @@ func (s *Service) launchersHere(ctx context.Context, machine string) (list []pro
 // launcherEverywhere: every machine has name (plain claude; a managed launcher, which the node runs through personad
 // launch), so its list need not be asked.
 func (s *Service) launcherEverywhere(ctx context.Context, name string) bool {
-	return !proto.IsExternalLauncher(name) && (name == "" || name == "claude" || slices.ContainsFunc(s.storedLaunchers(ctx), func(l storedLauncher) bool { return l.Name == name }))
+	return !proto.IsExternalLauncher(name) && (name == "" || name == "claude" || s.managedLauncher(ctx, name))
 }
 
 // launcherInstead is the launcher a default m does not have gives way to: plain claude when m has Claude Code (its

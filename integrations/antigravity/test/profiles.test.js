@@ -76,19 +76,19 @@ exec "${process.execPath}" "${fake}" "$HOME" "$@"
   assert.equal(process.env.HOME, parentHome)
 })
 
-test('an empty launcher cannot start with the old --agy-dir, including through a symlink', async (t) => {
+test('an empty launcher rejects the host .gemini tree, sibling accounts and symlinks passed to --agy-dir', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'agy-config-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const old = join(home, '.gemini', 'antigravity-cli')
   mkdirSync(old, { recursive: true })
   symlinkSync(join(home, '.gemini'), join(home, 'alias'), 'dir')
   const companion = fileURLToPath(new URL('../companion.mjs', import.meta.url))
-  const cli = spawnSync(process.execPath, [companion, '--agy-dir', old, '--no-update'], {
-    env: { ...process.env, HOME: home }, encoding: 'utf8', timeout: 3000,
-  })
-  assert.equal(cli.status, 1)
-  assert.match(cli.stderr, /legacy host CLI directory/)
-  for (const agyDir of [old, join(home, 'alias/antigravity-cli')]) {
+  for (const agyDir of [old, join(home, '.gemini'), join(home, '.gemini/other-account'), join(home, 'alias/other-account'), join(home, 'alias/antigravity-cli')]) {
+    const cli = spawnSync(process.execPath, [companion, '--agy-dir', agyDir, '--no-update'], {
+      env: { ...process.env, HOME: home }, encoding: 'utf8', timeout: 3000,
+    })
+    assert.equal(cli.status, 1)
+    assert.match(cli.stderr, /legacy host CLI directory/)
     const n = await startFakeNode(t)
     await assert.rejects(async () => {
       const runtime = createAgyRuntime({ home, agyDir, agyBin: process.execPath, socketPath: n.path })
@@ -121,7 +121,7 @@ test('old nodes cannot dispatch an AGY session before or after hello', async (t)
   await assert.rejects(peer.call('session.start', {}), /closed/)
 })
 
-test('legacy sends require a unique native record in the original store, even for a matching Pro UUID', async (t) => {
+test('bare IDs resume host-only or previous Pro-only history and disappear from inventory on a UUID collision', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'agy-old-session-'))
   const proHome = join(home, '.config/herdr-app/data/antigravity-profiles/pro/home')
   const raw = '11111111-2222-3333-4444-555555555555'
@@ -144,6 +144,13 @@ test('legacy sends require a unique native record in the original store, even fo
   const send = () => n.peer.call('session.send', { session_id: oldId, text: 'continue' })
   const history = (id) => n.peer.call('session.items', { session_id: id })
   await assert.rejects(send(), /unique original/)
+  // 561adef5 wrote this Pro history under a bare Persona ID. There is no host copy.
+  transcript(proHome, 'first profile release')
+  assert.equal((await history(oldId)).items[0].text, 'first profile release')
+  await send()
+  await until('previous Pro ID receives prompt on Pro', () => readFileSync(join(proHome, 'calls.jsonl'), 'utf8').includes('session/prompt'))
+  await until('previous Pro ID listed', () => n.last('runtime.sessions')?.sessions.some((s) => s.session_id === oldId))
+  rmSync(join(proHome, '.gemini'), { recursive: true })
   transcript(home, 'original conversation')
   assert.equal((await history(oldId)).items[0].text, 'original conversation')
   await send()
@@ -154,6 +161,20 @@ test('legacy sends require a unique native record in the original store, even fo
   const before = readFileSync(join(proHome, 'calls.jsonl'), 'utf8')
   await assert.rejects(send(), /unique original/)
   await assert.rejects(history(oldId), /unique original/)
+  await until('ambiguous ID removed from inventory', () => {
+    const rows = n.last('runtime.sessions')?.sessions || []
+    return rows.some((s) => s.session_id === session.session_id) && !rows.some((s) => s.session_id === oldId)
+  })
   assert.equal((await history(session.session_id)).items[0].text, 'separate Pro conversation')
   assert.equal(readFileSync(join(proHome, 'calls.jsonl'), 'utf8'), before)
+  // After restart a newly issued scoped ID still cannot be mistaken for one from 561adef5.
+  await runtime.stop()
+  rmSync(join(home, '.gemini'), { recursive: true })
+  const next = await startFakeNode(t)
+  const restarted = createAgyRuntime({ home, agyBin: bin, socketPath: next.path, log: () => {} })
+  t.after(() => restarted.stop())
+  await restarted.start()
+  await next.ready
+  await assert.rejects(next.peer.call('session.send', { session_id: oldId, text: 'continue' }), /unique original/)
+  assert.equal((await next.peer.call('session.items', { session_id: session.session_id })).items[0].text, 'separate Pro conversation')
 })

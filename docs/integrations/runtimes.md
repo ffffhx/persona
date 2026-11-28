@@ -455,14 +455,15 @@ engine provider or managed entry cannot change their accounts. A managed launche
 different name and agent `agy` can select either profile with a `HOME=...` line in its Env.
 The node expands a leading `~/` and sends HOME for starts, model discovery and health checks.
 An unrecognised HOME fails the request. The independent companion option `--agy-dir`
-can override Pro's CLI directory. Startup rejects the original host CLI directory, its
-descendants and symlink aliases, and refuses a shared Pro/Ultra CLI directory.
+can override Pro's CLI directory. Startup rejects the host's entire `~/.gemini` tree, including aliases to
+it and the resolved legacy CLI directory. Pro and Ultra must use distinct CLI directories.
 
-New session IDs are `agy-pro-<UUID>` and `agy-ultra-<UUID>`. For an old `agy-<UUID>`,
-the companion checks the original host CLI store for a native transcript or summary record.
-It resumes there only if neither profile also claims that UUID. Missing, inaccessible or
-conflicting ownership fails the request. Historical accounts from nonstandard old directories
-without verifiable provenance require operator investigation.
+New session IDs are `agy-pro-<UUID>` and `agy-ultra-<UUID>`. The original companion and
+the first Pro profile release both issued `agy-<UUID>`. The companion lists and resumes
+a bare ID only when a native transcript or summary identifies a unique owner in the host
+or Pro store and Ultra has no conflicting record. Pro remembers newly issued scoped IDs
+in its CLI directory across restarts. Older Pro records without this marker can be addressed
+using either spelling. Missing or ambiguous ownership refuses the bare ID.
 
 For a future release, generate the embedded packages with `go generate ./internal/runtimepkg`
 from `server/` before building `./cmd/personad`. The built-in supervisor loads the embedded

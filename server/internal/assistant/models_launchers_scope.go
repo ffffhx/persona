@@ -152,7 +152,7 @@ func (s *Service) scopeText(ctx context.Context, lang i18n.Lang, key string, l s
 
 // managedNamed is the stored provider by name; false for any other launcher.
 func (s *Service) managedNamed(ctx context.Context, name string) (storedLauncher, bool) {
-	if name == "" {
+	if name == "" || proto.IsAgyProfileLauncher(name) {
 		return storedLauncher{}, false
 	}
 	for _, l := range s.storedLaunchers(ctx) {
@@ -325,7 +325,7 @@ func (s *Service) keySealedFor(l storedLauncher, keys []machineKey, machine stri
 func (s *Service) nodeLaunchersFor(ctx context.Context, stored []storedLauncher, keys []machineKey, machine string) (catalog, legacy []proto.ManagedLauncher, err error) {
 	catalog, legacy = []proto.ManagedLauncher{}, []proto.ManagedLauncher{}
 	for _, l := range stored {
-		if l.Kind == "api" && !messagesAPI(l.API) {
+		if proto.IsAgyProfileLauncher(l.Name) || l.Kind == "api" && !messagesAPI(l.API) {
 			continue
 		}
 		if s.scopeReason(l, machine) != "" {

@@ -443,7 +443,14 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 			return "", err
 		}
 	}
-	if onRuntime, runs := n.assistantRuntime(rl), n.runtimeAssistant(id); guest != nil && (onRuntime != nil || runs) {
+	onRuntime := n.assistantRuntime(rl)
+	if _, captured := agyDispatch(ctx, rl); captured {
+		onRuntime = n.runtimes.launcherRuntime("agy")
+		if onRuntime == nil || !onRuntime.assistant() {
+			return "", errRuntimeAway(rl)
+		}
+	}
+	if runs := n.runtimeAssistant(id); guest != nil && (onRuntime != nil || runs) {
 		return "", errGuestAgent
 	} else if onRuntime != nil || runs {
 		if origin == originInbox {

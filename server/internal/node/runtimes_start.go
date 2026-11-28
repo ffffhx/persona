@@ -10,6 +10,24 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+type agyDispatchKey struct{}
+
+// Capture a custom AGY definition before choosing a runtime. A catalog replacement
+// between routing and RPC construction must never turn this request into a Pro default.
+func (n *Node) withAgyDispatch(ctx context.Context, name string) context.Context {
+	if name != "" && !proto.IsAgyProfileLauncher(name) {
+		if m, ok := n.managedLauncher(name); ok && m.AgentType() == agyAgent {
+			return context.WithValue(ctx, agyDispatchKey{}, m)
+		}
+	}
+	return ctx
+}
+
+func agyDispatch(ctx context.Context, name string) (proto.ManagedLauncher, bool) {
+	m, ok := ctx.Value(agyDispatchKey{}).(proto.ManagedLauncher)
+	return m, ok && m.Name == name
+}
+
 // agyProfileLauncher identifies names that must use the local profile-aware companion.
 func (n *Node) agyProfileLauncher(name string) bool {
 	if proto.IsAgyProfileLauncher(name) {
@@ -96,14 +114,20 @@ func (n *Node) addAgyProfile(ctx context.Context, h *runtimeConn, name string, p
 	if def.AgyProfileProtocol != 1 || json.Unmarshal(def.Env, &env) != nil || env.Home == "" {
 		return fmt.Errorf("the connected Antigravity runtime lacks profile support")
 	}
-	if m, managed := n.managedLauncher(name); managed && !proto.IsAgyProfileLauncher(name) && m.AgentType() == agyAgent {
+	if name != "" && !proto.IsAgyProfileLauncher(name) {
+		snap, captured := agyDispatch(ctx, name)
+		m, managed := n.managedLauncher(name)
+		if !managed || m.AgentType() != agyAgent || captured && (m.Rev != snap.Rev || !snap.Withheld && (snap.Env != m.Env || snap.Model != m.Model || m.Withheld)) {
+			return fmt.Errorf("Antigravity launcher %q changed during dispatch; retry", name)
+		}
 		if m.Withheld {
+			rev := m.Rev
 			if err := n.ensureManaged(ctx, name); err != nil {
 				return err
 			}
 			m, managed = n.managedLauncher(name)
-			if !managed || m.Withheld || m.AgentType() != agyAgent {
-				return fmt.Errorf("Antigravity launcher %q changed during start", name)
+			if !managed || m.Withheld || m.Rev != rev || m.AgentType() != agyAgent {
+				return fmt.Errorf("Antigravity launcher %q changed during dispatch; retry", name)
 			}
 		}
 		for _, kv := range launcherEnvVars(m.Env) {

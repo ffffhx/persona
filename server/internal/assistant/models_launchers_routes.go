@@ -245,7 +245,7 @@ func (s *Service) launcherRoutes() {
 			apierr.Write(w, status, err)
 			return
 		}
-		if launcherSetupChanged(*old, saved) {
+		if launcherSetupChanged(*old, saved) && s.managedHealthProfile(*old) == s.managedHealthProfile(saved) {
 			s.forgetLauncherFailures(r.Context(), saved.Name)
 		}
 		apierr.WriteJSON(w, map[string]any{"launcher": s.withKeyMachines(r.Context(), []LauncherView{launcherView(saved)})[0]})
@@ -299,26 +299,24 @@ func (s *Service) launcherRoutes() {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 100*time.Second)
 		defer cancel()
-		for _, l := range s.storedLaunchers(ctx) {
-			if l.Name == r.PathValue("name") && l.Kind == "api" {
-				started := time.Now()
-				config, err := s.apiConfig(ctx, ModelBinding{Provider: launcherProvider(l.Name), Model: l.Model})
-				answer := ""
-				if err == nil {
-					answer, err = s.aiClient(config).Complete(ctx, "", prompts.RenderLauncherCheck(), 128)
-				}
-				result := proto.LauncherCheck{Agent: "api", Model: config.Model, Answer: textfmt.Clip(textfmt.OneLine(answer), 200), OK: err == nil,
-					Millis: int(time.Since(started).Milliseconds())}
-				if err != nil {
-					message := err.Error()
-					if explanation := directCallFailureExplanation(s.requestCtxLang(ctx), err); explanation != "" {
-						message = explanation + ": " + message
-					}
-					result.Error = textfmt.Clip(textfmt.OneLine(message), 400)
-				}
-				apierr.WriteJSON(w, map[string]any{"check": result})
-				return
+		if l, managed := s.managedNamed(ctx, r.PathValue("name")); managed && l.Kind == "api" {
+			started := time.Now()
+			config, err := s.apiConfig(ctx, ModelBinding{Provider: launcherProvider(l.Name), Model: l.Model})
+			answer := ""
+			if err == nil {
+				answer, err = s.aiClient(config).Complete(ctx, "", prompts.RenderLauncherCheck(), 128)
 			}
+			result := proto.LauncherCheck{Agent: "api", Model: config.Model, Answer: textfmt.Clip(textfmt.OneLine(answer), 200), OK: err == nil,
+				Millis: int(time.Since(started).Milliseconds())}
+			if err != nil {
+				message := err.Error()
+				if explanation := directCallFailureExplanation(s.requestCtxLang(ctx), err); explanation != "" {
+					message = explanation + ": " + message
+				}
+				result.Error = textfmt.Clip(textfmt.OneLine(message), 400)
+			}
+			apierr.WriteJSON(w, map[string]any{"check": result})
+			return
 		}
 		machine := r.URL.Query().Get("machine") // the id the app knows
 		if _, ok := s.device(ctx, machine); !ok {
@@ -340,6 +338,10 @@ func (s *Service) launcherRoutes() {
 		}
 		if err := s.call(ctx, machine, assistantwire.DeviceLaunchersCheck, params, &res); err != nil {
 			apierr.Call(w, err)
+			return
+		}
+		if res.Profile != "" && res.Profile != observed.Profile || observed.Profile != s.healthProfile(ctx, r.PathValue("name")) {
+			apierr.Write(w, http.StatusConflict, errors.New("Antigravity profile changed during check; retry"))
 			return
 		}
 		if res.OK {
@@ -603,7 +605,7 @@ func (s *Service) providerModels(w http.ResponseWriter, r *http.Request) {
 	}
 	found, everywhere := name == "claude", name == "claude"
 	var has []string
-	for _, v := range s.launcherViews(ctx) {
+	for _, v := range s.runnableLauncherViews(ctx) {
 		if v.Name != name {
 			continue
 		}

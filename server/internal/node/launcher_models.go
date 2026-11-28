@@ -75,7 +75,7 @@ func (n *Node) launcherModels(ctx context.Context, name, agentType string, refre
 		res, _ := launcherModelsOf(h, name)
 		return n.liveRuntimeModels(ctx, h, name, refresh, res)
 	}
-	if n.agyProfileLauncher(name) {
+	if _, captured := agyDispatch(ctx, name); captured || n.agyProfileLauncher(name) {
 		return proto.LauncherModels{}, fmt.Errorf("Antigravity profile runtime is unavailable")
 	}
 	agent := n.launcherModelsAgent(ctx, name, agentType)

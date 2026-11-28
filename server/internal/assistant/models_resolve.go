@@ -158,7 +158,7 @@ func messagesAPI(api string) bool { return api == "" || api == "messages" }
 // ones without an address, a default model or a key are skipped. "" when there is none.
 func fallbackAPIProviderFrom(stored []storedLauncher, hidden []string) string {
 	usable := func(l storedLauncher) bool {
-		return !proto.IsExternalLauncher(l.Name) && !slices.Contains(hidden, l.Name) && l.BaseURL != "" && l.Model != "" && l.KeySealed != ""
+		return !proto.IsExternalLauncher(l.Name) && !proto.IsAgyProfileLauncher(l.Name) && !slices.Contains(hidden, l.Name) && l.BaseURL != "" && l.Model != "" && l.KeySealed != ""
 	}
 	for _, l := range stored {
 		if l.Kind == "api" && usable(l) {
@@ -292,7 +292,7 @@ func (s *Service) apiConfig(ctx context.Context, b ModelBinding) (ai.Config, err
 	} else if name, ok := strings.CutPrefix(b.Provider, "launcher."); ok {
 		found := false
 		for _, l := range s.storedLaunchers(ctx) {
-			if l.Name == name {
+			if l.Name == name && !proto.IsAgyProfileLauncher(name) {
 				if l.Kind != "api" && !messagesAPI(l.API) {
 					break // no gateway the manager can call: its CLI answers on a computer (models_run.go)
 				}
@@ -328,7 +328,7 @@ func (s *Service) apiConfig(ctx context.Context, b ModelBinding) (ai.Config, err
 		}
 		if !found { // plain claude, a computer's own launcher, a managed one without a Messages gateway
 			// Claude Code only (an empty agent is Claude Code) and one the manager knows: a deleted launcher is an error.
-			if name != "claude" && !slices.ContainsFunc(s.launcherViews(ctx), func(v LauncherView) bool { return v.Name == name && (viewAgent(v) == "" || viewAgent(v) == "claude") }) {
+			if name != "claude" && !slices.ContainsFunc(s.runnableLauncherViews(ctx), func(v LauncherView) bool { return v.Name == name && (viewAgent(v) == "" || viewAgent(v) == "claude") }) {
 				return c, i18n.Err("assistant-models.err_not_callable")
 			}
 			c = ai.Config{RunLauncher: name, ViaMachine: s.settings(ctx).MachineID}
@@ -399,12 +399,9 @@ func (s *Service) modelBindingFingerprint(ctx context.Context, b ModelBinding) s
 		raw = append(raw, v...)
 	}
 	if name, ok := strings.CutPrefix(b.Provider, "launcher."); ok {
-		for _, l := range s.storedLaunchers(ctx) {
-			if l.Name == name {
-				v, _ := json.Marshal(l)
-				raw = append(raw, v...)
-				break
-			}
+		if l, found := s.managedNamed(ctx, name); found {
+			v, _ := json.Marshal(l)
+			raw = append(raw, v...)
 		}
 	}
 	sum := sha256.Sum256(raw)

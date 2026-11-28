@@ -459,7 +459,7 @@ func (s *Service) modelProviders(ctx context.Context) []ModelProvider {
 		}
 		out = append(out, ModelProvider{ID: x.id, Name: x.name, Kind: "api", API: apiName, ChatEffort: apiName == "chat", Model: c.Model, HasKey: c.APIKeyFile != "" || c.APIKey != ""})
 	}
-	for _, v := range s.launcherViews(ctx) {
+	for _, v := range s.runnableLauncherViews(ctx) {
 		kind := v.Kind
 		if kind == "" {
 			kind = "launcher"

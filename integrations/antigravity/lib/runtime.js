@@ -1,7 +1,7 @@
 import { daemonBinary, mcpServers } from './compat.js'
 import { contextWrapped, wirePackageName } from '../../runtime-sdk/lib/compat.js'
 // Antigravity (agy) runtime for Persona (docs/integrations/runtimes.md).
-import { existsSync, lstatSync, readdirSync, realpathSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, normalize, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -66,18 +66,48 @@ export function createAgyRuntime(options = {}) {
     if (!profile) throw new RpcError('Unknown Antigravity profile HOME', 'invalid_params')
     return profile.driver
   }
-  function session(id, verifyOwner = true) {
+  // Before profiles, bare IDs belonged to the host store. The first profile release also
+  // issued them for Pro. Ultra always issued scoped IDs, but its evidence still vetoes a collision.
+  const historicalPro = new Set() // prefer the old ID in inventory once a client has resumed through it
+  function bareOwner(raw) {
+    const proStore = profiles.get(pro.env.HOME)
+    const hostHas = legacy.hasSession(raw)
+    const proHas = proStore.hasSession(raw)
+    if (hostHas === proHas || proStore.isNew(raw) || profiles.get(ultra.env.HOME).hasSession(raw)) return undefined
+    if (hostHas) return legacy
+    return proStore
+  }
+  function session(id) {
     const match = /^agy-(?:(pro|ultra)-)?([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.exec(id)
     if (!match) throw new RpcError('Invalid Antigravity session ID', 'not_found')
     const [, profile, raw] = match
-    if (profile) return profiles.get((profile.toLowerCase() === 'pro' ? pro : ultra).env.HOME).driver
-    if (verifyOwner && (!legacy.hasSession(raw) || [...profiles.values()].some((p) => p.hasSession(raw)))) {
-      throw new RpcError('Cannot establish a unique original Antigravity session owner', 'not_found')
+    const owner = profile ? profiles.get((profile === 'pro' ? pro : ultra).env.HOME) : bareOwner(raw)
+    if (!owner) throw new RpcError('Cannot establish a unique original Antigravity session owner', 'not_found')
+    if (!profile && owner !== legacy && !historicalPro.has(raw)) {
+      historicalPro.add(raw)
+      rt.sessionsChanged(0)
     }
-    return legacy.driver
+    return owner.driver
   }
   const driver = {
-    listSessions: async () => (await Promise.all([legacy, ...profiles.values()].map((p) => p.driver.listSessions()))).flat(),
+    async listSessions() {
+      const proStore = profiles.get(pro.env.HOME)
+      const [hostRows, proRows, ultraRows] = await Promise.all(
+        [legacy, proStore, profiles.get(ultra.env.HOME)].map((p) => p.driver.listSessions()))
+      const rows = [...ultraRows]
+      const ownsBare = (store, raw) => {
+        try { return bareOwner(raw) === store } catch { return false }
+      }
+      for (const row of proRows) {
+        const raw = row.session_id.slice('agy-pro-'.length)
+        if (historicalPro.has(raw) && ownsBare(proStore, raw)) rows.push({ ...row, session_id: PREFIX + raw })
+        else rows.push(row)
+      }
+      for (const row of hostRows) {
+        if (ownsBare(legacy, row.session_id.slice(PREFIX.length))) rows.push(row)
+      }
+      return rows
+    },
     start(p) {
       if (p.resume) throw new RpcError('Use the original Antigravity session ID to continue', 'invalid_params')
       return selected(p).start(p)
@@ -85,7 +115,11 @@ export function createAgyRuntime(options = {}) {
     models: (p) => selected(p).models(p),
     check: (p) => selected(p).check(p),
     cursor: (id) => session(id).cursor(id),
-    watchChanged: (id, watching, options) => session(id, watching).watchChanged(id, watching, options),
+    watchChanged(id, watching, options) {
+      if (watching) return session(id).watchChanged(id, true, options)
+      // Ownership can change while watched. Release the timer in its original driver.
+      for (const store of [legacy, ...profiles.values()]) store.driver.watchChanged(id, false, options)
+    },
   }
   for (const method of ['items', 'item', 'send', 'interrupt', 'rename', 'close', 'modes', 'rewind']) {
     driver[method] = (p) => session(p.session_id)[method](p)
@@ -124,8 +158,9 @@ export function createAgyRuntime(options = {}) {
     const profileHome = def.env.HOME
     const agyDir = (def === pro && options.agyDir) || join(profileHome, '.gemini', 'antigravity-cli')
     const path = physicalPath(agyDir)
-    const original = physicalPath(legacyDir)
-    if (path === original || path.startsWith(original + sep)) {
+    const inTree = (dir, root) => dir === root || dir.startsWith(root + sep)
+    const hostConfig = dirname(legacyDir)
+    if (inTree(resolve(agyDir), resolve(hostConfig)) || inTree(path, physicalPath(hostConfig)) || inTree(path, physicalPath(legacyDir))) {
       throw new Error('Antigravity profile cannot use the legacy host CLI directory')
     }
     if (def === pro && path === physicalPath(join(ultra.env.HOME, '.gemini', 'antigravity-cli'))) {
@@ -136,7 +171,7 @@ export function createAgyRuntime(options = {}) {
       Object.assign(def, catalog)
       if (def === pro) Object.assign(alias, catalog)
       rt.launchersChanged(launchers)
-    }, () => { if (want) void maybeExit() })
+    }, () => { if (want) void maybeExit() }, (id) => session(id) === profile.driver)
     profiles.set(profileHome, profile)
   }
 
@@ -198,10 +233,10 @@ export function createAgyRuntime(options = {}) {
   }
 }
 
-function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdle) {
+function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdle, sessionOwner) {
   const agyDir = env.ANTIGRAVITY_CLI_CONFIG_DIR
   const toPersonaId = (rawId) => prefix + rawId
-  const toAgyId = (pid) => pid.slice(prefix.length)
+  const toAgyId = (pid) => pid.startsWith(prefix) ? pid.slice(prefix.length) : pid.slice(PREFIX.length)
   const home = options.home || homedir()
   const personadBin = daemonBinary(home, options)
   const agyBin = options.agyBin || join(home, '.local', 'bin', 'agy')
@@ -452,7 +487,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
             if (turn.newMessage) turn.streamingText = ''
             turn.newMessage = false
             turn.streamingText += chunk
-            rt.stream(pid, turn.streamingText)
+            rt.stream(turn.address, turn.streamingText)
           }
         }
         break
@@ -539,6 +574,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   async function handlePermissionRequest(params) {
     const rawId = params?.sessionId
     const pid = toPersonaId(rawId)
+    const address = promptTurns.get(pid)?.address || pid
     const tc = params?.toolCall || {}
     const rawName = tc.title || tc.name || 'run_command'
     const { toolName, toolInput } = mapToolCall(rawName, tc.rawInput || tc.input || {})
@@ -561,9 +597,9 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     let res
     try {
       res = await rt.ask({
-        id: interactionId(pid, tc.toolCallId || String(Date.now())),
+        id: interactionId(address, tc.toolCallId || String(Date.now())),
         kind: 'permission',
-        session_id: pid,
+        session_id: address,
         tool_name: toolName,
         tool_input: toolInput,
         summary: summaryOf(toolName, toolInput),
@@ -854,12 +890,19 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
       const deltaItems = rewritten ? allItems : allItems.filter((it) => it.seq > prevSeq)
       lastPushedSeq.set(pid, toSeq)
       lastPushedHistory.set(pid, history)
-      rt.append(pid, {
+      const change = {
         items: deltaItems,
         fromSeq: rewritten ? 0 : prevSeq,
         toSeq,
         history,
-      })
+      }
+      rt.append(pid, change)
+      const alias = PREFIX + rawId
+      if (prefix === 'agy-pro-' && watchedPolls.has(alias)) {
+        try {
+          if (sessionOwner(alias)) rt.append(alias, change)
+        } catch { /* Unknown ownership suppresses the legacy watch. */ }
+      }
       rt.sessionsChanged()
     }
   }
@@ -982,7 +1025,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   // empty page here would take a new Claude Code session (no transcript yet) for an Antigravity one.
   function ownedId(sessionId) {
     const id = String(sessionId ?? '').trim()
-    if (!id.startsWith(prefix)) throw new RpcError(`Antigravity has no session ${id}`, 'not_found')
+    if (!id.startsWith(prefix) && !(launcher === 'agy-pro' && id.startsWith(PREFIX))) throw new RpcError(`Antigravity has no session ${id}`, 'not_found')
     return toAgyId(id)
   }
 
@@ -1111,6 +1154,10 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     if (isAsst) assistants.add(pid)
 
     try {
+      if (launcher === 'agy-pro') {
+        if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(rawId)) throw new Error('Invalid native Antigravity UUID')
+        mkdirSync(join(scopedDir, rawId), { recursive: true, mode: 0o700 })
+      }
       await loadSession(rawId, cwd, mcpServersFor(pid, isAsst))
       await applySessionOptions(rawId, {
         model: params.model || configuredModel(),
@@ -1183,7 +1230,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     }
     promptFailures.delete(rawId)
     promptTurns.set(pid, turn)
-    rt.streamEnd(pid)
+    rt.streamEnd(turn.address)
     syncTranscriptAppend(rawId)
   }
 
@@ -1199,7 +1246,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
       if (isAsst) assistants.add(pid)
 
       await retryStaleModels(async () => {
-        await loadSession(rawId, cwd, mcpServersFor(pid, isAsst))
+        await loadSession(rawId, cwd, mcpServersFor(params.session_id, isAsst))
         await applySessionOptions(rawId, {
           model: params.model,
           permission_mode: params.mode,
@@ -1239,6 +1286,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
       const pollTimer = setInterval(() => syncTranscriptAppend(rawId), 400)
       const turnToken = Symbol('turn')
       const turn = {
+        address: params.session_id,
         seq: nextTurnSeq++,
         userText: cleanUserText(params.text || ''),
         clientMsgId: typeof params.client_msg_id === 'string' && params.client_msg_id ? params.client_msg_id : undefined,
@@ -1310,7 +1358,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
             }
             if (promptTurns.get(pid) === turn) {
               promptTurns.delete(pid)
-              rt.streamEnd(pid)
+              rt.streamEnd(turn.address)
             }
             if (activeTurns.get(pid)?.token === turnToken) {
               clearInterval(pollTimer)
@@ -1417,7 +1465,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
         if (Date.now() >= deadline) throw new RpcError('The native rewind completed and its history is still synchronizing', 'rewind_failed')
         await new Promise((resolve) => setTimeout(resolve, 50))
       }
-      rt.streamEnd(pid)
+      rt.streamEnd(params.session_id)
       syncTranscriptAppend(rawId)
       rt.sessionsChanged()
       return { prompt: target.text, restore: 'conversation', code_restored: false, input_cleared: true }
@@ -1467,6 +1515,13 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     return acp.stop()
   }
 
+  // The two older releases used different spellings in the same Pro store. Remember
+  // newly issued scoped IDs across restarts so they never acquire a historical alias.
+  const scopedDir = join(agyDir, '.persona-scoped-ids')
+  function isNew(raw) {
+    return createdAt.has(raw) || !!statSync(join(scopedDir, raw), { throwIfNoEntry: false })
+  }
+
   function hasSession(raw) {
     if (createdAt.has(raw)) return true
     const logs = join(brainDirOf(raw), '.system_generated', 'logs')
@@ -1486,6 +1541,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
 
   return {
     hasSession,
+    isNew,
     driver: { listSessions, items, cursor, item, send, interrupt, start, rename, close, modes, models, check, rewind, watchChanged },
     idle,
     stop,
