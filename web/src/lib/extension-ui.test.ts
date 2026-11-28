@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { initI18n, currentLanguage } from "../i18n";
 import { ApiError } from "./api";
 import {
   actUI, applyBadge, askText, barSpans, blocks, chartExtent, compactNumber, edgeLabels, extensionSettingsHref, fieldValues, inboxItemPlace, inboxSourceItem, isHttps, isUnsupported, labelWidth, linear, niceTicks, numberProblem, outcome,
@@ -160,11 +161,21 @@ describe("UI 版本 2：上下文", () => {
   it("says where it is drawn, for whom: time zone, language, platform, version", () => {
     vi.stubGlobal("navigator", { language: "zh-CN" });
     const c = uiContext({ machine: "m1", size: "compact" });
-    expect(c).toMatchObject({ platform: "web", ui_version: UI_VERSION, locale: "zh-CN", machine: "m1", size: "compact" });
+    expect(c).toMatchObject({ platform: "web", ui_version: UI_VERSION, locale: currentLanguage(), machine: "m1", size: "compact" });
     expect(UI_VERSION).toBe(9);
     expect(c.tz).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
     expect(uiContext()).not.toHaveProperty("launcher");
     expect(uiContext({ launcher: "work" }).launcher).toBe("work");
+  });
+  it("uses the selected app language when the browser language differs", async () => {
+    const before = currentLanguage();
+    vi.stubGlobal("navigator", { language: "en-US" });
+    try {
+      await initI18n("ja");
+      expect(uiContext().locale).toBe("ja");
+    } finally {
+      await initI18n(before);
+    }
   });
   it("lists every slot without a placement", async () => {
     const urls: string[] = [];

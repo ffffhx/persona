@@ -12,6 +12,8 @@ import (
 
 // UsageWindow is one rate-limit window of one account.
 type UsageWindow struct {
+	SampledAt *time.Time `json:"sampled_at,omitempty"` // Last observation of this individual window.
+	StaleAt   *time.Time `json:"stale_at,omitempty"`
 	// Label is the window's length as people say it: "5h", "7d" (see WindowLabel).
 	Label         string  `json:"label"`
 	WindowMinutes int     `json:"window_minutes"`

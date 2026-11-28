@@ -102,7 +102,7 @@ function AccountSection({ a, now }: { a: UsageAccount; now: number }) {
       <header className="flex flex-col gap-0.5">
         <div className="flex items-baseline gap-2">
           <h3 className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-ink">{a.name}</h3>
-          {(!a.probe || a.balance || a.windows.length > 0) && <span className="shrink-0 whitespace-nowrap text-[11px] text-ink-3">{a.stale ? tr("usage.stale_age", { age: sampleAge(a.sampled_at, now) }) : sampleAge(a.sampled_at, now)}</span>}
+          {(Date.parse(a.sampled_at) > 0) && <span className="shrink-0 whitespace-nowrap text-[11px] text-ink-3">{a.stale ? tr("usage.stale_age", { age: sampleAge(a.sampled_at, now) }) : sampleAge(a.sampled_at, now)}</span>}
         </div>
         {(from.length > 0 || plan) && (
           <div data-usage-source className="flex min-w-0 items-baseline gap-1.5 text-[11px] text-ink-3">
@@ -168,6 +168,7 @@ function WindowRow({ name, w, now }: { name: string; w: UsageWindow; now: number
         {p && p.state !== "on" && <span className={cx("shrink-0 whitespace-nowrap", PACE_TEXT[p.state])}>{paceLabel(p.state)}</span>}
         <span className="min-w-0 flex-1 truncate text-right text-ink-3">{resetLabel(w.resets_at, now)}</span>
       </div>
+      {w.stale_at && now >= Date.parse(w.stale_at) && <small>{tr("usage.probe_expired")}</small>}
       <Meter used={w.used_percent} expected={p?.expected} label={label} tall />
     </div>
   );

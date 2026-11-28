@@ -11,7 +11,7 @@ import { itemHeaders } from "./manager-choice";
 import { extRoot } from "./extension-api";
 import { areaBands, colorOf, hue, imageLoadable, readV6 } from "./extension-ui-v6";
 import { isHttps, isObject, readAction, readPush } from "./extension-ui-read";
-import { t } from "../i18n";
+import { currentLanguage, t } from "../i18n";
 import type { Comment, Hunk, Thread, TreeEntry } from "./code-view";
 import type { UIColor, UIImageSource, UIRowAction, UIRowControl, UISpark, UITile } from "./extension-ui-v6";
 import { SUBSCRIPTIONS_UI } from "./subscriptions-ui";
@@ -343,10 +343,9 @@ export function uiContext(context?: UIContext): UIContextSent {
   } catch {
     tz = undefined;
   }
-  const locale = typeof navigator !== "undefined" ? navigator.language || undefined : undefined;
   const out: UIContextSent = { platform: "web", ui_version: UI_VERSION };
   if (tz) out.tz = tz;
-  if (locale) out.locale = locale;
+  out.locale = currentLanguage();
   if (context?.launcher) out.launcher = context.launcher;
   if (context?.machine) out.machine = context.machine;
   if (context?.item) out.item = context.item;

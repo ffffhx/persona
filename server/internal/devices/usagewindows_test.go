@@ -429,3 +429,59 @@ func TestReporterProbeSurvivesSnapshotAndMerge(t *testing.T) {
 		}
 	}
 }
+
+func TestReporterWindowFreshnessAndMissingSampleTimes(t *testing.T) {
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	const payload = `{"machines":{"mac":{"reported_at":"2026-11-28T10:00:00Z",
+	"accounts":[{"id":"ultra","name":"Ultra","updated_at":"2026-11-28T10:00:00Z","probe":{"at":"2026-11-28T10:00:00Z","refresh_seconds":300},"windows":[{"minutes":300,"sampled_at":"2026-11-28T08:00:00Z"},{"minutes":10080,"sampled_at":"2026-11-28T10:00:00Z"}]}],
+	"codex_accounts":[{"id":"codex","name":"Codex","probe":{"at":"2026-11-28T09:58:00Z","reason":"timeout","refresh_seconds":60}},{"id":"legacy","name":"Legacy","windows":[{"minutes":300,"used":30}]}],
+	"balances":[{"id":"deepseek","total":"10","name":"DeepSeek"}]}}}`
+	dir := t.TempDir()
+	path := filepath.Join(dir, "extensions", "data", "agyquota")
+	if err := os.MkdirAll(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "snapshot.json"), []byte(payload), 0600); err != nil {
+		t.Fatal(err)
+	}
+	merged := mergeUsageAccounts(readAgyQuotaBalances(dir, now), now)
+	if len(merged) != 4 {
+		t.Fatalf("lost legacy or failed account: %+v", merged)
+	}
+	for _, a := range merged {
+		switch a.Name {
+		case "AGY Ultra":
+			if len(a.Windows) != 2 || a.Windows[0].StaleAt == nil || !a.Windows[0].StaleAt.Equal(now.Add(-115*time.Minute)) ||
+				a.Windows[1].StaleAt == nil || !a.Windows[1].StaleAt.Equal(now.Add(5*time.Minute)) {
+				t.Fatal(a)
+			}
+		case "Codex":
+			if a.Probe == nil || a.Probe.Reason != "timeout" || !a.SampledAt.IsZero() || accountStaleAfter(a, false) != time.Minute {
+				t.Fatal(a)
+			}
+		case "DeepSeek", "Legacy":
+			if !a.SampledAt.IsZero() || a.Probe.At != nil || a.StaleAt != nil {
+				t.Fatal(a)
+			}
+		default:
+			t.Fatal(a)
+		}
+	}
+}
+
+func TestOldNodeEchoCannotRefreshAnOlderReporterWindow(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	old := now.Add(-time.Hour)
+	reset := now.Add(time.Hour)
+	w := uw("5h", 300, 10, reset)
+	echo := local("agy", "AGY Pro", now, w)
+	report := local("agy", "AGY Pro", now, w)
+	report.Windows[0].SampledAt = &old
+	report.Probe = &proto.UsageProbe{RefreshSeconds: 300, At: &now}
+	for _, pair := range [][]proto.UsageAccount{{echo, report}, {report, echo}} {
+		merged := mergeUsageAccounts(pair, now)
+		if len(merged) != 1 || !merged[0].Windows[0].StaleAt.Equal(old.Add(5*time.Minute)) {
+			t.Fatalf("%+v", merged)
+		}
+	}
+}

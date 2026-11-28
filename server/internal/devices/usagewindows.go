@@ -296,7 +296,25 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 			minutes int
 			model   string
 		}
+		// Old nodes can relay the same reporter snapshot without per-window times.
+		// Reuse the explicit observation for that exact account sample and slot.
+		type observation struct {
+			slot
+			accountAt int64
+		}
+		explicit := map[observation]time.Time{}
+		for _, m := range members {
+			for _, w := range m.Windows {
+				if w.SampledAt != nil {
+					k := observation{slot{w.WindowMinutes, w.Model}, m.SampledAt.UnixMilli()}
+					if w.SampledAt.After(explicit[k]) {
+						explicit[k] = *w.SampledAt
+					}
+				}
+			}
+		}
 		bySlot := map[slot]proto.UsageWindow{}
+		windowTimes := map[slot]time.Time{}
 		var sources, machines []string
 		for _, m := range members {
 			if p := m.Probe; p != nil && (acct.Probe == nil || p.At != nil && (acct.Probe.At == nil || p.At.After(*acct.Probe.At))) {
@@ -313,12 +331,28 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 			machines = append(machines, m.Machines...)
 			for _, w := range m.Windows {
 				k := slot{w.WindowMinutes, w.Model}
-				if _, ok := bySlot[k]; !ok {
+				at := m.SampledAt
+				if w.SampledAt != nil {
+					at = *w.SampledAt
+				} else if known, ok := explicit[observation{k, m.SampledAt.UnixMilli()}]; ok {
+					at = known
+				}
+				prev, exists := windowTimes[k]
+				if !exists || at.After(prev) || at.Equal(prev) && w.SampledAt != nil && bySlot[k].SampledAt == nil {
+					windowTimes[k] = at
 					bySlot[k] = w
 				}
 			}
 		}
-		for _, w := range bySlot {
+		for k, w := range bySlot {
+			if acct.Probe != nil {
+				at := windowTimes[k]
+				if !at.IsZero() {
+					w.SampledAt = &at
+					deadline := at.Add(accountStaleAfter(acct, false))
+					w.StaleAt = &deadline
+				}
+			}
 			acct.Windows = append(acct.Windows, w)
 		}
 		if acct.Windows == nil {
@@ -486,10 +520,11 @@ type reportedWindows struct {
 	Plan      string    `json:"plan"`
 	UpdatedAt time.Time `json:"updated_at"`
 	Windows   []struct {
-		Label    string     `json:"label"`
-		Minutes  int        `json:"minutes"`
-		Used     float64    `json:"used"`
-		ResetsAt *time.Time `json:"resets_at"`
+		Label     string     `json:"label"`
+		Minutes   int        `json:"minutes"`
+		Used      float64    `json:"used"`
+		SampledAt *time.Time `json:"sampled_at"`
+		ResetsAt  *time.Time `json:"resets_at"`
 	} `json:"windows"`
 	Probe *proto.UsageProbe `json:"probe,omitempty"`
 }
@@ -537,9 +572,7 @@ func readAgyQuotaBalances(personaHome string, now time.Time) []proto.UsageAccoun
 				continue
 			}
 			sampled := b.UpdatedAt
-			if sampled.IsZero() && b.Probe == nil {
-				continue
-			}
+
 			provider := cmp.Or(strings.TrimSpace(b.Provider), "claude")
 			name := cmp.Or(strings.TrimSpace(b.Name), strings.TrimSpace(b.ID), "Balance")
 			account := proto.UsageAccount{
@@ -566,22 +599,20 @@ func readAgyQuotaBalances(personaHome string, now time.Time) []proto.UsageAccoun
 		}
 		for idx, c := range m.CodexAccounts {
 			sampled := c.UpdatedAt
-			if sampled.IsZero() {
-				sampled = m.ReportedAt
-			}
+
 			wins := c.liveWindows(now)
-			if now.Sub(sampled) > usageHubMaxAge || len(wins) == 0 {
+			if len(wins) == 0 && c.Probe == nil {
 				continue
 			}
 			name := cmp.Or(strings.TrimSpace(c.Name), "Codex")
 			out = append(out, proto.UsageAccount{
-				Provider: cmp.Or(strings.TrimSpace(c.Provider), "codex"), Name: name, Plan: strings.TrimSpace(c.Plan),
+				Probe: reporterProbe(c.Probe), Provider: cmp.Or(strings.TrimSpace(c.Provider), "codex"), Name: name, Plan: strings.TrimSpace(c.Plan),
 				SampledAt: sampled.UTC(), Windows: wins, Local: true, Machines: []string{machineName},
 				Origin: fmt.Sprintf("agyquota-codex:%s/%s/%d", mid, cmp.Or(c.ID, name), idx),
 			})
 		}
 		for _, c := range m.Accounts {
-			if c.UpdatedAt.IsZero() && c.Probe == nil {
+			if len(c.Windows) == 0 && c.UpdatedAt.IsZero() && c.Probe == nil {
 				continue
 			}
 			ref := "agyquota/" + mid + ":" + c.ID
@@ -601,7 +632,7 @@ func (c reportedWindows) liveWindows(now time.Time) []proto.UsageWindow {
 		if w.Minutes <= 0 || w.Used < 0 || w.Used > 100 || w.ResetsAt != nil && !w.ResetsAt.After(now) {
 			continue
 		}
-		wins = append(wins, proto.UsageWindow{Label: cmp.Or(strings.TrimSpace(w.Label), proto.WindowLabel(w.Minutes)), WindowMinutes: w.Minutes, UsedPercent: w.Used, ResetsAt: w.ResetsAt})
+		wins = append(wins, proto.UsageWindow{Label: cmp.Or(strings.TrimSpace(w.Label), proto.WindowLabel(w.Minutes)), WindowMinutes: w.Minutes, UsedPercent: w.Used, ResetsAt: w.ResetsAt, SampledAt: w.SampledAt})
 	}
 	return wins
 }

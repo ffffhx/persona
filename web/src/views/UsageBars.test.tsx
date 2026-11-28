@@ -302,3 +302,25 @@ describe("reporter probe outcomes", () => {
     expect(html).not.toContain("0001");
   });
 });
+
+it("labels only the expired window when a partial check refreshes the account", () => {
+  const a = account("agy", 12, 20, {probe:{at:iso(0),refresh_seconds:300}});
+  a.windows[0].stale_at = iso(-1);
+  a.windows[1].stale_at = iso(300_000);
+  for (const View of [UsageBars, UsagePopover]) {
+    const html = renderToStaticMarkup(<View accounts={[a]} now={NOW}/>);
+    expect(html.match(/已过期 · 刷新窗口内无新样本/g)).toHaveLength(1);
+    expect(html.indexOf("已过期")).toBeLessThan(html.lastIndexOf("7d"));
+  }
+});
+
+it("renders a legacy balance without claiming a successful or year-one sample", () => {
+  const a = account("legacy", 0, 0, {sampled_at:"0001-01-01T00:00:00Z",windows:[],
+    balance:{available:true,total:"18",currency:"CNY"},probe:{refresh_seconds:300}});
+  for (const View of [UsageBars, UsagePopover]) {
+    const html = renderToStaticMarkup(<View accounts={[a]} now={NOW}/>);
+    expect(html).toContain("无探测或采样时间记录");
+    expect(html).not.toContain("成功");
+    expect(html).not.toContain("年前");
+  }
+});

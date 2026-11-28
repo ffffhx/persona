@@ -33,6 +33,7 @@ export function Meter({ used, expected, label, tall }: { used: number; expected?
 export function probeText(a: UsageAccount): string {
   const p = a.probe;
   if (!p) return a.stale ? tr("usage.stale_title") : "";
+  if (!(Date.parse(p.at || a.sampled_at) > 0)) return tr("usage.probe_unknown");
   const time = formatDate(p.at || a.sampled_at, { dateStyle: "short", timeStyle: "medium" });
   const resultKey = !p.at ? "usage.probe_sample" : p.reason ? "usage.probe_failure" : "usage.probe_success";
   const result = tr(resultKey, { time });
@@ -128,6 +129,7 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now: fixe
                         <span className={cx("shrink-0 tabular-nums", TONE_TEXT[tone])}>{tr("usage.remaining_compact", { percent: shown(rem) })}</span>
                         {reset && <span className="ml-auto shrink-0 text-right text-[10.5px] text-ink-3">{reset}</span>}
                       </span>
+                      {w.stale_at && now >= Date.parse(w.stale_at) && <small>{tr("usage.probe_expired")}</small>}
                       <Meter used={w.used_percent} label={label} />
                     </span>
                   );

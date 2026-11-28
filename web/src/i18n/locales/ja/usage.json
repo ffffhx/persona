@@ -45,5 +45,7 @@
   "probe_rate_limit": "レート制限（429）",
   "probe_timeout": "タイムアウト",
   "probe_not_logged_in": "未ログイン",
-  "probe_error": "確認エラー"
+  "probe_error": "確認エラー",
+  "probe_unknown": "確認・取得時刻の記録なし",
+  "balance_plan": "従量課金残高"
 }

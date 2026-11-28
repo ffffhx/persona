@@ -45,5 +45,7 @@
   "probe_rate_limit": "限流（429）",
   "probe_timeout": "超时",
   "probe_not_logged_in": "未登录",
-  "probe_error": "探测出错"
+  "probe_error": "探测出错",
+  "probe_unknown": "无探测或采样时间记录",
+  "balance_plan": "按量余额"
 }

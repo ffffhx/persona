@@ -45,5 +45,7 @@
   "probe_rate_limit": "Rate limited (429)",
   "probe_timeout": "Timed out",
   "probe_not_logged_in": "Signed out",
-  "probe_error": "Probe error"
+  "probe_error": "Probe error",
+  "probe_unknown": "No recorded probe or sample time",
+  "balance_plan": "Prepaid balance"
 }

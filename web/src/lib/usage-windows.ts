@@ -10,6 +10,8 @@ export interface UsageWindow {
   window_minutes: number;
   used_percent: number;
   resets_at?: string;
+  sampled_at?: string;
+  stale_at?: string;
   /** An allowance a provider keeps for one model next to the plan's own (#2595); absent for the plan's window. */
   model?: string;
 }
@@ -199,6 +201,7 @@ export function sourceNames(a: UsageAccount): string[] {
 /** The plan to write beside the name, unless the name already says it ("Codex Pro" and plan "pro"). */
 export function planNote(a: UsageAccount): string {
   const plan = (a.plan ?? "").trim();
+  if (a.balance && plan === "按量余额") return tr("usage.balance_plan");
   return plan && !a.name.toLowerCase().includes(plan.toLowerCase()) ? plan : "";
 }
 
