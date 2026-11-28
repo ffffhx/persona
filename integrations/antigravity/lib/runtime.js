@@ -183,7 +183,7 @@ export function createAgyRuntime(options = {}) {
     if (def === pro && path === physicalPath(join(ultra.env.HOME, '.gemini', 'antigravity-cli'))) {
       throw new Error('Antigravity profiles must use distinct CLI directories')
     }
-    const env = { HOME: profileHome, ANTIGRAVITY_CLI_CONFIG_DIR: path }
+    const env = { HOME: profileHome, ANTIGRAVITY_CLI_CONFIG_DIR: path, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' }
     const profile = createProfile(options, rt, def.name, env, def.name + '-', (catalog) => {
       Object.assign(def, catalog)
       if (def === pro) Object.assign(alias, catalog)

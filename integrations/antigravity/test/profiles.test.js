@@ -19,7 +19,7 @@ test('overlapping starts, follow-up calls and model discovery use the selected p
   const fake = fileURLToPath(new URL('./fake-acp-models.mjs', import.meta.url))
   const bin = join(home, 'agy')
   // Use the actual child environment to locate the fake account. A leaked config-dir
-  // override or inherited host HOME fails the child before it can answer.
+  // override, wrong token store or inherited host HOME fails the child before it can answer.
   writeFileSync(bin, `#!/bin/sh
 [ "$ANTIGRAVITY_CLI_CONFIG_DIR" = "$HOME/.gemini/antigravity-cli" ] || exit 9
 exec "${process.execPath}" "${fake}" "$HOME" "$@"
@@ -31,7 +31,7 @@ exec "${process.execPath}" "${fake}" "$HOME" "$@"
     await runtime.stop()
     rmSync(home, { recursive: true, force: true })
   })
-  const parentHome = process.env.HOME
+  const parentEnv = { ...process.env }
   await runtime.start()
   await n.ready
   const definitions = Object.fromEntries(n.hello.launchers.map((l) => [l.name, l.env.HOME]))
@@ -68,12 +68,17 @@ exec "${process.execPath}" "${fake}" "$HOME" "$@"
     if (name === 'pro') assert.equal((await check).ok, true)
     else await assert.rejects(check, /Ultra unavailable/)
   }
+  for (const launcher of ['agy-pro', 'agy-ultra']) {
+    const check = n.peer.call('launchers.check', { launcher, cwd: home, prompt: 'OK' })
+    if (launcher === 'agy-pro') assert.equal((await check).ok, true)
+    else await assert.rejects(check, /Ultra unavailable/)
+  }
   for (const name of ['agy', 'agy-pro']) {
     await assert.rejects(start({ launcher: name, env: { HOME: homes.ultra } }), /conflicts/)
   }
   await assert.rejects(start({ launcher: 'custom', env: { HOME: home } }), /Unknown Antigravity profile HOME/)
   assert.ok(n.hello.launchers.every((l) => l.assistant && l.agy_profile_protocol === 1))
-  assert.equal(process.env.HOME, parentHome)
+  assert.deepEqual({ ...process.env }, parentEnv)
 })
 
 test('an empty launcher rejects the host .gemini tree, sibling accounts and symlinks passed to --agy-dir', async (t) => {
