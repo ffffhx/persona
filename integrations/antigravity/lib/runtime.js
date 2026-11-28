@@ -61,8 +61,7 @@ function inConfigTree(path, root) {
   }
 }
 
-// ACP keeps its account for the life of the process. Each profile owns its client, model catalog
-// and native transcript directory. The runtime socket and the package update lifecycle are shared.
+// Profiles share the runtime socket and updates. Each owns its ACP process, model catalog and transcripts.
 export function createAgyRuntime(options = {}) {
   const home = options.home || homedir()
   const root = join(home, '.config', 'herdr-app', 'data', 'antigravity-profiles')
