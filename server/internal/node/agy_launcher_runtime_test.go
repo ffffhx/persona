@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -416,5 +417,37 @@ func TestAgyManagedNameOnPaseo(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestAgyProtectedStartRefusalOnNodeRoutes(t *testing.T) {
+	const message = "Ultra 正在保护期，暂时不接任务"
+	withShellLaunchers(t)
+	n, hub := runtimeNode(t)
+	assistantHub(hub)
+	cwd := filepath.Join(n.home, ".persona", "assistant")
+	if err := os.MkdirAll(cwd, 0700); err != nil {
+		t.Fatal(err)
+	}
+	rt := dialRuntime(t, n, agyProfileHello(n.home))
+	rt.answer = func(method string, _ json.RawMessage) (any, error) {
+		if method == "session.start" {
+			return nil, &rpc.Error{Code: "agy_profile_protected", Message: message}
+		}
+		return map[string]any{}, nil
+	}
+	for _, method := range []string{"session.start", "session.start.work", "assistant.send"} {
+		t.Run(method, func(t *testing.T) {
+			_, err := nodeCall(t, n, method, map[string]string{
+				"agent_type": "agy", "launcher": "agy-ultra", "cwd": cwd, "text": "fixture",
+			})
+			var refusal *rpc.Error
+			if !errors.As(err, &refusal) || refusal.Code != "agy_profile_protected" || refusal.Message != message {
+				t.Fatalf("refusal: %+v", err)
+			}
+		})
+	}
+	if calls := rt.got("session.send"); len(calls) != 0 {
+		t.Fatalf("sent a message after refusing the start: %s", calls)
 	}
 }

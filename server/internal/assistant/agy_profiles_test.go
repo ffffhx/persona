@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 func TestAgyHubSaveDispatchAndManualCheck(t *testing.T) {
@@ -133,4 +134,56 @@ func TestAgyLateStartFailureRetainsOriginalProfile(t *testing.T) {
 		t.Fatalf("lost Ultra failure: %+v", r)
 	}
 
+}
+
+func TestAgyProtectionOnDefaultTaskStart(t *testing.T) {
+	const message = "Ultra 正在保护期，暂时不接任务"
+	ctx := t.Context()
+	s, f := launcherFitHub(t)
+	f.zshrc["box"] = []proto.Launcher{
+		{Name: "agy-ultra", Agent: "agy", Source: "agy"}, {Name: "agy-pro", Agent: "agy", Source: "agy"},
+	}
+	setModel(t, s, "agent.new", ModelBinding{Provider: "launcher.agy-ultra"})
+	// The fixture node refuses just the protected account. Exercise the Hub's real
+	// default resolution, failure bookkeeping and alternative launcher paths.
+	f.onStart = func(f *fakeHub, params map[string]any) {
+		f.failStart = nil
+		if params["launcher"] == "agy-ultra" {
+			f.failStart = &rpc.Error{Code: "agy_profile_protected", Message: message, Data: json.RawMessage(`{"agy_profile":"ultra"}`)}
+		}
+	}
+	task := defaultsTask()
+	task.MachinePolicy = machineFlexible
+	id := "plan_protected"
+	todo, err := s.createTodo(ctx, task.Title, task.Prompt, "conv1", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.TodoID = todo.ID
+	plan := &TaskPlan{ID: id, Conversation: "conv1", State: planStarted, Tasks: []PlanTask{task}}
+	if err := s.savePlan(ctx, plan); err != nil {
+		t.Fatal(err)
+	}
+	s.startPlanTask(id, plan.Conversation, 0, task, false)
+	stored, err := s.loadPlan(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := stored.Tasks[0]
+	if got.Error != message || got.ErrorCode != "agy_profile_protected" || got.ErrorArgs["agy_profile"] != "ultra" || got.Reroute != nil {
+		t.Fatalf("default Ultra failure: %+v", got)
+	}
+	if starts := startsOf(f); len(starts) != 1 || starts[0]["launcher"] != "agy-ultra" {
+		t.Fatalf("expected one default Ultra start, got %v", starts)
+	}
+	if _, found := s.launcherHealth(ctx, "box", "agy-ultra"); found || len(f.checkParams) != 0 {
+		t.Fatal("profile protection triggered a launcher health failure or check")
+	}
+	for _, launcher := range []string{"agy-pro", "claude"} {
+		other := defaultsTask()
+		other.Launcher = launcher
+		if _, sid, err := s.startTaskAgent(ctx, &other, false); err != nil || sid == "" || other.Launcher != launcher {
+			t.Fatalf("start with %s: session %q, launcher %q, error %v", launcher, sid, other.Launcher, err)
+		}
+	}
 }

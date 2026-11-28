@@ -82,6 +82,64 @@ exec "${process.execPath}" "${fake}" "$HOME" "$@"
   assert.deepEqual({ ...process.env }, parentEnv)
 })
 
+test('session.start checks the resolved profile before launching ACP and rereads the protection deadline', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-protection-'))
+  const file = join(home, '.persona', 'agy-profile-protection.json')
+  mkdirSync(join(home, '.persona'))
+  const saved = process.env.AGY_PROFILE_PROTECTION_FILE
+  delete process.env.AGY_PROFILE_PROTECTION_FILE
+  t.after(() => {
+    if (saved === undefined) delete process.env.AGY_PROFILE_PROTECTION_FILE
+    else process.env.AGY_PROFILE_PROTECTION_FILE = saved
+  })
+
+  const bin = join(home, 'fake-agy')
+  const fake = fileURLToPath(new URL('./fake-acp-models.mjs', import.meta.url))
+  writeFileSync(bin, `#!/bin/sh\necho "$@" >> "$HOME/launched"\nexec "${process.execPath}" "${fake}" "$HOME" "$@"\n`, { mode: 0o700 })
+  const node = await startFakeNode(t, { hub: false })
+  const runtime = createAgyRuntime({ home, agyBin: bin, socketPath: node.path, log: () => {} })
+  t.after(async () => { await runtime.stop(); rmSync(home, { recursive: true, force: true }) })
+  await runtime.start()
+  await node.ready
+  const homes = Object.fromEntries(node.hello.launchers.map((l) => [l.name, l.env.HOME]))
+  for (const dir of new Set(Object.values(homes))) {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'catalog.json'), '{"models":[]}')
+  }
+  const start = (params) => node.peer.call('session.start', { cwd: home, ...params }).then((r) => r.session.launcher)
+  const until = '2026-11-30T01:00:00+08:00'
+  let now = Date.parse('2026-11-29T16:59:59.999Z')
+  t.mock.method(Date, 'now', () => now)
+  writeFileSync(file, JSON.stringify({ protected_until: { ultra: until } }))
+  const protectedUltra = { code: 'agy_profile_protected', message: 'Ultra 正在保护期，暂时不接任务' }
+  await assert.rejects(start({ launcher: 'agy-ultra' }), protectedUltra)
+  await assert.rejects(start({ launcher: 'managed', env: { HOME: homes['agy-ultra'] }, prompt: 'task' }), protectedUltra)
+  await assert.rejects(start({ launcher: 'agy-ultra', assistant: true }), protectedUltra)
+  assert.equal(existsSync(join(homes['agy-ultra'], 'launched')), false)
+  for (const params of [{}, { launcher: 'agy' }, { launcher: 'agy-pro' }]) {
+    assert.equal(await start(params), 'agy-pro')
+  }
+
+  now++ // exactly 01:00 in the configured offset
+  assert.equal(await start({ launcher: 'agy-ultra' }), 'agy-ultra')
+  now++
+  assert.equal(await start({ launcher: 'agy-ultra' }), 'agy-ultra')
+  now -= 2
+  const override = join(home, 'override.json')
+  process.env.AGY_PROFILE_PROTECTION_FILE = override
+  assert.equal(await start({ launcher: 'agy-ultra' }), 'agy-ultra') // missing override
+  for (const config of [{}, { protected_until: {} }]) {
+    writeFileSync(override, JSON.stringify(config))
+    assert.equal(await start({ launcher: 'agy-ultra' }), 'agy-ultra')
+  }
+  writeFileSync(override, JSON.stringify({ protected_until: { pro: until } }))
+  await assert.rejects(start({ launcher: 'agy' }), { code: 'agy_profile_protected', message: 'Pro 正在保护期，暂时不接任务' })
+  assert.equal(await start({ launcher: 'agy-ultra' }), 'agy-ultra')
+  writeFileSync(override, JSON.stringify({ protected_until: { ultra: 'invalid' } }))
+  await assert.rejects(start({ launcher: 'agy-ultra' }), { code: 'agy_protection_config_invalid' })
+  assert.equal(await start({ launcher: 'agy-pro' }), 'agy-pro')
+})
+
 test('an empty launcher rejects the host .gemini tree, sibling accounts and symlinks passed to --agy-dir', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'agy-config-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))

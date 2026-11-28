@@ -570,7 +570,7 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 		defer rcancel()
 		ctx = rctx
 		mid, sid, err = s.startTaskAgent(ctx, &t, retry)
-	} else if err != nil && ctx.Err() == nil && !startStalled(err) {
+	} else if err != nil && ctx.Err() == nil && !startStalled(err) && !refusedWith(err, proto.CodeAgyProfileProtected) {
 		// The machine's link dropped (a node restarting, a tunnel blinking): try once more after a moment. Any other
 		// launcher failure may move a flexible task, after verifying its directory on the destination.
 		// An unknown result (the wait ran out or the link dropped while the answer was out) already went through

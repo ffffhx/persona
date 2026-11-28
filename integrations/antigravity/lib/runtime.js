@@ -249,6 +249,29 @@ export function createAgyRuntime(options = {}) {
   }
 }
 
+function checkProfileProtection(home, profile) {
+  const file = process.env.AGY_PROFILE_PROTECTION_FILE || join(home, '.persona', 'agy-profile-protection.json')
+  let config
+  try {
+    config = JSON.parse(readFileSync(file, 'utf8'))
+  } catch (err) {
+    if (err.code === 'ENOENT') return
+    throw new RpcError('Cannot read AGY profile protection configuration', 'agy_protection_config_invalid')
+  }
+  const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+  if (!object(config) || (config.protected_until !== undefined && !object(config.protected_until))) {
+    throw new RpcError('Invalid AGY profile protection configuration', 'agy_protection_config_invalid')
+  }
+  const until = config.protected_until?.[profile]
+  if (until === undefined) return
+  const deadline = typeof until === 'string' ? Date.parse(until) : NaN
+  if (!Number.isFinite(deadline)) throw new RpcError('Invalid AGY profile protection deadline', 'agy_protection_config_invalid')
+  if (Date.now() < deadline) {
+    const name = profile === 'ultra' ? 'Ultra' : 'Pro'
+    throw new RpcError(`${name} 正在保护期，暂时不接任务`, 'agy_profile_protected', { agy_profile: profile })
+  }
+}
+
 function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdle, sessionOwner) {
   const agyDir = env.ANTIGRAVITY_CLI_CONFIG_DIR
   const toPersonaId = (rawId) => prefix + rawId
@@ -1190,6 +1213,9 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   }
 
   async function start(params) {
+    // Only named profile drivers receive starts. Managed launchers and task defaults
+    // have already resolved to this driver's canonical launcher.
+    checkProfileProtection(home, launcher.slice('agy-'.length))
     return busyCall(async () => {
       const cwd = params.cwd || home
       const isAsst = Boolean(params.assistant) || isAssistantDir(cwd)
