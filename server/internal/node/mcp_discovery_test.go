@@ -29,16 +29,13 @@ func (discoveryBus) Notify(string, any) error                     { return nil }
 // lets a test delay a tools query *after* serveSock has resolved its pane.
 type discoveryLink struct {
 	node    *Node
-	host    *setHost
 	listed  chan struct{}
 	release func()
 }
 
-func reconnectDiscovery(t *testing.T, hostErr error, relay func(discoveryLink, json.RawMessage, func() error) error) discoveryLink {
+func reconnectDiscovery(t *testing.T, h *setHost, relay func(discoveryLink, json.RawMessage, func() error) error) discoveryLink {
 	t.Helper()
 	n, hub := runtimeNode(t)
-	h := newSetHost(host.Herdr, claudeIn(herdrPane, sidShared, proto.StatusWorking))
-	h.err = hostErr
 	n.hosts = host.NewRegistry(h)
 	n.useBotmux(false, false)
 
@@ -53,7 +50,7 @@ func reconnectDiscovery(t *testing.T, hostErr error, relay func(discoveryLink, j
 	peer := rpc.New("n", wire)
 	started, release, listed := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
-	link := discoveryLink{n, h, listed, unblock}
+	link := discoveryLink{node: n, listed: listed, release: unblock}
 	peer.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 		switch method {
 		case "node.info":
@@ -153,9 +150,10 @@ func firstPaneToolList(t *testing.T) {
 	t.Fatalf("first tools/list: tools=%v error=%s", reply.Result.Tools, reply.Error)
 }
 
-func TestFirstToolListDelayedEmptyPane(t *testing.T) {
+func TestMCPDiscoveryDelayedEmptyPane(t *testing.T) {
 	var first sync.Once
-	reconnectDiscovery(t, nil, func(link discoveryLink, raw json.RawMessage, send func() error) error {
+	h := newSetHost(host.Herdr, claudeIn(herdrPane, sidShared, proto.StatusWorking))
+	reconnectDiscovery(t, h, func(link discoveryLink, raw json.RawMessage, send func() error) error {
 		first.Do(func() {
 			var p map[string]any
 			if json.Unmarshal(raw, &p) != nil || p["session_id"] != "" {
@@ -164,6 +162,9 @@ func TestFirstToolListDelayedEmptyPane(t *testing.T) {
 			link.release()
 			select {
 			case <-link.listed:
+				if got := link.node.paneCaller(herdrPane); got != sidShared {
+					t.Errorf("pane at delivery = %q, want %q", got, sidShared)
+				}
 			case <-t.Context().Done():
 			}
 		})
@@ -172,41 +173,73 @@ func TestFirstToolListDelayedEmptyPane(t *testing.T) {
 	firstPaneToolList(t)
 }
 
-func TestFirstToolListAfterIncompleteHostSnapshot(t *testing.T) {
-	var first sync.Once
-	link := reconnectDiscovery(t, errors.New("host temporarily unavailable"), func(link discoveryLink, _ json.RawMessage, send func() error) error {
-		err := send()
-		first.Do(func() {
-			if err == nil {
-				t.Error("manager accepted the unresolved pane")
+func TestMCPDiscoveryAfterIncompleteHostSnapshot(t *testing.T) {
+	const otherPane = "w1:p2"
+	for _, tc := range []struct {
+		name      string
+		hostErr   error
+		wantOther string
+	}{
+		{"missing pane", nil, sidOnly},
+		{"unavailable host", errors.New("host temporarily unavailable"), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var first sync.Once
+			h := newSetHost(host.Herdr, claudeIn(otherPane, sidOnly, proto.StatusWorking))
+			h.err = tc.hostErr
+			link := reconnectDiscovery(t, h, func(link discoveryLink, _ json.RawMessage, send func() error) error {
+				err := send()
+				first.Do(func() {
+					if err == nil {
+						t.Error("manager accepted the unresolved pane")
+					}
+					h.mu.Lock()
+					h.err = nil
+					h.agents = append(h.agents, claudeIn(herdrPane, sidShared, proto.StatusWorking))
+					h.mu.Unlock()
+					if refreshErr := link.node.refreshHosts(t.Context()); refreshErr != nil {
+						t.Error(refreshErr)
+					}
+				})
+				return err
+			})
+			link.release()
+			awaitDiscovery(t, link.listed)
+			if session := link.node.paneCaller(otherPane); session != tc.wantOther {
+				t.Fatalf("first snapshot returned %q for the other pane, want %q", session, tc.wantOther)
 			}
-			link.host.mu.Lock()
-			link.host.err = nil
-			link.host.mu.Unlock()
-			if refreshErr := link.node.refreshHosts(t.Context()); refreshErr != nil {
-				t.Error(refreshErr)
+			if session := link.node.paneCaller(herdrPane); session != "" {
+				t.Fatalf("first host snapshot unexpectedly resolved the pane: %q", session)
 			}
+			firstPaneToolList(t)
 		})
-		return err
-	})
-	link.release()
-	awaitDiscovery(t, link.listed)
-	if session := link.node.paneCaller(herdrPane); session != "" {
-		t.Fatalf("first host snapshot unexpectedly resolved the pane: %q", session)
 	}
-	firstPaneToolList(t)
 }
 
-func TestDSHRegistersPublicToolsWhileInventoryPending(t *testing.T) {
+func TestMCPDiscoveryDSHRegistersPublicToolsWhileInventoryPending(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("DSH runtime requires node")
 	}
-	link := reconnectDiscovery(t, nil, func(_ discoveryLink, _ json.RawMessage, send func() error) error { return send() })
+	link := reconnectDiscovery(t, newSetHost(host.Herdr), func(_ discoveryLink, raw json.RawMessage, send func() error) error {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return err
+		}
+		if _, present := fields["session_id"]; present {
+			t.Errorf("DSH registration supplied a session: %s", raw)
+		}
+		return send()
+	})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	script := "../../../integrations/dsh/test/fixtures/register-public-tools.mjs"
 	if output, err := exec.CommandContext(ctx, node, script, link.node.runtimeSock).CombinedOutput(); err != nil {
 		t.Fatalf("DSH registration while first list is blocked: %v\n%s", err, output)
+	}
+	select {
+	case <-link.listed:
+		t.Fatal("initial inventory completed before DSH registered its public tools")
+	default:
 	}
 }

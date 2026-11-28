@@ -219,9 +219,7 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 		params := mcpToolsParams(req.Input, session, req.Pane, assistant, guest)
 		// A supervision round's process asks for its narrower set (assistant_round.go); a manager that does not know
 		// it gives the whole list.
-		if req.ToolSet != "" {
-			params["tool_set"] = req.ToolSet
-		}
+		params.ToolSet = req.ToolSet
 		if err := n.peer.Call(ctx, "mcp.tools", params, &res); err != nil {
 			resp = map[string]any{"tools": []proto.Tool{}, "error": err.Error()}
 		} else {

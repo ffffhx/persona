@@ -268,8 +268,14 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 	c := &nodeConn{path: p, via: via, pipe: l, peer: peer, served: make(chan error, 1), cancel: cancel}
 	peer.OnClose = func(err error, inflight []string) { m.logCutOff(via, err, inflight) }
 	peer.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
-		if method == "mcp.tools" && unresolvedPaneDiscovery(params) {
-			return nil, errors.New("calling pane has no session yet")
+		if method == "mcp.tools" && len(params) != 0 {
+			var query proto.MCPToolsRequest
+			if err := json.Unmarshal(params, &query); err != nil {
+				return nil, fmt.Errorf("mcp.tools: %w", err)
+			}
+			if query.UnresolvedPane() {
+				return nil, errors.New("calling pane has no session yet")
+			}
 		}
 		if method == "state.load" {
 			var barrier struct {
@@ -369,21 +375,6 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 		return nil, err
 	}
 	return c, nil
-}
-
-// A socket request with a pane carries the result of the node's lookup, even
-// when empty. A later inventory cannot make that particular lookup current.
-// The MCP server retries discovery at the node. Anonymous runtime queries
-// (including DSH's public tool registration) omit session_id altogether.
-func unresolvedPaneDiscovery(params json.RawMessage) bool {
-	var caller struct {
-		Session    *string `json:"session_id"`
-		Assistant  bool    `json:"assistant"`
-		Guest      bool    `json:"guest"`
-		LeaderOnly bool    `json:"leader_only"`
-	}
-	return json.Unmarshal(params, &caller) == nil && caller.Session != nil && *caller.Session == "" &&
-		!caller.Assistant && !caller.Guest && !caller.LeaderOnly
 }
 
 // serve makes c the machine's connection and serves it until it ends (or a better path took over: m.next).

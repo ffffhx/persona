@@ -2,6 +2,23 @@ package proto
 
 import "encoding/json"
 
+// MCPToolsRequest is a node's mcp.tools query to its manager.
+type MCPToolsRequest struct {
+	// A nil SessionID omits the field for anonymous discovery. A pane lookup
+	// keeps its result, including an empty string, until this request ends.
+	SessionID  *string `json:"session_id,omitempty"`
+	Assistant  bool    `json:"assistant"`
+	Guest      bool    `json:"guest"`
+	LeaderOnly bool    `json:"leader_only,omitempty"`
+	Revision   string  `json:"revision,omitempty"`
+	ToolSet    string  `json:"tool_set,omitempty"`
+}
+
+// UnresolvedPane reports whether the MCP client needs to ask its node to look up the pane again.
+func (r MCPToolsRequest) UnresolvedPane() bool {
+	return r.SessionID != nil && *r.SessionID == "" && !r.Assistant && !r.Guest && !r.LeaderOnly
+}
+
 // Tool is an MCP tool definition.
 type Tool struct {
 	Name        string          `json:"name"`

@@ -66,6 +66,9 @@ func TestUnresolvedMCPDiscoveryDuringReconnect(t *testing.T) {
 	if _, err := list(unresolved); err == nil {
 		t.Fatal("an unresolved pane was accepted after the initial list")
 	}
+	if _, err := list(map[string]string{"session_id": "", "guest": "invalid"}); err == nil {
+		t.Fatal("malformed discovery was accepted as anonymous")
+	}
 	if who, err := list(anonymous); err != nil || who != "" {
 		t.Fatalf("anonymous caller after reconnect: %q %v", who, err)
 	}

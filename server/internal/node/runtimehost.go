@@ -304,13 +304,10 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 		var res struct {
 			Tools []proto.Tool `json:"tools"`
 		}
-		query := map[string]any{"assistant": assistant}
+		query := proto.MCPToolsRequest{Assistant: assistant, LeaderOnly: p.LeaderOnly}
 		if p.SessionID != "" {
-			query["session_id"] = p.SessionID
-			query["guest"] = n.guestOf(p.SessionID) != nil
-		}
-		if p.LeaderOnly {
-			query["leader_only"] = true
+			query.SessionID = &p.SessionID
+			query.Guest = n.guestOf(p.SessionID) != nil
 		}
 		if err := n.peer.Call(ctx, "mcp.tools", query, &res); err != nil {
 			return nil, err
