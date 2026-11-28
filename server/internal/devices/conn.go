@@ -268,6 +268,9 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 	c := &nodeConn{path: p, via: via, pipe: l, peer: peer, served: make(chan error, 1), cancel: cancel}
 	peer.OnClose = func(err error, inflight []string) { m.logCutOff(via, err, inflight) }
 	peer.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
+		if method == "mcp.tools" && m.discoveryPending(peer, params) {
+			return nil, errors.New("initial node session inventory is not ready")
+		}
 		if method == "state.load" {
 			var barrier struct {
 				RestartBarrier *bool `json:"restart_barrier"`
@@ -366,6 +369,33 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 		return nil, err
 	}
 	return c, nil
+}
+
+// An early pane lookup can reach the manager with no session while the new node
+// is still rebuilding its inventory. Return a transient discovery error so the
+// MCP client asks its node to resolve the caller again. After the first list a
+// genuinely anonymous caller gets the ordinary tools. Never reuse another peer's list.
+func (m *Machine) discoveryPending(peer *rpc.Peer, params json.RawMessage) bool {
+	var caller struct {
+		Session    string `json:"session_id"`
+		Assistant  bool   `json:"assistant"`
+		Guest      bool   `json:"guest"`
+		LeaderOnly bool   `json:"leader_only"`
+	}
+	if json.Unmarshal(params, &caller) != nil || caller.Session != "" || caller.Assistant || caller.Guest || caller.LeaderOnly {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if peer != m.peer || !m.sessionsListed {
+		return true
+	}
+	select {
+	case <-m.sessionsReady:
+		return false
+	default:
+		return true
+	}
 }
 
 // serve makes c the machine's connection and serves it until it ends (or a better path took over: m.next).
