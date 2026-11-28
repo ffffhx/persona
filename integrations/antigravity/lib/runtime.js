@@ -1,9 +1,9 @@
 import { daemonBinary, mcpServers } from './compat.js'
 import { contextWrapped, wirePackageName } from '../../runtime-sdk/lib/compat.js'
 // Antigravity (agy) runtime for Persona (docs/integrations/runtimes.md).
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, realpathSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, join, normalize } from 'node:path'
+import { basename, dirname, join, normalize, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { createRuntime, installCurrent, interactionId, page, RpcError, snippet, summaryOf, verifyPackage } from '../../runtime-sdk/index.js'
 import { isAssistantDir } from '../../runtime-sdk/lib/identity.js'
@@ -31,36 +31,61 @@ import {
 const UNKNOWN_MODEL = /\bunknown model\b|\bmodel_not_found\b/i
 const SIGNED_OUT = /\b(?:sign(?:ed)?|log(?:ged)?)[ -]?in\b/i
 
+// Resolve existing path components, including a symlinked parent of a not-yet-created CLI directory.
+function physicalPath(path) {
+  path = resolve(path)
+  try {
+    return realpathSync(path)
+  } catch (err) {
+    if (err.code !== 'ENOENT' || dirname(path) === path) throw err
+    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error('Dangling Antigravity CLI directory symlink')
+    return join(physicalPath(dirname(path)), basename(path))
+  }
+}
+
 // ACP keeps its account for the life of the process. Each profile owns its client, model catalog
 // and native transcript directory. The runtime socket and the package update lifecycle are shared.
 export function createAgyRuntime(options = {}) {
   const home = options.home || homedir()
   const root = join(home, '.config', 'herdr-app', 'data', 'antigravity-profiles')
   const log = options.log || ((m) => console.error(m))
+  const legacyDir = join(home, '.gemini', 'antigravity-cli')
   const profiles = new Map()
   const launchers = ['agy', 'agy-pro', 'agy-ultra'].map((name) => ({
-    name, agent: RUNTIME, models: [],
+    name, agent: RUNTIME, assistant: true, agy_profile_protocol: 1, models: [],
     env: { HOME: join(root, name === 'agy-ultra' ? 'ultra' : 'pro', 'home') },
   }))
   const [alias, pro, ultra] = launchers
   function selected(params) {
-    const def = launchers.find((l) => l.name === params.launcher) || pro
-    const profileHome = params.env?.HOME ?? def.env.HOME
-    const profile = profiles.get(normalize(profileHome))
+    const def = launchers.find((l) => l.name === (params.launcher || 'agy'))
+    const profileHome = params.env?.HOME ?? def?.env.HOME
+    if (typeof profileHome !== 'string') throw new RpcError('Missing Antigravity profile HOME', 'invalid_params')
+    const home = normalize(profileHome)
+    if (def && home !== def.env.HOME) throw new RpcError('Antigravity launcher HOME conflicts with its profile', 'invalid_params')
+    const profile = profiles.get(home)
     if (!profile) throw new RpcError('Unknown Antigravity profile HOME', 'invalid_params')
     return profile.driver
   }
-  function session(id) {
-    const def = id?.startsWith('agy-ultra-') ? ultra : pro
-    return profiles.get(def.env.HOME).driver
+  function session(id, verifyOwner = true) {
+    const match = /^agy-(?:(pro|ultra)-)?([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.exec(id)
+    if (!match) throw new RpcError('Invalid Antigravity session ID', 'not_found')
+    const [, profile, raw] = match
+    if (profile) return profiles.get((profile.toLowerCase() === 'pro' ? pro : ultra).env.HOME).driver
+    if (verifyOwner && (!legacy.hasSession(raw) || [...profiles.values()].some((p) => p.hasSession(raw)))) {
+      throw new RpcError('Cannot establish a unique original Antigravity session owner', 'not_found')
+    }
+    return legacy.driver
   }
   const driver = {
-    listSessions: async () => (await Promise.all([...profiles.values()].map((p) => p.driver.listSessions()))).flat(),
-    start: (p) => selected(p).start(p),
+    listSessions: async () => (await Promise.all([legacy, ...profiles.values()].map((p) => p.driver.listSessions()))).flat(),
+    start(p) {
+      if (p.resume) throw new RpcError('Use the original Antigravity session ID to continue', 'invalid_params')
+      return selected(p).start(p)
+    },
     models: (p) => selected(p).models(p),
     check: (p) => selected(p).check(p),
     cursor: (id) => session(id).cursor(id),
-    watchChanged: (id, ...args) => session(id).watchChanged(id, ...args),
+    watchChanged: (id, watching, options) => session(id, watching).watchChanged(id, watching, options),
   }
   for (const method of ['items', 'item', 'send', 'interrupt', 'rename', 'close', 'modes', 'rewind']) {
     driver[method] = (p) => session(p.session_id)[method](p)
@@ -81,7 +106,11 @@ export function createAgyRuntime(options = {}) {
     runtime: RUNTIME,
     name: LABEL,
     agent: RUNTIME,
-    version: '0.1.0',
+    version: '0.2.0',
+    requires: ['agy_profiles_v1'],
+    onHub(online) {
+      if (online && rt.nodeHas('agy_profiles_v1')) void selected({}).models().catch((err) => log(`agy model discovery error: ${err.message}`))
+    },
     launcher: 'agy',
     modelSwitch: true,
     launchers,
@@ -94,8 +123,16 @@ export function createAgyRuntime(options = {}) {
   for (const def of [pro, ultra]) {
     const profileHome = def.env.HOME
     const agyDir = (def === pro && options.agyDir) || join(profileHome, '.gemini', 'antigravity-cli')
-    const env = { HOME: profileHome, ANTIGRAVITY_CLI_CONFIG_DIR: agyDir }
-    const profile = createProfile(options, rt, def.name, env, def === pro ? PREFIX : 'agy-ultra-', (catalog) => {
+    const path = physicalPath(agyDir)
+    const original = physicalPath(legacyDir)
+    if (path === original || path.startsWith(original + sep)) {
+      throw new Error('Antigravity profile cannot use the legacy host CLI directory')
+    }
+    if (def === pro && path === physicalPath(join(ultra.env.HOME, '.gemini', 'antigravity-cli'))) {
+      throw new Error('Antigravity profiles must use distinct CLI directories')
+    }
+    const env = { HOME: profileHome, ANTIGRAVITY_CLI_CONFIG_DIR: path }
+    const profile = createProfile(options, rt, def.name, env, def.name + '-', (catalog) => {
       Object.assign(def, catalog)
       if (def === pro) Object.assign(alias, catalog)
       rt.launchersChanged(launchers)
@@ -103,15 +140,19 @@ export function createAgyRuntime(options = {}) {
     profiles.set(profileHome, profile)
   }
 
+  // Legacy IDs can resume only in the original store. This driver is never offered for starts or probes.
+  const legacy = createProfile(options, rt, 'agy', { HOME: home, ANTIGRAVITY_CLI_CONFIG_DIR: legacyDir },
+    PREFIX, () => {}, () => { if (want) void maybeExit() })
+
   function idle() {
-    return [...profiles.values()].every((p) => p.idle())
+    return legacy.idle() && [...profiles.values()].every((p) => p.idle())
   }
   function stop() {
     stopped = true
     clearInterval(idleTimer)
     clearInterval(catalogTimer)
     rt.stop()
-    return Promise.all([...profiles.values()].map((p) => p.stop()))
+    return Promise.all([legacy, ...profiles.values()].map((p) => p.stop()))
   }
   async function maybeExit() {
     if (!want || !update?.exit || stopped || exiting || !idle()) return
@@ -148,8 +189,7 @@ export function createAgyRuntime(options = {}) {
   return {
     start() {
       const refresh = () => selected({}).models({ refresh: true }).catch((err) => log(`agy model discovery error: ${err.message}`))
-      void refresh()
-      catalogTimer = setInterval(refresh, 300_000)
+      catalogTimer = setInterval(() => { if (rt.nodeHas('agy_profiles_v1')) void refresh() }, 300_000)
       catalogTimer.unref?.()
       return rt.start()
     },
@@ -895,7 +935,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
 
     return chosen.map(({ rawId, pid, summary, native, cwd, mtimeMs, running, hasTranscript }) => {
       const transcript = transcriptOf(rawId, native || null)
-      if (!running) void readNativeError(rawId, native, transcript)
+      if (!running && prefix !== PREFIX) void readNativeError(rawId, native, transcript)
       const { steps, history } = transcript
       const parsed = stepsToItems(steps, { brainDir: brainDirOf(rawId), full: false, clientMsgIdFor: clientMsgIdFor(rawId) })
       if (!lastPushedSeq.has(pid)) lastPushedSeq.set(pid, parsed.toSeq)
@@ -1427,7 +1467,25 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     return acp.stop()
   }
 
+  function hasSession(raw) {
+    if (createdAt.has(raw)) return true
+    const logs = join(brainDirOf(raw), '.system_generated', 'logs')
+    for (const name of ['transcript_full.jsonl', 'transcript.jsonl']) {
+      if (statSync(join(logs, name), { throwIfNoEntry: false })?.isFile()) return true
+    }
+    const path = join(agyDir, 'conversation_summaries.db')
+    if (!statSync(path, { throwIfNoEntry: false })) return false
+    // Any failure to inspect a store must refuse delivery rather than treating that store as empty.
+    const db = new DatabaseSync(path, { readOnly: true })
+    try {
+      return !!db.prepare('SELECT 1 FROM conversation_summaries WHERE conversation_id = ? LIMIT 1').get(raw)
+    } finally {
+      db.close()
+    }
+  }
+
   return {
+    hasSession,
     driver: { listSessions, items, cursor, item, send, interrupt, start, rename, close, modes, models, check, rewind, watchChanged },
     idle,
     stop,

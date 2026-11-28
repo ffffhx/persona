@@ -126,6 +126,9 @@ func (s *Service) modelLauncherCompatible(p ModelPurpose, l ConfiguredLauncher, 
 	if proto.IsExternalLauncher(l.Name) || l.Source == proto.ExternalLauncherSource {
 		return p.ID == "assistant" && p.MachineID != "" && externalLauncherError(l.Launcher) == nil
 	}
+	if l.Source == "agy" && proto.IsAgyProfileLauncher(l.Name) {
+		stored = nil // Canonical runtime profiles have no managed overrides.
+	}
 	v := ModelProvider{ID: "launcher." + l.Name, Kind: "launcher", Agent: cmp.Or(l.AgentType, l.Agent), Model: l.Model}
 	for _, managed := range stored {
 		if managed.Name == l.Name {

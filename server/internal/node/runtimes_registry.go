@@ -558,6 +558,9 @@ func (b *runtimeRegistry) launcherOwners() map[string]*runtimeConn {
 		}
 		for _, l := range h.launcherList() {
 			name := l.Name
+			if proto.IsAgyProfileLauncher(name) && (rt != agyRuntimeID || h.isDaemon()) {
+				continue
+			}
 			if owners[name] != nil {
 				b.warnOnce(fmt.Sprintf("launcher %d %s", h.serial, name), "runtime %s #%d: launcher %q is offered by runtime %s already; not offered twice",
 					rt, h.serial, name, ownerIDs[name])
@@ -603,7 +606,7 @@ func (h *runtimeConn) formLauncherLocked(l runtimeLauncher) proto.Launcher {
 	if agent == "claude" {
 		agent, modes = "", 0
 	}
-	assistant := h.hello.Caps.Assistant && l.Name == h.hello.Launcher
+	assistant := h.hello.Caps.Assistant && (l.Name == h.hello.Launcher || h.hello.Runtime == agyRuntimeID && l.Assistant)
 	assistantFor := ""
 	if assistant && l.AssistantFor != l.Name { // only the launcher that runs the assistant says what it runs it for
 		assistantFor = l.AssistantFor

@@ -504,3 +504,8 @@ func IsWorkAgentType(agent string) bool { return slices.Contains(WorkAgentTypes,
 
 // IsNoModeAgentType: agent is one of NoModeAgentTypes.
 func IsNoModeAgentType(agent string) bool { return slices.Contains(NoModeAgentTypes, agent) }
+
+// IsAgyProfileLauncher reports a name reserved for the local Antigravity companion.
+func IsAgyProfileLauncher(name string) bool {
+	return name == "agy" || name == "agy-pro" || name == "agy-ultra"
+}

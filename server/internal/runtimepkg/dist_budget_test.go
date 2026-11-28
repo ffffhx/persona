@@ -10,8 +10,8 @@ import (
 // and the Claude Code plugin (#9799); the budget is that plus the 5,244 B of headroom main had. Raise it only for code a
 // runtime needs, never to embed the packages raw again.
 func TestDistBudget(t *testing.T) {
-	// The AGY profile dispatcher adds 887 compressed bytes (166,360 to 167,247).
-	const budget = 166_373 + 887
+	// The AGY profile dispatcher and its ownership and handshake checks add 2,088 compressed bytes (166,360 to 168,448).
+	const budget = 166_373 + 2_088
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

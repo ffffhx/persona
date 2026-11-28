@@ -10,18 +10,33 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+// agyProfileLauncher identifies names that must use the local profile-aware companion.
+func (n *Node) agyProfileLauncher(name string) bool {
+	if proto.IsAgyProfileLauncher(name) {
+		return true
+	}
+	m, ok := n.managedLauncher(name)
+	return ok && m.AgentType() == agyAgent
+}
+
 // runtimeOf is the runtime that runs launcher name in a terminal host's start: the one offering it, unless the login
 // shell or a launcher kept in Persona has that name. Those run instead, as that host's pickers list them under the
-// name: a managed launcher made from a Paseo provider of the same name is started with personad launch, not through
+// name (except AGY profile launchers, which always use the local companion): a managed launcher made from a Paseo provider of the same name is started with personad launch, not through
 // Paseo. nil when no runtime runs it. Where every start goes to an engine runtime that runs only its own launchers
 // (Paseo with caps.same_kind) its provider of that name runs instead, whatever else has it: runtimeOfIn. Engine
 // runtimes this machine does not enable never offer launchers (runtimeRegistry.hostOff), so they cannot take a name
 // from an enabled runtime.
 func (n *Node) runtimeOf(name string) *runtimeConn {
-	if shellLauncherNames()[name] {
+	if proto.IsAgyProfileLauncher(name) {
+		return n.runtimes.launcherRuntime(name)
+	}
+	if m, managed := n.managedLauncher(name); managed {
+		if m.AgentType() == agyAgent {
+			return n.runtimes.launcherRuntime("agy")
+		}
 		return nil
 	}
-	if _, managed := n.managedLauncher(name); managed {
+	if shellLauncherNames()[name] {
 		return nil
 	}
 	return n.runtimes.launcherRuntime(name)
@@ -39,13 +54,13 @@ func (n *Node) engineHostOff(runtime string) bool {
 // name. Checks about an agent already in a terminal (a launcher switch) ask here; a new start asks startRuntimeIn.
 // nil when the start is not a runtime's.
 func (n *Node) startRuntime(name string) (h *runtimeConn, model string) {
-	if h = n.runtimeOf(name); h != nil {
-		return h, ""
+	h = n.runtimeOf(name)
+	if h != nil && !proto.IsAgyProfileLauncher(name) {
+		if m, ok := n.managedLauncher(name); ok && m.AgentType() == agyAgent {
+			return h, m.Model
+		}
 	}
-	if m, ok := n.managedLauncher(name); ok && m.AgentType() == "agy" && !shellLauncherNames()[name] {
-		return n.runtimes.launcherRuntime("agy"), m.Model
-	}
-	return nil, ""
+	return h, ""
 }
 
 // runtimeStart starts a session in the runtime a start in ctx with the launcher goes to (startRuntimeIn: on a host
@@ -62,9 +77,9 @@ func (n *Node) runtimeStart(ctx context.Context, p runtimeStartParams) (*proto.S
 	return s, instead, err, true
 }
 
-// addAgyStartProfile forwards only HOME from the selected launcher to the local ACP
-// companion. A managed launcher's on-demand settings take precedence over its preset.
-func (n *Node) addAgyStartProfile(ctx context.Context, h *runtimeConn, name string, params map[string]any) error {
+// addAgyProfile forwards only HOME from the selected launcher to the local ACP
+// companion for starts, models and checks. Only a custom managed name may override the preset.
+func (n *Node) addAgyProfile(ctx context.Context, h *runtimeConn, name string, params map[string]any) error {
 	if h.id() != agyRuntimeID {
 		return nil
 	}
@@ -78,10 +93,10 @@ func (n *Node) addAgyStartProfile(ctx context.Context, h *runtimeConn, name stri
 	var env struct {
 		Home string `json:"HOME"`
 	}
-	if json.Unmarshal(def.Env, &env) != nil || env.Home == "" {
+	if def.AgyProfileProtocol != 1 || json.Unmarshal(def.Env, &env) != nil || env.Home == "" {
 		return fmt.Errorf("the connected Antigravity runtime lacks profile support")
 	}
-	if m, managed := n.managedLauncher(name); managed && m.AgentType() == agyAgent {
+	if m, managed := n.managedLauncher(name); managed && !proto.IsAgyProfileLauncher(name) && m.AgentType() == agyAgent {
 		if m.Withheld {
 			if err := n.ensureManaged(ctx, name); err != nil {
 				return err
@@ -135,7 +150,7 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 			params[k] = v
 		}
 	}
-	if err := n.addAgyStartProfile(ctx, h, p.Launcher, params); err != nil {
+	if err := n.addAgyProfile(ctx, h, p.Launcher, params); err != nil {
 		return nil, nil, err
 	}
 	if p.Shell {

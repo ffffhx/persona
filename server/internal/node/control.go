@@ -39,6 +39,9 @@ func (n *Node) start(ctx context.Context, cwd, launcher, prompt, resume, workspa
 	if proto.IsExternalLauncher(launcher) {
 		return nil, externalRefusal(ctx, "adapter_purpose_unsupported")
 	}
+	if resume == "" && n.agyProfileLauncher(launcher) {
+		return nil, workStartRefused("work_launcher_unavailable", "Antigravity profiles require the local runtime.")
+	}
 	execution := executionOption(options)
 	// A start named to a failed start's kept tab holds it from here, sync and async alike: newTab uses it, else it is
 	// kept again when the start returns (startremedy.go).

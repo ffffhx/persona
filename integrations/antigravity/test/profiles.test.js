@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { startFakeNode } from '../../runtime-sdk/testing/fake-node.js'
+import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { createAgyRuntime } from '../lib/runtime.js'
 
 test('overlapping starts, follow-up calls and model discovery use the selected profile', async (t) => {
@@ -39,6 +40,7 @@ exec "${process.execPath}" "${fake}" "$HOME" "$@"
   for (const p of [{}, { launcher: 'agy' }, { launcher: 'agy-pro' }]) {
     assert.equal((await start(p)).launcher, 'agy-pro')
   }
+  await assert.rejects(start({ resume: 'agy-11111111-2222-3333-4444-555555555555' }), /original Antigravity session ID/)
   assert.equal(existsSync(join(homes.ultra, 'calls.jsonl')), false)
   const [pro, ultra] = await Promise.all([
     start({ launcher: 'agy-pro' }),
@@ -55,6 +57,103 @@ exec "${process.execPath}" "${fake}" "$HOME" "$@"
     const calls = readFileSync(join(homes[name], 'calls.jsonl'), 'utf8').trim().split('\n').map(JSON.parse)
     assert.deepEqual(calls.filter((c) => c.method === 'session/set_model').map((c) => c.params.modelId), [name])
   }))
-  await assert.rejects(start({ env: { HOME: home } }), /Unknown Antigravity profile HOME/)
+  // The same managed name can be assigned to either account. Health, models and start must all follow HOME.
+  writeFileSync(join(homes.ultra, 'catalog.json'), JSON.stringify({ models: [{ modelId: 'ultra', name: 'ultra' }], promptError: 'Ultra unavailable' }))
+  for (const [name, dir] of Object.entries(homes)) {
+    const p = { launcher: 'managed-account', env: { HOME: dir } }
+    assert.equal((await start(p)).launcher, 'agy-' + name)
+    const models = await n.peer.call('launchers.models', { ...p, refresh: true })
+    assert.deepEqual(models.models.map((m) => m.id), [name])
+    const check = n.peer.call('launchers.check', { ...p, cwd: home, prompt: 'OK' })
+    if (name === 'pro') assert.equal((await check).ok, true)
+    else await assert.rejects(check, /Ultra unavailable/)
+  }
+  for (const name of ['agy', 'agy-pro']) {
+    await assert.rejects(start({ launcher: name, env: { HOME: homes.ultra } }), /conflicts/)
+  }
+  await assert.rejects(start({ launcher: 'custom', env: { HOME: home } }), /Unknown Antigravity profile HOME/)
+  assert.ok(n.hello.launchers.every((l) => l.assistant && l.agy_profile_protocol === 1))
   assert.equal(process.env.HOME, parentHome)
+})
+
+test('an empty launcher cannot start with the old --agy-dir, including through a symlink', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-config-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const old = join(home, '.gemini', 'antigravity-cli')
+  mkdirSync(old, { recursive: true })
+  symlinkSync(join(home, '.gemini'), join(home, 'alias'), 'dir')
+  const companion = fileURLToPath(new URL('../companion.mjs', import.meta.url))
+  const cli = spawnSync(process.execPath, [companion, '--agy-dir', old, '--no-update'], {
+    env: { ...process.env, HOME: home }, encoding: 'utf8', timeout: 3000,
+  })
+  assert.equal(cli.status, 1)
+  assert.match(cli.stderr, /legacy host CLI directory/)
+  for (const agyDir of [old, join(home, 'alias/antigravity-cli')]) {
+    const n = await startFakeNode(t)
+    await assert.rejects(async () => {
+      const runtime = createAgyRuntime({ home, agyDir, agyBin: process.execPath, socketPath: n.path })
+      t.after(() => runtime.stop())
+      await runtime.start()
+      await n.ready
+      await n.peer.call('session.start', {})
+    }, /legacy host CLI directory/)
+    assert.equal(n.hellos, 0)
+  }
+})
+
+test('old nodes cannot dispatch an AGY session before or after hello', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-handshake-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const n = await startFakeNode(t, { features: [] })
+  let release
+  n.holdHello = new Promise((resolve) => { release = resolve })
+  const bin = join(home, 'fake-agy')
+  writeFileSync(bin, '#!/bin/sh\nexit 1\n', { mode: 0o700 })
+  const runtime = createAgyRuntime({ home, agyBin: bin, socketPath: n.path, log: () => {} })
+  t.after(() => runtime.stop())
+  await runtime.start()
+  await until('pending hello', () => n.hellos === 1)
+  const [peer] = n.peers
+  const rejected = assert.rejects(peer.call('session.start', {}), /closed|required features|connection/i)
+  release()
+  await rejected
+  await peer.done
+  await assert.rejects(peer.call('session.start', {}), /closed/)
+})
+
+test('legacy sends require a unique native record in the original store, even for a matching Pro UUID', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-old-session-'))
+  const proHome = join(home, '.config/herdr-app/data/antigravity-profiles/pro/home')
+  const raw = '11111111-2222-3333-4444-555555555555'
+  function transcript(dir, text) {
+    const logs = join(dir, '.gemini/antigravity-cli/brain', raw, '.system_generated/logs')
+    mkdirSync(logs, { recursive: true })
+    writeFileSync(join(logs, 'transcript.jsonl'), JSON.stringify({ step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: text, status: 'DONE' }) + '\n')
+  }
+  const bin = join(home, 'fake-agy')
+  const fake = fileURLToPath(new URL('./fake-acp-models.mjs', import.meta.url))
+  writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${fake}" "$HOME" "$@"\n`, { mode: 0o700 })
+  mkdirSync(proHome, { recursive: true })
+  for (const dir of [home, proHome]) writeFileSync(join(dir, 'catalog.json'), JSON.stringify({ models: [{ modelId: 'm', name: 'm' }] }))
+  const n = await startFakeNode(t)
+  const runtime = createAgyRuntime({ home, agyBin: bin, socketPath: n.path, log: () => {} })
+  t.after(async () => { await runtime.stop(); rmSync(home, { recursive: true, force: true }) })
+  await runtime.start()
+  await n.ready
+  const oldId = 'agy-' + raw
+  const send = () => n.peer.call('session.send', { session_id: oldId, text: 'continue' })
+  const history = (id) => n.peer.call('session.items', { session_id: id })
+  await assert.rejects(send(), /unique original/)
+  transcript(home, 'original conversation')
+  assert.equal((await history(oldId)).items[0].text, 'original conversation')
+  await send()
+  await until('only original ACP received prompt', () => readFileSync(join(home, 'calls.jsonl'), 'utf8').includes('session/prompt'))
+  const { session } = await n.peer.call('session.start', { launcher: 'agy-pro', cwd: home })
+  assert.equal(session.session_id, 'agy-pro-' + raw)
+  transcript(proHome, 'separate Pro conversation')
+  const before = readFileSync(join(proHome, 'calls.jsonl'), 'utf8')
+  await assert.rejects(send(), /unique original/)
+  await assert.rejects(history(oldId), /unique original/)
+  assert.equal((await history(session.session_id)).items[0].text, 'separate Pro conversation')
+  assert.equal(readFileSync(join(proHome, 'calls.jsonl'), 'utf8'), before)
 })

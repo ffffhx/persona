@@ -11,7 +11,7 @@ import { stepsToItems } from '../lib/map.js'
 import { createAgyRuntime } from '../lib/runtime.js'
 
 const RAW = '11111111-2222-4333-8444-555555555555'
-const SESSION = `agy-${RAW}`
+const SESSION = `agy-pro-${RAW}`
 const FAKE = fileURLToPath(new URL('./fake-acp-rewind.mjs', import.meta.url))
 const AT = '2026-01-02T12:00:00Z'
 const RESET = '2026-01-03T18:00:00Z'

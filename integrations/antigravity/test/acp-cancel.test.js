@@ -6,7 +6,6 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { AgyAcpClient } from '../lib/acp.js'
-import { toPersonaId } from '../lib/map.js'
 import { createAgyRuntime } from '../lib/runtime.js'
 
 const FAKE = fileURLToPath(new URL('./fake-acp-cancel.mjs', import.meta.url))
@@ -84,7 +83,7 @@ async function agyRuntime(t) {
   await n.ready
   const start = async (prompt) => {
     const { session } = await n.peer.call('session.start', { cwd: dir, prompt })
-    assert.equal(session.session_id, toPersonaId(SESSION))
+    assert.equal(session.session_id, `agy-pro-${SESSION}`)
     return session.session_id
   }
   const status = (pid) => n.last('runtime.sessions')?.sessions.find((s) => s.session_id === pid)?.status

@@ -1197,6 +1197,7 @@ func (n *Node) handle(ctx context.Context, method string, params json.RawMessage
 			}
 		}
 		ls, err := n.launchers(ctx)
+		ls = slices.DeleteFunc(slices.Clone(ls), func(l proto.Launcher) bool { return proto.IsAgyProfileLauncher(l.Name) })
 		bl := n.runtimes.launchers()
 		if len(bl) > 0 {
 			// Explicit shell launchers keep their names; a discovered CLI fallback yields to its connected runtime.
@@ -1427,8 +1428,7 @@ func (n *Node) handle(ctx context.Context, method string, params json.RawMessage
 				return withInstead(res, err, instead)
 			}
 			// A disconnected companion cannot apply an AGY profile in a terminal.
-			if m, ok := n.managedLauncher(p.Launcher); (ok && m.AgentType() == agyAgent) ||
-				(!ok && (p.Launcher == "agy" || p.Launcher == "agy-pro" || p.Launcher == "agy-ultra") && !shellLauncherNames()[p.Launcher]) {
+			if n.agyProfileLauncher(p.Launcher) {
 				return nil, workStartRefused("work_launcher_unavailable", "The Antigravity profile runtime is unavailable.")
 			}
 		}

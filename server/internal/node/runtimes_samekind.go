@@ -44,7 +44,7 @@ func (n *Node) runtimeOfIn(ctx context.Context, name string) *runtimeConn {
 	if assistantLauncherPurpose(ctx) {
 		return n.assistantRuntime(name)
 	}
-	if h := n.exclusiveRuntime(ctx); h != nil {
+	if h := n.exclusiveRuntime(ctx); h != nil && !n.agyProfileLauncher(name) {
 		if _, own := h.launcherNamed(name); own {
 			return h
 		}
@@ -55,7 +55,7 @@ func (n *Node) runtimeOfIn(ctx context.Context, name string) *runtimeConn {
 // startRuntimeIn is startRuntime for a start in ctx: the start host's exclusive engine runtime for a name it offers,
 // else what a terminal host's start would go to.
 func (n *Node) startRuntimeIn(ctx context.Context, name string) (*runtimeConn, string) {
-	if h := n.exclusiveRuntime(ctx); h != nil {
+	if h := n.exclusiveRuntime(ctx); h != nil && !n.agyProfileLauncher(name) {
 		if _, own := h.launcherNamed(name); own {
 			return h, ""
 		}
@@ -79,6 +79,9 @@ func (n *Node) engineHostLaunchers(h *runtimeConn) []proto.Launcher {
 	taken := make(map[string]bool, len(own))
 	h.mu.Lock()
 	for _, l := range own {
+		if proto.IsAgyProfileLauncher(l.Name) {
+			continue
+		}
 		out = append(out, h.formLauncherLocked(l))
 		taken[l.Name] = true
 	}

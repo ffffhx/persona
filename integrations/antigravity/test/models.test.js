@@ -136,6 +136,6 @@ test('an explicit caller model overrides the configured default', async (t) => {
 
 test('resuming a session does not replace its native model with the configured default', async (t) => {
   const { n, calls } = await fixture(t, { noStart: true })
-  await n.peer.call('session.modes', { session_id: 'agy-11111111-2222-3333-4444-555555555555', permission_mode: 'default' })
+  await n.peer.call('session.modes', { session_id: 'agy-pro-11111111-2222-3333-4444-555555555555', permission_mode: 'default' })
   assert.equal(calls().filter((call) => call.method === 'session/set_model').length, 0)
 })

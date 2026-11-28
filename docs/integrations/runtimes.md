@@ -449,17 +449,30 @@ The paths below are relative to the node user's home.
 | `agy-ultra` | `~/.config/herdr-app/data/antigravity-profiles/ultra/home` |
 | `agy` | The same home and ACP process as `agy-pro` |
 
-An AGY task with no launcher uses Pro. A managed AGY launcher can select either profile with
-a `HOME=...` line in its Env. The node expands a leading `~/` and sends only HOME to the local
-companion. An unknown HOME fails the start. Each profile reads its own settings, models and
-transcripts, and its sessions continue on that profile's ACP process. The explicit companion
-option `--agy-dir` overrides Pro's CLI data directory.
+An AGY task with no launcher uses Pro. The node reserves all three names for the local
+companion, including in the assistant picker. A conflicting shell function, alias, helper,
+engine provider or managed entry cannot change their accounts. A managed launcher with a
+different name and agent `agy` can select either profile with a `HOME=...` line in its Env.
+The node expands a leading `~/` and sends HOME for starts, model discovery and health checks.
+An unrecognised HOME fails the request. The independent companion option `--agy-dir`
+can override Pro's CLI directory. Startup rejects the original host CLI directory, its
+descendants and symlink aliases, and refuses a shared Pro/Ultra CLI directory.
 
-To enable the definitions in a future node release, run `go generate ./internal/runtimepkg`
-from `server/` before building `./cmd/personad`. Use the rebuilt node and its matching companion.
-The companion advertises the launchers when it connects. A node using the built-in supervisor
-loads the embedded package. An independently supervised companion must also run the updated
-package. Profile homes must already contain the intended CLI account for authenticated work.
+New session IDs are `agy-pro-<UUID>` and `agy-ultra-<UUID>`. For an old `agy-<UUID>`,
+the companion checks the original host CLI store for a native transcript or summary record.
+It resumes there only if neither profile also claims that UUID. Missing, inaccessible or
+conflicting ownership fails the request. Historical accounts from nonstandard old directories
+without verifiable provenance require operator investigation.
+
+For a future release, generate the embedded packages with `go generate ./internal/runtimepkg`
+from `server/` before building `./cmd/personad`. The built-in supervisor loads the embedded
+companion. An independent supervisor must use the matching companion package. On connection
+the node checks the AGY launcher's `agy_profile_protocol: 1` and the companion requires the
+node's `agy_profiles_v1` feature before accepting work. Mixed pairs refuse AGY dispatch.
+For an independently supervised upgrade, pause AGY dispatch before replacing either artifact
+and reopen it after the compatible pair connects. This also covers an older node with a shell fallback.
+A compatible pair advertises both profiles for tasks and the assistant upon connection.
+Profile homes must already contain the intended CLI account for authenticated work.
 
 The session's `last_text` preview contains assistant response text after the latest explicit user input. A new user
 input clears the previous reply preview, including input with no visible text. Thinking and tool records leave it empty

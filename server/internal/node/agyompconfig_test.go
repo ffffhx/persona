@@ -190,7 +190,7 @@ func TestAgyModelSettingsUseNativeCatalog(t *testing.T) {
 	n, _ := runtimeNode(t)
 	hello := paseoEngineHello()
 	hello["runtime"], hello["agent"], hello["launcher"] = "agy", "agy", "agy"
-	hello["launchers"] = []map[string]any{{"name": "agy", "agent": "agy", "models": []map[string]any{{"id": "future-model", "name": "Future Model"}}}}
+	hello["launchers"] = []map[string]any{{"name": "agy", "agy_profile_protocol": 1, "agent": "agy", "models": []map[string]any{{"id": "future-model", "name": "Future Model"}}}}
 	_ = dialRuntime(t, n, hello)
 	if err := n.setAgySetting("model", "existing-model"); err != nil {
 		t.Fatal(err)

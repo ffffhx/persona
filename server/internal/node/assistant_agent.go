@@ -27,6 +27,9 @@ func (n *Node) assistantAgent(ctx context.Context, launcher string) (string, err
 	if n.assistantRuntime(launcher) != nil {
 		return assistantOnRuntime, nil
 	}
+	if n.agyProfileLauncher(launcher) {
+		return "", fmt.Errorf("Antigravity profile runtime is unavailable")
+	}
 	// A known Codex launcher keeps its protocol even when the shell probe fails.
 	if _, ok := n.codexArgv(launcher); ok {
 		return "codex", nil

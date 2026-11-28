@@ -218,7 +218,7 @@ func (s *Service) machineLaunchersFrom(ctx context.Context, machine string, res 
 	// Only the providers in this computer's scope: one out of it is not named to the node, whose own launcher by
 	// that name (if any) is what runs there.
 	managed := slices.DeleteFunc(slices.Clone(s.storedLaunchers(ctx)), func(m storedLauncher) bool {
-		return proto.IsExternalLauncher(m.Name) || !s.usableOn(ctx, m, machine)
+		return proto.IsExternalLauncher(m.Name) || proto.IsAgyProfileLauncher(m.Name) || !s.usableOn(ctx, m, machine)
 	})
 	if res.HostRuntime {
 		managed = slices.DeleteFunc(managed, func(m storedLauncher) bool { return m.Agent != "agy" })
@@ -300,7 +300,7 @@ func (s *Service) assistantProviders(ctx context.Context, machine string, picker
 	current := slices.Clone(picker)
 	agyAssistant := picker == nil || slices.ContainsFunc(picker, func(l ConfiguredLauncher) bool { return cmp.Or(l.AgentType, l.Agent) == "agy" && l.Assistant })
 	for _, managed := range stored {
-		if !slices.ContainsFunc(current, func(l ConfiguredLauncher) bool { return l.Name == managed.Name }) {
+		if !proto.IsAgyProfileLauncher(managed.Name) && !slices.ContainsFunc(current, func(l ConfiguredLauncher) bool { return l.Name == managed.Name }) {
 			current = append(current, ConfiguredLauncher{Launcher: proto.Launcher{
 				Name: managed.Name, BaseURL: managed.BaseURL, Model: managed.Model, Source: "persona", Agent: managed.Agent,
 				Assistant: managed.Agent == "agy" && agyAssistant,

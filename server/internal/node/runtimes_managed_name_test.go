@@ -142,11 +142,11 @@ func TestManagedLauncherOnDefaultPaseoUsesPaseosProviderOfThatName(t *testing.T)
 func TestManagedAgyLauncherUsesUnderlyingRuntimeModels(t *testing.T) {
 	withShellLaunchers(t, "claude")
 	n, _ := runtimeNode(t)
-	n.setManaged([]proto.ManagedLauncher{{Name: "agy", Agent: "agy", BaseURL: "https://gw.example", Model: "managed-model"}})
+	n.setManaged([]proto.ManagedLauncher{{Name: "team-agy", Agent: "agy", BaseURL: "https://gw.example", Model: "managed-model"}})
 	hello := paseoEngineHello()
 	hello["runtime"], hello["agent"], hello["launcher"] = "agy", "agy", "agy"
 	hello["caps"].(map[string]any)["models"] = true
-	hello["launchers"] = []map[string]any{{"name": "agy", "agent": "agy", "env": map[string]string{"HOME": filepath.Join(n.home, "pro")}, "models": []map[string]any{{"id": "advertised-model"}}}}
+	hello["launchers"] = []map[string]any{{"name": "agy-pro", "agy_profile_protocol": 1, "agent": "agy", "env": map[string]string{"HOME": filepath.Join(n.home, "pro")}}, {"name": "agy", "agy_profile_protocol": 1, "agent": "agy", "env": map[string]string{"HOME": filepath.Join(n.home, "pro")}, "models": []map[string]any{{"id": "advertised-model"}}}}
 	host := dialRuntime(t, n, hello)
 	host.answer = func(method string, _ json.RawMessage) (any, error) {
 		if method == "launchers.models" {
@@ -154,7 +154,7 @@ func TestManagedAgyLauncherUsesUnderlyingRuntimeModels(t *testing.T) {
 		}
 		return map[string]any{"ok": true}, nil
 	}
-	raw, err := nodeCall(t, n, "launchers.models", map[string]any{"name": "agy", "refresh": true})
+	raw, err := nodeCall(t, n, "launchers.models", map[string]any{"name": "team-agy", "refresh": true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestManagedAgyLauncherUsesUnderlyingRuntimeModels(t *testing.T) {
 	}
 	var call map[string]any
 	_ = json.Unmarshal(calls[0], &call)
-	if call["launcher"] != "agy" || call["refresh"] != true {
+	if call["launcher"] != "team-agy" || call["refresh"] != true {
 		t.Fatalf("native model discovery params %v", call)
 	}
 
@@ -181,7 +181,7 @@ func TestManagedAgyLauncherUsesUnderlyingRuntimeModels(t *testing.T) {
 		return map[string]any{"ok": true}, nil
 	}
 	cwd := t.TempDir()
-	if _, err := nodeCall(t, n, "session.start", map[string]any{"cwd": cwd, "launcher": "agy", "async": true}); err != nil {
+	if _, err := nodeCall(t, n, "session.start", map[string]any{"cwd": cwd, "launcher": "team-agy", "async": true}); err != nil {
 		t.Fatal(err)
 	}
 	var start map[string]any
@@ -189,7 +189,7 @@ func TestManagedAgyLauncherUsesUnderlyingRuntimeModels(t *testing.T) {
 	if start["model"] != "managed-model" {
 		t.Fatalf("managed agy start %v", start)
 	}
-	_, err = nodeCall(t, n, "session.start", map[string]any{"cwd": cwd, "launcher": "agy", "ultracode": true, "async": true})
+	_, err = nodeCall(t, n, "session.start", map[string]any{"cwd": cwd, "launcher": "team-agy", "ultracode": true, "async": true})
 	if rpcCode(err) != ultracodeUnsupportedCode || len(host.got("session.start")) != 1 {
 		t.Fatalf("ultracode on a managed agy start: %v, starts %d", err, len(host.got("session.start")))
 	}

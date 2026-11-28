@@ -53,7 +53,7 @@ async function runningTurn({ n, home, calls, hold, logs }) {
   return async () => {
     hold(false)
     await until('the turn to end', () => row() && row().status !== 'working')
-    const raw = session.session_id.replace(/^agy-/, '')
+    const raw = session.session_id.replace(/^agy-pro-/, '')
     assert.deepEqual(calls().filter((call) => call.method === 'session/cancel' && call.params.sessionId === raw), [])
     assert.deepEqual(logs.filter((line) => /prompt error|replacing/.test(line)), [])
   }
@@ -162,7 +162,7 @@ test('a model change on an existing session resumes it on the replaced agy acp p
   f.account({ models: FULL })
   await f.n.peer.call('session.modes', { session_id: session.session_id, model: CARBON })
   const [old, fresh] = f.processes()
-  const raw = session.session_id.replace(/^agy-/, '')
+  const raw = session.session_id.replace(/^agy-pro-/, '')
   assert.deepEqual(f.calls().filter((call) => call.params?.sessionId === raw && /set_model|resume/.test(call.method))
     .map((call) => [call.pid === fresh ? 'fresh' : call.pid === old ? 'old' : '?', call.method, call.params.modelId]),
   [['old', 'session/set_model', 'gemini-flash-high'], ['old', 'session/set_model', CARBON],
@@ -206,7 +206,7 @@ test('a call between two agy acp requests keeps its process when an overlapping 
   db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, 0, 0, 2, ?, ?, ?)')
     .run(raw, 'CASCADE_RUN_STATUS_IDLE', 'Native read', JSON.stringify([`file://${f.home}`]), new Date().toISOString())
   db.close()
-  const page = f.n.peer.call('session.items', { session_id: `agy-${raw}` })
+  const page = f.n.peer.call('session.items', { session_id: `agy-pro-${raw}` })
   await until('the native read', () => existsSync(join(f.home, 'native.jsonl')))
 
   await assert.rejects(f.n.peer.call('session.start', { cwd: f.home }), /Unknown model ID/)

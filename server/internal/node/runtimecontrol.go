@@ -22,7 +22,9 @@ import (
 type runtimeLauncher struct {
 	Name string `json:"name"`
 	// Local AGY starts use the advertised HOME. Other runtimes own the format of their metadata.
-	Env json.RawMessage `json:"env,omitempty"`
+	Env                json.RawMessage `json:"env,omitempty"`
+	AgyProfileProtocol int             `json:"agy_profile_protocol,omitempty"`
+	Assistant          bool            `json:"assistant,omitempty"`
 	// Model is shown next to it (the provider's default model).
 	Model string `json:"model,omitempty"`
 	// Agent is what it starts: "claude" for Claude Code (the form's Claude choices, the apps' Claude controls), else
@@ -115,7 +117,7 @@ func (h *runtimeConn) launcherList() []runtimeLauncher {
 				if l.Model != "" && entry.Model == "" {
 					entry.Model = l.Model
 				}
-				entry.Env = l.Env
+				entry.Env, entry.AgyProfileProtocol, entry.Assistant = l.Env, l.AgyProfileProtocol, l.Assistant
 				entry.Agent = l.Agent
 				entry.Models = l.Models
 				entry.AutoAccept = l.AutoAccept
@@ -350,13 +352,20 @@ func (n *Node) liveRuntimeModels(ctx context.Context, h *runtimeConn, name strin
 	h.mu.Lock()
 	supported := h.hello.Caps.Models
 	h.mu.Unlock()
+	params := map[string]any{"launcher": name, "refresh": refresh}
+	if err := n.addAgyProfile(ctx, h, name, params); err != nil {
+		return proto.LauncherModels{}, err
+	}
 	if !supported {
+		if h.id() == agyRuntimeID {
+			return proto.LauncherModels{}, fmt.Errorf("Antigravity runtime cannot query profile models")
+		}
 		return fallback, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, runtimeCallTimeout)
 	defer cancel()
 	var out proto.LauncherModels
-	if err := h.peer.Call(ctx, "launchers.models", map[string]any{"launcher": name, "refresh": refresh}, &out); err != nil {
+	if err := h.peer.Call(ctx, "launchers.models", params, &out); err != nil {
 		return proto.LauncherModels{}, err
 	}
 	// Apply the same bounds as runtime.launchers before exposing a native response.
@@ -379,6 +388,9 @@ func (n *Node) runtimeLauncherCheck(ctx context.Context, h *runtimeConn, name, c
 	supported := h.hello.Caps.Check
 	h.mu.Unlock()
 	if !supported {
+		if h.id() == agyRuntimeID {
+			return proto.LauncherCheck{Agent: agyAgent, Error: "Antigravity runtime cannot check this profile"}, true
+		}
 		return proto.LauncherCheck{}, false
 	}
 	ctx, cancel := context.WithTimeout(ctx, launcherCheckTimeout)
@@ -388,6 +400,9 @@ func (n *Node) runtimeLauncherCheck(ctx context.Context, h *runtimeConn, name, c
 	params := map[string]any{"launcher": name, "cwd": cwd, "prompt": prompt}
 	if model != "" {
 		params["model"] = model
+	}
+	if err := n.addAgyProfile(ctx, h, name, params); err != nil {
+		return proto.LauncherCheck{Agent: agyAgent, Error: err.Error()}, true
 	}
 	if err := h.peer.Call(ctx, "launchers.check", params, &result); err != nil {
 		result = proto.LauncherCheck{Error: err.Error()}

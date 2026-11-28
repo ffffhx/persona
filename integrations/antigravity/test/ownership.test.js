@@ -9,7 +9,7 @@ import { createAgyRuntime } from '../lib/runtime.js'
 
 const FAKE = fileURLToPath(new URL('./fake-acp-stream.mjs', import.meta.url))
 const RAW = '11111111-2222-4333-8444-555555555555'
-const SESSION = `agy-${RAW}`
+const SESSION = `agy-pro-${RAW}`
 const CLAUDE = '6f1c2d3e-4b5a-4c6d-8e7f-90a1b2c3d4e5' // a Claude Code session Persona just started in a terminal: no transcript yet
 
 // The node asks every connected runtime about a session nobody listed (session.items, limit 1) and routes it to the

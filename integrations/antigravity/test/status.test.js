@@ -9,7 +9,7 @@ import { transcriptStatus } from '../lib/map.js'
 import { createAgyRuntime } from '../lib/runtime.js'
 
 const ID = '11111111-2222-3333-4444-555555555555'
-const SESSION = `agy-${ID}`
+const SESSION = `agy-pro-${ID}`
 const at = '2026-01-02T11:59:00Z'
 const step = (type, fields = {}) => ({ step_index: 0, type, status: 'DONE', created_at: at, ...fields })
 const idle = { status: 'CASCADE_RUN_STATUS_IDLE', step_count: 1 }

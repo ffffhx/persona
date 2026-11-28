@@ -3,12 +3,30 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func agyProfileHello(home string) map[string]any {
+	hello := assistantRuntimeHello()
+	hello["runtime"], hello["agent"], hello["launcher"] = "agy", "agy", "agy"
+	caps := hello["caps"].(map[string]any)
+	caps["models"], caps["check"] = true, true
+	var launchers []map[string]any
+	for _, name := range []string{"agy", "agy-pro", "agy-ultra"} {
+		profile := "pro"
+		if name == "agy-ultra" {
+			profile = "ultra"
+		}
+		launchers = append(launchers, map[string]any{"name": name, "agent": "agy", "assistant": true, "agy_profile_protocol": 1, "env": map[string]string{"HOME": filepath.Join(home, ".config", "herdr-app", "data", "antigravity-profiles", profile, "home")}})
+	}
+	hello["launchers"] = launchers
+	return hello
+}
 
 // Feed the real discovery parser into the node's normal launcher and assistant paths: installing the plain CLI
 // must not turn it into an explicit shell override of its assistant-capable companion (#9181).
@@ -32,13 +50,14 @@ func TestAgyCommandOnPathUsesConnectedAssistantRuntime(t *testing.T) {
 			n, hub := runtimeNode(t)
 			assistantHub(hub)
 			if n.runtimeOf("agy") != nil {
-				t.Fatal("no connected runtime: keep the terminal fallback")
+				t.Fatal("no connected runtime should own the launcher")
 			}
-			hello := assistantRuntimeHello()
-			hello["runtime"], hello["agent"], hello["launcher"] = "agy", "agy", "agy"
-			hello["launchers"] = []map[string]any{{"name": "agy", "agent": "agy", "env": map[string]string{"HOME": filepath.Join(n.home, "pro")}, "models": []map[string]any{{"id": "runtime-model"}}}}
+			hello := agyProfileHello(n.home)
 			host := dialRuntime(t, n, hello)
 			host.answer = func(method string, _ json.RawMessage) (any, error) {
+				if method == "launchers.models" {
+					return proto.LauncherModels{Models: []proto.AgentModel{{ID: "runtime-model"}}}, nil
+				}
 				if method == "session.start" {
 					return map[string]any{"session": map[string]any{"session_id": "agy-assistant-test", "cwd": n.home, "status": "idle"}}, nil
 				}
@@ -61,12 +80,6 @@ func TestAgyCommandOnPathUsesConnectedAssistantRuntime(t *testing.T) {
 			if len(picks) != 1 {
 				t.Fatalf("ambiguous AGY launcher: %+v", picks)
 			}
-			if override != "" {
-				if picks[0].Assistant || n.runtimeOf("agy") != nil || n.assistantRuntime("agy") != nil {
-					t.Fatal("the runtime took an explicit shell override")
-				}
-				return
-			}
 			if !picks[0].Assistant || picks[0].Source != "agy" {
 				t.Fatalf("plain CLI shadowed the assistant runtime: %+v", picks[0])
 			}
@@ -87,11 +100,11 @@ func TestAgyCommandOnPathUsesConnectedAssistantRuntime(t *testing.T) {
 			var start map[string]any
 			_ = json.Unmarshal(host.got("session.start")[0], &start)
 			env, _ := start["env"].(map[string]any)
-			if start["assistant"] != true || start["launcher"] != "agy" || start["model"] != "runtime-model" || env["HOME"] != filepath.Join(n.home, "pro") {
+			if start["assistant"] != true || start["launcher"] != "agy" || start["model"] != "runtime-model" || env["HOME"] != filepath.Join(n.home, ".config", "herdr-app", "data", "antigravity-profiles", "pro", "home") {
 				t.Fatalf("assistant settings changed: %+v", start)
 			}
 			_ = host.conn.Close()
-			waitFor(t, "terminal fallback after disconnect", func() bool { return n.runtimeOf("agy") == nil })
+			waitFor(t, "runtime released after disconnect", func() bool { return n.runtimeOf("agy") == nil })
 			if n.assistantRuntime("agy") != nil {
 				t.Fatal("disconnected runtime remained an assistant launcher")
 			}
@@ -100,8 +113,8 @@ func TestAgyCommandOnPathUsesConnectedAssistantRuntime(t *testing.T) {
 			if err != nil || json.Unmarshal(raw, &listed) != nil {
 				t.Fatalf("disconnected launcher list: %s %v", raw, err)
 			}
-			if l := byName(listed.Launchers)["agy"]; l.Name == "" || l.Assistant || l.Source != "zshrc" {
-				t.Fatalf("terminal fallback was lost: %+v", l)
+			if l := byName(listed.Launchers)["agy"]; l.Name != "" {
+				t.Fatalf("offline canonical name offered a fallback: %+v", l)
 			}
 		})
 	}
@@ -112,18 +125,11 @@ func TestAgyProfileDispatch(t *testing.T) {
 	n, _ := runtimeNode(t)
 	root := filepath.Join(n.home, ".config", "herdr-app", "data", "antigravity-profiles")
 	pro, ultra := filepath.Join(root, "pro", "home"), filepath.Join(root, "ultra", "home")
-	hello := assistantRuntimeHello()
-	hello["runtime"], hello["agent"], hello["launcher"] = "agy", "agy", "agy"
-	var defs []map[string]any
-	for name, home := range map[string]string{"agy": pro, "agy-pro": pro, "agy-ultra": ultra} {
-		defs = append(defs, map[string]any{"name": name, "agent": "agy", "env": map[string]string{"HOME": home}})
-	}
-	hello["launchers"] = defs
-	host := dialRuntime(t, n, hello)
+	host := dialRuntime(t, n, agyProfileHello(n.home))
 	host.answer = func(method string, _ json.RawMessage) (any, error) {
 		return map[string]any{"session": map[string]any{"session_id": "agy-task", "cwd": n.home, "status": "idle"}}, nil
 	}
-	n.setManaged([]proto.ManagedLauncher{{Name: "account", Agent: "agy", Env: "OTHER=value\nexport HOME='~/.config/herdr-app/data/antigravity-profiles/ultra/home'"}})
+	n.setManaged([]proto.ManagedLauncher{{Name: "agy", Agent: "agy", Env: "HOME=" + ultra}, {Name: "agy-pro", Agent: "agy", Env: "HOME=" + ultra}, {Name: "agy-ultra", Agent: "agy", Env: "HOME=" + pro}, {Name: "account", Agent: "agy", Env: "OTHER=value\nexport HOME='~/.config/herdr-app/data/antigravity-profiles/ultra/home'"}})
 	for _, method := range []string{"session.start", "session.start.work"} {
 		for _, tt := range []struct{ name, want string }{{"", pro}, {"agy", pro}, {"agy-pro", pro}, {"agy-ultra", ultra}, {"account", ultra}} {
 			args := map[string]string{"agent_type": "agy", "cwd": n.home}
@@ -156,9 +162,12 @@ func TestAgyDefaultRefusesMissingOrLegacyCompanion(t *testing.T) {
 	}
 	hello := assistantRuntimeHello()
 	hello["runtime"], hello["agent"], hello["launcher"] = "agy", "agy", "agy"
-	rt := dialRuntime(t, n, hello)
+	raw, _ := json.Marshal(hello)
+	if _, err := n.runtimeHost.request(t.Context(), &runtimeConn{}, "runtime.hello", raw); err == nil || !strings.Contains(err.Error(), "agy_profiles_v1") {
+		t.Fatalf("legacy handshake: %v", err)
+	}
 	args["launcher"] = "agy"
-	if _, err := nodeCall(t, n, "session.start", args); err == nil || len(rt.got("session.start")) != 0 {
+	if _, err := nodeCall(t, n, "session.start", args); err == nil {
 		t.Fatal("started on a runtime that inherits the companion HOME")
 	}
 }
@@ -185,6 +194,55 @@ func TestNonAgyRuntimeStartKeepsLauncherEnvironmentPrivate(t *testing.T) {
 		var params map[string]any
 		if err := json.Unmarshal(starts[len(starts)-1], &params); err != nil || params["launcher"] != name || params["env"] != nil {
 			t.Fatalf("unexpected %s start: %v (%v)", name, params, err)
+		}
+	}
+}
+
+func TestAgyManagedProbesAndStartsUseSameAccount(t *testing.T) {
+	withShellLaunchers(t)
+	n, _ := runtimeNode(t)
+	rt := dialRuntime(t, n, agyProfileHello(n.home))
+	root := filepath.Join(n.home, ".config", "herdr-app", "data", "antigravity-profiles")
+	rt.answer = func(method string, raw json.RawMessage) (any, error) {
+		var p struct {
+			Launcher string
+			Env      map[string]string
+		}
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		profile := filepath.Base(filepath.Dir(p.Env["HOME"]))
+		if p.Launcher != "managed" || p.Env["HOME"] != filepath.Join(root, profile, "home") {
+			return nil, fmt.Errorf("wrong profile payload: %s", raw)
+		}
+		switch method {
+		case "launchers.models":
+			return proto.LauncherModels{Models: []proto.AgentModel{{ID: profile}}}, nil
+		case "launchers.check":
+			return proto.LauncherCheck{OK: profile == "pro", Model: profile}, nil
+		case "session.start":
+			return map[string]any{"session": map[string]any{"session_id": "agy-" + profile + "-task", "cwd": n.home, "status": "idle"}}, nil
+		}
+		return nil, fmt.Errorf("unexpected call %s", method)
+	}
+	for _, p := range []string{"ultra", "pro"} {
+		n.setManaged([]proto.ManagedLauncher{{Name: "managed", Agent: "agy", Env: "HOME=" + filepath.Join(root, p, "home")}})
+		for _, purpose := range []string{"assistant", ""} {
+			args := map[string]any{"name": "managed", "purpose": purpose, "refresh": true}
+			models, err := nodeCall(t, n, "launchers.models", args)
+			var catalog proto.LauncherModels
+			if err != nil || json.Unmarshal(models, &catalog) != nil || len(catalog.Models) != 1 || catalog.Models[0].ID != p {
+				t.Fatalf("models %s: %s %v", p, models, err)
+			}
+			raw, err := nodeCall(t, n, "launchers.check", args)
+			var check proto.LauncherCheck
+			if err != nil || json.Unmarshal(raw, &check) != nil || check.Model != p || check.OK != (p == "pro") {
+				t.Fatalf("check %s: %s %v", p, raw, err)
+			}
+		}
+		res, err := nodeCall(t, n, "session.start", map[string]string{"launcher": "managed", "cwd": n.home})
+		if err != nil || !strings.Contains(string(res), "agy-"+p+"-task") {
+			t.Fatalf("start %s: %s %v", p, res, err)
 		}
 	}
 }

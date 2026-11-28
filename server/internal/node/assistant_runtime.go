@@ -41,14 +41,6 @@ var gateToolTimeout = 6 * time.Minute
 // assistantRuntime is the runtime offering launcher as an assistant launcher (caps.assistant), nil when none does or
 // the login shell has a launcher of that name (it runs instead, as for session.start).
 func (n *Node) assistantRuntime(launcher string) *runtimeConn {
-	if launcher == "" || shellLauncherNames()[launcher] {
-		return nil
-	}
-	if m, ok := n.managedLauncher(launcher); ok && m.AgentType() == "agy" {
-		if h := n.runtimes.launcherRuntime("agy"); h != nil && h.assistant() {
-			return h
-		}
-	}
 	h := n.runtimeOf(launcher)
 	if h == nil || !h.assistant() {
 		return nil
@@ -87,7 +79,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	if launcher == "" {
 		launcher = st.Launcher
 	}
-	if pickedModel == "" {
+	if pickedModel == "" && !proto.IsAgyProfileLauncher(launcher) {
 		if m, ok := n.managedLauncher(launcher); ok && m.Model != "" {
 			pickedModel = m.Model
 		}
@@ -121,7 +113,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		if pickedEffort != "" {
 			startParams["effort"] = pickedEffort
 		}
-		if err := n.addAgyStartProfile(ctx, h, launcher, startParams); err != nil {
+		if err := n.addAgyProfile(ctx, h, launcher, startParams); err != nil {
 			return "", err
 		}
 		s, err := n.runtimeStartWith(ctx, h, startParams)

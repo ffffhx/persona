@@ -9,7 +9,7 @@ import { createAgyRuntime } from '../lib/runtime.js'
 
 const FAKE = fileURLToPath(new URL('./fake-acp-stream.mjs', import.meta.url))
 const RAW = '11111111-2222-4333-8444-555555555555'
-const SESSION = `agy-${RAW}`
+const SESSION = `agy-pro-${RAW}`
 
 async function fixture(t) {
   const directory = mkdtempSync(join(tmpdir(), 'agy-stream-'))
