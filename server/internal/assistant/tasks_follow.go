@@ -264,11 +264,12 @@ func (s *Service) closedTurnReopens(t Todo, mid, sid string) closedTurn {
 }
 
 type receiptBody struct {
-	Title   string `json:"title"`
-	State   string `json:"state"` // done, failed, interrupted
-	Summary string `json:"summary,omitempty"`
-	PR      string `json:"pr,omitempty"`
-	Machine string `json:"machine,omitempty"`
+	ResultSource *string `json:"result_source,omitempty"`
+	Title        string  `json:"title"`
+	State        string  `json:"state"` // done, failed, interrupted
+	Summary      string  `json:"summary,omitempty"`
+	PR           string  `json:"pr,omitempty"`
+	Machine      string  `json:"machine,omitempty"`
 	// Files: what the agent handed over this turn (task_files.go, #10511): name and where it is on the conversation's
 	// computer, or why it could not come. Clients that do not know it ignore it.
 	Files  []taskFile     `json:"files,omitempty"`
@@ -403,6 +404,10 @@ func (s *Service) settleTurn(ctx context.Context, machine, sid, unheard string) 
 	}
 	t, ok := s.taskOf(ctx, machine, sid)
 	if !ok {
+		if manual, bound := s.openTodoOfAgent(machine, sid); bound && manual.Origin == "" && !manual.AgentAborted(machine, sid) {
+			s.publishAgentResult(ctx, manual, machine, sid)
+			return settleRefused
+		}
 		// An agent Persona started that is on no todo becomes a task once a turn of it did work (#3617, agent_tasks.go).
 		if t, ok = s.agentTaskAtTurnEnd(ctx, machine, sid); !ok {
 			if closed, found := s.closedTaskOf(ctx, machine, sid); found {
@@ -420,6 +425,7 @@ func (s *Service) settleTurn(ctx context.Context, machine, sid, unheard string) 
 		s.logf("task %s: cancelled or agent %s/%s aborted: skipping turn end", t.ID, machine, sid)
 		return settleRefused
 	}
+	s.publishAgentResult(ctx, t, machine, sid)
 	agents, reached := s.taskAgentsReached(ctx, t)
 	agents = s.rowsProven(agents) // an unknown status whose transcript showed the turn closed is a stopped agent (task_turns.go)
 	if !reached || !taskAgentsSettled(t, agents) {
@@ -664,6 +670,15 @@ func (s *Service) settleTurn(ctx context.Context, machine, sid, unheard string) 
 	turn, again := s.takeTurn(cctx, t, last, items, end, named, since, turnDone)
 	if again && turn.State != turnDone {
 		return settleTaken // it had an interrupted receipt
+	}
+	if _, side := taskTurnSource(t, items); text != "" && side == "" {
+		source := receiptID(t.ID, turn)
+		if answer, found := resultAnswer(items); found {
+			if key := answerIdentity(t.ID, last.MachineID, last.SessionID, answer, items); key != "" {
+				source = key
+			}
+		}
+		body.ResultSource = &source
 	}
 	switch id := receiptID(t.ID, turn); {
 	case again && turn.Receipt:

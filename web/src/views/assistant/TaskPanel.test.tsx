@@ -276,3 +276,42 @@ describe("task panel dispatch feedback (#7552)", () => {
     expectNeutral();
   });
 });
+
+it("R2-5 opens B's actual chat and confirms only B when A has the same task, session and answer IDs", async () => {
+  const owners = ["A","B"];
+  const todos = owners.map(manager => ({...task(),manager,title:manager+" task",task_results:[
+    {id:manager+"-result",text:manager+" answer",machine_id:first.machine_id,session_id:first.session_id,item_id:"same-answer"}]}));
+  const writes: string[][] = [], reads: string[] = [];
+  const visible = new Map<Element, (entries:object[])=>void>();
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(readonly update:(entries:object[])=>void) {}
+    observe(el:Element) { visible.set(el,this.update); }
+    unobserve(el:Element) { visible.delete(el); }
+    disconnect() { for (const [el,update] of visible) if(update===this.update) visible.delete(el); }
+  });
+  vi.stubGlobal("fetch", vi.fn(async (url:string, init?:RequestInit) => {
+    const path = new URL(url,"http://local").pathname;
+    const manager = new Headers(init?.headers).get("X-Persona-Manager") || "A";
+    let body:unknown = {};
+    if (path.endsWith("/items")) {
+      reads.push(manager);
+      body = {items:[{id:"question",seq:1,role:"user",kind:"text",text:"Status?",ts:at},{id:"same-answer",seq:2,role:"assistant",kind:"text",text:manager+" answer",ts:at}],to_seq:2};
+    } else if (path.endsWith("/todos")) body = {todos};
+    else if (path.endsWith("/seen") && path.includes("/results/")) {
+      writes.push([manager,path]);
+      body = {result_id:path.split("/").at(-2)};
+    }
+    return new Response(JSON.stringify(body),{headers:{"Content-Type":"application/json"}});
+  }));
+  getState().sessions = {[first.machine_id]:owners.map(manager=>({...first,manager,state:"idle",status:"idle"}))};
+  await open({kind:"task",todo:todos[1].id,manager:"B"},todos[1],[]);
+  await vi.waitFor(async () => {
+    await settle();
+    expect([...visible.keys()].find(el=>el.matches("[data-answer]"))?.textContent,JSON.stringify({reads,text:host.textContent?.slice(-650)})).toContain("B answer");
+  });
+  const answer = [...visible.keys()].find(el=>el.matches("[data-answer]"))!;
+  await act(async()=>visible.get(answer)!([{target:answer,isIntersecting:true,intersectionRect:{width:80,height:24}}]));
+  expect(reads).toContain("B");
+  expect(writes).toEqual([["B","/api/v1/todos/example-task/results/B-result/seen"]]);
+  expect(getState().todos.map(t=>!!t.task_results![0].seen)).toEqual([false,true]);
+});

@@ -52,6 +52,9 @@ func (s *Service) listedTodosOf(ctx context.Context, briefs bool, ids map[string
 		}
 	}
 	s.todos.mu.RUnlock()
+	if err := s.listTaskResults(ctx, list); err != nil {
+		return nil, err
+	}
 	if err := s.listDecisionReviews(ctx, list); err != nil {
 		return nil, err
 	}

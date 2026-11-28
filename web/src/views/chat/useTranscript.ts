@@ -6,7 +6,7 @@ import { sessionLoadError } from "../../lib/session-link";
 import { getState, listenSession, markConversationDeleted, send, type ItemsEvent } from "../../lib/store";
 import { afterPull, afterPush, FRESH_TALLY, newestItemAt, notLive as tallyNotLive, RevWatch, shouldPull, type StaleTally } from "../../lib/stale-page";
 import { mergeItems, withoutFolded } from "../../lib/turns";
-import { chosenManager } from "../../lib/manager-choice";
+import { chosenManager, stampedHeaders } from "../../lib/manager-choice";
 import { discardFeedCache, discardMemoryPage, feedCacheScope, readFeedCache, readMemoryPage, writeFeedCache, writeMemoryPage, type FeedCache } from "../../lib/feed-cache";
 import type { Item, ItemsPage } from "../../lib/types";
 import { createTextThrottle, type TextThrottle } from "../../ui/stream/throttle";
@@ -74,7 +74,7 @@ function cachedPage(mid: string, sid: string, cache?: TranscriptCache): FeedCach
  *  it has no rev), what the stale-page check compares; the hub's `revs` event moves the rev too.
  *  `assistant`: a Persona conversation, whose live text is the headless assistant's whole reply so far (any reply item
  *  ends it); otherwise it is an agent's message as Claude shows it, which the transcript replaces by its start. */
-export function useTranscript(mid: string, sid: string, opts: { starting?: boolean; updatedAt?: string; rev?: number; cache?: TranscriptCache; assistant?: boolean } = {}): Transcript {
+export function useTranscript(mid: string, sid: string, opts: { manager?: string; starting?: boolean; updatedAt?: string; rev?: number; cache?: TranscriptCache; assistant?: boolean } = {}): Transcript {
   const [initial] = useState(() => cachedPage(mid, sid, opts.cache));
   const [items, setItems] = useState<Item[]>(initial?.items ?? []);
   const [loading, setLoading] = useState(!initial);
@@ -87,6 +87,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
   const [notLive, setNotLive] = useState(false);
   const cacheScope = opts.cache?.scope;
   const cacheManager = opts.cache?.manager ?? "";
+  const manager = opts.manager;
   // This is only the latest page and its live additions, never older pages or expanded folds.
   const snapshot = useRef<{ scope: string; page: FeedCache } | null>(initial && cacheScope ? { scope: cacheScope, page: initial } : null);
   const updatedAt = useRef(opts.updatedAt);
@@ -244,7 +245,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       const sent = revs.sending();
       let fresh = 0;
       for (let n = 0; n < 8 && !dead; n++) {
-        const p = await api<ItemsPage>(`${sessionPath(mid, sid)}/items?after_seq=${covered.current}&lazy_images=1`, { signal: ctl.signal });
+        const p = await api<ItemsPage>(`${sessionPath(mid, sid)}/items?after_seq=${covered.current}&lazy_images=1`, { signal: ctl.signal, headers: stampedHeaders(manager) });
         if (dead) return fresh;
         if (p.history && history.current && p.history !== history.current) {
           rewritten(); // the file was rewritten: start over
@@ -360,7 +361,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
 
     (async () => {
       try {
-        const p = await api<ItemsPage>(`${sessionPath(mid, sid)}/items?${PAGE}`, { signal: ctl.signal });
+        const p = await api<ItemsPage>(`${sessionPath(mid, sid)}/items?${PAGE}`, { signal: ctl.signal, headers: stampedHeaders(manager) });
         if (dead) return;
         if (pendingHistory && p.history && pendingHistory !== p.history) {
           rewritten(); // a push already belongs to a newer transcript than this response
@@ -413,7 +414,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       send({ type: "unsubscribe", machine_id: mid, session_id: sid });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mid, sid, nonce, cacheScope, cacheManager, assistant]);
+  }, [mid, sid, nonce, cacheScope, cacheManager, assistant, manager]);
 
   // After the effect above, which starts each conversation's watch from the rev it has then.
   useEffect(() => {
@@ -427,7 +428,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
     earlierInFlight.current = true;
     setLoadingEarlier(true);
     try {
-      const p = await api<ItemsPage>(`${sessionPath(mid, sid)}/items?${PAGE}&before_seq=${first.seq}`);
+      const p = await api<ItemsPage>(`${sessionPath(mid, sid)}/items?${PAGE}&before_seq=${first.seq}`, { headers: stampedHeaders(manager) });
       if (gen !== generation.current) return;
       if (p.history && history.current && p.history !== history.current) {
         rewrite.current();
@@ -451,7 +452,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
         setLoadingEarlier(false);
       }
     }
-  }, [mid, sid, hasMore, apply]);
+  }, [mid, sid, hasMore, apply, manager]);
 
   const expandFold = useCallback(
     async (fold: Item): Promise<boolean> => {
@@ -461,7 +462,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       const out: Item[] = [];
       let complete = false;
       for (let n = 0; n < 20; n++) {
-        const p = await api<ItemsPage>(`${sessionPath(mid, sid)}/items?from_seq=${from}&through_seq=${fold.fold.through_seq}&lazy_images=1`);
+        const p = await api<ItemsPage>(`${sessionPath(mid, sid)}/items?from_seq=${from}&through_seq=${fold.fold.through_seq}&lazy_images=1`, { headers: stampedHeaders(manager) });
         if (gen !== generation.current) return false;
         const batch = p.items ?? [];
         out.push(...batch);
@@ -475,7 +476,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       // The closeout's evidence reader needs to know a capped or superseded read; existing fold UI keeps the partial steps.
       return complete;
     },
-    [mid, sid, apply],
+    [mid, sid, apply, manager],
   );
 
   return { items, history: history.current, loading, firstRead, error, hasMore, loadingEarlier, loadEarlier, expandFold, streaming, notLive, reload: () => setNonce((x) => x + 1) };

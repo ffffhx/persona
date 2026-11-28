@@ -1,0 +1,16 @@
+{
+  "unread": "Completed, unread",
+  "follow_up": "Completed (follow-up)",
+  "legacy": "Historical read status unverified",
+  "unknown": "Status unverified",
+  "review": "Awaiting supervisor review",
+  "parked": "On hold",
+  "external": "Awaiting external review",
+  "queued": "Queued",
+  "empty": "No tasks here",
+  "retry": "Read receipt pending. Retry",
+  "mark": "Mark this result as read",
+  "results": "Task results",
+  "dispatch": "Awaiting dispatch confirmation",
+  "remedying": "Recovering failed start"
+}

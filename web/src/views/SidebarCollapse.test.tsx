@@ -452,3 +452,34 @@ describe("the main conversation: the column's first row, Main chat with its home
     expect(host.querySelector("[data-persona-divider]")).not.toBeNull();
   });
 });
+
+it("R2-7 Sidebar and the selected conversation apply B's plan slot to B/X with a different default", async () => {
+  const { chooseManager, LinkManager } = await import("../lib/manager-choice");
+  const { getFeedState } = await import("../lib/feed");
+  const { AssistantActionBar } = await import("./assistant/TaskEntries");
+  const { getState } = await import("../lib/store");
+  const at = new Date().toISOString();
+  const info = {machine_id:"m",main:"main",conversations:[]};
+  const roster = {default:"A",managers:["A","B"].map(id=>({id,name:id,online:true,installed:true}))};
+  vi.stubGlobal("fetch", vi.fn(async (url:string) => new Response(JSON.stringify(
+    String(url).includes("/managers") ? roster : String(url).includes("/assistant") ? info : {}), {headers:{"Content-Type":"application/json"}})));
+  const plan = {id:"scope-plan",conversation:"main",state:"started" as const,tasks:[{title:"X",todo_id:"X",prompt:"",cwd:"",machine:"",error:"fail"}]};
+  chooseManager("B");
+  try {
+    await refresh();
+    const state = getState();
+    state.todos = ["A","B"].map(manager=>({id:"X",manager,title:manager+" scoped",plan_id:plan.id,origin:"main",created_at:at,updated_at:at}));
+    getFeedState().plans[plan.id] = plan;
+    await act(async () => root.render(<><Sidebar route={{name:"home"}} onSearch={()=>{}} onNewAgent={()=>{}}/>
+      <LinkManager.Provider value="B"><AssistantActionBar conversation="main"/></LinkManager.Provider></>));
+    await vi.waitFor(async () => { await flush(); expect(host.querySelectorAll("[data-assistant-actionbar]")).toHaveLength(2); });
+    await act(async () => host.querySelectorAll<HTMLButtonElement>("[data-tray-entry=needs]").forEach(b=>b.click()));
+    for (const list of host.querySelectorAll("[data-tray-list]")) {
+      expect(list.textContent).toContain("B scoped");
+      expect(list.textContent).not.toContain("A scoped");
+    }
+  } finally {
+    delete getFeedState().plans[plan.id];
+    act(()=>chooseManager(null));
+  }
+});

@@ -271,16 +271,17 @@ const DeletedConversation = lazy(() => import("../DeletedConversation").then((m)
 
 /** A deleted chat has no composer or retained transcript, wherever its old link is opened. */
 export function ChatView(props: Parameters<typeof ActiveChatView>[0]) {
-  const deleted = useStore(() => getSession(props.mid, props.sid)?.deleted === true);
+  const deleted = useStore(() => getSession(props.mid, props.sid, props.manager)?.deleted === true);
   if (deleted) return <Suspense fallback={<div className="flex h-full items-center justify-center"><Loading /></div>}>
     <DeletedConversation onToggleSidebar={props.onToggleSidebar} />
   </Suspense>;
   return <ActiveChatView {...props} />;
 }
 
-function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSidebar, topCenter, inPage, embedded, panel: chrome, terminalAvailable, banner, offline, mainCache, refreshError, onRefresh, headerActions, landAt, placeholder: askPlaceholder }: {
+function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onToggleSidebar, topCenter, inPage, embedded, panel: chrome, terminalAvailable, banner, offline, mainCache, refreshError, onRefresh, headerActions, landAt, placeholder: askPlaceholder }: {
   mid: string;
   sid: string;
+  manager?: string;
   assistant?: boolean;
   starting?: boolean;
   onToggleSidebar?: () => void;
@@ -312,7 +313,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
    *  The box's other states (offline, queued, unavailable…) say theirs as before. */
   placeholder?: string;
 }) {
-  const { session, detail, retry: retryDetail, known } = useRuntimeSession(mid, sid);
+  const { session, detail, retry: retryDetail, known } = useRuntimeSession(mid, sid, true, manager);
   // The main conversation is always Persona (#1313): not its first message, the node's title for it.
   const mainConversation = useStore((s) => s.assistant?.main);
   const isMain = Boolean(assistant && (mainCache || sid === mainConversation));
@@ -378,7 +379,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
   const answered = useStore((s) => Object.values(s.answered).filter((a) => ownCard(a.ix)));
   const delegated = useStore((s) => Object.values(s.delegated).filter((d) => ownCard(d.ix)));
   // the list as pushed: its updated_at and rev are what tell the page it fell behind (useTranscript)
-  const tr = useTranscript(mid, sid, { starting: Boolean(launching), updatedAt: session?.updated_at, rev: session?.rev, cache: mainCache, assistant });
+  const tr = useTranscript(mid, sid, { manager, starting: Boolean(launching), updatedAt: session?.updated_at, rev: session?.rev, cache: mainCache, assistant });
   const transcriptOwner = useRef<object>({});
   useEffect(() => {
     if (!embedded) publishTranscript(transcriptOwner.current, mid, sid, tr);
@@ -2332,7 +2333,7 @@ function ActiveChatView({ mid, sid, assistant, starting: launching, onToggleSide
     </div>
   );
   // a link tapped in the chat opens what it opens as the chat's manager
-  return <LinkManager.Provider value={session?.manager}>{page}</LinkManager.Provider>;
+  return <LinkManager.Provider value={manager ?? session?.manager}>{page}</LinkManager.Provider>;
 }
 
 /** Over the chat's top edge when the page keeps getting its items by asking for them, not by push (lib/stale-page.ts). */

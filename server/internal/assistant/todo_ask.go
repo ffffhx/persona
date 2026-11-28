@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -64,6 +65,7 @@ const (
 // does not know it never reads), and, while it is open and nobody works on it, why (`orphaned`, tasks_orphan.go); on
 // the routes, its view (todo_view_routes.go).
 type listedTodo struct {
+	TaskResults *[]db.TaskResult `json:"task_results,omitempty"`
 	Todo
 	Ask            *todoAsk                   `json:"ask,omitempty"`
 	DecisionReview *decisionReview            `json:"decision_review,omitempty"`

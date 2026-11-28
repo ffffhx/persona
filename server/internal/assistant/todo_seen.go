@@ -72,6 +72,7 @@ func (s *Service) todoSeenRoutes() {
 			apierr.WriteJSON(w, map[string]any{"todo": t})
 		})
 	}
+	s.handle("PUT /api/v1/todos/{id}/results/{result}/seen", s.readTaskResult)
 	register("PUT", true)
 	register("DELETE", false)
 }

@@ -1,0 +1,112 @@
+{
+  "C": [
+    {
+      "id": "A1",
+      "text": "A1",
+      "machine_id": "M",
+      "session_id": "A",
+      "item_id": "A1",
+      "seen": true
+    },
+    {
+      "id": "B1",
+      "text": "B1",
+      "machine_id": "M",
+      "session_id": "B",
+      "item_id": "B1"
+    }
+  ],
+  "G": [
+    {
+      "id": "A1",
+      "text": "A1",
+      "machine_id": "M",
+      "session_id": "A",
+      "item_id": "A1",
+      "seen": true
+    }
+  ],
+  "G13": [
+    {
+      "id": "A1",
+      "text": "A1",
+      "machine_id": "M",
+      "session_id": "A",
+      "item_id": "A1",
+      "seen": true
+    },
+    {
+      "id": "B1",
+      "text": "B1",
+      "machine_id": "M",
+      "session_id": "B",
+      "item_id": "B1",
+      "seen": true
+    }
+  ],
+  "G14": [
+    {
+      "id": "A1",
+      "text": "A1",
+      "machine_id": "M",
+      "session_id": "A",
+      "item_id": "A1",
+      "seen": true
+    },
+    {
+      "id": "B1",
+      "text": "B1",
+      "machine_id": "M",
+      "session_id": "B",
+      "item_id": "B1"
+    }
+  ],
+  "G15": [
+    {
+      "id": "A2",
+      "text": "A2",
+      "machine_id": "M",
+      "session_id": "A",
+      "item_id": "A2"
+    }
+  ],
+  "G16": [
+    {
+      "id": "A1",
+      "text": "A1",
+      "machine_id": "M",
+      "session_id": "A",
+      "item_id": "A1"
+    }
+  ],
+  "G17": [
+    {
+      "id": "A1",
+      "text": "A1",
+      "machine_id": "M",
+      "session_id": "A",
+      "item_id": "A1",
+      "seen": true
+    }
+  ],
+  "G18": [
+    {
+      "id": "A1",
+      "text": "A1",
+      "machine_id": "M",
+      "session_id": "A",
+      "item_id": "A1",
+      "seen": true
+    }
+  ],
+  "G33": [],
+  "H": [
+    {
+      "id": "A1",
+      "text": "A1",
+      "machine_id": "M",
+      "session_id": "A",
+      "item_id": "A1"
+    }
+  ]
+}

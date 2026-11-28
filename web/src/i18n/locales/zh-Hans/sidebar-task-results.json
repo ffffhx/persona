@@ -1,0 +1,16 @@
+{
+  "unread": "完成未看",
+  "follow_up": "已完成（待跟进）",
+  "legacy": "历史已读无法核实",
+  "unknown": "状态待核实",
+  "review": "待督办复核",
+  "parked": "已搁置",
+  "external": "待外部评审",
+  "queued": "排队中",
+  "empty": "此处没有任务",
+  "retry": "已读待同步，点击重试",
+  "mark": "我看过这份结果",
+  "results": "任务结果",
+  "dispatch": "待确认启动",
+  "remedying": "正在补救启动失败"
+}

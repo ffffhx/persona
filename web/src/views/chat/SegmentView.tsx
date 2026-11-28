@@ -1,4 +1,4 @@
-import { type CSSProperties, Fragment, lazy, memo, type ReactNode, Suspense, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, Fragment, lazy, memo, type ReactNode, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { clock } from "../../lib/format";
 import { stripCloseout } from "../../lib/closeout";
 import { getSession, getState, useStore } from "../../lib/store";
@@ -37,6 +37,7 @@ import { QuoteStack } from "./Quote";
 import { PathText } from "../../ui/PathLinks";
 import { Thumb } from "./Steps";
 import { useFoldScroll } from "./fold-scroll";
+import { sameManager, useLinkManager } from "../../lib/manager-choice";
 import { useChatContext } from "./chat-context";
 import { useFreshWords } from "./fresh-words";
 import { Icon } from "../../ui/icons";
@@ -293,6 +294,21 @@ export const Answer = memo(function Answer({ item, streaming, mid, sid, fade, no
   // a long answer the hub cut for the page: its start, and "View full text" under it
   const full = useFullText(streaming === undefined ? item : undefined, mid, sid);
   const text = streaming ?? (noCloseout ? stripCloseout(full.text) : full.text);
+  const rendered = useRef<HTMLDivElement>(null);
+  const manager = useLinkManager();
+  const delivery = useStore(s => bar && !cut && item?.id && mid && sid ? s.todos.find(todo => sameManager(todo.manager, manager) &&
+    todo.task_results?.some(r => !r.seen && r.machine_id === mid && r.session_id === sid && r.item_id === item.id)) : undefined);
+  useEffect(() => {
+    const el = rendered.current;
+    const result = delivery?.task_results?.find(r => r.machine_id === mid && r.session_id === sid && r.item_id === item?.id);
+    if (!el || !result || !delivery) return;
+    let active = true;
+    let stop: (() => void) | undefined;
+    void import("../../lib/task-result-read").then(({observeResult, readResult}) => {
+      if (active) stop = observeResult(el, () => readResult(delivery, result.id));
+    });
+    return () => { active = false; stop?.(); };
+  }, [delivery, item?.id, mid, sid]);
   if (!text) return null;
   const cwd = mid && sid ? getSession(mid, sid)?.cwd : undefined;
   if (streaming !== undefined) {
@@ -314,7 +330,7 @@ export const Answer = memo(function Answer({ item, streaming, mid, sid, fade, no
         },
       } : undefined}>
       {cut && <p className="mb-1 text-[13px] leading-[1.384615] text-ink-2" data-cut-short>{t("chat-messageactions.cut_short")}</p>}
-      <div className={ANSWER} data-answer data-items={item?.id}>
+      <div ref={rendered} className={ANSWER} data-answer data-items={item?.id}>
         {/* the cards in it are this item's blocks (ui/AssistantCard.tsx): `<item id>/<n>` */}
         <CardItem.Provider value={item?.id ? { id: item.id, text } : null}>
           <Markdown text={text} mid={mid} cwd={cwd} fade={fade || undefined} lineBreaks />
