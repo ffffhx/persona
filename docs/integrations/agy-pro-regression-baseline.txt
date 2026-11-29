@@ -1,0 +1,82 @@
+Pro 灰度首次回归的基线失败记录
+
+基线 7c7210a900236e4f9b4471bdb9baab21f288104d，macOS arm64。
+从以下隔离基线复核日志按原有次序摘录每条顶层失败记录，保留原测试名和耗时。
+此前报告的 47 项是基线和当时分支同时出现的失败。另有 2 项仅在基线复核中失败。
+本记录不参与测试调度或结果过滤。同条件全量比较的两份原始清单及差集随验收报告交付。
+
+base-old.log  SHA-256 d6bd287b932b9fd4367ce24f1e0fc634853cdbd3460e006f7e52d1d2bc8d7e7c
+--- FAIL: TestGoldenAskLater (0.03s)
+--- FAIL: TestMinutesHTTP (0.04s)
+--- FAIL: TestProviderReadFailureEditUsesConfirmedSnapshot (0.00s)
+--- FAIL: TestChatSaveMigratesAliasesInheritedFromCandidateFallback (0.00s)
+--- FAIL: TestRoundListsTheToolsItsMessageNames (0.01s)
+
+baseline-control.log  SHA-256 5c70262979740cff9d9670f8aea3c33aa86254bb5b4e572e75c178ec97b24a35
+--- FAIL: TestGoldenAskLater (0.09s)
+--- FAIL: TestMinutesHTTP (0.05s)
+--- FAIL: TestProviderReadFailureEditUsesConfirmedSnapshot (0.00s)
+--- FAIL: TestChatSaveMigratesAliasesInheritedFromCandidateFallback (0.00s)
+--- FAIL: TestRoundListsTheToolsItsMessageNames (0.01s)
+--- FAIL: TestGoldenMCPTools (0.20s)
+--- FAIL: TestLinkSwitchSucceeds (1.63s)
+--- FAIL: TestTmuxSendTextDeletesTheBufferWhenTheLoadFails (3.65s)
+
+baseline-final.log  SHA-256 62e255c27cbf2253bba66044a2ebd9a1aed9e8f8b1ad5e36271ea745614b71c1
+--- FAIL: TestGoldenAskLater (0.10s)
+--- FAIL: TestMinutesHTTP (0.01s)
+--- FAIL: TestProviderReadFailureEditUsesConfirmedSnapshot (0.00s)
+--- FAIL: TestChatSaveMigratesAliasesInheritedFromCandidateFallback (0.00s)
+--- FAIL: TestRoundListsTheToolsItsMessageNames (0.01s)
+--- FAIL: TestLnHeldPushSourcesPersist (0.22s)
+--- FAIL: TestLnModeSwitchAndInterceptsPersist (0.02s)
+--- FAIL: TestGoldenMCPTools (0.05s)
+--- FAIL: TestPushSentPersists (0.03s)
+--- FAIL: TestPushInterceptsSanitizeOldRowsOnLoad (0.01s)
+--- FAIL: TestDocumentCommentsMentionParticipationCursorAndDedup (1.00s)
+
+baseline-extra.log  SHA-256 4f07bac523c731bbc47a450f02e7ab9f929504a9b315cf6845158f072bb59979
+--- FAIL: TestLinkSwitchSucceeds (2.74s)
+--- FAIL: TestLinkSwitchProbeRefusals (50.17s)
+--- FAIL: TestLinkSwitchProbeTakesANodeService (4.20s)
+--- FAIL: TestLinkSwitchTransferFails (10.58s)
+--- FAIL: TestLinkSwitchBeginRefused (21.41s)
+--- FAIL: TestLinkSwitchRollsBackOnlyWhatItSetUp (5.31s)
+--- FAIL: TestLinkSwitchLinkTimeout (2.16s)
+--- FAIL: TestLinkSwitchRollbackUnconfirmed (8.78s)
+--- FAIL: TestLinkSwitchLostBeginAnswer (3.67s)
+--- FAIL: TestLinkSwitchSecondStartIsRefused (2.57s)
+--- FAIL: TestLinkSwitchNeedsAFullDevice (1.61s)
+--- FAIL: TestLinkSwitchKeepsALinkThatAppeared (2.35s)
+--- FAIL: TestLinkSwitchRollbackRefusedByTheHub (7.68s)
+--- FAIL: TestLinkSwitchRollbackWaitsForTheHub (48.48s)
+--- FAIL: TestLinkSwitchSuccessEndIsAskedUntilTaken (20.50s)
+--- FAIL: TestLinkSwitchRunsOnlyTheBuildItSent (3.10s)
+--- FAIL: TestLinkSwitchRefusesUnsafePermissions (46.70s)
+--- FAIL: TestLinkSwitchInstallerThatNeverPairedFailsAtOnce (4.12s)
+--- FAIL: TestLinkSwitchRollbackKeepsANodeServiceThatWasThere (4.18s)
+--- FAIL: TestLinkSwitchNeverRollsBackASuccess (0.92s)
+--- FAIL: TestLinkSwitchRemovesStaleStagedFiles (0.88s)
+--- FAIL: TestLinkSwitchBeginFailingOtherwiseRollsBack (1.34s)
+--- FAIL: TestLinkSwitchSuccessRemovesWhatItStaged (21.12s)
+--- FAIL: TestLinkSwitchRollbackHubUnanswered (1.39s)
+--- FAIL: TestLinkSwitchRollbackOfAComputerGone (0.35s)
+--- FAIL: TestBuiltinLateIdleAnswerDropped (0.42s)
+--- FAIL: TestTmuxSendTextDeletesTheBufferAfterTheContextEnds (3.01s)
+--- FAIL: TestTmuxSendTextDeletesTheBufferWhenTheLoadFails (5.87s)
+
+baseline-delta.log  SHA-256 a9268e6921bbcf4224261a6bfb4e615a16e9b97f86354fa8e72f7664ac0783e8
+--- FAIL: TestSkillCatalogMatchesThePrivateProfileSettings (0.15s)
+--- FAIL: TestDaemonIsARuntimeUnderTheConfigNames (0.04s)
+--- FAIL: TestExternalInventoryScopedListDoesNotReadBadOrSlowRC (1.57s)
+--- FAIL: TestWindowsAdoptedPowerShellPaneUsesHandoff (0.02s)
+--- FAIL: TestWindowsRunAgentHereInPowerShellUsesHandoff (0.51s)
+--- FAIL: TestRuntimeStaysAcrossHubConnections (0.00s)
+--- FAIL: TestOrdinaryClaudeSkillsCatalogAndSend (0.06s)
+--- FAIL: TestSkillCatalogIsolationProfilesDeletionAndFailure (0.02s)
+--- FAIL: TestSkillCatalogToClaudeDelivery (0.02s)
+--- FAIL: TestStartModeAgentTypesMatchTheNode (2.04s)
+
+仅在基线复核出现的 2 项
+TestBuiltinLateIdleAnswerDropped
+TestDocumentCommentsMentionParticipationCursorAndDedup
