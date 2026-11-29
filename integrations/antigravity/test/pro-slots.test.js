@@ -134,3 +134,16 @@ test('a missing native session cannot prevent other interrupted sessions from lo
   assert.equal(f.calls().filter(c => c.method === 'session/prompt').length, 2)
   await until('surviving jobs exit', () => f.jobs().length === 4)
 })
+
+test('first turn acceptance and its start receipt are atomic', async t => {
+  const f = await setup(t)
+  const db = new DatabaseSync(join(f.root, '.persona-pro-sessions.sqlite'))
+  t.after(() => db.close())
+  db.prepare("INSERT INTO starts(request,raw,cwd,generation) VALUES('task','original',?,'owner/1')").run(f.home)
+  db.exec("INSERT INTO turns(raw,request,generation,state) VALUES('original','task','owner/2','inflight')")
+  assert.equal(db.prepare("SELECT ready FROM starts WHERE request='task'").get().ready, 1)
+  await assert.rejects(f.start('no replay 10', 'task'), { code: 'agy_recovery_required' })
+  db.exec("UPDATE turns SET state='completed' WHERE request='task'")
+  assert.match(await f.start('no replay 10', 'task'), /original$/)
+  assert.equal(f.calls().filter(c => c.method === 'session/prompt').length, 0)
+})

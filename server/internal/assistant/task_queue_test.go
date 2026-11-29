@@ -597,3 +597,14 @@ func TestAgyCapacityRetriesSameTodoOnPro(t *testing.T) {
 		t.Fatalf("launchers: %v", launches)
 	}
 }
+
+func TestAgyMissingCapabilityReplyKeepsRequestIdentity(t *testing.T) {
+	s, f, _ := admissionHub(t)
+	f.launcherList = nil
+	if !s.sharedPro(context.Background(), "busy", "agy-pro") {
+		t.Fatal("a missing list must not enable same-directory adoption")
+	}
+	if s.sharedPro(context.Background(), "busy", "agy-ultra") || s.sharedPro(context.Background(), "busy", "codex") {
+		t.Fatal("the conservative fallback is scoped to Pro")
+	}
+}

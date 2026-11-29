@@ -60,10 +60,13 @@ def reconcile(store, raw, request, generation, evidence_path):
                         return "undelivered"
                     return "wait" if result == "wait" else "review"
                 if row[0] != "inflight":
+                    db.execute("UPDATE starts SET ready=1 WHERE raw=? AND request=? AND ready=0", (raw, request))
                     return row[0]
                 state = result if result in ("completed", "missing", "undelivered") else "inflight"
                 db.execute("UPDATE turns SET state=?, evidence=? WHERE raw=? AND request=? AND generation=? AND state='inflight'",
                            (state, reference, raw, request, generation))
+                if state != "inflight":
+                    db.execute("UPDATE starts SET ready=1 WHERE raw=? AND request=? AND ready=0", (raw, request))
                 return result
         finally:
             db.close()

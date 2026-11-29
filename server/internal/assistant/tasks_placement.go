@@ -390,8 +390,12 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	if s.launcherAgent(ctx, m.ID, s.startLauncher(ctx, picked)) == "claude" {
 		expectID = newStartSessionID()
 		params["session_id"] = expectID
-	} else if fit.agent == "agy" && t.TodoID != "" && s.sharedPro(ctx, m.ID, picked) {
-		params["agy_request_id"] = t.TodoID
+	} else if fit.agent == "agy" && s.sharedPro(ctx, m.ID, picked) {
+		key := t.TodoID
+		if key == "" {
+			key = newStartSessionID()
+		}
+		params["agy_request_id"] = key
 	}
 	s.setPlanThen(ctx, m.ID, params)
 	if err := s.checkContinuationScope(t); err != nil {
@@ -579,9 +583,10 @@ func agyUnansweredStart(lang i18n.Lang, key string) error {
 }
 
 func (s *Service) sharedPro(ctx context.Context, machine, launcher string) bool {
-	if s.healthProfile(ctx, launcher) != "pro" {
+	if s.healthProfile(ctx, s.startLauncher(ctx, launcher)) != "pro" {
 		return false
 	}
-	list, _ := s.launchersHere(withUnhidden(ctx, "agy-pro"), machine)
-	return slices.ContainsFunc(list, func(l proto.Launcher) bool { return l.Name == "agy-pro" && l.AgySharedSessions })
+	list, known := s.launchersHere(withUnhidden(ctx, "agy-pro"), machine)
+	// A missing capability reply cannot establish that this machine is unregistered.
+	return !known || slices.ContainsFunc(list, func(l proto.Launcher) bool { return l.Name == "agy-pro" && l.AgySharedSessions })
 }

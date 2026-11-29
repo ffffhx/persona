@@ -153,8 +153,13 @@ func (s *Service) launcherAlternatives(ctx context.Context, m Device, t PlanTask
 // when it was what Allow all made it; its why says what changed. None, or the launcher the task names itself with no
 // tier and no model, changes nothing.
 func (s *Service) retryOn(ctx context.Context, t *PlanTask, m Device, with retryWith) error {
-	if t.ErrorCode == proto.CodeAgyRecoveryRequired && (with.launcher != "" && with.launcher != "agy-pro" || with.model != "") {
-		return retryRefused{errors.New(t.Error)}
+	if t.ErrorCode == proto.CodeAgyRecoveryRequired {
+		list, known := s.launchersHere(withUnhidden(ctx, "agy-pro"), m.ID)
+		hasOwner := slices.ContainsFunc(list, func(l proto.Launcher) bool { return l.Name == "agy-pro" && l.AgySharedSessions })
+		if !known || !hasOwner || with.launcher != "" && with.launcher != "agy-pro" || with.model != "" || with.answer != "" {
+			return retryRefused{errors.New(t.Error)}
+		}
+		t.MachinePolicy, with.launcher = machineFixed, "agy-pro"
 	}
 	name, model := strings.TrimSpace(with.launcher), strings.TrimSpace(with.model)
 	if name == "" {

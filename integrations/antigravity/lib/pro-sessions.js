@@ -30,7 +30,8 @@ export function proSessions(dir, log) {
     lastCapacity = n
     return n
   }
-  capacity()
+  // A malformed opt-in drains this profile while the companion keeps serving its other profiles.
+  try { capacity() } catch (error) { lastCapacity = 0; log(`Pro slot configuration: ${error.message}`) }
   const db = new DatabaseSync(ledger)
   db.exec(`CREATE TABLE IF NOT EXISTS sessions (
     raw TEXT PRIMARY KEY, address TEXT NOT NULL, cwd TEXT NOT NULL, assistant INTEGER NOT NULL, mcp TEXT NOT NULL);
@@ -42,6 +43,9 @@ export function proSessions(dir, log) {
     state TEXT NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, evidence TEXT,
     PRIMARY KEY(raw,request));
     CREATE INDEX IF NOT EXISTS outstanding ON turns(state);
+    CREATE TRIGGER IF NOT EXISTS accept_first_turn AFTER INSERT ON turns BEGIN
+      UPDATE starts SET ready=1 WHERE raw=NEW.raw AND request=NEW.request AND ready=0;
+    END;
     CREATE TABLE IF NOT EXISTS operations (
     raw TEXT, request TEXT, operation TEXT, kind TEXT, status TEXT,
     PRIMARY KEY(raw,request,operation));`)
