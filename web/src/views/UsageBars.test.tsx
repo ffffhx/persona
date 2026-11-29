@@ -273,7 +273,11 @@ describe("where the numbers came from (#2595)", () => {
 
 describe("reporter probe outcomes", () => {
   it.each([
-    ["", "成功"],
+    ["", "等待下一轮采样"],
+    ["request_timeout", "请求超时"],
+    ["unknown_stage", "旧记录未区分取钥和请求阶段"],
+    ["key_unavailable", "取钥失败（1Password 未解锁或无权限）"],
+    ["dns", "DNS 解析失败"],
     ["failed", "探测出错"],
     ["timeout", "超时"],
     ["invalid_grant", "认证失效（invalid_grant）"],
@@ -288,10 +292,10 @@ describe("reporter probe outcomes", () => {
     });
     for (const View of [UsageBars, UsagePopover]) {
       const html = renderToStaticMarkup(<View accounts={[a]} now={NOW} />);
-      expect(html).toContain("09:59:00");
-      expect(html).toContain(reason ? "失败" : "成功");
+      if (reason) expect(html).toContain("09:59 本次探测失败");
+      expect(html).toContain("上次采样 09:00");
       expect(html).toContain(label);
-      expect(html).toContain("已过期 · 刷新窗口内无新样本");
+      expect(html).toContain("已过期");
     }
   });
   it("keeps a failed first attempt visible without inventing a sample or a balance", () => {
@@ -309,7 +313,7 @@ it("labels only the expired window when a partial check refreshes the account", 
   a.windows[1].stale_at = iso(300_000);
   for (const View of [UsageBars, UsagePopover]) {
     const html = renderToStaticMarkup(<View accounts={[a]} now={NOW}/>);
-    expect(html.match(/已过期 · 刷新窗口内无新样本/g)).toHaveLength(1);
+    expect(html.match(/已过期/g)).toHaveLength(1);
     expect(html.indexOf("已过期")).toBeLessThan(html.lastIndexOf("7d"));
   }
 });
@@ -322,5 +326,34 @@ it("renders a legacy balance without claiming a successful or year-one sample", 
     expect(html).toContain("无探测或采样时间记录");
     expect(html).not.toContain("成功");
     expect(html).not.toContain("年前");
+  }
+});
+
+it("keeps the 13:09 exhausted weekly sample fresh through the next round and its grace period", () => {
+  const start = new Date(2026, 10, 29, 13, 9).getTime();
+  const stamp = (m: number) => new Date(start + m*60_000).toISOString();
+  for (const legacy of [true, false]) {
+    const a = account("Codex", 0, 100, {
+      sampled_at: stamp(0), probe: {at: stamp(0), refresh_seconds: 300, schedule_seconds: legacy ? undefined : 1800},
+      stale_at: stamp(legacy ? 5 : 35), stale: legacy,
+      windows: [{ label: "7d", window_minutes: 10080, used_percent: 100, sampled_at: stamp(0), stale_at: stamp(legacy ? 5 : 35) }],
+    });
+    for (const View of [UsageBars, UsagePopover]) {
+      for (const minutes of [29, 30, 35, 36]) {
+        const html = renderToStaticMarkup(<View accounts={[a]} now={start + minutes*60_000} />);
+        expect(html).toContain(`上次采样 13:09（${minutes} 分钟前）`);
+        expect(html).toContain("0%");
+        expect(html.includes("已过期")).toBe(minutes > 35);
+        expect(html.includes("等待下一轮")).toBe(minutes > 35);
+      }
+      a.probe!.missed_sleep_at = stamp(29);
+      const html = renderToStaticMarkup(<View accounts={[a]} now={start + 36*60_000} />);
+      expect(html).toContain("13:38 机器睡眠中，错过该轮采样");
+      expect(html).not.toContain("探测失败");
+      a.probe!.reason = "timeout"; // Old failure is not the outcome of the missed round.
+      expect(renderToStaticMarkup(<View accounts={[a]} now={start + 36*60_000} />)).not.toContain("本次探测失败");
+      delete a.probe!.reason;
+      delete a.probe!.missed_sleep_at;
+    }
   }
 });

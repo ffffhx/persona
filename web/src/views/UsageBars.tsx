@@ -3,11 +3,11 @@
 // behind an even pace. Hidden entirely while the hub has no data.
 import { type ComponentType, useEffect, useRef, useState } from "react";
 import { formatDate, t as tr } from "../i18n";
-import { balanceTone, formatBalanceAmount, liveAccounts, remainingPercent, remainingTone, resetLabel, sidebarWindows, sourceNames, topAccounts, useUsageWindows, windowKey, type RemainingTone, type UnconnectedProvider, type UsageAccount } from "../lib/usage-windows";
+import { balanceTone, formatBalanceAmount, liveAccounts, remainingPercent, remainingTone, resetLabel, sampleAge, sidebarWindows, sourceNames, topAccounts, useUsageWindows, windowKey, type RemainingTone, type UnconnectedProvider, type UsageAccount, type UsageWindow } from "../lib/usage-windows";
 import { cx, useNow } from "../ui/atoms";
 import { lazyOverlay } from "./LazyOverlay";
 
-const UsagePopover = lazyOverlay<{ accounts: UsageAccount[]; unconnected?: readonly UnconnectedProvider[]; onClose: () => void }>(() => import("./UsagePopover").then((m) => m.UsagePopover));
+const UsagePopover = lazyOverlay<{ accounts: UsageAccount[]; now?: number; unconnected?: readonly UnconnectedProvider[]; onClose: () => void }>(() => import("./UsagePopover").then((m) => m.UsagePopover));
 let LoadedUnconnected: ComponentType<{ accounts: UsageAccount[]; onChange: (next: readonly UnconnectedProvider[]) => void }> | undefined;
 
 const percent = (p: number) => Math.min(100, Math.max(0, p));
@@ -30,15 +30,34 @@ export function Meter({ used, expected, label, tall }: { used: number; expected?
 }
 
 /** Keep the attempt clock separate from the last usable numbers, including pre-probe snapshots. */
-export function probeText(a: UsageAccount): string {
+export function probeText(a: UsageAccount, now: number, sample = a.sampled_at, stale = a.stale): string {
   const p = a.probe;
-  if (!p) return a.stale ? tr("usage.stale_title") : "";
-  if (!(Date.parse(p.at || a.sampled_at) > 0)) return tr("usage.probe_unknown");
-  const time = formatDate(p.at || a.sampled_at, { dateStyle: "short", timeStyle: "medium" });
-  const resultKey = !p.at ? "usage.probe_sample" : p.reason ? "usage.probe_failure" : "usage.probe_success";
-  const result = tr(resultKey, { time });
-  const reason = p.reason ? tr(probeReasons[p.reason] ?? "usage.probe_error") : "";
-  return [result, a.stale && tr("usage.probe_expired"), reason].filter(Boolean).join(" · ");
+  if (!p) return stale ? tr("usage.stale_title") : "";
+  const sampled = Date.parse(sample);
+  const clock = (at: string) => formatDate(at, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const parts: string[] = [];
+  if (sampled > 0) {
+    const minutes = Math.floor((now - sampled) / 60_000);
+    const age = minutes >= 1 && minutes < 60 ? tr("usage.probe_minutes_ago", { minutes }) : sampleAge(sample, now);
+    parts.push(tr("usage.probe_sample", { time: clock(sample), age }));
+  }
+  if (stale && sampled > 0) parts.push(tr("usage.probe_expired"));
+  const missed = Date.parse(p.missed_sleep_at ?? "");
+  const attempt = Date.parse(p.at ?? "");
+  const failed = p.reason && !(attempt < sampled) && !(missed > (attempt || 0));
+  if (failed) {
+    if (p.at) parts.push(tr("usage.probe_failure", { time: clock(p.at) }));
+    parts.push(tr(probeReasons[p.reason!] ?? "usage.probe_error"));
+  }
+  if (stale && !failed && !(missed > sampled)) parts.push(tr("usage.probe_waiting"));
+  if (missed > 0) parts.push(tr("usage.probe_sleep", { time: clock(p.missed_sleep_at!) }));
+  return parts.join(" · ") || tr("usage.probe_unknown");
+}
+
+export function windowProbeText(a: UsageAccount, w: UsageWindow, now: number): string {
+  if (!w.stale_at || !(now > Date.parse(w.stale_at))) return "";
+  if (a.stale && w.sampled_at === a.sampled_at) return "";
+  return probeText(a, now, w.sampled_at, true);
 }
 
 const probeReasons: Readonly<Record<string, string>> = {
@@ -47,6 +66,10 @@ const probeReasons: Readonly<Record<string, string>> = {
   network: "usage.probe_network",
   rate_limit: "usage.probe_rate_limit",
   timeout: "usage.probe_timeout",
+  request_timeout: "usage.probe_request_timeout",
+  unknown_stage: "usage.probe_unknown_stage",
+  key_unavailable: "usage.probe_key",
+  dns: "usage.probe_dns",
   not_logged_in: "usage.probe_not_logged_in",
 };
 
@@ -78,7 +101,7 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now: fixe
   if (!top.length && !unconnected.length) return null;
   return (
     <div ref={ref} className="relative shrink-0 px-2.5 pb-2.5 pt-1" data-usage-bars>
-      {open && <UsagePopover accounts={live} unconnected={unconnected} onClose={() => setOpen(false)} />}
+      {open && <UsagePopover accounts={accounts} now={fixed} unconnected={unconnected} onClose={() => setOpen(false)} />}
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
@@ -89,7 +112,7 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now: fixe
       >
         {top.map((a) => {
           const from = sourceNames(a);
-          const status = probeText(a);
+          const status = probeText(a, now);
           const title = [from.length ? tr("usage.sources_title", { sources: from.join(" · ") }) : "", a.stale ? tr("usage.stale_title") : ""].filter(Boolean).join(" · ");
           if (!a.windows.length && a.balance) {
             const amount = formatBalanceAmount(a.balance, a.balance.total);
@@ -119,6 +142,7 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now: fixe
                   const label = w.model
                     ? tr("usage.window_model_remaining_label", { name: a.name, window: w.label, model: w.model, percent: shown(rem), used: shown(w.used_percent) })
                     : tr("usage.window_remaining_label", { name: a.name, window: w.label, percent: shown(rem), used: shown(w.used_percent) });
+                  const detail = windowProbeText(a, w, now);
                   const windowText = w.model ? `${w.label} · ${w.model}` : w.label;
                   return (
                     <span key={windowKey(w)} data-usage-window={w.label} data-usage-model={w.model || undefined} className="flex flex-col gap-0.5">
@@ -129,7 +153,7 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now: fixe
                         <span className={cx("shrink-0 tabular-nums", TONE_TEXT[tone])}>{tr("usage.remaining_compact", { percent: shown(rem) })}</span>
                         {reset && <span className="ml-auto shrink-0 text-right text-[10.5px] text-ink-3">{reset}</span>}
                       </span>
-                      {w.stale_at && now >= Date.parse(w.stale_at) && <small>{tr("usage.probe_expired")}</small>}
+                      {detail && <small>{detail}</small>}
                       <Meter used={w.used_percent} label={label} />
                     </span>
                   );

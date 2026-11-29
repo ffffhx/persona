@@ -396,7 +396,7 @@ func TestReporterProbeSurvivesSnapshotAndMerge(t *testing.T) {
 	if err := os.MkdirAll(snapDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	payload := `{"machines":{"mac":{"reported_at":"2026-11-28T10:00:00Z","accounts":[
+	payload := `{"machines":{"mac":{"reported_at":"2026-11-28T10:00:00Z","missed_sleep_at":"2026-11-28T09:38:00Z","accounts":[
 		{"id":"pro","name":"Pro","updated_at":"2026-11-28T09:55:00Z","windows":[{"minutes":10080,"used":12,"resets_at":"2026-12-01T00:00:00Z"}],"probe":{"at":"2026-11-28T09:55:00Z","refresh_seconds":300}},
 		{"id":"ultra","name":"Ultra","updated_at":"2026-11-28T08:00:00Z","probe":{"at":"2026-11-28T09:58:00Z","reason":"invalid_grant","refresh_seconds":300}}],
 		"balances":[{"id":"deepseek","name":"DeepSeek","probe":{"at":"2026-11-28T09:59:00Z","reason":"timeout","refresh_seconds":300}}]}}}`
@@ -408,12 +408,12 @@ func TestReporterProbeSurvivesSnapshotAndMerge(t *testing.T) {
 		t.Fatal(got)
 	}
 	for _, a := range got {
-		if a.Probe == nil || a.Probe.At == nil {
+		if a.Probe == nil || a.Probe.At == nil || a.Probe.MissedSleepAt == nil || a.Probe.MissedSleepAt.Minute() != 38 {
 			t.Fatal(a)
 		}
 		switch a.Name {
 		case "AGY Pro":
-			if !a.Stale || !a.StaleAt.Equal(now) || a.Probe.Reason != "" {
+			if a.Stale || !a.StaleAt.Equal(now.Add(30*time.Minute)) || a.Probe.Reason != "" {
 				t.Fatal(a)
 			}
 		case "AGY Ultra":
@@ -421,7 +421,7 @@ func TestReporterProbeSurvivesSnapshotAndMerge(t *testing.T) {
 				t.Fatal(a)
 			}
 		case "DeepSeek":
-			if a.Stale || !a.SampledAt.IsZero() || a.Balance != nil || a.Probe.Reason != "timeout" {
+			if a.Stale || !a.SampledAt.IsZero() || a.Balance != nil || a.Probe.Reason != "unknown_stage" {
 				t.Fatal(a)
 			}
 		default:
@@ -451,12 +451,12 @@ func TestReporterWindowFreshnessAndMissingSampleTimes(t *testing.T) {
 	for _, a := range merged {
 		switch a.Name {
 		case "AGY Ultra":
-			if len(a.Windows) != 2 || a.Windows[0].StaleAt == nil || !a.Windows[0].StaleAt.Equal(now.Add(-115*time.Minute)) ||
-				a.Windows[1].StaleAt == nil || !a.Windows[1].StaleAt.Equal(now.Add(5*time.Minute)) {
+			if len(a.Windows) != 2 || a.Windows[0].StaleAt == nil || !a.Windows[0].StaleAt.Equal(now.Add(-85*time.Minute)) ||
+				a.Windows[1].StaleAt == nil || !a.Windows[1].StaleAt.Equal(now.Add(35*time.Minute)) {
 				t.Fatal(a)
 			}
 		case "Codex":
-			if a.Probe == nil || a.Probe.Reason != "timeout" || !a.SampledAt.IsZero() || accountStaleAfter(a, false) != time.Minute {
+			if a.Probe == nil || a.Probe.Reason != "timeout" || !a.SampledAt.IsZero() || accountStaleAfter(a, false) != 35*time.Minute {
 				t.Fatal(a)
 			}
 		case "DeepSeek", "Legacy":
@@ -480,7 +480,7 @@ func TestOldNodeEchoCannotRefreshAnOlderReporterWindow(t *testing.T) {
 	report.Probe = &proto.UsageProbe{RefreshSeconds: 300, At: &now}
 	for _, pair := range [][]proto.UsageAccount{{echo, report}, {report, echo}} {
 		merged := mergeUsageAccounts(pair, now)
-		if len(merged) != 1 || !merged[0].Windows[0].StaleAt.Equal(old.Add(5*time.Minute)) {
+		if len(merged) != 1 || !merged[0].Windows[0].StaleAt.Equal(old.Add(35*time.Minute)) {
 			t.Fatalf("%+v", merged)
 		}
 	}
@@ -528,5 +528,22 @@ func TestReporterRetentionUsesSampleBeforeProbeOrHeartbeat(t *testing.T) {
 	}
 	if got := at(now.Add(usageHubMaxAge + time.Second)); len(got) != 0 {
 		t.Fatal(got)
+	}
+}
+
+func TestReporterHalfHourScheduleRetainsExhaustedWeeklyWindow(t *testing.T) {
+	sampled := time.Date(2026, 11, 29, 13, 9, 0, 0, time.UTC)
+	window := uw("7d", 10080, 100, sampled.Add(24*time.Hour))
+	for _, schedule := range []int{0, 1800, 3600} {
+		account := local("codex", "Codex", sampled, window)
+		account.Probe = &proto.UsageProbe{At: &sampled, RefreshSeconds: 300, ScheduleSeconds: schedule}
+		interval := time.Duration(max(1800, schedule)) * time.Second
+		for _, age := range []time.Duration{29*time.Minute + 59*time.Second, interval, interval + 5*time.Minute, interval + 5*time.Minute + time.Second} {
+			got := mergeUsageAccounts([]proto.UsageAccount{account}, sampled.Add(age))[0]
+			deadline := sampled.Add(interval + 5*time.Minute)
+			if got.Stale != (age > interval+5*time.Minute) || !got.StaleAt.Equal(deadline) || !got.Windows[0].StaleAt.Equal(deadline) || got.Windows[0].UsedPercent != 100 {
+				t.Fatalf("schedule=%d age=%v: %+v", schedule, age, got)
+			}
+		}
 	}
 }

@@ -387,7 +387,7 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 		if !acct.SampledAt.IsZero() {
 			staleAt := acct.SampledAt.Add(after)
 			acct.StaleAt = &staleAt
-			acct.Stale = acct.Stale || !now.Before(staleAt)
+			acct.Stale = acct.Stale || now.After(staleAt) || acct.Probe == nil && now.Equal(staleAt)
 		}
 		out = append(out, acct)
 	}
@@ -506,10 +506,14 @@ func usageAccountID(a proto.UsageAccount) string {
 // after 30 minutes while their 7-day window still has days remaining.
 func accountStaleAfter(acct proto.UsageAccount, gateway bool) time.Duration {
 	if acct.Probe != nil {
-		if acct.Probe.RefreshSeconds >= 60 && acct.Probe.RefreshSeconds <= 86400 {
-			return time.Duration(acct.Probe.RefreshSeconds) * time.Second
+		interval := 1800 // Legacy snapshots report the provider cache interval, not launchd's schedule.
+		if acct.Probe.ScheduleSeconds >= 60 && acct.Probe.ScheduleSeconds <= 86400 {
+			interval = acct.Probe.ScheduleSeconds
 		}
-		return 5 * time.Minute
+		if acct.Probe.RefreshSeconds >= 60 && acct.Probe.RefreshSeconds <= 86400 {
+			interval = max(interval, acct.Probe.RefreshSeconds)
+		}
+		return time.Duration(interval)*time.Second + 5*time.Minute
 	}
 	if gateway {
 		return usageGatewayStaleAfter
@@ -552,10 +556,11 @@ func readAgyQuotaBalances(personaHome string, now time.Time) []proto.UsageAccoun
 	}
 	var snap struct {
 		Machines map[string]struct {
-			MachineID   string    `json:"machine_id"`
-			MachineName string    `json:"machine_name"`
-			ReportedAt  time.Time `json:"reported_at"`
-			Balances    []struct {
+			MachineID     string     `json:"machine_id"`
+			MachineName   string     `json:"machine_name"`
+			ReportedAt    time.Time  `json:"reported_at"`
+			MissedSleepAt *time.Time `json:"missed_sleep_at"`
+			Balances      []struct {
 				Probe     *proto.UsageProbe `json:"probe,omitempty"`
 				ID        string            `json:"id"`
 				Provider  string            `json:"provider"`
@@ -588,8 +593,17 @@ func readAgyQuotaBalances(personaHome string, now time.Time) []proto.UsageAccoun
 
 			provider := cmp.Or(strings.TrimSpace(b.Provider), "claude")
 			name := cmp.Or(strings.TrimSpace(b.Name), strings.TrimSpace(b.ID), "Balance")
+			probe := reporterProbe(b.Probe)
+			if b.ID == "deepseek" {
+				if strings.HasPrefix(name, "DeepSeek · 该档案采样失败 · ") {
+					name = "DeepSeek"
+				}
+				if probe.Reason == "timeout" {
+					probe.Reason = "unknown_stage"
+				}
+			}
 			account := proto.UsageAccount{
-				Probe:     reporterProbe(b.Probe),
+				Probe:     probe,
 				Provider:  provider,
 				Name:      name,
 				Plan:      strings.TrimSpace(b.Plan),
@@ -640,6 +654,9 @@ func readAgyQuotaBalances(personaHome string, now time.Time) []proto.UsageAccoun
 		until := m.ReportedAt.Add(usageHubMaxAge)
 		for i := start; i < len(out); i++ {
 			a := &out[i]
+			if !strings.HasPrefix(a.Probe.Reason, "agy_protection") && !strings.HasPrefix(a.Probe.Reason, "agy_profile_") {
+				a.Probe.MissedSleepAt = m.MissedSleepAt
+			}
 			if a.SampledAt.IsZero() && a.Probe.At == nil {
 				a.RetainUntil = &until
 			}

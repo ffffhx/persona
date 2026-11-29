@@ -5,9 +5,9 @@ import { t as tr } from "../i18n";
 import { sendDraft } from "../lib/drafts";
 import { navigate } from "../lib/router";
 import { getState } from "../lib/store";
-import { balanceTone, formatBalanceAmount, pace, planNote, remainingPercent, remainingTone, resetLabel, sampleAge, sourceNames, windowKey, type PaceState, type UnconnectedProvider, type UsageAccount, type UsageBalance, type UsageWindow } from "../lib/usage-windows";
+import { balanceTone, liveAccounts, formatBalanceAmount, pace, planNote, remainingPercent, remainingTone, resetLabel, sampleAge, sourceNames, windowKey, type PaceState, type UnconnectedProvider, type UsageAccount, type UsageBalance, type UsageWindow } from "../lib/usage-windows";
 import { cx, EASE } from "../ui/atoms";
-import { Meter, probeText, remainingTextClass } from "./UsageBars";
+import { Meter, probeText, windowProbeText, remainingTextClass } from "./UsageBars";
 
 const PACE_TEXT: Record<PaceState, string> = { over: "text-orange", under: "text-green", on: "text-ink-3" };
 const paceLabel = (s: PaceState) => (s === "over" ? tr("usage.pace_over") : s === "under" ? tr("usage.pace_under") : tr("usage.pace_on"));
@@ -68,7 +68,7 @@ export function UsagePopover({
   return (
     <div role="dialog" aria-label={tr("usage.title")} className="absolute bottom-full left-2.5 right-2.5 z-20 mb-1.5 max-h-[60vh] overflow-y-auto rounded-card bg-surface p-3 shadow-overlay" style={{ animation: `pop-in 160ms ${EASE} both`, transformOrigin: "bottom left" }}>
       <div className="flex flex-col gap-3">
-        {accounts.map((a) => (
+        {liveAccounts(accounts, now).map((a) => (
           <AccountSection key={a.id} a={a} now={now} />
         ))}
         {unconnected.map((p, i) => (
@@ -96,13 +96,13 @@ function AccountSection({ a, now }: { a: UsageAccount; now: number }) {
   const from = sourceNames(a);
   const plan = planNote(a);
   const problem = problemText(a);
-  const status = probeText(a);
+  const status = probeText(a, now);
   return (
     <section aria-label={a.name} className={cx("flex flex-col gap-2", a.stale && "opacity-70")}>
       <header className="flex flex-col gap-0.5">
         <div className="flex items-baseline gap-2">
           <h3 className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-ink">{a.name}</h3>
-          {(Date.parse(a.sampled_at) > 0) && <span className="shrink-0 whitespace-nowrap text-[11px] text-ink-3">{a.stale ? tr("usage.stale_age", { age: sampleAge(a.sampled_at, now) }) : sampleAge(a.sampled_at, now)}</span>}
+          {!a.probe && (Date.parse(a.sampled_at) > 0) && <span className="shrink-0 whitespace-nowrap text-[11px] text-ink-3">{a.stale ? tr("usage.stale_age", { age: sampleAge(a.sampled_at, now) }) : sampleAge(a.sampled_at, now)}</span>}
         </div>
         {(from.length > 0 || plan) && (
           <div data-usage-source className="flex min-w-0 items-baseline gap-1.5 text-[11px] text-ink-3">
@@ -115,7 +115,7 @@ function AccountSection({ a, now }: { a: UsageAccount; now: number }) {
         {problem && <div className="text-[11px] leading-snug text-orange">{problem}</div>}
       </header>
       {a.windows.map((w) => (
-        <WindowRow key={windowKey(w)} name={a.name} w={w} now={now} />
+        <WindowRow key={windowKey(w)} name={a.name} detail={windowProbeText(a, w, now)} w={w} now={now} />
       ))}
       {a.balance && <BalanceRow balance={a.balance} />}
     </section>
@@ -146,7 +146,7 @@ function BalanceRow({ balance }: { balance: UsageBalance }) {
   );
 }
 
-function WindowRow({ name, w, now }: { name: string; w: UsageWindow; now: number }) {
+function WindowRow({ name, detail, w, now }: { name: string; detail: string; w: UsageWindow; now: number }) {
   const p = pace(w, now);
   const rem = remainingPercent(w.used_percent);
   const tone = remainingTone(rem);
@@ -168,7 +168,7 @@ function WindowRow({ name, w, now }: { name: string; w: UsageWindow; now: number
         {p && p.state !== "on" && <span className={cx("shrink-0 whitespace-nowrap", PACE_TEXT[p.state])}>{paceLabel(p.state)}</span>}
         <span className="min-w-0 flex-1 truncate text-right text-ink-3">{resetLabel(w.resets_at, now)}</span>
       </div>
-      {w.stale_at && now >= Date.parse(w.stale_at) && <small>{tr("usage.probe_expired")}</small>}
+      {detail && <small>{detail}</small>}
       <Meter used={w.used_percent} expected={p?.expected} label={label} tall />
     </div>
   );

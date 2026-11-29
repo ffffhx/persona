@@ -37,9 +37,11 @@ type UsageBalance struct {
 // UsageProbe describes a reporter check independently of the last usable sample.
 // Older snapshots have no attempt time. Reason is empty on success.
 type UsageProbe struct {
-	At             *time.Time `json:"at,omitempty"`
-	Reason         string     `json:"reason,omitempty"`
-	RefreshSeconds int        `json:"refresh_seconds"`
+	ScheduleSeconds int        `json:"schedule_seconds,omitempty"`
+	MissedSleepAt   *time.Time `json:"missed_sleep_at,omitempty"`
+	At              *time.Time `json:"at,omitempty"`
+	Reason          string     `json:"reason,omitempty"`
+	RefreshSeconds  int        `json:"refresh_seconds"`
 }
 
 // UsageAccount is one subscription account as one source saw it (a node's answer) or as the hub merged it.
