@@ -55,9 +55,11 @@ export function probeText(a: UsageAccount, now: number, sample = a.sampled_at, s
 }
 
 export function windowProbeText(a: UsageAccount, w: UsageWindow, now: number): string {
-  if (!w.stale_at || !(now > Date.parse(w.stale_at))) return "";
-  if (a.stale && w.sampled_at === a.sampled_at) return "";
-  return probeText(a, now, w.sampled_at, true);
+  const stale = !!w.stale_at && now > Date.parse(w.stale_at);
+  if (w.sampled_at && Date.parse(w.sampled_at) !== Date.parse(a.sampled_at)) {
+    return probeText(a, now, w.sampled_at, stale);
+  }
+  return stale && !a.stale ? probeText(a, now, w.sampled_at, true) : "";
 }
 
 const probeReasons: Readonly<Record<string, string>> = {

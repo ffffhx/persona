@@ -143,7 +143,14 @@ function reporterDeadline(sample: string | undefined, probe: UsageAccount["probe
  *  refreshes fail, and its own stale mark was the hub's at that moment). */
 export function liveAccounts(accounts: UsageAccount[], now = Date.now()): UsageAccount[] {
   const out: UsageAccount[] = [];
-  for (const a of accounts) {
+  for (const row of accounts) {
+    // Older hub responses put the raw DeepSeek failure in its title and did
+    // not distinguish a helper timeout from a request timeout.
+    const legacyTitle = row.name.startsWith("DeepSeek · 该档案采样失败 · ");
+    const ambiguous = (legacyTitle || row.name === "DeepSeek") && row.probe?.reason === "timeout";
+    const a = legacyTitle || ambiguous ? {
+      ...row, name: "DeepSeek", probe: ambiguous ? { ...row.probe, reason: "unknown_stage" } : row.probe,
+    } : row;
     const sampled = Date.parse(a.sampled_at);
     const observed = sampled > 0 ? sampled : Date.parse(a.probe?.at ?? "");
     const deadline = Number.isFinite(observed) ? observed + SAMPLE_MAX_AGE_MS : Date.parse(a.retain_until ?? "");

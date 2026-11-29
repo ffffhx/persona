@@ -357,3 +357,18 @@ it("keeps the 13:09 exhausted weekly sample fresh through the next round and its
     }
   }
 });
+
+it("shows the original 7d clock after a partial 5h refresh and decodes legacy DeepSeek failures", () => {
+  const a = account("Codex", 10, 100, {sampled_at: iso(-60_000), probe:{at:iso(-60_000),refresh_seconds:300}});
+  a.windows[0].sampled_at = a.sampled_at;
+  a.windows[1].sampled_at = iso(-29 * 60_000);
+  const ds = account("legacy", 0, 0, {name:"DeepSeek · 该档案采样失败 · 13:09 · timeout",
+    windows:[], sampled_at:"0001-01-01T00:00:00Z", probe:{at:iso(-60_000),reason:"timeout",refresh_seconds:300}});
+  for (const View of [UsageBars, UsagePopover]) {
+    const html = renderToStaticMarkup(<View accounts={[a, ds]} now={NOW} />);
+    expect(html).toContain("上次采样 09:59（1 分钟前）");
+    expect(html).toContain("上次采样 09:31（29 分钟前）");
+    expect(html).toContain("旧记录未区分取钥和请求阶段");
+    expect(html).not.toMatch(/timeout|超时|已过期/);
+  }
+});
