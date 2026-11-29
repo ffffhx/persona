@@ -2,6 +2,8 @@ import { daemonBinary, mcpServers } from './compat.js'
 import { contextWrapped, wirePackageName } from '../../runtime-sdk/lib/compat.js'
 // Antigravity (agy) runtime for Persona (docs/integrations/runtimes.md).
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, readFileSync, statSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { proSessions, recoveryError, uncertain } from './pro-sessions.js'
 import { homedir } from 'node:os'
 import { basename, dirname, join, normalize, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -188,6 +190,10 @@ export function createAgyRuntime(options = {}) {
       if (def === pro) Object.assign(alias, catalog)
       rt.launchersChanged(launchers)
     }, () => { if (want) void maybeExit() }, (id) => session(id) === profile.driver)
+    if (def === pro && profile.sharedPro) {
+      pro.agy_shared_sessions = true
+      alias.agy_shared_sessions = true
+    }
     profiles.set(profileHome, profile)
   }
 
@@ -286,7 +292,9 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   const permissionAsks = new Map() // agyId -> Set of AbortControllers, one per permission card still on the phone
   const cancelling = new Set() // agyId: interrupted, its turn has not ended yet
 
+  const pro = launcher === 'agy-pro' && proSessions(agyDir, log)
   const acp = new AgyAcpClient({
+    profileDir: pro ? agyDir : undefined,
     bin: existsSync(agyBin) ? agyBin : 'agy',
     env,
     log,
@@ -305,6 +313,58 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   let stopped = false
   let leases = 0 // runtime calls, turns and native reads that use agy acp, each held for its whole run (#10368)
   let recycling // while agy acp is being replaced: new users wait for it and start on the new process
+
+  const reload = new Set()
+  let recoveryTimer
+  let recoveryDelay = 50
+  function scheduleRecovery() {
+    if (!reload.size || stopped || recoveryTimer) return
+    recoveryTimer = setTimeout(async () => {
+      try {
+        checkProtection()
+        await withAcp(async () => {
+          const contexts = new Map(pro.rows().map(row => [row.raw, row]))
+          for (const raw of [...reload]) {
+            if (stopped) break
+            const context = contexts.get(raw)
+            if (!context) { reload.delete(raw); continue }
+            try {
+              await loadSession(raw, context.cwd, JSON.parse(context.mcp))
+              reload.delete(raw)
+            } catch (error) {
+              log(`Pro session ${raw} recovery: ${error.message}`)
+              // A dead transport affects the whole batch. An unresolvable ID only affects this session.
+              if (!acp.proc) break
+            }
+          }
+        })
+        recoveryDelay = reload.size ? Math.min(30000, recoveryDelay * 2) : 50
+      } catch (error) {
+        log(`Pro session recovery: ${error.message}`)
+        recoveryDelay = Math.min(30000, recoveryDelay * 2)
+      } finally {
+        recoveryTimer = undefined
+        if (!stopped) { rt.sessionsChanged(0); scheduleRecovery() }
+      }
+    }, recoveryDelay)
+    recoveryTimer.unref?.()
+  }
+  if (pro) {
+    for (const row of pro.rows()) {
+      sessionCwds.set(row.raw, row.cwd)
+      if (row.assistant) assistants.add(toPersonaId(row.raw))
+    }
+    for (const row of pro.unresolved()) reload.add(row.raw)
+    acp.on('disconnect', loaded => {
+      for (const raw of [...loaded, ...pro.active.keys()]) {
+        reload.add(raw)
+        withdrawPermissionAsks(raw, 'Pro ACP disconnected')
+      }
+      pro.active.clear()
+      if (!stopped) { rt.sessionsChanged(0); scheduleRecovery() }
+    })
+    scheduleRecovery()
+  }
 
   function checkProtection() {
     const file = process.env.AGY_PROFILE_PROTECTION_FILE || join(home, '.persona', 'agy-profile-protection.json')
@@ -335,6 +395,10 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   }
 
   async function models(params = {}) {
+    if (pro) {
+      checkProtection()
+      return { agent: RUNTIME, models: catalog }
+    }
     if (!params.refresh && catalog.length && Date.now() - catalogAt < 300_000) {
       publishModels()
       return { agent: RUNTIME, models: catalog }
@@ -366,7 +430,13 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   // A session's models come from its agy acp process, which can keep the list it had when the account changed
   // (#10368). A discovery that began while that process was already running has the newer list: keep it.
   function publishSessionModels(entries) {
-    if (acp.generation > discoveredGeneration) publishModels(entries)
+    if (acp.generation > discoveredGeneration) {
+      publishModels(entries)
+      if (pro) {
+        catalogAt = Date.now()
+        pro.publish(acp.proc?.pid, catalog, catalogAt)
+      }
+    }
   }
 
   /** Run `fn` holding a lease on agy acp: it is never replaced under a lease, and a replacement in progress ends first. */
@@ -436,6 +506,9 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
 
   /** Run `attempt`; when agy acp rejects a model a fresh discovery lists, replace the process once and run it again. */
   async function retryStaleModels(attempt) {
+    // Enrolled Pro has only the shared ACP catalog. A second copy of that same
+    // catalog cannot prove the account changed or justify replacing the owner.
+    if (pro) return attempt()
     try {
       return await attempt()
     } catch (err) {
@@ -480,6 +553,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     const upd = params?.update
     if (!rawId || !upd) return
     const pid = toPersonaId(rawId)
+    if (pro && (upd.sessionUpdate === 'tool_call' || upd.sessionUpdate === 'tool_call_update')) pro.operation(rawId, upd)
     switch (upd.sessionUpdate) {
       case 'config_option_update':
         sessionConfiguration(rawId, upd)
@@ -624,7 +698,8 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     const rejectOpt = opts.find((o) => o.kind === 'reject_once') || opts.find((o) => o.kind === 'reject_always')
 
     // A request that crossed the interrupt on the wire: ACP wants every pending one answered 'cancelled'.
-    if (cancelling.has(rawId) || archived.has(rawId)) return { outcome: { outcome: 'cancelled' } }
+    const needsReview = () => pro && (reload.has(rawId) || pro.unresolved().some(row => row.raw === rawId))
+    if (needsReview() || cancelling.has(rawId) || archived.has(rawId)) return { outcome: { outcome: 'cancelled' } }
     if (shouldBypassPermission(rawId) && allowAlwaysOpt) {
       return { outcome: { outcome: 'selected', optionId: allowAlwaysOpt.optionId } }
     }
@@ -653,6 +728,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
       setImmediate(onIdle)
     }
 
+    if (pro && (ac.signal.aborted || needsReview())) return { outcome: { outcome: 'cancelled' } }
     if (res?.allow && allowOpt) {
       return { outcome: { outcome: 'selected', optionId: allowOpt.optionId } }
     }
@@ -963,7 +1039,10 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     const { convs, cwdByConv } = readCacheMetadata()
     const states = readConversationStates()
     const brainRoot = join(agyDir, 'brain')
-    const seenIds = new Set([...Object.keys(convs), ...states.keys(), ...createdAt.keys()])
+    const frozen = new Map(pro ? pro.unresolved().map(row => [row.raw, row]) : [])
+    const occupancy = pro ? pro.tails.size : 0
+    const capacity = pro && pro.reportedCapacity()
+    const seenIds = new Set([...frozen.keys(), ...Object.keys(convs), ...states.keys(), ...createdAt.keys()])
     if (existsSync(brainRoot)) {
       try {
         for (const name of readdirSync(brainRoot)) {
@@ -974,7 +1053,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
 
     const candidates = []
     for (const rawId of seenIds) {
-      if (archived.has(rawId)) continue
+      if (archived.has(rawId) && !frozen.has(rawId)) continue
       const meta = convs[rawId]
       const summary = meta?.summary
       const native = states.get(rawId)
@@ -984,8 +1063,8 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
       const fullTranscript = join(bDir, '.system_generated', 'logs', 'transcript_full.jsonl')
       const transcriptFile = existsSync(fullTranscript) ? fullTranscript : join(bDir, '.system_generated', 'logs', 'transcript.jsonl')
       const hasTranscript = existsSync(transcriptFile)
-      if (!hasTranscript && !running && !rt.touched(pid)) continue
-      if (meta?.is_internal && !summary && !rt.touched(pid) && !running) continue
+      if (!frozen.has(rawId) && !hasTranscript && !running && !rt.touched(pid)) continue
+      if (!frozen.has(rawId) && meta?.is_internal && !summary && !rt.touched(pid) && !running) continue
 
       let mtimeMs = Math.max(
         Date.parse(summary?.UpdatedAt || meta?.last_modified_time || '') || 0,
@@ -1011,14 +1090,14 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     const chosen = rt.recent(candidates, {
       days: listDays,
       max: maxSessions,
-      pinned: (c) => c.running || assistants.has(c.pid),
+      pinned: (c) => frozen.has(c.rawId) || c.running || assistants.has(c.pid),
       id: (c) => c.pid,
       updatedAt: (c) => c.mtimeMs,
     })
 
     return chosen.map(({ rawId, pid, summary, native, cwd, mtimeMs, running, hasTranscript }) => {
       const transcript = transcriptOf(rawId, native || null)
-      if (!running && prefix !== PREFIX) void readNativeError(rawId, native, transcript)
+      if (!frozen.has(rawId) && !running && prefix !== PREFIX) void readNativeError(rawId, native, transcript)
       const { steps, history } = transcript
       const parsed = stepsToItems(steps, { brainDir: brainDirOf(rawId), full: false, clientMsgIdFor: clientMsgIdFor(rawId) })
       if (!lastPushedSeq.has(pid)) lastPushedSeq.set(pid, parsed.toSeq)
@@ -1049,6 +1128,19 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
         agent_label: LABEL,
         ...(!running && (parsed.turnError || promptFailures.get(rawId)?.fields)),
       }
+      if (pro) {
+        const lost = frozen.get(rawId)
+        row.agy_execution = {
+          profile: 'pro', generation: lost?.generation || pro.epoch + '/' + acp.generation,
+          capacity, occupied: occupancy,
+          request_id: lost?.request || pro.active.get(rawId),
+          recovery: lost ? (reload.has(rawId) ? 'reloading' : 'needs_confirmation') : undefined,
+        }
+      }
+      if (frozen.has(rawId)) Object.assign(row, {
+        status: 'blocked', turn_error: uncertain, turn_error_after_work: true, turn_error_code: 'agy_recovery_required',
+        last_text: uncertain,
+      })
       if (cwd) {
         row.space_id = cwd
         row.space_name = basename(cwd)
@@ -1116,6 +1208,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   async function check(params) {
     checkProtection()
     if (!params.cwd || !params.prompt) throw new Error('Availability checks require a temporary workspace and prompt')
+    const slot = pro && pro.reserve(Symbol('probe'))
     return busyCall(async () => {
       const started = Date.now()
       const deadline = started + (options.checkTimeoutMs ?? 75_000)
@@ -1149,7 +1242,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
           }
         }
       })
-    })
+    }).finally(() => slot && slot.release())
   }
 
   async function applySessionOptions(rawId, { model, permission_mode, effort }) {
@@ -1185,8 +1278,16 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   }
 
   /** Create a native session with the requested or configured options; a session that refuses them is closed. */
-  async function openSession(params, cwd, isAsst) {
-    const res = await acp.newSession({ cwd, mcpServers: [] })
+  async function openSession(params, cwd, isAsst, request, slot) {
+    let res
+    try {
+      res = await acp.newSession({ cwd, mcpServers: [] })
+    } catch (error) {
+      // A native JSON-RPC refusal is a definite negative reply. EOF or timeout
+      // leaves the start record in place for a session/list comparison.
+      if (pro && typeof error.code === 'number') pro.db.prepare('DELETE FROM starts WHERE request=? AND raw IS NULL').run(request)
+      throw error
+    }
     const rawId = res.sessionId
     createdAt.set(rawId, Date.now())
     sessionConfiguration(rawId, res)
@@ -1197,6 +1298,11 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     try {
       if (launcher === 'agy-pro') {
         if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(rawId)) throw new Error('Invalid native Antigravity UUID')
+        if (pro) {
+          slot.bind(rawId)
+          pro.remember(rawId, pid, cwd, isAsst, mcpServersFor(pid, isAsst))
+          pro.db.prepare('UPDATE starts SET raw=? WHERE request=?').run(rawId, request)
+        }
         mkdirSync(join(scopedDir, rawId), { recursive: true, mode: 0o700 })
       }
       await loadSession(rawId, cwd, mcpServersFor(pid, isAsst))
@@ -1207,7 +1313,9 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
       })
     } catch (err) {
       archived.add(rawId)
-      await acp.closeSession(rawId)
+      if (!pro || acp.proc) await acp.closeSession(rawId)
+      // session/new returned an ID but no prompt was handed to the transport.
+      if (pro) pro.db.prepare('DELETE FROM starts WHERE request=? AND raw=? AND ready=0').run(request, rawId)
       rt.sessionsChanged()
       throw err
     }
@@ -1217,18 +1325,42 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   async function start(params) {
     // Managed and default launchers have resolved to this profile.
     checkProtection()
+    const request = pro && (params.request_id || params.session_id || randomUUID())
+    const lookup = () => pro.db.prepare('SELECT raw,ready,cwd FROM starts WHERE request=?').get(request)
+    const known = pro && lookup()
+    if (pro) pro.admit()
+    let slot = pro && known?.ready !== 1 && pro.reserve(known?.raw || Symbol(request))
     return busyCall(async () => {
       const cwd = params.cwd || home
       const isAsst = Boolean(params.assistant) || isAssistantDir(cwd)
       // A process that rejected the model gets replaced and the session opened again on the new one (#10368).
-      const rawId = await retryStaleModels(() => openSession(params, cwd, isAsst))
+      let existing
+      if (pro) {
+        // Only the actual ACP owner may claim a request. An unanswered newSession
+        // retains its claim until reconciled against native history.
+        if (slot?.prior) await slot.prior
+        if (known?.ready !== 1) await acp.ensureStarted()
+        pro.admit()
+        existing = lookup()
+        if (existing && existing.cwd !== cwd) throw new RpcError('Pro 请求键已绑定其他工作目录', 'invalid_params')
+        if (existing?.ready === 0) throw recoveryError()
+        if (existing?.ready === -1) pro.db.prepare('UPDATE starts SET ready=0 WHERE request=?').run(request)
+        if (!existing) pro.db.prepare('INSERT INTO starts(request,cwd,generation) VALUES(?,?,?)')
+          .run(request, cwd, pro.epoch + '/' + acp.generation)
+      }
+      const rawId = existing?.raw || await retryStaleModels(() => openSession(params, cwd, isAsst, request, slot))
+      const adopted = existing?.ready === 1
+      if (existing?.ready === -1) {
+        // Offline review verified this existing UUID never received the initial prompt.
+        await loadSession(rawId, cwd, mcpServersFor(toPersonaId(rawId), isAsst))
+      }
       const pid = toPersonaId(rawId)
 
       const session = {
         session_id: pid,
         title: basename(cwd) || LABEL,
         cwd,
-        status: params.prompt ? 'working' : 'idle',
+        status: adopted ? (pro.active.has(rawId) ? 'working' : 'idle') : params.prompt ? 'working' : 'idle',
         updated_at: new Date().toISOString(),
         rev: 1,
         model: sessionModels.get(rawId),
@@ -1240,21 +1372,23 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
         permission_mode: effectiveModeOf(rawId) !== 'default' ? effectiveModeOf(rawId) : undefined,
       }
 
-      if (params.prompt) {
+      if (params.prompt && !adopted) {
         await send({
           session_id: pid,
           text: params.prompt,
-          client_msg_id: `start-${Date.now()}`,
+          client_msg_id: pro ? request : `start-${Date.now()}`,
           assistant: isAsst,
           mode: params.permission_mode,
           model: params.model,
           effort: params.effort,
-        })
+        }, slot)
+        slot = undefined // the prompt owns it until settlement
       }
 
+      if (pro && !adopted) pro.db.prepare('UPDATE starts SET ready=1 WHERE request=?').run(request)
       rt.sessionsChanged()
       return { session }
-    })
+    }).finally(() => slot && slot.release())
   }
 
   function beginLiveTurn(rawId, pid, turn) {
@@ -1277,12 +1411,22 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     syncTranscriptAppend(rawId)
   }
 
-  async function send(params) {
+  async function send(params, inherited) {
     checkProtection()
+    const slot = inherited || (pro && pro.reserve(ownedId(params.session_id)))
+    let handedOff = false
     return busyCall(async () => {
       const rawId = ownedId(params.session_id)
       const pid = toPersonaId(rawId)
+      if (slot?.prior) await slot.prior
+      if (pro) {
+        checkProtection()
+        pro.admit()
+        if (reload.has(rawId)) throw recoveryError()
+      }
       if (rewinding.has(pid)) throw new RpcError('The conversation is being rewound', 'rewind_busy')
+      const request = pro && (params.client_msg_id || randomUUID())
+      if (pro && pro.db.prepare('SELECT 1 FROM turns WHERE raw=? AND request=?').get(rawId, request)) return
       completedTurns.delete(pid)
       if (archived.has(rawId)) throw new Error('Antigravity session is closed')
       const cwd = sessionCwds.get(rawId) || home
@@ -1325,6 +1469,10 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
         }
       }
 
+      const generation = acp.generation
+      if (pro) {
+        pro.remember(rawId, params.session_id, cwd, isAsst, mcpServersFor(params.session_id, isAsst))
+      }
       const prevTurn = activeTurns.get(pid)
       if (prevTurn?.pollTimer) clearInterval(prevTurn.pollTimer)
       const pollTimer = setInterval(() => syncTranscriptAppend(rawId), 400)
@@ -1349,20 +1497,37 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
         pollTimer,
         token: turnToken,
       }
-      if (!prevTurn && !archived.has(rawId)) {
-        beginLiveTurn(rawId, pid, turn)
+      try {
+        if (!prevTurn && !archived.has(rawId)) beginLiveTurn(rawId, pid, turn)
+        if (pro) {
+          pro.begin(rawId, request, generation)
+          pro.publish(acp.proc?.pid, catalog, catalogAt)
+        }
+      } catch (error) {
+        clearInterval(pollTimer)
+        if (promptTurns.get(pid) === turn) promptTurns.delete(pid)
+        throw error
       }
       const prevPromise = prevTurn?.promise || Promise.resolve()
       leases++ // the turn's own lease, until it ends
       const promise = prevPromise
         .catch(() => {})
         .then(() => {
+          if (pro && (!acp.proc || acp.generation !== generation)) throw recoveryError()
           if (archived.has(rawId)) return
           if (promptTurns.get(pid) !== turn) beginLiveTurn(rawId, pid, turn)
+          if (pro) return acp.promptLoaded(rawId, blocks, generation)
           return acp.prompt(rawId, blocks)
         })
+        .then(() => { if (pro) pro.complete(rawId, request) })
         .catch((err) => {
           turn.failed = true
+          if (pro) {
+            // Even a transport error after visible output can leave a child running.
+            pro.active.delete(rawId)
+            reload.add(rawId)
+            scheduleRecovery()
+          }
           if (!stopped && !cancelling.has(rawId)) {
             promptFailures.set(rawId, { input: inputKey(rawId), fields: {
               turn_error: err.message, turn_error_after_work: Boolean(turn.streamingText || turn.newMessage),
@@ -1374,7 +1539,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
           try {
             clearTimeout(turn.thoughtTimer)
             turn.thoughtTimer = undefined
-            if (!stopped) await readNativeError(rawId)
+            if (!stopped && !(pro && turn.failed)) await readNativeError(rawId)
             // The turn is over: a card still waiting has nothing to answer for any more.
             const wasCancelled = cancelling.has(rawId)
             cancelling.delete(rawId)
@@ -1407,19 +1572,22 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
             if (activeTurns.get(pid)?.token === turnToken) {
               clearInterval(pollTimer)
               activeTurns.delete(pid)
-              completedTurns.add(pid)
+              if (!(pro && turn.failed)) completedTurns.add(pid)
               syncTranscriptAppend(rawId)
               rt.sessionsChanged(0)
             }
           } finally {
+            if (slot) slot.release()
+            if (pro) pro.publish(acp.proc?.pid, catalog, catalogAt)
             leases--
             onIdle()
           }
         })
+      handedOff = true
       turn.promise = promise
       activeTurns.set(pid, turn)
       rt.sessionsChanged(0)
-    })
+    }).finally(() => { if (slot && !handedOff) slot.release() })
   }
 
   async function interrupt(params) {
@@ -1442,15 +1610,21 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   async function close(params) {
     const rawId = ownedId(params.session_id)
     return busyCall(async () => {
+      if (pro) pro.admit()
       archived.add(rawId)
       unexportedTurns.delete(rawId)
       await interrupt(params)
+      if (pro) await activeTurns.get(toPersonaId(rawId))?.promise
+      if (pro) {
+        try { pro.admit() } catch (error) { archived.delete(rawId); throw error }
+      }
       await acp.closeSession(rawId)
       rt.sessionsChanged()
     })
   }
 
   async function rewind(params) {
+    if (pro) pro.admit()
     return busyCall(() => rewindConversation(params))
   }
 
@@ -1520,6 +1694,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   }
 
   async function modes(params) {
+    if (pro) pro.admit()
     return busyCall(async () => {
       const rawId = ownedId(params.session_id)
       if (archived.has(rawId)) throw new Error('Antigravity session is closed')
@@ -1541,22 +1716,26 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
 
   /** No lease, replacement, owned ACP turn, probe, rewind or phone card is in flight. */
   function idle() {
-    return leases === 0 && !recycling && activeTurns.size === 0 && rewinding.size === 0 && checkTurns.size === 0 && !rt.busy()
+    return !(pro && pro.tails.size) && leases === 0 && !recycling && activeTurns.size === 0 && rewinding.size === 0 && checkTurns.size === 0 && !rt.busy()
   }
 
   /** Resolves once agy is gone. */
   function stop() {
+    if (stopped) return acp.stop()
     stopped = true
+    clearTimeout(recoveryTimer)
     catalogAbort.abort()
     // A turn's transcript poll would otherwise keep running; acp.stop() fails the prompts themselves.
     for (const turn of activeTurns.values()) {
       clearInterval(turn.pollTimer)
       clearTimeout(turn.thoughtTimer)
     }
+    const settling = pro ? [...pro.tails.values(), ...[...activeTurns.values()].map(turn => turn.promise)] : []
     activeTurns.clear()
     promptTurns.clear()
     unexportedTurns.clear()
-    return acp.stop()
+    const gone = acp.stop()
+    return pro ? Promise.allSettled([gone, ...settling]).then(() => pro.db.close()) : gone
   }
 
   // The two older releases used different spellings in the same Pro store. Remember
@@ -1584,6 +1763,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   }
 
   return {
+    sharedPro: Boolean(pro),
     hasSession,
     isNew,
     driver: { listSessions, items, cursor, item, send, interrupt, start, rename, close, modes, models, check, rewind, watchChanged },

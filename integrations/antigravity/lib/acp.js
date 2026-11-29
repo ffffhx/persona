@@ -12,6 +12,7 @@ export class AgyAcpClient extends EventEmitter {
   constructor(options = {}) {
     super()
     this.bin = options.bin || 'agy'
+    this.profileDir = options.profileDir
     this.env = options.env
     this.args = options.args || ['acp']
     this.log = options.log || (() => {})
@@ -37,9 +38,16 @@ export class AgyAcpClient extends EventEmitter {
 
   async ensureStarted() {
     if (this.closed) throw stoppedError()
-    if (this.proc && this.readyPromise) return this.readyPromise
-    this.readyPromise = this._start()
-    return this.readyPromise
+    if (this.readyPromise && (this.proc || this.profileDir)) return this.readyPromise
+    this.readyPromise = this.profileDir && this.dying.size ? Promise.all([...this.dying]).then(() => {
+      if (this.closed) throw stoppedError()
+      return this._start()
+    }) : this._start()
+    const starting = this.readyPromise
+    if (this.profileDir) starting.catch(() => {
+      if (this.readyPromise === starting) this.readyPromise = null
+    })
+    return starting
   }
 
   async _start() {
@@ -49,7 +57,15 @@ export class AgyAcpClient extends EventEmitter {
     const nativeLog = join(directory, 'native.log')
     writeFileSync(nativeLog, '', { mode: 0o600 })
     this.generation += 1
-    const child = spawn(this.bin, [...this.args, '--log-file', nativeLog], {
+    let bin = this.bin
+    let args = [...this.args, '--log-file', nativeLog]
+    if (this.profileDir) {
+      // exec preserves the open flock in agy itself, even when the companion dies.
+      // The losing process exits before it can initialize or open the account.
+      args = ['-c', ownerExec, join(this.profileDir, '.persona-agy.lock'), bin, ...args, '--process-per-session=false']
+      bin = 'python3'
+    }
+    const child = spawn(bin, args, {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, PATH: `${extraPath}:${process.env.PATH || ''}`, ...this.env },
     })
@@ -76,6 +92,12 @@ export class AgyAcpClient extends EventEmitter {
       this._onMessage(msg, child)
     })
 
+    if (this.profileDir) child.stdout.once('end', () => {
+      // A half-closed ACP pipe can leave the process and its jobs alive.
+      setImmediate(() => {
+        if (this._forget(child, new Error('Pro ACP 输出已关闭，请核对 profile 所有权'))) void this._kill(child)
+      })
+    })
     child.stderr.on('data', (chunk) => {
       const s = String(chunk).trim()
       if (s) this.log(`agy acp stderr: ${s}`)
@@ -88,7 +110,7 @@ export class AgyAcpClient extends EventEmitter {
     })
     child.on('exit', (code, sig) => {
       this.log(`agy acp exited (code=${code}, sig=${sig})`)
-      this._forget(child, new Error(`agy acp exited (${code ?? sig})`))
+      this._forget(child, new Error(this.profileDir && code === 73 ? 'Pro profile 已由另一 companion 占用' : `agy acp exited (${code ?? sig})`))
       this._removeNativeLog(child)
     })
 
@@ -105,6 +127,7 @@ export class AgyAcpClient extends EventEmitter {
       if (this._forget(child, err)) void this._kill(child)
       throw err
     }
+    this.canLoad = Boolean(init?.agentCapabilities?.loadSession)
     this.agentVersion = init?.agentInfo?.version || ''
     return init
   }
@@ -115,9 +138,11 @@ export class AgyAcpClient extends EventEmitter {
    */
   _forget(child, err) {
     if (this.proc !== child) return false
+    const loaded = [...this.loadedSessions.keys()]
     this.proc = null
     this.readyPromise = null
     this.loadedSessions.clear()
+    if (this.profileDir) this.emit('disconnect', loaded)
     this.availableModels = null
     this.agentVersion = ''
     const pending = [...this.pending.values()]
@@ -218,6 +243,7 @@ export class AgyAcpClient extends EventEmitter {
   }
 
   _onMessage(msg, child) {
+    if (this.profileDir && child !== this.proc) return
     if (msg.id !== undefined && (msg.result !== undefined || msg.error !== undefined)) {
       const entry = this.pending.get(msg.id)
       if (!entry) return
@@ -339,7 +365,12 @@ export class AgyAcpClient extends EventEmitter {
     if (this.loadedSessions.has(sessionId) && (mcpServers.length === 0 || this.loadedSessions.get(sessionId))) {
       return
     }
-    const res = await this.call('session/resume', { sessionId, cwd: cwd || process.env.HOME || '/tmp', mcpServers }, 30_000)
+    const child = this.proc
+    const params = { sessionId, cwd: cwd || process.env.HOME || '/tmp', mcpServers }
+    const res = this.profileDir
+      ? await this._rawCall(this.canLoad ? 'session/load' : 'session/resume', params, 30_000)
+      : await this.call('session/resume', params, 30_000)
+    if (this.profileDir && child !== this.proc) throw new Error('Pro ACP changed while loading the session')
     this.loadedSessions.set(sessionId, mcpServers.length > 0)
     if (res?.models?.availableModels) this.availableModels = res.models.availableModels
     return res
@@ -358,6 +389,15 @@ export class AgyAcpClient extends EventEmitter {
   async setConfigOption(sessionId, configId, value) {
     if (!configId || value === undefined || value === '') return
     return this.call('session/set_config_option', { sessionId, configId, value }, 15_000)
+  }
+
+  // The caller journaled a possible dispatch to this exact process. Never start
+  // another child or silently move a prompt to another generation here.
+  promptLoaded(sessionId, prompt, generation) {
+    if (!this.proc || this.generation !== generation || !this.loadedSessions.has(sessionId)) {
+      throw new Error('Pro ACP changed before prompt dispatch')
+    }
+    return this._rawCall('session/prompt', { sessionId, prompt }, 0)
   }
 
   async prompt(sessionId, promptBlocks) {
@@ -407,6 +447,17 @@ export class AgyAcpClient extends EventEmitter {
     return Promise.all([...this.dying]).then(() => {})
   }
 }
+
+const ownerExec = `
+import fcntl, os, sys
+lock = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)
+try:
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(73)
+os.set_inheritable(lock, True)
+os.execvp(sys.argv[2], sys.argv[2:])
+`
 
 function stoppedError() {
   return new Error('agy acp client stopped')

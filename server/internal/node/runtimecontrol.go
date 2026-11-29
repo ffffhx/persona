@@ -20,7 +20,8 @@ import (
 
 // runtimeLauncher is one of a runtime's entries for the new-session form (runtime.hello's launchers).
 type runtimeLauncher struct {
-	Name string `json:"name"`
+	AgySharedSessions bool   `json:"agy_shared_sessions,omitempty"`
+	Name              string `json:"name"`
 	// Local AGY starts use the advertised HOME. Other runtimes own the format of their metadata.
 	Env                json.RawMessage `json:"env,omitempty"`
 	AgyProfileProtocol int             `json:"agy_profile_protocol,omitempty"`
@@ -118,6 +119,7 @@ func (h *runtimeConn) launcherList() []runtimeLauncher {
 					entry.Model = l.Model
 				}
 				entry.Env, entry.AgyProfileProtocol, entry.Assistant = l.Env, l.AgyProfileProtocol, l.Assistant
+				entry.AgySharedSessions = l.AgySharedSessions
 				entry.Agent = l.Agent
 				entry.Models = l.Models
 				entry.AutoAccept = l.AutoAccept
@@ -183,6 +185,7 @@ func launcherModelsOf(h *runtimeConn, name string) (proto.LauncherModels, bool) 
 
 // runtimeStartParams are what session.start passes to a runtime.
 type runtimeStartParams struct {
+	AgyRequestID                  string
 	Cwd, Prompt, Launcher         string
 	Model, PermissionMode, Effort string
 	WorkspaceID                   string // a space of the runtime's to start in (one of its sessions' space_id)

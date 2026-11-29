@@ -711,6 +711,8 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if fit.agent == "claude" {
 			expectID = newStartSessionID()
 			params["session_id"] = expectID
+		} else if fit.agent == "agy" && s.sharedPro(ctx, am.ID, picked) {
+			params["agy_request_id"] = newStartSessionID()
 		}
 		// Last look on the machine it will really start on (a health detour may have changed am): re-check and hold
 		// its admission slot across the session.start call.
@@ -754,6 +756,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if err != nil {
 			s.recordStartFailure(ctx, am.ID, launcher, err)
 			if startResultUnknown(err) {
+				if key, ok := params["agy_request_id"].(string); ok {
+					return "", agyUnansweredStart(s.lang(ctx), key)
+				}
 				// The node may already have the session and a running agent although the answer never came back:
 				// do not report failure (the model would start it again, duplicating the run).
 				return s.startedWithoutAnswer(ctx, self, am, picked, a.Cwd, a.Prompt, params["tab_name"], note, expectID, knownIDs), nil

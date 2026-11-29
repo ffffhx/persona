@@ -148,7 +148,7 @@ func codedStartRefusal(err error) (string, map[string]string) {
 	if !errors.As(err, &re) {
 		return "", nil
 	}
-	keepOriginal := re.Code == proto.CodeAgentStartStalled || re.Code == proto.CodeAgyProfileProtected
+	keepOriginal := re.Code == proto.CodeAgentStartStalled || re.Code == proto.CodeAgyProfileProtected || re.Code == proto.CodeAgyRecoveryRequired || re.Code == proto.CodeAgyProfileBusy
 	if !keepOriginal && apierr.Sentence(i18n.Default, re.Code, nil) == "" {
 		return "", nil
 	}

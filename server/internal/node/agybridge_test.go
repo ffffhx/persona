@@ -2,11 +2,14 @@ package node
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/proto"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -85,4 +88,103 @@ func TestAgyBridgeJSRuntimeRequiresSQLite(t *testing.T) {
 	if err != nil || js.Path != withSQLite {
 		t.Fatalf("findAgyJSRuntime = %+v, %v; want %s", js, err, withSQLite)
 	}
+}
+
+// Exercise the node's normal session.start path and the shipped companion on a private
+// Unix socket. The only substituted program is the native ACP fixture.
+func TestAgyProSharedCompanionDispatch(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX Pro rollout")
+	}
+	js, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node with sqlite required for the companion")
+	}
+	if err = exec.Command(js, "-e", "require('node:sqlite')").Run(); err != nil {
+		t.Skip("node:sqlite unavailable")
+	}
+	withShellLaunchers(t)
+	n, hub := runtimeNode(t)
+	assistantHub(hub)
+	root := filepath.Join(n.home, ".config/herdr-app/data/antigravity-profiles/pro/home/.gemini/antigravity-cli")
+	if err = os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(root, ".persona-pro-slots.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	source, err := filepath.Abs("../../../integrations/antigravity")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := filepath.Join(n.home, "fake-agy")
+	if err = os.WriteFile(fake, []byte(fmt.Sprintf("#!/bin/sh\nexec %q %q \"$@\"\n", js, filepath.Join(source, "test/fake-acp-slots.mjs"))), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(js, filepath.Join(source, "companion.mjs"), "--socket", n.runtimeSock, "--agy-bin", fake, "--parent-stdin", "--no-update")
+	cmd.Env = []string{"HOME=" + n.home, "PATH=" + os.Getenv("PATH")}
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = input.Close(); _ = cmd.Wait() })
+	waitFor(t, "isolated Pro companion", func() bool { return n.runtimeOf("agy") != nil })
+	raw, err := nodeCall(t, n, "launchers.list", map[string]any{})
+	var picker struct{ Launchers []proto.Launcher }
+	if err != nil || json.Unmarshal(raw, &picker) != nil {
+		t.Fatalf("launcher inventory: %s, %v", raw, err)
+	}
+	for _, name := range []string{"agy", "agy-pro", "agy-ultra"} {
+		got := byName(picker.Launchers)[name]
+		if got.Name != name || got.AgySharedSessions != (name != "agy-ultra") {
+			t.Fatalf("wrong rollout advertisement: %+v", got)
+		}
+	}
+
+	start := func(name, job string) error {
+		_, err := nodeCall(t, n, "session.start", map[string]string{"launcher": name, "prompt": job + " 1600", "cwd": n.home, "agy_request_id": job})
+		return err
+	}
+	finished := func(want int) bool {
+		b, _ := os.ReadFile(filepath.Join(root, "jobs"))
+		return strings.Count(string(b), `"event":"end"`) == want
+	}
+	before := time.Now()
+	if err := start("agy", "solo"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "solo completion", func() bool { return finished(1) })
+	solo := time.Since(before)
+	before = time.Now()
+	results := make(chan error, 2)
+	go func() { results <- start("agy", "parallel-a") }()
+	go func() { results <- start("agy-pro", "parallel-b") }()
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, "parallel completion", func() bool { return finished(3) })
+	pair := time.Since(before)
+	if pair > solo*12/10 {
+		t.Fatalf("pair %v exceeded 1.2 x solo %v", pair, solo)
+	}
+	audit, err := os.ReadFile(filepath.Join(root, "calls"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(audit), `"method":"initialize"`) != 1 || strings.Count(string(audit), `"method":"session/new"`) != 3 {
+		t.Fatalf("unexpected native lifecycle: %s", audit)
+	}
+	if err := start("agy-pro", "parallel-a"); err != nil {
+		t.Fatal(err)
+	}
+	audit, err = os.ReadFile(filepath.Join(root, "calls"))
+	if err != nil || strings.Count(string(audit), `"method":"session/new"`) != 3 {
+		t.Fatal("node lost the start idempotency key")
+	}
+	t.Logf("node RPC submission through command completion: single=%v pair=%v", solo, pair)
 }

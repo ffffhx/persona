@@ -390,6 +390,8 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	if s.launcherAgent(ctx, m.ID, s.startLauncher(ctx, picked)) == "claude" {
 		expectID = newStartSessionID()
 		params["session_id"] = expectID
+	} else if fit.agent == "agy" && t.TodoID != "" && s.sharedPro(ctx, m.ID, picked) {
+		params["agy_request_id"] = t.TodoID
 	}
 	s.setPlanThen(ctx, m.ID, params)
 	if err := s.checkContinuationScope(t); err != nil {
@@ -429,6 +431,9 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	if err != nil {
 		s.recordStartFailure(ctx, m.ID, s.startLauncher(ctx, picked), err)
 		if startResultUnknown(err) {
+			if key, ok := params["agy_request_id"].(string); ok {
+				return "", "", agyUnansweredStart(s.lang(ctx), key)
+			}
 			// The node may still have built the tab and launched the agent. Ask the machine itself before this is
 			// called a failure: an adopted session returns through the normal success path, so the task is linked
 			// once, with no failure receipt, retry or reroute (and no duplicate agent on another computer, #6540).
@@ -565,4 +570,18 @@ func (s *Service) updatePlanTask(ctx context.Context, planID string, i int, t Pl
 	}); err != nil {
 		s.logf("plan %s: %v", planID, err)
 	}
+}
+
+// Concurrent Pro tasks can share a cwd and launcher. Only the companion's request
+// ledger can associate an unanswered start with an ACP UUID.
+func agyUnansweredStart(lang i18n.Lang, key string) error {
+	return &rpc.Error{Code: proto.CodeAgyRecoveryRequired, Message: i18n.T(lang, "assistant-tasks.agy_start_unanswered", i18n.Args{"request": key})}
+}
+
+func (s *Service) sharedPro(ctx context.Context, machine, launcher string) bool {
+	if s.healthProfile(ctx, launcher) != "pro" {
+		return false
+	}
+	list, _ := s.launchersHere(withUnhidden(ctx, "agy-pro"), machine)
+	return slices.ContainsFunc(list, func(l proto.Launcher) bool { return l.Name == "agy-pro" && l.AgySharedSessions })
 }

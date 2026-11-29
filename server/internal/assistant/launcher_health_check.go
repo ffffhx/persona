@@ -41,7 +41,7 @@ func (s *Service) probeObservedLauncherHealth(ctx context.Context, machine, laun
 	if res.Profile != "" && res.Profile != observed.Profile {
 		return healthResult{}, false
 	}
-	if res.ErrorCode == proto.CodeAgyProfileProtected {
+	if res.ErrorCode == proto.CodeAgyProfileProtected || res.ErrorCode == proto.CodeAgyProfileBusy || res.ErrorCode == proto.CodeAgyRecoveryRequired {
 		return healthResult{protected: true}, false // no native probe, hence no health measurement
 	}
 	return healthResult{ok: res.OK, agent: res.Agent, model: res.Model, millis: res.Millis, err: res.Error, source: healthSourceCheck, observed: &observed}, true

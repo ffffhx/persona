@@ -761,6 +761,7 @@ func (n *Node) handle(ctx context.Context, method string, params json.RawMessage
 		Path                    string        `json:"path"`
 		SessionID               string        `json:"session_id"`
 		CreationID              string        `json:"creation_id"`
+		AgyRequestID            string        `json:"agy_request_id"`
 		Incarnation             string        `json:"incarnation"`
 		Cwd                     string        `json:"cwd"`
 		Launcher                string        `json:"launcher"`
@@ -1405,7 +1406,7 @@ func (n *Node) handle(ctx context.Context, method string, params json.RawMessage
 		if p.TabName != nil {
 			tab = *p.TabName
 		}
-		rp := runtimeStartParams{Cwd: p.Cwd, Prompt: p.Prompt, Launcher: p.Launcher, Model: p.Model, PermissionMode: p.PermissionMode,
+		rp := runtimeStartParams{AgyRequestID: p.AgyRequestID, Cwd: p.Cwd, Prompt: p.Prompt, Launcher: p.Launcher, Model: p.Model, PermissionMode: p.PermissionMode,
 			Effort: p.Effort, WorkspaceID: p.WorkspaceID, Resume: p.ResumeSessionID, AgentType: p.AgentType}
 		if p.ResumeSessionID == "" && runtimeIDRe.MatchString(p.SessionID) {
 			// The id the hub named for a new session goes to a runtime too (Paseo gives its session that id, #8130), so

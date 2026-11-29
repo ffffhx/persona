@@ -1,4 +1,5 @@
 {
+  "agy_start_unanswered": "Pro lost the start response. Check whether the command ran in the original session using request {request}.",
   "decision_review_changed": "This decision has changed or was already handled. Refresh before trying again.",
   "decision_review_fields": "This request is missing a valid review time or Undo receipt.",
   "draft_changed": "This draft has changed or is no longer pending. Refresh before trying again.",

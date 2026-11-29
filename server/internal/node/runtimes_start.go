@@ -233,6 +233,9 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 	if err := n.addAgyProfile(ctx, h, p.Launcher, params); err != nil {
 		return nil, nil, err
 	}
+	if env, ok := params["env"].(map[string]string); ok && h.id() == agyRuntimeID && proto.AgyHomeProfile(env["HOME"]) == "pro" && runtimeIDRe.MatchString(p.AgyRequestID) {
+		params["request_id"] = p.AgyRequestID
+	}
 	if p.Shell {
 		params["shell_launcher"] = true
 	}

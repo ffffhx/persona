@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"errors"
+	"github.com/nwverse/persona/server/internal/proto"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
@@ -31,6 +32,7 @@ const (
 // TaskQueue records a plan task waiting for an admission-gate retry. It is serialized inside the plan's task blob, so
 // a hub restart resumes the wait: the loop reads NextAt back and retries when it is due.
 type TaskQueue struct {
+	ProMachine string `json:"pro_machine,omitempty"`
 	// Reason is the last gate refusal rendered in the owner's language, shown on the task's card while it waits.
 	Reason string `json:"reason"`
 	// Key is the refusal's stable i18n key (admission_load, admission_stale…), empty when it cannot be resolved.
@@ -53,17 +55,24 @@ func (s *Service) queueAdmissionRefusal(planID string, i int, t PlanTask, err er
 	ctx, cancel := context.WithTimeout(context.Background(), taskFailTimeout)
 	defer cancel()
 	var denied *admissionDeniedError
-	if !errors.As(err, &denied) {
-		return // only gate refusals queue; other failures keep the ordinary failed-start path
-	}
 	now := time.Now().UTC()
-	reason := denied.msg.Text(s.lang(ctx))
-	key := ""
-	if denied.reason != nil {
-		key = denied.reason.Key
+	var reason, key, machine string
+	if t.Queue != nil {
+		machine = t.Queue.ProMachine
+	}
+	switch {
+	case refusedWith(err, proto.CodeAgyProfileBusy):
+		reason, key, machine = err.Error(), proto.CodeAgyProfileBusy, t.Machine
+	case errors.As(err, &denied):
+		reason = denied.msg.Text(s.lang(ctx))
+		if denied.reason != nil {
+			key = denied.reason.Key
+		}
+	default:
+		return
 	}
 	if perr := s.patchPlanTask(ctx, planID, i, func(pt *PlanTask) {
-		q := &TaskQueue{Reason: reason, Key: key, Attempt: 1, QueuedAt: now, NextAt: now.Add(admissionQueueInterval), Retry: retry}
+		q := &TaskQueue{ProMachine: machine, Reason: reason, Key: key, Attempt: 1, QueuedAt: now, NextAt: now.Add(admissionQueueInterval), Retry: retry}
 		if pt.Queue != nil { // refused again after a queued retry: keep the first QueuedAt and count on
 			q.QueuedAt = pt.Queue.QueuedAt
 			q.Attempt = pt.Queue.Attempt + 1
@@ -158,6 +167,11 @@ func (s *Service) retryQueuedStart(ctx context.Context, p *TaskPlan, i int, pt P
 	}
 	s.logf("task %s: admission queue: retrying start on %s", pt.TodoID, pt.Machine)
 	// The same kind of start the gate refused: a first start that now fails past the gate is told as one (#8092).
+	if pt.Queue != nil && pt.Queue.ProMachine != "" {
+		// Keep a capacity retry on the account that declined it, even if a managed alias is reassigned.
+		pt.Machine, pt.MachinePolicy, pt.Launcher, pt.Tier = pt.Queue.ProMachine, machineFixed, "agy-pro", ""
+		pt.defaulted = false
+	}
 	s.startPlanTaskAsync(p.ID, p.Conversation, i, pt, pt.Queue != nil && pt.Queue.Retry, nil)
 }
 

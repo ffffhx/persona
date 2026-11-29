@@ -13,10 +13,11 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // queuedStart builds a supervised todo and a started one-task plan on machine, then runs its start synchronously.
-func queuedStart(t *testing.T, s *Service, machine string) (*TaskPlan, Todo) {
+func queuedStart(t *testing.T, s *Service, machine string, launcher ...string) (*TaskPlan, Todo) {
 	t.Helper()
 	ctx := context.Background()
 	todo, err := s.createTodo(ctx, "排队活", "排队活", "conv1", "plan_q")
@@ -25,6 +26,9 @@ func queuedStart(t *testing.T, s *Service, machine string) (*TaskPlan, Todo) {
 	}
 	s.superviseTodo(ctx, todo.ID, "conv1", nil, 0)
 	task := admissionPlanTask(machine, machineFixed)
+	if len(launcher) > 0 {
+		task.Launcher = launcher[0]
+	}
 	task.TodoID = todo.ID
 	p := &TaskPlan{ID: "plan_q", Conversation: "conv1", State: planStarted,
 		Tasks: []PlanTask{*task}, CreatedAt: time.Now(), UpdatedAt: time.Now()}
@@ -546,5 +550,50 @@ func TestAdmissionQueueTimesOutAfterLookbackDowntime(t *testing.T) {
 	s.sweepAdmissionQueue(context.Background())
 	if receipts := strings.Count(feedKinds(s, "conv1"), feedReceipt); receipts != 1 {
 		t.Fatalf("the durable queue must produce exactly one failure receipt, got %d", receipts)
+	}
+}
+
+func TestAgyCapacityRetriesSameTodoOnPro(t *testing.T) {
+	s, f, d := admissionHub(t)
+	busyHealthy(d)
+	f.launcherList = []proto.Launcher{{Name: "agy", Agent: "agy", AgySharedSessions: true}, {Name: "agy-pro", Agent: "agy", AgySharedSessions: true}}
+	f.failStart = &rpc.Error{Code: proto.CodeAgyProfileBusy, Message: "Pro 执行槽已满（10/10）"}
+	p, todo := queuedStart(t, s, "busy", "agy")
+	q := p.Tasks[0].Queue
+	if q == nil || q.ProMachine != "busy" || q.Key != proto.CodeAgyProfileBusy || todo.DoneAt != nil {
+		t.Fatalf("Pro task was not parked: %+v", q)
+	}
+	f.mu.Lock()
+	f.failStart = nil
+	f.mu.Unlock()
+	if err := s.patchPlanTask(context.Background(), p.ID, 0, func(pt *PlanTask) { pt.Queue.NextAt = time.Now().Add(-time.Second) }); err != nil {
+		t.Fatal(err)
+	}
+	s.sweepAdmissionQueue(context.Background())
+	waitFor(t, "same todo linked after a Pro slot is free", func() bool {
+		task, _ := s.loadPlan(context.Background(), p.ID)
+		return task.Tasks[0].Queue == nil && len(todoNow(s, todo.ID).Agents) == 1
+	})
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var launches []string
+	for _, call := range f.calls {
+		if call.Method != DeviceSessionStart {
+			continue
+		}
+		var p struct {
+			Launcher string
+			Request  string `json:"agy_request_id"`
+		}
+		if err := json.Unmarshal(call.Params, &p); err != nil {
+			t.Fatal(err)
+		}
+		if p.Request != todo.ID {
+			t.Fatalf("start request = %q, want %q", p.Request, todo.ID)
+		}
+		launches = append(launches, p.Launcher)
+	}
+	if !slices.Equal(launches, []string{"agy", "agy-pro"}) {
+		t.Fatalf("launchers: %v", launches)
 	}
 }

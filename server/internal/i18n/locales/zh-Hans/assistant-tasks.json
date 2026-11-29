@@ -1,4 +1,5 @@
 {
+  "agy_start_unanswered": "Pro 启动应答丢失，需确认是否已执行。请按请求 {request} 核对原会话。",
   "decision_review_changed": "这条决定已更新或已处理，请刷新后再试。",
   "decision_review_fields": "请求缺少有效的审核时间或撤销凭据。",
   "draft_changed": "这份草稿已更新或不再待处理，请刷新后再试。",

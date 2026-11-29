@@ -1937,7 +1937,7 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 				startRun(&m)
 				return proto.Session{MachineID: t.MachineID, SessionID: t.SessionID}, nil
 			}
-			if refusedWith(err, proto.CodeAgyProfileProtected) {
+			if refusedWith(err, proto.CodeAgyProfileProtected) || refusedWith(err, proto.CodeAgyRecoveryRequired) || refusedWith(err, proto.CodeAgyProfileBusy) {
 				return failedStart(err)
 			}
 			s.logf("task %s into %s: %v; starting a new conversation", t.ID, t.SessionID, err)
@@ -1987,7 +1987,7 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 				startRun(&m)
 				return proto.Session{MachineID: t.RunMachineID, SessionID: t.RunSessionID}, nil
 			}
-			if refusedWith(err, proto.CodeAgyProfileProtected) {
+			if refusedWith(err, proto.CodeAgyProfileProtected) || refusedWith(err, proto.CodeAgyRecoveryRequired) || refusedWith(err, proto.CodeAgyProfileBusy) {
 				return failedStart(err)
 			}
 			s.logf("task %s into its conversation %s: %v; starting a new one", t.ID, short(t.RunSessionID), err)
@@ -2051,7 +2051,7 @@ func (s *Service) resumeOwn(ctx context.Context, machine, sid string, params map
 // is told too, and not tried again. A repeating task runs again at its next time and has its streak notice (#4658);
 // Run now is answered in the app.
 func (s *Service) oneOffNotStarted(ctx context.Context, t Task, run ScheduleRun, cause error) {
-	retry := !run.Retried && !refusedWith(cause, proto.CodeAgyProfileProtected)
+	retry := !run.Retried && !refusedWith(cause, proto.CodeAgyProfileProtected) && !refusedWith(cause, proto.CodeAgyRecoveryRequired)
 	if t.Facts || t.Report {
 		s.briefNotStarted(ctx, t, run, retry)
 		return

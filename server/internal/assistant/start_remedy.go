@@ -265,6 +265,9 @@ func (s *Service) toolTaskRetry(ctx context.Context, self string, args json.RawM
 		return "", err
 	}
 	pt := p.Tasks[i]
+	if pt.ErrorCode == proto.CodeAgyRecoveryRequired {
+		return "", &rpc.Error{Code: pt.ErrorCode, Message: pt.Error}
+	}
 	if pt.ErrorCode == proto.CodeAgyProfileProtected {
 		// Do not reopen a protected task or run it elsewhere as a remedy. Without a
 		// deadline (older companions), only retry its original dispatch.

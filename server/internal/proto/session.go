@@ -420,7 +420,8 @@ type Session struct {
 	TurnErrorResetsAt *time.Time `json:"turn_error_resets_at,omitempty"`
 	// TurnErrorCode says what is wrong when the hub can tell from TurnError (docs/assistant/onboarding.md 5.2): one of the
 	// TurnErrorCode* values, for a card that says what to fix (sign in, the key, the model). Empty: not known.
-	TurnErrorCode string `json:"turn_error_code,omitempty"`
+	TurnErrorCode string        `json:"turn_error_code,omitempty"`
+	AgyExecution  *AgyExecution `json:"agy_execution,omitempty"`
 	// ModelFallback is the refusal fallback still active in this session, as the runtime recorded it.
 	ModelFallback *ModelRefusal `json:"model_fallback,omitempty"`
 	// ModelRestore: "back to the configured model" was asked for this session's refusal fallback (#2528) and no newer
@@ -481,6 +482,16 @@ type Session struct {
 	Hierarchy *SessionHierarchy `json:"-"`
 }
 
+// AgyExecution describes an enrolled Pro companion's local execution slots.
+type AgyExecution struct {
+	Profile    string `json:"profile"`
+	Generation string `json:"generation"`
+	Capacity   int    `json:"capacity"`
+	Occupied   int    `json:"occupied"`
+	RequestID  string `json:"request_id,omitempty"`
+	Recovery   string `json:"recovery,omitempty"`
+}
+
 // Session.TurnErrorKind values.
 const (
 	TurnErrorTransient  = "transient"   // the model service failed for a moment: worth a "Continue"
@@ -523,6 +534,8 @@ const (
 	CodeAgentStartStalled = "agent_start_stalled"
 	// CodeAgyProfileProtected is the companion's refusal before it starts a session on a held account.
 	CodeAgyProfileProtected = "agy_profile_protected"
+	CodeAgyProfileBusy      = "agy_profile_busy"
+	CodeAgyRecoveryRequired = "agy_recovery_required"
 	// CodeShellWaiting: the new tab's shell stopped on a question of its startup files (an update prompt, [Y/n]) before
 	// the start command was typed (#2570). Nothing ran; the tab is kept a while for someone to answer (node/shellsettle.go).
 	CodeShellWaiting = "shell_waiting"
