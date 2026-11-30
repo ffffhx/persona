@@ -8,40 +8,74 @@ export function recordSidebarSizeAdjustment(list: Element, delta: number) {
 const rowAttributes = ["data-sidebar-row-key", "data-tree-branch-row", "data-needs-row", "data-task-slot",
   "data-parked-task-row", "data-running-agent", "data-tray-entry", "data-own-ask", "href"];
 const rowSelector = rowAttributes.map((name) => `[${name}]`).join(",");
-type Sample = { element: Element; attribute?: string; id: string | null; top: number };
+type Sample = { element: Element; attribute?: string; id: string | null; top: number; bottom: number };
 
 /** Keep content coordinates across scroll events. Screen coordinates alone include both
  * the reader's movement and any layout/virtualizer correction made in the same frame. */
 export function sidebarScrollAnchor(list: HTMLElement) {
   let rows: Sample[] = [];
+  let pageRows: Sample[] = [];
   let previousTop = list.scrollTop;
   let atBottom = false;
 
-  function capture() {
+  function rowFor(hit: Element | null | undefined) {
+    if (!hit || !list.contains(hit) || hit.closest("[data-sidebar-sticky], [inert]")) return;
+    const heading = hit.closest("[data-sidebar-group-heading]");
+    if (heading && heading.parentElement && heading.getBoundingClientRect().top > heading.parentElement.getBoundingClientRect().top + 1) return;
+    // Scrolling inside a task tray moves its children within the tray only.
+    const tray = hit.closest<HTMLElement>("[data-tray-list]");
+    return tray && tray.scrollHeight > tray.clientHeight ? tray
+      : hit.closest(rowSelector) ?? heading ?? hit.closest("button");
+  }
+
+  function sample(element: Element, origin: number) {
+    const rect = element.getBoundingClientRect();
+    const attribute = rowAttributes.find(name => element.hasAttribute(name));
+    return { element, attribute, id: attribute ? element.getAttribute(attribute) : null,
+      top: rect.top - origin, bottom: rect.bottom - origin };
+  }
+
+  function capture(allowRoundedBottom = true) {
     rows = [];
+    pageRows = [];
     virtualScroll.delete(list);
     previousTop = list.scrollTop;
     const max = list.scrollHeight - list.clientHeight;
-    // At zero, including a list which hasn't filled the viewport yet, keep the top.
-    atBottom = previousTop > 0 && previousTop >= max - 1;
+    // scrollHeight and clientHeight are rounded, while scrollTop can be fractional.
+    atBottom = previousTop > 0 && (previousTop >= max || (allowRoundedBottom && previousTop > max - 1));
     if (previousTop > 0) {
       const box = list.getBoundingClientRect();
+      const hit = (y: number) => rowFor(document.elementFromPoint?.(box.left + box.width / 2, y));
       for (const fraction of [0.25, 0.5, 0.75]) {
-        const hit = document.elementFromPoint?.(box.left + box.width / 2, box.top + box.height * fraction);
-        if (!hit || !list.contains(hit) || hit.closest("[data-sidebar-sticky], [inert]")) continue;
-        const heading = hit.closest("[data-sidebar-group-heading]");
-        if (heading && heading.parentElement && heading.getBoundingClientRect().top > heading.parentElement.getBoundingClientRect().top + 1) continue;
-        // Scrolling inside a task tray moves its children within the tray only.
-        const tray = hit.closest<HTMLElement>("[data-tray-list]");
-        const element = tray && tray.scrollHeight > tray.clientHeight ? tray
-          : hit.closest(rowSelector) ?? heading ?? hit.closest("button");
-        if (!element || rows.some(sample => sample.element === element)) continue;
-        const attribute = rowAttributes.find(name => element.hasAttribute(name));
-        rows.push({ element, attribute, id: attribute ? element.getAttribute(attribute) : null,
-          top: element.getBoundingClientRect().top - box.top + previousTop });
+        const y = box.top + box.height * fraction;
+        // Adjacent pixels can hit the rows on either side of a tree's 1px gap.
+        const element = hit(y) ?? hit(y + 1) ?? hit(y - 1);
+        if (element && !rows.some(row => row.element === element)) rows.push(sample(element, box.top - previousTop));
       }
     }
     list.style.overflowAnchor = rows.length || atBottom ? "none" : "";
+  }
+
+  // Page keys can replace every visible row before the next frame. Take the
+  // neighbouring page's mounted rows before the browser performs the key action.
+  function samplePage(direction: number) {
+    const edge = direction < 0 ? rows[0] : rows.at(-1);
+    if (!edge || !list.contains(edge.element)) return;
+    const walker = document.createTreeWalker(list, NodeFilter.SHOW_ELEMENT);
+    walker.currentNode = edge.element;
+    const box = list.getBoundingClientRect();
+    const top = list.scrollTop;
+    const pageEdge = direction < 0 ? top - box.height : top + 2 * box.height;
+    pageRows = [];
+    const next = () => direction < 0 ? walker.previousNode() : walker.nextNode();
+    for (let node = next(); node; node = next()) {
+      const element = node as Element;
+      if (!element.matches(rowSelector) || rowFor(element) !== element) continue;
+      const row = sample(element, box.top - top);
+      if (row.bottom <= row.top) continue;
+      if (direction < 0 ? row.bottom <= pageEdge : row.top >= pageEdge) break;
+      if (!rows.some(old => old.element === element)) pageRows.push(row);
+    }
   }
 
   function displacement(sample: Sample, origin: number) {
@@ -65,11 +99,17 @@ export function sidebarScrollAnchor(list: HTMLElement) {
     const top = list.scrollTop;
     const max = list.scrollHeight - list.clientHeight;
     const adjusted = virtualScroll.get(list) ?? 0;
-    if (atBottom && top > 0 && top - adjusted >= Math.min(previousTop, max) - 1) {
+    const readerTop = top - adjusted;
+    const stayedAtBottom = atBottom && readerTop >= Math.min(previousTop, max);
+    if (stayedAtBottom && top > 0) {
       if (top < max) list.scrollTop = max;
     } else if (rows.length && top > 0) {
       const origin = list.getBoundingClientRect().top - top;
-      const shifts = rows.map(row => displacement(row, origin))
+      // An old row outside the reader's new viewport says nothing about whether
+      // an insertion was above or below the rows the reader just scrolled to.
+      const viewportEnd = readerTop + list.clientHeight;
+      const relevant = readerMoved ? rows.concat(pageRows).filter(row => row.bottom > readerTop && row.top < viewportEnd) : rows;
+      const shifts = relevant.map(row => displacement(row, origin))
         .filter((s): s is number => s !== undefined).sort((a, b) => a - b);
       // One reordered outlier shouldn't displace its neighbours.
       const shift = shifts.length === 2
@@ -84,14 +124,15 @@ export function sidebarScrollAnchor(list: HTMLElement) {
         if (Math.abs(shift - applied) >= 1) list.scrollTop += shift - applied;
       }
     }
-    capture();
+    capture(stayedAtBottom || readerTop > previousTop);
   }
 
   function clear() {
     rows = [];
+    pageRows = [];
     atBottom = false;
     virtualScroll.delete(list);
     list.style.overflowAnchor = "";
   }
-  return { capture, restore, clear };
+  return { capture, samplePage, restore, clear };
 }

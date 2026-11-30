@@ -327,10 +327,11 @@ export function PagedSessionList<T>({ root, path, identity, compare, removeIdent
     getScrollElement,
     scrollToFn(offset, options, instance) {
       const el = instance.scrollElement;
-      if (el && options.adjustments && el.hasAttribute("data-sidebar-rows")) {
+      // A size correction clamped by the old scrollHeight retries after commit without adjustments.
+      if (el?.hasAttribute("data-sidebar-rows")) {
         const before = el.scrollTop;
         elementScroll(offset, options, instance);
-        recordSidebarSizeAdjustment(el, el.scrollTop - before);
+        if (el.scrollTop !== before) recordSidebarSizeAdjustment(el, el.scrollTop - before);
       } else elementScroll(offset, options, instance);
     },
     // A list can mount halfway down a shared sidebar (e.g. the first personal Agent).

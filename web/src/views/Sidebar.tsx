@@ -200,9 +200,15 @@ function useGlide(activeKey: string, route: Route) {
       });
     };
     const input = (event: Event) => {
+      if (event instanceof KeyboardEvent) {
+        if (!["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) return;
+        if (event.key === "PageUp" || event.key === "PageDown" || event.key === " ") {
+          reading?.samplePage(event.key === "PageUp" || (event.key === " " && event.shiftKey) ? -1 : 1);
+        }
+      }
       pending.current = null;
       if (event.type === "wheel" || event.type === "touchmove" || event.target === scroller ||
-          (event instanceof KeyboardEvent && ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key))) {
+          event instanceof KeyboardEvent) {
         readerMoved = true;
         scrollEnded = false;
       }

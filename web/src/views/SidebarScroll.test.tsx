@@ -52,7 +52,7 @@ beforeEach(async () => {
   list.style.overflowY = "auto";
   extent = 1700;
   growth = 0;
-  Object.defineProperties(list, { clientHeight: { value: 400 }, scrollHeight: { get: () => extent } });
+  Object.defineProperties(list, { clientHeight: { configurable: true, value: 400 }, scrollHeight: { get: () => extent } });
   list.getBoundingClientRect = () => rect(0, 400);
   body = document.createElement("section");
   list.append(body);
@@ -166,4 +166,120 @@ it("reacquires visible agents by identity after their tree remounts", async () =
   body = tree;
   await frame();
   expect(list.scrollTop).toBe(655);
+});
+
+/** A 160px viewport over 80 tree rows. The gap belongs to the containing group.
+ * Inserting a block moves only the rows at or after its content coordinate. */
+async function treeViewport(top: number) {
+  scroll(0);
+  await frame();
+  Object.defineProperty(list, "clientHeight", { value: 160 });
+  list.getBoundingClientRect = () => rect(0, 160);
+  extent = 1600;
+  let insertion = Infinity;
+  body.replaceChildren();
+  for (let i = 0; i < 80; i++) {
+    const row = document.createElement("a");
+    row.href = `/s/tree/${i}`;
+    row.getBoundingClientRect = () => rect(i * 20 + (i * 20 >= insertion ? growth : 0) - list.scrollTop, 19);
+    body.append(row);
+  }
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: (_x: number, y: number) =>
+    [...body.children].find(row => {
+      const r = row.getBoundingClientRect();
+      return r.top <= y && y < r.bottom;
+    }) ?? body });
+  scroll(top);
+  await frame();
+  return (at: number, pixels: number) => {
+    insertion = at;
+    extent += pixels;
+    growth = pixels;
+    resized();
+  };
+}
+
+it.each([[820, 640], [600, 700]])("PageUp keeps the new page when 60px is inserted at %i", async (at, expected) => {
+  const insert = await treeViewport(800);
+  body.children[42].dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }));
+  scroll(640);
+  insert(at, 60);
+  await frame();
+  expect(list.scrollTop).toBe(expected);
+});
+
+it.each([[940, 1020], [1160, 960]])("PageDown keeps the new page when 60px is inserted at %i", async (at, expected) => {
+  const insert = await treeViewport(800);
+  body.children[42].dispatchEvent(new KeyboardEvent("keydown", { key: "PageDown", bubbles: true }));
+  scroll(960);
+  insert(at, 60);
+  await frame();
+  expect(list.scrollTop).toBe(expected);
+});
+
+it("leaves a reader who stopped one pixel short of the bottom in place", async () => {
+  const insert = await treeViewport(1439);
+  insert(1600, 75);
+  await frame();
+  expect(list.scrollTop).toBe(1439);
+});
+
+it("keeps a one-pixel upward step while 75px is appended", async () => {
+  const insert = await treeViewport(1440);
+  list.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+  scroll(1439);
+  insert(1600, 75);
+  await frame();
+  expect(list.scrollTop).toBe(1439);
+});
+
+it("remembers a subpixel departure after scrollend until the reader returns", async () => {
+  const insert = await treeViewport(1440);
+  list.dispatchEvent(new WheelEvent("wheel", { deltaY: -0.5 }));
+  scroll(1439.5);
+  list.dispatchEvent(new Event("scrollend"));
+  await frame();
+  insert(1600, 75);
+  await frame();
+  expect(list.scrollTop).toBe(1439.5);
+  scroll(1515);
+  await frame();
+  insert(1675, 20);
+  await frame();
+  expect(list.scrollTop).toBe(1535);
+});
+
+it("keeps four one-pixel upward steps across frames", async () => {
+  await treeViewport(1440);
+  for (let n = 0; n < 4; n++) {
+    list.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+    scroll(list.scrollTop - 1);
+    await frame();
+  }
+  expect(list.scrollTop).toBe(1436);
+});
+
+it("anchors tree rows when all three hit tests land in gaps", async () => {
+  const insert = await treeViewport(419);
+  for (const y of [40, 80, 120]) expect(document.elementFromPoint(100, y)).toBe(body);
+  insert(200, 60);
+  await frame();
+  expect(list.scrollTop).toBe(479);
+});
+
+it.each([["Shift", 1130], ["PageUp", 420]] as const)("handles %s while the navigation target unfolds", async (key, expected) => {
+  const target = list.querySelector<HTMLElement>('a[href="/terminal"]')!;
+  Object.defineProperty(target, "offsetHeight", { value: 30 });
+  target.getBoundingClientRect = () => rect(1315 - list.scrollTop, 30);
+  const gate = target.parentElement!;
+  gate.setAttribute("data-sidebar-fold-moving", "");
+  render("terminal");
+  scroll(420);
+  await frame();
+  const sibling = body.firstElementChild as HTMLElement;
+  sibling.focus();
+  sibling.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  gate.removeAttribute("data-sidebar-fold-moving");
+  await frame();
+  expect(list.scrollTop).toBe(expected);
 });
