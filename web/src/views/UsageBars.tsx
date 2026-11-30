@@ -1,14 +1,14 @@
 // The sidebar's bottom (#2432, docs/server/usage-windows.md): the two fullest subscription accounts as thin bars; a click opens
 // a popover with every window of every account, its reset countdown, when it was sampled and whether use is ahead of or
 // behind an even pace. Hidden entirely while the hub has no data.
-import { type ComponentType, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { formatDate, t as tr } from "../i18n";
 import { balanceTone, formatBalanceAmount, liveAccounts, remainingPercent, remainingTone, resetLabel, sampleAge, sidebarWindows, sourceNames, topAccounts, useUsageWindows, windowKey, type RemainingTone, type UnconnectedProvider, type UsageAccount, type UsageWindow } from "../lib/usage-windows";
 import { cx, useNow } from "../ui/atoms";
 import { lazyOverlay } from "./LazyOverlay";
 
 const UsagePopover = lazyOverlay<{ accounts: UsageAccount[]; now?: number; unconnected?: readonly UnconnectedProvider[]; onClose: () => void }>(() => import("./UsagePopover").then((m) => m.UsagePopover));
-let LoadedUnconnected: ComponentType<{ accounts: UsageAccount[]; onChange: (next: readonly UnconnectedProvider[]) => void }> | undefined;
+let loadedExtras: typeof import("./UsageUnconnected") | undefined;
 
 const percent = (p: number) => Math.min(100, Math.max(0, p));
 const shown = (p: number) => `${Math.round(p)}%`;
@@ -33,6 +33,7 @@ export function Meter({ used, expected, label, tall }: { used: number; expected?
 export function probeText(a: UsageAccount, now: number, sample = a.sampled_at, stale = a.stale): string {
   const p = a.probe;
   if (!p) return stale ? tr("usage.stale_title") : "";
+  if (p.reason && protectionReasons[p.reason]) return tr(protectionReasons[p.reason]);
   const sampled = Date.parse(sample);
   const clock = (at: string) => formatDate(at, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   const parts: string[] = [];
@@ -61,6 +62,10 @@ export function windowProbeText(a: UsageAccount, w: UsageWindow, now: number): s
   }
   return stale && !a.stale ? probeText(a, now, w.sampled_at, true) : "";
 }
+
+const protectionReasons: Record<string, string> = {
+  agy_profile_protected: "usage.probe_protected", agy_profile_awaiting_confirmation: "usage.probe_awaiting", agy_protection_config_invalid: "usage.probe_invalid_policy",
+};
 
 const probeReasons: Readonly<Record<string, string>> = {
   invalid_grant: "usage.probe_invalid_grant",
@@ -181,19 +186,20 @@ export function SidebarUsage() {
 }
 
 function SidebarUsageInner({ accounts }: { accounts: UsageAccount[] }) {
-  const [, setLoaded] = useState(() => Boolean(LoadedUnconnected));
+  const [extras, setExtras] = useState(loadedExtras);
   const [unconnected, setUnconnected] = useState(EMPTY_UNCONNECTED);
   useEffect(() => {
-    if (LoadedUnconnected) return;
+    if (extras) return;
     void import("./UsageUnconnected").then((m) => {
-      LoadedUnconnected = m.UsageUnconnected;
-      setLoaded(true);
+      loadedExtras = m;
+      setExtras(m);
     });
-  }, []);
+  }, [extras]);
   return (
     <>
-      {LoadedUnconnected && <LoadedUnconnected accounts={accounts} onChange={setUnconnected} />}
+      {extras && <extras.UsageUnconnected accounts={accounts} onChange={setUnconnected} />}
       <UsageBars accounts={accounts} unconnected={unconnected} />
+      {extras && <extras.UsageRefresh />}
     </>
   );
 }

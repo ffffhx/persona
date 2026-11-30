@@ -90,3 +90,13 @@ func TestUsageRoutesReachTheManager(t *testing.T) {
 		t.Fatalf("page reached the manager as %+v", req)
 	}
 }
+
+func TestUsageRefreshIsForFullDevicesOnly(t *testing.T) {
+	for _, method := range []string{"GET", "POST"} {
+		for _, role := range []string{roleFull, roleAnswer, roleLink, roleLinkPair, rolePeer, rolePeerPair} {
+			if allowed(principal{Role: role}, method, "/api/v1/usage/refresh") != (role == roleFull) {
+				t.Fatalf("%s %s", method, role)
+			}
+		}
+	}
+}

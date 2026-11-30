@@ -41,7 +41,8 @@ const (
 )
 
 type usageWindowsState struct {
-	off atomic.Bool // the hub said usage_windows false
+	refresh usageRefreshState
+	off     atomic.Bool // the hub said usage_windows false
 
 	mu       sync.Mutex
 	at       time.Time

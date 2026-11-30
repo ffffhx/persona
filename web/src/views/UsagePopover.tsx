@@ -7,6 +7,7 @@ import { navigate } from "../lib/router";
 import { getState } from "../lib/store";
 import { balanceTone, liveAccounts, formatBalanceAmount, pace, planNote, remainingPercent, remainingTone, resetLabel, sampleAge, sourceNames, windowKey, type PaceState, type UnconnectedProvider, type UsageAccount, type UsageBalance, type UsageWindow } from "../lib/usage-windows";
 import { cx, EASE } from "../ui/atoms";
+import { stageName } from "./UsageRefresh";
 import { Meter, probeText, windowProbeText, remainingTextClass } from "./UsageBars";
 
 const PACE_TEXT: Record<PaceState, string> = { over: "text-orange", under: "text-green", on: "text-ink-3" };
@@ -112,6 +113,10 @@ function AccountSection({ a, now }: { a: UsageAccount; now: number }) {
           </div>
         )}
         {status && <small>{status}</small>}
+        {a.probe?.reason && !a.probe.reason.startsWith("agy_profile_") && !a.probe.reason.startsWith("agy_protection_") &&
+          <details><summary className="cursor-pointer">{tr("usage.probe_detail")}</summary>
+            {stageName(a.probe.stage)} · <code>{a.probe.code || a.probe.reason}</code>
+          </details>}
         {problem && <div className="text-[11px] leading-snug text-orange">{problem}</div>}
       </header>
       {a.windows.map((w) => (

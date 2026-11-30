@@ -30,7 +30,7 @@ export interface UsageAccount {
   windows: UsageWindow[];
   balance?: UsageBalance;
   sampled_at: string;
-  probe?: { at?: string; reason?: string; missed_sleep_at?: string; schedule_seconds?: number; refresh_seconds?: number };
+  probe?: { stage?: string; code?: string; at?: string; reason?: string; missed_sleep_at?: string; schedule_seconds?: number; refresh_seconds?: number };
   stale?: boolean;
   /** Cleanup deadline for legacy reports with no observation time. */
   retain_until?: string;
@@ -261,6 +261,12 @@ function publishUsage(accounts: UsageAccount[]) {
   for (const listener of listeners) listener();
 }
 
+let usageRevision = 0;
+export function applyReporterAccounts(accounts: UsageAccount[]) {
+  usageRevision++;
+  publishUsage(accounts);
+}
+
 function pollUsage() {
   let dead = false;
   // The tab coming back to the front can overlap the poll. Only the newest reply counts.
@@ -268,7 +274,8 @@ function pollUsage() {
   const load = () => {
     if (document.visibilityState !== "visible") return;
     const mine = ++seq;
-    const current = () => !dead && mine === seq;
+    const revision = usageRevision;
+    const current = () => !dead && mine === seq && revision === usageRevision;
     api<{ accounts?: UsageAccount[] }>("/usage/windows")
       .then((r) => current() && publishUsage(r.accounts ?? emptyAccounts))
       .catch((e: unknown) => {

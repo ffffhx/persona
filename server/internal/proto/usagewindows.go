@@ -37,6 +37,8 @@ type UsageBalance struct {
 // UsageProbe describes a reporter check independently of the last usable sample.
 // Older snapshots have no attempt time. Reason is empty on success.
 type UsageProbe struct {
+	Stage           string     `json:"stage,omitempty"`
+	Code            string     `json:"code,omitempty"`
 	ScheduleSeconds int        `json:"schedule_seconds,omitempty"`
 	MissedSleepAt   *time.Time `json:"missed_sleep_at,omitempty"`
 	At              *time.Time `json:"at,omitempty"`
@@ -110,4 +112,20 @@ func WindowLabel(minutes int) string {
 		return fmt.Sprintf("%dh", minutes/60)
 	}
 	return fmt.Sprintf("%dm", minutes)
+}
+
+// UsageRound is the reporter's non-secret progress on its host. Only the
+// reporter that holds the sampling lock publishes a completed round.
+type UsageRound struct {
+	Background bool         `json:"background,omitempty"` // A legacy heartbeat can reuse warm sources.
+	Status     string       `json:"status"`
+	StartedAt  time.Time    `json:"started_at,omitzero"`
+	FinishedAt time.Time    `json:"finished_at,omitzero"`
+	Errors     []UsageIssue `json:"errors,omitempty"`
+}
+
+type UsageIssue struct {
+	Source string `json:"source"`
+	Stage  string `json:"stage"`
+	Code   string `json:"code"`
 }

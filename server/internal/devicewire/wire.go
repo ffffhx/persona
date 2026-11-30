@@ -464,6 +464,8 @@ var MetricsRoutes = []string{
 // relayed the same way: the manager asks the machines it connects and the account-pool gateways, and merges them.
 var UsageRoutes = []string{
 	"GET /api/v1/usage/windows",
+	"GET /api/v1/usage/refresh",
+	"POST /api/v1/usage/refresh",
 }
 
 // AdminUsageRoutes are the admin UI's usage sources page (internal/devices admin_usage.go): the hub relays them from

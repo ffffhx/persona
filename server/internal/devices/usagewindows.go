@@ -48,11 +48,15 @@ type usageAnswer struct {
 }
 
 type usageWindowsHub struct {
-	mu        sync.Mutex
-	byMachine map[string]usageAnswer
-	merged    []proto.UsageAccount
-	at        time.Time
-	loading   chan struct{} // closed when the poll in flight is done
+	reporterID    string
+	reporterUntil time.Time
+	refreshMu     sync.Mutex
+	published     string
+	mu            sync.Mutex
+	byMachine     map[string]usageAnswer
+	merged        []proto.UsageAccount
+	at            time.Time
+	loading       chan struct{} // closed when the poll in flight is done
 	// gateways gives the samples of the account-pool gateways (usagegateways.go, #2595); nil: none.
 	gateways func(now time.Time) []proto.UsageAccount
 	// extra adds non-secret balance snapshots reported by local extensions (e.g. agyquota DeepSeek balance).
@@ -688,6 +692,8 @@ func reporterProbe(p *proto.UsageProbe) *proto.UsageProbe {
 // local files on the machines (docs/server/usage-windows.md); an empty list when no machine has any.
 // (#2432: its own block so that merges with the other route blocks stay additive.)
 func (d *Devices) usageWindowRoutes(api *http.ServeMux) {
+	api.HandleFunc("GET /api/v1/usage/refresh", d.usageRefresh)
+	api.HandleFunc("POST /api/v1/usage/refresh", d.usageRefresh)
 	api.HandleFunc("GET /api/v1/usage/windows", func(w http.ResponseWriter, r *http.Request) {
 		now := time.Now()
 		accounts := d.usageWin.poll(r.Context(), d.usageSources(), now)
@@ -696,4 +702,95 @@ func (d *Devices) usageWindowRoutes(api *http.ServeMux) {
 		}
 		writeJSON(w, map[string]any{"accounts": accounts, "checked_at": now.UTC()})
 	})
+}
+
+// Prefer an already-running reporter to an idle Mac, including when another
+// device starts polling midway through the round. Pin uncertain starts until
+// the node's worker deadline so a lost acknowledgement cannot fan out.
+func (d *Devices) usageRefresh(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), usageHubAsk)
+	defer cancel()
+	u := &d.usageWin
+	u.refreshMu.Lock()
+	defer u.refreshMu.Unlock()
+	var selected *Machine
+	reporters := 0
+	round := proto.UsageRound{Status: "unavailable"}
+	reserved := time.Now().Before(u.reporterUntil)
+	for _, m := range d.machinesNow() {
+		m.mu.Lock()
+		online := m.online && m.info.OS == "darwin"
+		m.mu.Unlock()
+		if !online || !m.usageWindows() {
+			continue
+		}
+		var state proto.UsageRound
+		if err := m.call(ctx, "usage.refresh.status", struct{}{}, &state); err != nil || state.Status == "unavailable" {
+			continue
+		}
+		reporters++
+		if state.Status == "running" {
+			if round.Status != "running" || m.cfg.ID == u.reporterID {
+				selected, round = m, state
+			}
+			continue
+		}
+		if round.Status == "running" {
+			continue
+		}
+		if reserved && m.cfg.ID != u.reporterID {
+			continue
+		}
+		if selected == nil || state.FinishedAt.After(round.FinishedAt) {
+			selected, round = m, state
+		}
+	}
+	if ctx.Err() != nil {
+		http.Error(w, "REPORTER_STATUS_TIMEOUT", http.StatusServiceUnavailable)
+		return
+	}
+	// One card triggers one reporter. With several independent schedulers and
+	// no active round, a status read cannot reserve their future automatic starts.
+	// Fail closed instead of guessing which machine owns this card.
+	if r.Method == http.MethodPost && reporters > 1 && round.Status != "running" {
+		writeJSON(w, map[string]any{"round": proto.UsageRound{Status: "failed", Errors: []proto.UsageIssue{{Source: "reporter", Stage: "start", Code: "MULTIPLE_REPORTERS"}}}})
+		return
+	}
+	if selected != nil && r.Method == http.MethodPost && (round.Status != "running" || round.Background && reporters == 1) {
+		u.reporterID, u.reporterUntil = selected.cfg.ID, time.Now().Add(100*time.Second)
+		if err := selected.call(ctx, "usage.refresh", struct{}{}, &round); err != nil {
+			http.Error(w, "REPORTER_UNREACHABLE", http.StatusServiceUnavailable)
+			return
+		}
+	}
+	if round.Status == "running" {
+		u.reporterID, u.reporterUntil = selected.cfg.ID, time.Now().Add(100*time.Second)
+	}
+	answer := map[string]any{"round": round}
+	if selected != nil && !round.FinishedAt.IsZero() {
+		key := selected.cfg.ID + "/" + round.FinishedAt.UTC().Format(time.RFC3339Nano)
+		if r.URL.Query().Get("seen") != key {
+			// A poll started before the extension's confirmed write must finish
+			// before we rebuild the merged sample.
+			if u.published != key {
+				u.mu.Lock()
+				loading := u.loading
+				u.at = time.Time{}
+				u.mu.Unlock()
+				if loading != nil {
+					select {
+					case <-loading:
+					case <-ctx.Done():
+						http.Error(w, "USAGE_TIMEOUT", http.StatusServiceUnavailable)
+						return
+					}
+					u.invalidate()
+				}
+				u.published = key
+			}
+			answer["accounts"] = u.poll(r.Context(), d.usageSources(), time.Now())
+		}
+		answer["version"] = key
+	}
+	writeJSON(w, answer)
 }

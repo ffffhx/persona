@@ -276,7 +276,7 @@ describe("reporter probe outcomes", () => {
     ["", "等待下一轮采样"],
     ["request_timeout", "请求超时"],
     ["unknown_stage", "旧记录未区分取钥和请求阶段"],
-    ["key_unavailable", "取钥失败（1Password 未解锁或无权限）"],
+    ["key_unavailable", "取钥失败"],
     ["dns", "DNS 解析失败"],
     ["failed", "探测出错"],
     ["timeout", "超时"],
