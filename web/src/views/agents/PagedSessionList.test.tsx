@@ -158,16 +158,19 @@ it("keeps a 20px bottom gap through the virtualizer's clamped size correction an
   });
   host.setAttribute("data-sidebar-rows", "");
   host.style.overflowY = "auto";
-  host.scrollTop = 1440;
+  let offset = 1440;
   const sizer = () => host.querySelector<HTMLElement>("[data-virtual-sessions]");
   Object.defineProperties(host, {
     offsetHeight: { value: 300 }, clientHeight: { value: 300 },
     scrollHeight: { get: () => parseFloat(sizer()?.style.height || "0") },
+    scrollTop: { get: () => offset, set: (value: number) => {
+      offset = Math.max(0, Math.min(value, host.scrollHeight - host.clientHeight));
+    } },
   });
   const writes: number[] = [];
   host.scrollTo = (({ top }: ScrollToOptions) => {
     if (top === undefined) return;
-    host.scrollTop = Math.min(top, host.scrollHeight - host.clientHeight);
+    host.scrollTop = top;
     writes.push(host.scrollTop);
   }) as typeof host.scrollTo;
   host.getBoundingClientRect = () => new DOMRect(0, 0, 200, 300);
