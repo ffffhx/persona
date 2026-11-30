@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { until } from '../../runtime-sdk/testing/fake-node.js'
 import { proSessions } from '../lib/pro-sessions.js'
 import { watchQuotaRequests } from '../lib/pro-quota.js'
 
@@ -34,7 +37,7 @@ function setup(t) {
     t.after(stop)
     return { stop, done }
   }
-  return { store, snapshot, id, start, setOwner, listen, calls, response }
+  return { dir, store, snapshot, id, start, setOwner, listen, calls, response }
 }
 
 test('a successor settles an abandoned claim without replay and rejects a stale writer', async t => {
@@ -78,4 +81,39 @@ test('a competing companion with EMFILE cannot settle a healthy owner request', 
   await f.listen('first').done
   assert.equal(f.snapshot().quota.windows.length, 2)
   assert.deepEqual(f.calls, ['first'])
+})
+
+
+test('a snapshot writer orphaned before rename cannot overwrite its successor', async t => {
+  const f = setup(t)
+  const paused = join(f.dir, 'writer-started')
+  const released = join(f.dir, 'writer-released')
+  const finished = join(f.dir, 'writer-finished')
+  // Keep the actual Python writer alive while killing the JS process that held SQLite.
+  writeFileSync(join(f.dir, 'python3'), `#!/usr/bin/python3
+import os, pathlib, sys, time
+source = sys.argv[2]
+sys.argv = sys.argv[2:]
+pathlib.Path(${JSON.stringify(paused)}).touch()
+while not os.path.exists(${JSON.stringify(released)}): time.sleep(.01)
+try: exec(source)
+finally: pathlib.Path(${JSON.stringify(finished)}).touch()
+`, { mode: 0o700 })
+  const module = new URL('../lib/pro-sessions.js', import.meta.url).href
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { proSessions } from ${JSON.stringify(module)}
+    const store = proSessions(process.argv[1], () => {}, () => {})
+    store.transaction(() => store.publish('first', process.pid, [], 0, {round_id: 'old', error: 'HTTP_503'}))
+  `, f.dir], { env: { ...process.env, PATH: f.dir + ':' + process.env.PATH }, stdio: 'ignore' })
+  const exit = once(child, 'exit')
+  t.after(() => { child.kill('SIGKILL') })
+  await until('writer is running', () => existsSync(paused))
+  child.kill('SIGKILL')
+  await exit
+  f.setOwner('second')
+  const next = { round_id: 'next', error: 'INCOMPLETE_QUOTA' }
+  assert.equal(f.store.transaction(() => f.store.publish('second', process.pid, [], 0, next)), true)
+  writeFileSync(released, '')
+  await until('orphan resumes', () => existsSync(finished))
+  assert.deepEqual(f.snapshot().quota, next)
 })

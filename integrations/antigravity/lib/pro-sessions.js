@@ -14,16 +14,36 @@ export function recoveryError() {
 
 // Relative writes stay in the verified directory even if its pathname is replaced.
 const replaceSnapshot = `
-import os, sys, uuid
+import fcntl, json, os, sys, uuid
 directory = os.open(sys.argv[1], os.O_DIRECTORY | os.O_NOFOLLOW)
 st = os.fstat(directory)
 if (st.st_dev, st.st_ino) != (int(sys.argv[2]), int(sys.argv[3])):
     sys.exit(1)
 os.fchdir(directory)
+# The worker can outlive a killed JS parent and its SQLite transaction.
+# Order the rename against other publications and kernel-owner transitions.
+fcntl.flock(directory, fcntl.LOCK_EX)
+if os.getppid() != int(sys.argv[4]): sys.exit(2)
+data = json.load(sys.stdin)
+try:
+    with open('.persona-pro-runtime.json') as snapshot:
+        previous = json.load(snapshot)
+except FileNotFoundError:
+    previous = {}
+previous_quota = previous.get('quota') or {}
+quota = data.get('quota')
+if quota and previous_quota.get('round_id') == quota['round_id']:
+    sys.exit(2)
+result = data.get('runtime', previous.copy())
+quota = quota or previous_quota
+if quota:
+    result['quota'] = quota
+    last = quota.get('sampled_at') or previous.get('last_quota_sampled_at') or previous_quota.get('sampled_at')
+    if last: result['last_quota_sampled_at'] = last
 temp = '.persona-pro-runtime.' + uuid.uuid4().hex
 try:
     with os.fdopen(os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'wb') as f:
-        f.write(sys.stdin.buffer.read())
+        f.write(json.dumps(result).encode())
     os.replace(temp, '.persona-pro-runtime.json')
 finally:
     if os.path.exists(temp): os.unlink(temp)
@@ -112,15 +132,10 @@ export function proSessions(dir, log, checkDirectory) {
       checkDirectory()
       const own = owner && db.prepare('SELECT token FROM quota_owner WHERE slot=1').get()?.token === owner
       if (!own && (owner || !quota?.error)) return false
-      const file = join(dir, '.persona-pro-runtime.json')
-      let previous = {}
-      try { previous = JSON.parse(readFileSync(file, 'utf8')) } catch (err) { if (err.code !== 'ENOENT') throw err }
-      if (quota && previous.quota?.round_id === quota.round_id) return false
-      const next = own && pid ? { pid, models, sampled_at: sampledAt, active_sessions: active.size } : { ...previous }
-      next.quota = quota || previous.quota
-      next.last_quota_sampled_at = next.quota?.sampled_at || previous.last_quota_sampled_at || previous.quota?.sampled_at
-      const result = spawnSync('python3', ['-c', replaceSnapshot, dir, String(identity.dev), String(identity.ino)],
-        { input: JSON.stringify(next), timeout: 3000 })
+      const runtime = own && pid ? { pid, models, sampled_at: sampledAt, active_sessions: active.size } : undefined
+      const result = spawnSync('python3', ['-c', replaceSnapshot, dir, String(identity.dev), String(identity.ino), String(process.pid)],
+        { input: JSON.stringify({ runtime, quota }), timeout: 3000 })
+      if (result.status === 2) return false
       if (result.status !== 0) throw new Error('Pro runtime snapshot write failed')
       return true
     },

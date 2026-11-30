@@ -473,6 +473,8 @@ if sys.argv[4]:
     os.fchdir(directory)
     db = sqlite3.connect('.persona-pro-sessions.sqlite')
     with db:
+        db.execute('BEGIN IMMEDIATE')
+        fcntl.flock(directory, fcntl.LOCK_EX)
         db.execute('INSERT OR REPLACE INTO quota_owner VALUES (1,?,?)', (sys.argv[4], os.getpid()))
     db.close()
     os.fchdir(cwd)
