@@ -1,4 +1,6 @@
 {
+  "unconfirmed": "Archive is unconfirmed. Check the original job and its review card before retrying.",
+  "awaiting_receipt": "Archiving “{title}”. Waiting for the turn receipt. Its review card remains available.",
   "busy": "This agent is busy: it is working, waiting for an answer or has background work. Archive it once it is done.",
   "close_busy": "This agent is busy (working, waiting, a loop, queued messages or a server), so it can't be closed now. Archive it without closing, or wait until it is done.",
   "upgrade": "Update the hub's assistant to archive agents.",

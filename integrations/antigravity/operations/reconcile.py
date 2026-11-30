@@ -44,12 +44,25 @@ def read_evidence(path):
     return json.loads(content), dict(path=str(path.resolve()), sha256=hashlib.sha256(content).hexdigest())
 
 
+def delivery_conflict(db, raw, request, decision):
+    if decision != "undelivered":
+        return
+    # All operation rows come from post-dispatch ACP session/update notifications.
+    row = db.execute("SELECT kind,status FROM operations WHERE raw=? AND request=? LIMIT 1",
+                     (raw, request)).fetchone()
+    if row:
+        return f"never_sent conflicts with recorded operation {row[0]}/{row[1]}"
+
+
 def reconcile(store, raw, request, generation, evidence_path):
     with locked_ledger(store) as db:
         value, source = read_evidence(evidence_path)
         if (value.get("raw"), value.get("request"), value.get("generation")) != (raw, request, generation):
             raise ValueError("evidence identifies a different operation")
         result = decide(value)
+        conflict = delivery_conflict(db, raw, request, result)
+        if conflict:
+            raise ValueError(conflict)
         row = db.execute("SELECT state FROM turns WHERE raw=? AND request=? AND generation=?",
                          (raw, request, generation)).fetchone()
         reference = json.dumps(source)
@@ -96,7 +109,10 @@ def confirm_all(store, evidence_path):
     with locked_ledger(store) as db:
         for key in db.execute("SELECT raw, request, generation FROM turns WHERE state='inflight'").fetchall():
             decision = reviewed.get(key)
-            if decision not in ("completed", "missing", "undelivered"):
+            conflict = delivery_conflict(db, *key[:2], decision)
+            if conflict:
+                result.setdefault("conflicts", []).append(dict(raw=key[0], request=key[1], generation=key[2], reason=conflict))
+            if conflict or decision not in ("completed", "missing", "undelivered"):
                 result["retained"] += 1
                 continue
             evidence = json.dumps(dict(reference, source="confirm_all",

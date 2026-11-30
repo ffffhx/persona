@@ -629,6 +629,11 @@ func (s *Service) resolveAnswer(ctx context.Context, id string, r proto.Resoluti
 	}
 	s.fleet.mu.Lock()
 	p := s.fleet.interactions[id]
+	if p != nil && p.ix.ToolName == agyTurnReviewTool && len(r.Answers) > 0 &&
+		(r.AnsweredBy != "" || r.Remembered || r.Late || authorization != nil) {
+		s.fleet.mu.Unlock()
+		return errors.New("the user must confirm this interrupted Pro turn on its card")
+	}
 	handoff := p != nil && p.ix.ToolName == proto.SecretHandoffTool
 	if handoff && !proto.SecretHandoffDeclines(r) && (approver == nil || approver.DeviceID == "" || authorization != nil) {
 		s.fleet.mu.Unlock()

@@ -189,6 +189,10 @@ func archiveSnapshot(s proto.Session) proto.Session {
 		caps.StopCause = s.Capabilities.StopCause
 		caps.Terminal = s.Capabilities.Terminal
 	}
+	var execution *proto.AgyExecution
+	if sharedProArchive(s) {
+		execution = &proto.AgyExecution{Profile: "pro"}
+	}
 	return proto.Session{
 		MachineID: s.MachineID, SessionID: s.SessionID, Title: s.Title,
 		Cwd: s.Cwd, WorkspaceCwd: s.WorkspaceCwd, RepoRoot: s.RepoRoot, Worktree: s.Worktree, Branch: s.Branch,
@@ -197,7 +201,7 @@ func archiveSnapshot(s proto.Session) proto.Session {
 		ParentThreadID: s.ParentThreadID, ParentSessionID: s.ParentSessionID, RootSessionID: s.RootSessionID, IsSubagent: s.IsSubagent,
 		UpdatedAt: s.UpdatedAt, LastText: string(preview),
 		Status: proto.StatusOffline, State: proto.StateOffline,
-		Capabilities: caps,
+		Capabilities: caps, AgyExecution: execution,
 	}
 }
 
@@ -602,13 +606,19 @@ func (svc *Service) agentArchiveTarget(ctx context.Context, mid, sid string) (pr
 // archive state (the apps' routes, "Archive and close", the assistant's tools). A busy session is refused (409).
 // The record is the manager's; the session's source stays as it is.
 func (svc *Service) setAgentArchive(ctx context.Context, mid, sid string, archived bool) (proto.Session, error) {
-	ctx, cancel := context.WithTimeout(ctx, agentArchiveTimeout)
-	defer cancel()
-	row, err := svc.agentArchiveTarget(ctx, mid, sid)
+	lookup, cancel := context.WithTimeout(ctx, agentArchiveTimeout)
+	row, err := svc.agentArchiveTarget(lookup, mid, sid)
+	cancel()
 	if err != nil {
 		return row, err
 	}
-	if archived && agentArchiveBusy(row) {
+	busy := row
+	if sharedProArchive(row) && row.AgyExecution.RequestID != "" && row.AgyExecution.Recovery == "" &&
+		row.Status == proto.StatusWorking && row.State != proto.StateNeedsYou {
+		// An explicit archive cancels this owner's turn. Other busy reasons still veto it.
+		busy.Status, busy.State = proto.StatusIdle, proto.StateIdle
+	}
+	if archived && agentArchiveBusy(busy) {
 		return row, archiveBusyRefusal(row, false)
 	}
 	if err := svc.noteAgentArchive(ctx, row, archived); err != nil {
@@ -644,6 +654,14 @@ func (svc *Service) setAgentSessionArchive(w http.ResponseWriter, r *http.Reques
 }
 
 func (svc *Service) noteAgentArchive(ctx context.Context, s proto.Session, archived bool) error {
+	release, err := svc.beginProArchive(s)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := svc.confirmProArchive(ctx, s, archived); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, agentArchiveTimeout)
 	defer cancel()
 	b := &svc.agentArchives

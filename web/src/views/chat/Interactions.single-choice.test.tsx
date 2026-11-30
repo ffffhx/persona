@@ -61,6 +61,15 @@ afterEach(() => {
 });
 
 describe("question card submission", () => {
+  it.each(["已核对，未执行", "已执行"])("submits the Pro recovery choice %s on its own card", async (label) => {
+    const ix: Interaction = { ...single, id: "pro_review", tool_name: "agy_turn_review",
+      questions: [{ question: "核对结果", options: [{ label: "已核对，未执行" }, { label: "已执行" }] }] };
+    act(() => root.render(<InteractionCard ix={ix} />));
+    act(() => option(label).click());
+    await flush();
+    expect(calls).toEqual([{ path: "/interactions/pro_review/resolve", body: { answers: { "核对结果": label } } }]);
+  });
+
   it("submits a single-question, single-choice answer on one option tap", async () => {
     act(() => root.render(<InteractionCard ix={single} />));
     act(() => option("A").click());

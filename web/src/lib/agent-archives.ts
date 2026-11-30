@@ -54,7 +54,9 @@ export type ArchiveOffer = "ok" | "busy" | "no";
  *  not a runtime's or a desktop app's session (their tool keeps them), and not one already closed. */
 export function archiveOffers(s: Session, features: readonly string[]): { archive: ArchiveOffer; close: ArchiveOffer } {
   if (s.assistant || s.archived || !features.includes(AGENT_ARCHIVES_FEATURE)) return { archive: "no", close: "no" };
-  const archive: ArchiveOffer = archiveBusy(s) ? "busy" : "ok";
+  const ownTurn = s.agy_execution?.profile === "pro" && s.agy_execution.request_id && !s.agy_execution.recovery &&
+    s.status === "working" && stateOf(s) !== "needs_you";
+  const archive: ArchiveOffer = archiveBusy(ownTurn ? { ...s, status: "idle", state: "idle" } : s) ? "busy" : "ok";
   const agent = s.agent ?? "";
   const resumable = agent === "" || agent === "claude" || ((agent === "codex" || agent === "traex") && Boolean(s.started_by_persona));
   const open = stateOf(s) !== "offline" && s.status !== "offline" && !s.start_error;
@@ -107,6 +109,7 @@ export async function listArchived(signal?: AbortSignal): Promise<Session[]> {
 
 /** Why the hub refused an archive, in this page's words. */
 export function archiveErrorText(e: unknown, close = false): string {
+  if (e instanceof ApiError && e.code === "archive_unconfirmed") return t("lib-agent-archives.unconfirmed");
   if (e instanceof ApiError && e.status === 409) return t(close ? "lib-agent-archives.close_busy" : "lib-agent-archives.busy");
   if (e instanceof ApiError && e.status === 501) return t(close ? "lib-agent-archives.close_upgrade" : "lib-agent-archives.upgrade");
   return t("lib-agent-archives.failed", { error: errorText(e) });
@@ -170,9 +173,12 @@ export interface ArchiveDeps {
  *  `busy` when the hub refused because the agent is busy (409), which "Close…" then offers to close anyway. */
 export async function archiveAgent(s: Session, close: boolean, deps: ArchiveDeps): Promise<{ ok: boolean; close?: CloseResult; busy?: boolean }> {
   const title = sessionTitle(s);
-  deps.drop(s);
+  const sharedPro = s.agy_execution?.profile === "pro";
+  if (sharedPro) deps.notify(t("lib-agent-archives.awaiting_receipt", { title }), "info");
+  else deps.drop(s);
   try {
     const r = await deps.archive(s, close);
+    if (sharedPro) deps.drop(s);
     noteArchived(s, true);
     const undo = { label: t("lib-agent-archives.undo"), run: () => void restoreAgent(s, deps) };
     if (!close) deps.notify(t("lib-agent-archives.archived", { title }), "ok", undo);
@@ -182,9 +188,9 @@ export async function archiveAgent(s: Session, close: boolean, deps: ArchiveDeps
     else deps.notify(t("lib-agent-archives.archived_still_open", { title, reason: r.close.reason || r.close.detail || r.close.outcome }), "info", undo);
     return { ok: true, close: r.close };
   } catch (e) {
-    deps.restore(s);
+    if (!sharedPro) deps.restore(s);
     deps.notify(archiveErrorText(e, close), "error");
-    return e instanceof ApiError && e.status === 409 ? { ok: false, busy: true } : { ok: false };
+    return e instanceof ApiError && e.status === 409 && e.code !== "archive_unconfirmed" ? { ok: false, busy: true } : { ok: false };
   } finally {
     await deps.refresh().catch(() => {});
   }

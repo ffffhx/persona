@@ -50,7 +50,15 @@ func (s *Service) forceArchiveConfirmation(ctx context.Context, mid, sid string)
 			return archiveRefusal(http.StatusConflict, "agent_busy", i18n.ErrEnglish("hub-agent_archives.force_question"))
 		}
 	}
-	// Persist the archive and close fence together before the node can cancel its runtime.
+	release, err := s.beginProArchive(row)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := s.confirmProArchive(ctx, row, true); err != nil {
+		return err
+	}
+	// Persist the archive and close fence together before closing the runtime.
 	if err := s.confirmationArchiveFence(ctx, row, true); err != nil {
 		return err
 	}

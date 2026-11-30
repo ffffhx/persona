@@ -1,4 +1,5 @@
 // Test child. Each prompt starts a separate real, bounded subprocess in the fixture directory.
+import { nativeTerminal } from './native-summary-fixture.mjs'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync } from 'node:fs'
@@ -28,7 +29,10 @@ createInterface({ input: process.stdin }).on('line', line => {
   }
   if (method === 'session/prompt') {
     const [name, delay] = params.prompt[0].text.split(' ')
-    if (name === 'crash-before-tool') process.exit(42)
+    if (name === 'crash-before-tool') {
+      nativeTerminal(root, params.sessionId, params.prompt[0].text, true)
+      process.exit(42) // terminal export, no ACP reply
+    }
     const child = spawn(process.execPath, ['-e', childProgram, join(root, 'jobs'), name, delay], { stdio: 'ignore' })
     running.set(params.sessionId, { child, name })
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: {
@@ -36,7 +40,9 @@ createInterface({ input: process.stdin }).on('line', line => {
     } }) + '\n')
     child.on('exit', (_, signal) => {
       running.delete(params.sessionId)
-      if (signal && name === 'cancel-rpc') {
+      if (signal && name === 'cancel-no-receipt') {
+        reply(id, { ok: true })
+      } else if (signal && name === 'cancel-rpc') {
         process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32800, message: 'Request cancelled' } }) + '\n')
       } else {
         reply(id, { stopReason: signal ? 'cancelled' : 'end_turn' })

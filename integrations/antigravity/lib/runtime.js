@@ -2,7 +2,7 @@ import { daemonBinary, mcpServers } from './compat.js'
 import { contextWrapped, wirePackageName } from '../../runtime-sdk/lib/compat.js'
 // Antigravity (agy) runtime for Persona (docs/integrations/runtimes.md).
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, readFileSync, statSync } from 'node:fs'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { proSessions, recoveryError, uncertain } from './pro-sessions.js'
 import { homedir } from 'node:os'
 import { basename, dirname, join, normalize, resolve } from 'node:path'
@@ -20,6 +20,7 @@ import {
   mapToolInput,
   mapToolName,
   nativeWorking,
+  nativeActivity,
   personaModeToAgy,
   PREFIX,
   readTranscript,
@@ -96,6 +97,10 @@ export function createAgyRuntime(options = {}) {
     if (hostHas) return legacy
     return proStore
   }
+  function proAddress(raw) {
+    if (!historicalPro.has(raw)) return 'agy-pro-' + raw
+    try { if (bareOwner(raw) === profiles.get(pro.env.HOME)) return PREFIX + raw } catch {}
+  }
   function session(id) {
     const match = /^agy-(?:(pro|ultra)-)?([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.exec(id)
     if (!match) throw new RpcError('Invalid Antigravity session ID', 'not_found')
@@ -119,8 +124,8 @@ export function createAgyRuntime(options = {}) {
       }
       for (const row of proRows) {
         const raw = row.session_id.slice('agy-pro-'.length)
-        if (historicalPro.has(raw) && ownsBare(proStore, raw)) rows.push({ ...row, session_id: PREFIX + raw })
-        else rows.push(row)
+        const address = proAddress(raw)
+        rows.push(address ? { ...row, session_id: address } : row)
       }
       for (const row of hostRows) {
         if (ownsBare(legacy, row.session_id.slice(PREFIX.length))) rows.push(row)
@@ -193,8 +198,9 @@ export function createAgyRuntime(options = {}) {
       if (def === pro) Object.assign(alias, catalog)
       rt.launchersChanged(launchers)
     }, () => { if (want) void maybeExit() }, (id) => session(id) === profile.driver,
-      raw => historicalPro.has(raw) && bareOwner(raw) === profile ? PREFIX + raw : def.name + '-' + raw)
+      proAddress)
     if (def === pro && profile.sharedPro) {
+      for (const raw of profile.historicalAddresses) historicalPro.add(raw)
       pro.agy_shared_sessions = true
       alias.agy_shared_sessions = true
     }
@@ -276,12 +282,14 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   const unexportedTurns = new Map() // agyId -> { baseMaxIndex, seq, steps } settled turns awaiting native transcript export
   const sentMsgIds = new Map() // `${agyId}:${stepIndex}` -> { text, clientMsgId }
   let nextTurnSeq = 1
+  const historicalAddresses = new Set()
   const createdAt = new Map() // owned sessions remain discoverable before their first transcript export
   const completedTurns = new Set() // owned ACP turns that ended before a native transcript was available
   const sessionTitles = new Map() // agyId -> title
   const sessionCwds = new Map() // agyId -> cwd
   const sessionModels = new Map() // agyId -> modelId
   const sessionModes = new Map() // agyId -> { mode, effort }
+  const preparingArchive = new Set()
   const archived = new Set() // agyId
   const lastPushedSeq = new Map() // personaId -> number
   const lastPushedHistory = new Map()
@@ -319,7 +327,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   let recycling // while agy acp is being replaced: new users wait for it and start on the new process
 
   // A successful initialize proves this ACP acquired the physical store's flock.
-  // The original generation may still have detached work: the human checks that separately.
+  // Ownership allows showing a card. Settlement also needs terminal evidence for this input.
   const reviewCards = new Map()
   const rejected = new Map() // native terminal RPC errors from the still-connected generation
   function reviewable(row, native) {
@@ -328,37 +336,66 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
       !pro.active.has(row.raw) &&
       !activeTurns.has(toPersonaId(row.raw)) && !nativeWorking(native)
   }
+  function matchesTerminal(row, native) {
+    if (nativeActivity(native) !== 'terminal') return false
+    // Only the native export and summary can attest to a disconnected prompt.
+    // The persisted boundary excludes replies to an earlier identical input.
+    const steps = readTranscript(brainDirOf(row.raw), true).steps
+    const input = steps.findLast(step => step.type === 'USER_INPUT')
+    const last = steps.at(-1)
+    if (!input || !Number.isFinite(Date.parse(input.created_at)) || input.source !== 'USER_EXPLICIT' ||
+        !last || last.step_index + 1 !== native.step_count || last.step_index <= input.step_index ||
+        !(Date.parse(native.last_modified_time) >= Date.parse(last.created_at) &&
+          Date.parse(last.created_at) >= Date.parse(input.created_at))) return false
+    const matches = input.client_msg_id ? input.client_msg_id === row.request :
+      input.step_index === row.next_step && Date.parse(input.created_at) >= row.started &&
+      inputHash(input.content) === row.input_hash
+    return matches && ((last.type === 'PLANNER_RESPONSE' && transcriptStatus(steps, native) === 'done') || last.type === 'ERROR_MESSAGE' ||
+        ['CANCELLED', 'CANCELED'].includes(last.status))
+  }
+  function inputHash(text) {
+    return createHash('sha256').update(cleanUserText(text)).digest('hex')
+  }
   function offerReview(row, address, native) {
-    if (!rt.hubConnected || !reviewable(row, native)) return
+    if (!address || !rt.hubConnected || !reviewable(row, native)) return
     const key = JSON.stringify([row.raw, row.request, row.generation])
     if (reviewCards.has(key)) return
-    const id = interactionId(RUNTIME, address, 'turn-review', JSON.stringify([row.request, row.generation, row.attempt]))
+    // Allocate before publishing. Even a crash or a failed strict read after the click
+    // leaves its Hub-cached answer bound to an offer we will never publish again.
+    if (!pro.renewCard(row)) return
+    const id = interactionId(RUNTIME, address, 'turn-review', JSON.stringify([row.request, row.generation, row.attempt + 1]))
     const controller = new AbortController()
     reviewCards.set(key, controller)
     // Publish the inventory (including this session) before asking the node for a card.
     setImmediate(async () => {
+      let reoffer = false
       try {
-        const question = `请核对原作业、文件与外部回执，确认作业已结束后选择（请求 ${row.request}）。`
+        const hint = nativeActivity(native) === 'unknown' ? '尚缺原作业的终态记录，核查结果需待终态验证。' : ''
+        const question = `${hint}请核对原作业、文件与外部回执，确认作业已结束后选择（请求 ${row.request}）。`
         const missing = '已核对，未执行'
         const completed = '已执行'
-        const reply = await rt.ask({ id, session_id: address, kind: 'question', tool_name: 'AskUserQuestion',
+        const reply = await rt.ask({ id, session_id: address, kind: 'question', tool_name: 'agy_turn_review',
           questions: [{ question, multi_select: false, options: [{ label: missing }, { label: completed }] }] },
           { signal: controller.signal })
         const answer = reply?.answers?.[question]
-        if (!controller.signal.aborted && (answer === missing || answer === completed) &&
-            reviewable(row, readConversationStates(true).get(row.raw)) &&
-            pro.confirm(row, answer === missing ? 'not_executed' : 'executed')) {
+        reoffer = Boolean(answer)
+        if (!controller.signal.aborted && !reply?.answered_by && !reply?.remembered && !reply?.late &&
+            !reply?.cancel && !reply?.dismiss && (answer === missing || answer === completed) &&
+            reviewAddress(row.raw) === address && reviewable(row, native) &&
+            matchesTerminal(row, readConversationStates(true).get(row.raw)) &&
+            pro.confirm({ ...row, attempt: row.attempt + 1 }, answer === missing ? 'not_executed' : 'executed')) {
           rejected.delete(row.raw)
           promptFailures.delete(row.raw)
           rt.sessionsChanged(0)
-        } else if (!controller.signal.aborted) {
-          pro.renewCard(row)
         }
       } catch (error) {
         if (!controller.signal.aborted) log(`Pro confirmation: ${error.message}`)
       } finally {
         // The SDK refreshes inventory after ask(). Avoid an immediate dismiss/reoffer loop.
-        if (!stopped) setTimeout(() => reviewCards.delete(key), 1000).unref()
+        if (!stopped) setTimeout(() => {
+          reviewCards.delete(key)
+          if (!stopped && reoffer) rt.sessionsChanged(0)
+        }, 1000).unref()
       }
     })
   }
@@ -406,6 +443,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   }
   if (pro) {
     for (const row of pro.rows()) {
+      if (row.address === PREFIX + row.raw) historicalAddresses.add(row.raw)
       createdAt.set(row.raw, row.lastActivity || Date.now())
       reload.add(row.raw)
       sessionCwds.set(row.raw, row.cwd)
@@ -1420,6 +1458,8 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
       const pid = toPersonaId(rawId)
 
       const session = {
+        ...(pro && { agy_execution: { profile: 'pro', generation: pro.epoch + '/' + acp.generation,
+          capacity: pro.reportedCapacity(), occupied: pro.tails.size, request_id: params.prompt ? request : undefined } }),
         session_id: pid,
         title: basename(cwd) || LABEL,
         cwd,
@@ -1476,7 +1516,9 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
 
   async function send(params, inherited) {
     checkProtection()
-    const slot = inherited || (pro && pro.reserve(ownedId(params.session_id)))
+    const raw = ownedId(params.session_id)
+    if (preparingArchive.has(raw)) throw new RpcError('Archive in progress', 'archive_pending')
+    const slot = inherited || (pro && pro.reserve(raw))
     let handedOff = false
     return busyCall(async () => {
       const rawId = ownedId(params.session_id)
@@ -1570,7 +1612,8 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
       try {
         if (!prevTurn && !archived.has(rawId)) beginLiveTurn(rawId, pid, turn)
         if (pro) {
-          pro.begin(rawId, request, generation)
+          pro.begin(rawId, request, generation, { next: turn.exportedBaseMax + 1, started: turn.startedAt,
+            inputHash: turn.userText ? inputHash(turn.userText) : undefined })
           pro.publish(acp.proc?.pid, catalog, catalogAt)
         }
       } catch (error) {
@@ -1586,10 +1629,19 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
           if (pro && (!acp.proc || acp.generation !== generation)) throw recoveryError()
           if (slot?.cancelled || archived.has(rawId)) return { stopReason: 'cancelled' }
           if (promptTurns.get(pid) !== turn) beginLiveTurn(rawId, pid, turn)
-          if (pro) return acp.promptLoaded(rawId, blocks, generation)
+          if (pro) {
+            slot.dispatchedRequest = request
+            return acp.promptLoaded(rawId, blocks, generation)
+          }
           return acp.prompt(rawId, blocks)
         })
-        .then(result => { if (pro) pro.complete(rawId, request, result?.stopReason) })
+        .then(result => {
+          if (!pro) return
+          if (!['end_turn', 'cancelled', 'max_tokens', 'max_turn_requests', 'refusal'].includes(result?.stopReason)) {
+            throw recoveryError()
+          }
+          pro.complete(rawId, request, result.stopReason)
+        })
         .catch((err) => {
           if (pro && cancelling.has(rawId) && err.code === -32800) {
             pro.complete(rawId, request, 'cancelled')
@@ -1668,16 +1720,48 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   async function interrupt(params) {
     const rawId = ownedId(params.session_id)
     return busyCall(async () => {
-      const pending = pro && pro.cancelQueued(rawId)
-      const turn = activeTurns.get(toPersonaId(rawId))
-      if (turn) cancelling.add(rawId)
-      withdrawPermissionAsks(rawId, 'interrupted')
-      await acp.cancel(rawId)
-      if (pro) {
-        // cancel is only a notification. Only the terminal prompt response settles its receipt.
-        await pending
+      if (params.archive === true || params.restore_archive === true) {
+        if (!pro) throw new RpcError('This session has no shared Pro archive owner', 'archive_unconfirmed')
+        await acp.ensureStarted()
+        if (reload.has(rawId)) {
+          const session = pro.db.prepare('SELECT cwd, mcp FROM sessions WHERE raw=?').get(rawId)
+          if (session) {
+            await loadSession(rawId, session.cwd, JSON.parse(session.mcp))
+            reload.delete(rawId)
+          }
+        }
+      }
+      if (pro && params.restore_archive === true) {
+        if (preparingArchive.has(rawId)) throw new RpcError('Archive in progress', 'archive_pending')
+        pro.db.prepare('DELETE FROM pro_archives WHERE raw=?').run(rawId)
+        return { archive_ready: true }
+      }
+      const archive = pro && params.archive === true
+      if (archive && preparingArchive.has(rawId)) throw new RpcError('Archive in progress', 'archive_pending')
+      if (archive) preparingArchive.add(rawId)
+      try {
+        const pending = pro && pro.cancelQueued(rawId)
+        const turn = activeTurns.get(toPersonaId(rawId))
+        if (turn) cancelling.add(rawId)
+        withdrawPermissionAsks(rawId, 'interrupted')
+        await acp.cancel(rawId)
+        if (!pro) return
+        await pending?.done
         pro.admit(rawId)
-        return { settled: true }
+        const settled = Boolean(pending && pending.dispatched.every(request =>
+          pro.db.prepare('SELECT state FROM turns WHERE raw=? AND request=?').get(rawId, request)?.state === 'settled'))
+        if (!archive) return settled ? { settled: true } : undefined
+        const native = readConversationStates(true).get(rawId)
+        // A successful old prompt receipt (or a promptless start) is already durable.
+        // With a native row, a new/unknown native status vetoes this historical evidence.
+        const knownIdle = native ? nativeActivity(native) === 'terminal' :
+          pro.db.prepare(`SELECT 1 FROM turns WHERE raw=? AND state='settled'
+            UNION ALL SELECT 1 FROM starts WHERE raw=? AND ready=1 LIMIT 1`).get(rawId, rawId)
+        if ((native && nativeActivity(native) !== 'terminal') || (!settled && !knownIdle)) return
+        pro.db.prepare('INSERT OR IGNORE INTO pro_archives VALUES(?)').run(rawId)
+        return { archive_ready: true, settled }
+      } finally {
+        if (archive) preparingArchive.delete(rawId)
       }
     })
   }
@@ -1695,7 +1779,10 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     return busyCall(async () => {
       archived.add(rawId)
       unexportedTurns.delete(rawId)
-      try { await interrupt(params) } catch (error) { archived.delete(rawId); throw error }
+      try {
+        const receipt = await interrupt(pro ? { ...params, archive: true } : params)
+        if (pro && !receipt?.archive_ready) throw recoveryError()
+      } catch (error) { archived.delete(rawId); throw error }
       if (pro) {
         pro.db.prepare('DELETE FROM sessions WHERE raw=?').run(rawId)
         createdAt.delete(rawId)
@@ -1827,11 +1914,11 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   // newly issued scoped IDs across restarts so they never acquire a historical alias.
   const scopedDir = join(agyDir, '.persona-scoped-ids')
   function isNew(raw) {
-    return createdAt.has(raw) || !!statSync(join(scopedDir, raw), { throwIfNoEntry: false })
+    return (createdAt.has(raw) && !historicalAddresses.has(raw)) || !!statSync(join(scopedDir, raw), { throwIfNoEntry: false })
   }
 
   function hasSession(raw) {
-    if (createdAt.has(raw)) return true
+    if (createdAt.has(raw) && !historicalAddresses.has(raw)) return true
     const logs = join(brainDirOf(raw), '.system_generated', 'logs')
     for (const name of ['transcript_full.jsonl', 'transcript.jsonl']) {
       if (statSync(join(logs, name), { throwIfNoEntry: false })?.isFile()) return true
@@ -1848,6 +1935,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   }
 
   return {
+    historicalAddresses,
     sharedPro: Boolean(pro),
     hasSession,
     isNew,

@@ -84,6 +84,7 @@ func (b *runtimeRegistry) noteStarted(h *runtimeConn, id string, now time.Time) 
 type knownSession struct {
 	runtime, label string
 	at             time.Time
+	sharedPro      bool // an enrolled AGY owner reported this session, including in the start reply
 }
 
 // unclaimedID is an id no connected runtime had (runtimeRegistry.unclaimed): until when it is not asked about again,
@@ -220,12 +221,16 @@ func startedHere(s proto.Session) bool {
 }
 
 // remember records that id belongs to h's runtime. Callers hold b.mu and h.mu.
-func (b *runtimeRegistry) remember(h *runtimeConn, id string, now time.Time) {
+func (b *runtimeRegistry) remember(h *runtimeConn, s proto.Session, now time.Time) {
+	id := s.SessionID
 	label := h.hello.Name
 	if label == "" {
 		label = h.hello.Runtime
 	}
-	b.known[id] = knownSession{runtime: h.hello.Runtime, label: label, at: now}
+	// A list can omit a just-started session. Keep its settlement requirement
+	// as long as this runtime is its known owner.
+	sharedPro := h.hello.Runtime == agyRuntimeID && (s.AgyExecution != nil && s.AgyExecution.Profile == "pro" || b.known[id].sharedPro)
+	b.known[id] = knownSession{runtime: h.hello.Runtime, label: label, at: now, sharedPro: sharedPro}
 	delete(b.unclaimed, id)
 	if len(b.known) > maxKnown {
 		oldest := make([]string, 0, len(b.known))
@@ -298,7 +303,7 @@ func (b *runtimeRegistry) claim(h *runtimeConn, id string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	h.mu.Lock()
-	b.remember(h, id, time.Now())
+	b.remember(h, proto.Session{SessionID: id}, time.Now())
 	h.mu.Unlock()
 }
 
@@ -491,7 +496,7 @@ func (b *runtimeRegistry) setSessions(h *runtimeConn, list []proto.Session) (map
 			continue // another runtime has it running (recomputeOwners)
 		}
 		if startedHere(s) {
-			b.remember(h, s.SessionID, now)
+			b.remember(h, s, now)
 		}
 		if st, ok := b.started[s.SessionID]; ok && st.runtime != h.hello.Runtime && now.Sub(st.at) < drivenFor &&
 			s.Status != proto.StatusOffline && !h.drivenTold[s.SessionID] {

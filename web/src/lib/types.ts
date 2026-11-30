@@ -448,6 +448,7 @@ export interface Session {
   workflows?: Workflow[];
   /** Working only because of background work: its turn is over, workflows / background commands / subagents run on
    *  (#2935). Older hubs leave it out. */
+  agy_execution?: { profile: string; generation?: string; request_id?: string; recovery?: string; capacity?: number; occupied?: number };
   background_working?: boolean;
   /** Working only because of background commands that only wait (sleep, a check loop, gh … --watch; #6045): shown
    *  as "Waiting in the background", lighter, and not counted as Working. An older hub never sends it. */

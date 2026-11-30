@@ -3,7 +3,9 @@ package assistant
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -14,8 +16,8 @@ import (
 
 // Native archive (docs/protocol/protocol.md "session.archive"): an archive or restore the user makes in Persona
 // (agent_archives.go) is also asked of the tool that owns the session, with the tool's own reversible archive (Codex:
-// thread/archive). Persona's archive is the source of truth and succeeds whatever the tool answers; what the tool
-// did is kept per session in the setting sessions.archived.native:
+// thread/archive). Persona's archive is the source of truth. Shared Pro requires the owner's settlement receipt before the local
+// write (confirmProArchive). The separate native archive is tracked in sessions.archived.native:
 //
 //   - done: the tool has it as Persona does.
 //   - pending: not yet (the machine offline, the agent working, Codex still open in a terminal, an error). Tried again
@@ -64,13 +66,62 @@ type agentNativeArchive struct {
 }
 
 type agentNativeBook struct {
-	mu      sync.Mutex
-	loaded  bool
-	records map[string]agentNativeArchive
+	proChanges sync.Map // per-session exclusion across owner confirmation and the visibility write
+	mu         sync.Mutex
+	loaded     bool
+	records    map[string]agentNativeArchive
 	// intents are archives / restores asked for before the records are read (they win over what was read).
 	intents map[string]agentNativeArchive
 	running map[string]chan struct{} // session key → closed when its worker ends
 	wishes  uint64
+}
+
+func sharedProArchive(s proto.Session) bool {
+	return s.AgyExecution != nil && s.AgyExecution.Profile == "pro"
+}
+
+// Serialize opposite archive intents on the same Pro session through the visibility commit.
+func (svc *Service) beginProArchive(s proto.Session) (func(), error) {
+	if !sharedProArchive(s) {
+		return func() {}, nil
+	}
+	key := runtimeListID(s.MachineID, s.SessionID)
+	if _, busy := svc.agentNative.proChanges.LoadOrStore(key, true); busy {
+		return nil, archiveRefusal(http.StatusConflict, "archive_unconfirmed", errors.New("Pro archive operation is in progress"))
+	}
+	return func() { svc.agentNative.proChanges.Delete(key) }, nil
+}
+
+// The Pro companion owns the turn ledger. Persona may hide the session only
+// once the node has checked the owner's explicit settlement receipt.
+func (svc *Service) confirmProArchive(ctx context.Context, s proto.Session, archived bool) error {
+	if !sharedProArchive(s) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, nativeArchiveCallTimeout)
+	defer cancel()
+	var receipt struct {
+		Settled bool `json:"settled"`
+	}
+	method := deviceSessionArchive
+	if !archived {
+		method = deviceSessionUnarchive
+	}
+	err := svc.nodeCall(ctx, s.MachineID, method, map[string]any{"session_id": s.SessionID}, &receipt)
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		status := http.StatusBadGateway
+		if errors.Is(err, context.DeadlineExceeded) {
+			status = http.StatusGatewayTimeout
+		}
+		return archiveRefusal(status, "archive_unconfirmed", fmt.Errorf("Antigravity Pro archive settlement unconfirmed: %w", err))
+	}
+	if !receipt.Settled {
+		return archiveRefusal(http.StatusConflict, "archive_unconfirmed", errors.New("Antigravity Pro has not confirmed archive settlement"))
+	}
+	return nil
 }
 
 // nativeArchiveWanted asks the tool that owns s for archived (Persona's archive just changed): in the background, at
@@ -193,7 +244,14 @@ func (svc *Service) nativeArchiveOnce(ctx context.Context, key string) bool {
 		Via    string `json:"via"`
 		Reason string `json:"reason"`
 	}
-	err := svc.nodeCall(ctx, rec.MachineID, method, map[string]any{"session_id": rec.SessionID}, &res)
+	var err error
+	if records := svc.agentArchives.snapshot.Load(); records != nil && sharedProArchive((*records)[key].Session) {
+		// Settlement already ran before the visibility write. Pro has no
+		// separate reversible archive to mirror or retry.
+		res.Native = nativeArchiveUnsupported
+	} else {
+		err = svc.nodeCall(ctx, rec.MachineID, method, map[string]any{"session_id": rec.SessionID}, &res)
+	}
 	next := rec
 	next.At, next.Error = time.Now().UTC(), ""
 	var re *rpc.Error

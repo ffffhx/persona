@@ -347,3 +347,18 @@ func TestAgentSendSaysQueued(t *testing.T) {
 		t.Fatalf("queued: %s %v", res, err)
 	}
 }
+
+func TestAgyInterruptRequiresReceiptBeforeReportingStopped(t *testing.T) {
+	s, f := newQuietService(t)
+	row := proto.Session{SessionID: "agy-pro-12345678-1234-1234-1234-123456789abc", MachineID: "box",
+		Agent: "agy", Cwd: "/code/app", Status: proto.StatusWorking, State: proto.StateWorking,
+		UpdatedAt: time.Now(), AgyExecution: &proto.AgyExecution{Profile: "pro"}}
+	f.setSessions("box", row)
+	f.answerNode("session.interrupt", func(string, json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	res, err := runJSON(t, s, "conv1", "agent_interrupt", map[string]any{"machine": "box", "session_id": row.SessionID})
+	if err != nil || !strings.Contains(res, "terminal receipt is pending") {
+		t.Fatalf("result=%s error=%v", res, err)
+	}
+}

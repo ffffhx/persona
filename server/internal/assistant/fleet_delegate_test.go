@@ -459,3 +459,25 @@ func TestSameAsk(t *testing.T) {
 		}
 	}
 }
+
+func TestAgyReviewRequiresUserEvenWithDelegationEnabled(t *testing.T) {
+	df := newDelegateFleet(t, func(DelegateParams) (DelegateResult, error) { return DelegateResult{Answer: true}, nil })
+	ix := delegateQuestion("ix_agy_review")
+	ix.ToolName = agyTurnReviewTool
+	ix.Questions = []proto.Question{{Question: "核对结果", Options: []proto.QuestionOption{{Label: "已执行"}}}}
+	done := df.ask(ix)
+	waitDelegate(t, "user card", func() bool { return df.pushedFor(ix.ID) != nil })
+	answers := map[string]string{"核对结果": "已执行"}
+	if ok, err := df.s.answerQuestion(ix.MachineID, ix.SessionID, ix.ID, answers, "verified"); ok || err == nil {
+		t.Fatal("accepted answer from assistant")
+	}
+	if _, ok := df.s.pendingIx(ix.ID); !ok || df.delegateCalls() != 0 {
+		t.Fatal("card must remain with user")
+	}
+	if err := df.s.resolve(ix.ID, proto.Resolution{Answers: answers}); err != nil {
+		t.Fatal(err)
+	}
+	if r := answerOf(t, done); r.AnsweredBy != "" || r.Answers["核对结果"] != "已执行" {
+		t.Fatalf("resolution %+v", r)
+	}
+}

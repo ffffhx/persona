@@ -195,23 +195,25 @@ func TestAgyProSharedCompanionDispatch(t *testing.T) {
 			t.Fatalf("start: %s, %v", raw, err)
 		}
 		id := result.Session.SessionID
-		waitFor(t, "node sees the running Pro session", func() bool {
-			for _, s := range n.runtimeOf("agy").sessionsCopy() {
-				if s.SessionID == id && s.AgyExecution != nil && s.AgyExecution.RequestID == "archive" {
-					return true
-				}
-			}
-			return false
-		})
-		if _, err := nodeCall(t, n, "session.archive", map[string]string{"session_id": id}); err != nil {
-			t.Fatal(err)
+		// Archive on the start reply, before waiting for any inventory push.
+		raw, err = nodeCall(t, n, "session.archive", map[string]string{"session_id": id})
+		var receipt nativeArchiveResult
+		if err != nil || json.Unmarshal(raw, &receipt) != nil || !receipt.Settled {
+			t.Fatalf("archive immediately after start: %s, %v", raw, err)
 		}
 		query := `const db = new (require("node:sqlite").DatabaseSync)(process.argv[1], {readOnly:true});
-const row = db.prepare("SELECT state,evidence FROM turns WHERE request='archive'").get();
+const row = db.prepare("SELECT state,evidence FROM turns WHERE raw=? AND request='archive'").get(process.argv[2]);
 console.log(row.state, JSON.parse(row.evidence).outcome);`
-		got, err := exec.Command(js, "-e", query, filepath.Join(root, ".persona-pro-sessions.sqlite")).Output()
+		got, err := exec.Command(js, "-e", query, filepath.Join(root, ".persona-pro-sessions.sqlite"), strings.TrimPrefix(id, "agy-pro-")).Output()
 		if err != nil || strings.TrimSpace(string(got)) != "settled cancelled" {
 			t.Fatalf("archived turn: %s, %v", got, err)
+		}
+		// Retry after an acknowledgement was lost. The now idle owner has no new turn to cancel.
+		for _, method := range []string{"session.archive", "session.unarchive"} {
+			raw, err = nodeCall(t, n, method, map[string]string{"session_id": id})
+			if err != nil || json.Unmarshal(raw, &receipt) != nil || !receipt.Settled {
+				t.Fatalf("%s on settled owner: %s, %v", method, raw, err)
+			}
 		}
 	})
 

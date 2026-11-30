@@ -1,8 +1,11 @@
 package assistant
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -202,4 +205,109 @@ func TestNativeArchiveAfterArchiveAndClose(t *testing.T) {
 		v := ft.s.nativeArchiveView("mac", row.SessionID)
 		return v != nil && v.Archived && v.State == nativeArchiveDone
 	})
+}
+
+// The user's archive request reaches a node that can delay its receipt until
+// the in-flight turn has settled, or disconnect and leave a recovery question.
+func TestSharedProArchiveWaitsBeforeWriting(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		status int
+	}{
+		{"settled", http.StatusOK}, {"plain ok", http.StatusConflict},
+		{"disconnect", http.StatusBadGateway}, {"timeout", http.StatusGatewayTimeout},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ft, _ := archiveTestService(t)
+			row := proto.Session{SessionID: "agy-pro-test", Agent: "agy", SourceInstanceID: "agy",
+				Status: proto.StatusWorking, UpdatedAt: time.Now(), AgyExecution: &proto.AgyExecution{Profile: "pro", RequestID: "archive-job"}}
+			ft.d.setSessions("mac", []proto.Session{row})
+			nn := playNativeNode(ft, "mac")
+			entered, release := make(chan struct{}, 1), make(chan struct{})
+			ctx := t.Context()
+			if tt.name == "timeout" {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, 500*time.Millisecond)
+				defer cancel()
+			}
+			nn.set(func(method string) (any, error) {
+				select {
+				case entered <- struct{}{}:
+				default:
+				}
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(5 * time.Second):
+					return nil, errors.New("test receipt timed out")
+				}
+				switch tt.name {
+				case "disconnect":
+					return nil, errors.New("node disconnected")
+				case "plain ok":
+					return map[string]any{"ok": true, "native": "unsupported"}, nil
+				default:
+					return map[string]any{"settled": true, "native": "unsupported"}, nil
+				}
+			})
+			w := httptest.NewRecorder()
+			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", nil)
+			r.SetPathValue("sid", row.SessionID)
+			r.Header.Set(RoleHeader, roleFull)
+			done := make(chan struct{})
+			go func() {
+				ft.s.setAgentSessionArchive(w, r, "mac", true)
+				close(done)
+			}()
+			select {
+			case <-entered:
+			case <-done:
+				t.Fatalf("request returned before contacting the node: %d %s", w.Code, w.Body)
+			case <-time.After(3 * time.Second):
+				t.Fatal("node never received archive request")
+			}
+			checkRecord := func(want bool) {
+				t.Helper()
+				var rows map[string]agentArchive
+				found, err := ft.st.Setting(t.Context(), agentArchivesKey, &rows)
+				if err != nil || (found && rows[runtimeListID("mac", row.SessionID)].Archived) != want ||
+					archivedIDs(t, ft.s)[row.SessionID] != want {
+					t.Fatalf("want archived=%v, stored=%v, err=%v", want, rows, err)
+				}
+			}
+			checkRecord(false)
+			card := proto.Interaction{ID: "pro-review", MachineID: "mac", SessionID: row.SessionID, Kind: proto.IxQuestion}
+			if tt.name == "disconnect" || tt.name == "timeout" {
+				ft.s.fleet.mu.Lock()
+				ft.s.ixMapLocked()[card.ID] = &pending{ix: card}
+				ft.s.fleet.mu.Unlock()
+			}
+			if tt.name != "timeout" {
+				close(release)
+			}
+			select {
+			case <-done:
+			case <-time.After(4 * time.Second):
+				t.Fatal("archive handler did not finish")
+			}
+			if w.Code != tt.status {
+				t.Fatalf("HTTP %d: %s", w.Code, w.Body)
+			}
+			checkRecord(tt.status == http.StatusOK)
+			if tt.name == "disconnect" || tt.name == "timeout" {
+				got := ft.s.pendingInteractions()
+				rows := ft.s.decorated("mac")
+				if len(got) != 1 || got[0].ID != card.ID || len(rows) != 1 || rows[0].Archived || rows[0].PendingInteractions != 1 {
+					t.Fatalf("recovery lost: cards=%v rows=%v", got, rows)
+				}
+			}
+			if tt.status != http.StatusOK && ft.s.nativeArchiveView("mac", row.SessionID) != nil {
+				t.Fatal("unconfirmed archive scheduled for background retry")
+			}
+			if calls := nn.calls(); len(calls) != 1 || calls[0] != "session.archive "+row.SessionID {
+				t.Fatalf("node calls: %v", calls)
+			}
+		})
+	}
 }

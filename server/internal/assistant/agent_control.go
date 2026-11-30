@@ -103,7 +103,11 @@ func (s *Service) toolAgentInterrupt(ctx context.Context, machine, self string, 
 			return "", fmt.Errorf("stop: %w", err)
 		}
 		s.logf("agent_interrupt %s on %s (from %s)", short(c.SessionID), am.ID, short(self))
-		stopped = res.Settled || s.interruptLanded(ctx, am.ID, c.SessionID)
+		stopped = res.Settled
+		if !stopped && c.AgyExecution != nil && c.AgyExecution.Profile == "pro" {
+			return fmt.Sprintf("Asked %s on %s to stop. Its terminal receipt is pending. Check the original turn before continuing.", agentLabel(c), am.Name), nil
+		}
+		stopped = stopped || s.interruptLanded(ctx, am.ID, c.SessionID)
 	}
 	if then == "" {
 		if !working {

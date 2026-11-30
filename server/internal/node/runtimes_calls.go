@@ -284,14 +284,25 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		return okResult(err), err, true
 	case "session.archive", "session.unarchive":
 		// Its own archive (archive.go): one that has none keeps the archive Persona's alone.
-		if !caps.Archive && method == "session.archive" && h.id() == agyRuntimeID {
-			// Persona owns the reversible archive. Let the shared Pro owner finish
-			// cancelling this session before acknowledging the archive to the manager.
-			if s, ok := h.row(p.SessionID); ok && s.AgyExecution != nil && s.AgyExecution.Profile == "pro" {
-				if _, err := call("session.interrupt", map[string]any{"session_id": p.SessionID}); err != nil {
-					return nil, err, true
-				}
+		if h.id() == agyRuntimeID && n.sharedProArchive(h, p.SessionID) {
+			intent := "archive"
+			if method == "session.unarchive" {
+				intent = "restore_archive"
 			}
+			out, err := call("session.interrupt", map[string]any{"session_id": p.SessionID, intent: true})
+			if err != nil {
+				return nil, err, true
+			}
+			var receipt struct {
+				ArchiveReady bool `json:"archive_ready"`
+			}
+			// Earlier companions can return settled for an interrupt without installing the archive fence.
+			if json.Unmarshal(out, &receipt) != nil || !receipt.ArchiveReady {
+				return nil, refusal("archive_unconfirmed", "Antigravity Pro has not confirmed the archive operation", nil), true
+			}
+			result := archiveUnsupported("Persona owns this session's archive")
+			result.Settled = true
+			return result, nil, true
 		}
 		if !caps.Archive || strings.Contains(p.SessionID, subagentSep) {
 			return archiveUnsupported(label + " has no archive the node can drive"), nil, true
@@ -349,6 +360,27 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		return nil, errRuntimeUnsupported(label, "这个操作"), true
 	}
 	return nil, nil, false
+}
+
+// A start reply or earlier list identifies a shared owner even between list
+// pushes. Older starts can also be identified by their scoped Pro address
+// and an explicitly enrolled Pro launcher on the serving companion.
+func (n *Node) sharedProArchive(h *runtimeConn, id string) bool {
+	n.runtimes.mu.Lock()
+	known := n.runtimes.known[id]
+	n.runtimes.mu.Unlock()
+	if known.sharedPro {
+		return true
+	}
+	if row, ok := h.row(id); ok && row.AgyExecution != nil {
+		return row.AgyExecution.Profile == "pro"
+	}
+	raw, scoped := strings.CutPrefix(id, "agy-pro-")
+	if !scoped || !uuidRe.MatchString(strings.ToLower(raw)) {
+		return false
+	}
+	pro, ok := h.launcherNamed("agy-pro")
+	return ok && pro.AgySharedSessions
 }
 
 func (n *Node) runtimeStatus(h *runtimeConn, id string) string {

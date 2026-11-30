@@ -25,11 +25,13 @@ import (
 // the user is asked as before: a question never waits on it. Permissions, plans, terminal dialogs and forms are never
 // delegated.
 
+const agyTurnReviewTool = "agy_turn_review"
+
 // delegable: ix is a question the assistant decides on first. When it is, ix is noted as being answered by the
 // assistant at once (claimDelegate), so the same question of the same agent coming while it decides goes to the user;
 // forget takes the note back when no answer goes. forget is nil when ix is not delegable.
 func (s *Service) delegable(ix proto.Interaction) (forget func()) {
-	if ix.Kind != proto.IxQuestion || len(ix.Questions) == 0 || len(ix.Fields) > 0 || ix.ToolName == "ask_user" || !asksForInput(ix) {
+	if ix.Kind != proto.IxQuestion || len(ix.Questions) == 0 || len(ix.Fields) > 0 || ix.ToolName == "ask_user" || ix.ToolName == agyTurnReviewTool || !asksForInput(ix) {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

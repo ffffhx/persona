@@ -104,6 +104,26 @@ function deps(over: Partial<ArchiveDeps> = {}) {
 }
 
 describe("archiving", () => {
+  it("offers an explicit archive for a Pro turn and keeps pending questions visible", () => {
+    const running: Session = { ...open, status: "working", state: "working", agy_execution: { profile: "pro", request_id: "turn" } };
+    expect(archiveOffers(running, [AGENT_ARCHIVES_FEATURE]).archive).toBe("ok");
+    expect(archiveOffers({ ...running, pending_interactions: 1 }, [AGENT_ARCHIVES_FEATURE]).archive).toBe("busy");
+  });
+
+  it.each([true, false])("keeps the Pro review card available while archive is pending (receipt %s)", async (confirmed) => {
+    const s = { ...open, agy_execution: { profile: "pro" } };
+    let settle!: () => void;
+    const { d, notes } = deps({ archive: () => new Promise((resolve, reject) => {
+      settle = () => confirmed ? resolve({}) : reject(new Error("owner disconnected"));
+    }) });
+    const call = archiveAgent(s, false, d);
+    expect(notes[0].tone).toBe("info");
+    expect(d.drop).not.toHaveBeenCalled();
+    settle();
+    expect((await call).ok).toBe(confirmed);
+    expect(d.drop).toHaveBeenCalledTimes(confirmed ? 1 : 0);
+  });
+
   it("takes the row out at once, says so and offers Undo, which restores it", async () => {
     const { d, notes } = deps();
     expect((await archiveAgent(open, false, d)).ok).toBe(true);

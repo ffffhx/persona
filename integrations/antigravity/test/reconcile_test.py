@@ -31,6 +31,7 @@ class Reconciliation(unittest.TestCase):
             root = Path(tmp)
             db = sqlite3.connect(root / ".persona-pro-sessions.sqlite")
             with db:
+                db.execute("CREATE TABLE operations(raw,request,operation,kind,status)")
                 db.execute("CREATE TABLE starts(raw,request,generation,ready)")
                 db.execute("CREATE TABLE turns(raw,request,generation,state,evidence)")
                 for key in ("completed", "missing", "live", "unknown", "wrong-generation", "no-evidence"):
@@ -52,8 +53,18 @@ class Reconciliation(unittest.TestCase):
                 fcntl.flock(owner, fcntl.LOCK_EX)
                 self.assertNotEqual(subprocess.run(cli, capture_output=True).returncode, 0)
                 self.assertEqual(db.execute("SELECT count(*) FROM turns WHERE state='inflight'").fetchone(), (6,))
-            self.assertEqual(json.loads(subprocess.check_output(cli)), dict(settled=2, retained=4))
-            self.assertEqual(json.loads(subprocess.check_output(cli)), dict(settled=0, retained=4))
+            with db:
+                db.execute("INSERT INTO turns VALUES('s','conflict','g','inflight',NULL)")
+                db.execute("INSERT INTO operations VALUES('s','conflict','cmd','execute','completed')")
+            entries = json.loads(manifest.read_text())
+            entries.append(dict(example, request="conflict", delivery="never_sent", files="absent",
+                                receipt="absent", preconditions_match=True))
+            manifest.write_text(json.dumps(entries))
+            conflict = dict(raw="s", request="conflict", generation="g",
+                            reason="never_sent conflicts with recorded operation execute/completed")
+            self.assertEqual(json.loads(subprocess.check_output(cli)), dict(settled=2, retained=5, conflicts=[conflict]))
+            self.assertEqual(db.execute("SELECT state,evidence FROM turns WHERE request='conflict'").fetchone(), ("inflight", None))
+            self.assertEqual(json.loads(subprocess.check_output(cli)), dict(settled=0, retained=5, conflicts=[conflict]))
             outcomes = {k: json.loads(v)["outcome"] for k, v in db.execute(
                 "SELECT request,evidence FROM turns WHERE state='settled'")}
             self.assertEqual(outcomes, dict(completed="executed", missing="not_executed"))
@@ -67,6 +78,7 @@ class Reconciliation(unittest.TestCase):
             db = sqlite3.connect(root / ".persona-pro-sessions.sqlite")
             with db:
                 db.execute("CREATE TABLE turns(raw,request,generation,state,evidence)")
+                db.execute("CREATE TABLE operations(raw,request,operation,kind,status)")
                 db.execute("CREATE TABLE starts(raw,request,generation,ready)")
                 db.execute("CREATE TABLE start_reviews(request,generation,evidence)")
                 db.execute("INSERT INTO starts VALUES(NULL,'task','owner/1',0)")
@@ -88,6 +100,7 @@ class Reconciliation(unittest.TestCase):
             root = Path(tmp)
             db = sqlite3.connect(root / ".persona-pro-sessions.sqlite")
             with db:
+                db.execute("CREATE TABLE operations(raw,request,operation,kind,status)")
                 db.execute("CREATE TABLE starts(raw,request,generation,ready)")
                 db.execute("INSERT INTO starts VALUES('s','t','start-gen',0)")
                 db.execute("CREATE TABLE turns(raw,request,generation,state,evidence)")

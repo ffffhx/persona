@@ -1,3 +1,4 @@
+import { nativeTerminal } from './native-summary-fixture.mjs'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -185,6 +186,7 @@ for (const [label, outcome] of [['已核对，未执行', 'not_executed'], ['已
       await until('old child started', () => f.jobs().length === 1)
       process.kill(f.calls()[0].pid, 'SIGKILL')
       await until('detached job ended', () => f.jobs().length === 2)
+      nativeTerminal(f.root, old.slice(8), original)
     } else {
       await until('old ACP disconnected before tool dispatch', () => f.calls().some(c => c.method === 'session/load'))
     }
@@ -319,12 +321,117 @@ test('a card answer rechecks native activity before settling the selected turn',
   const card = await until('card issued', () => f.node.asked.find(ix => ix.session_id === id))
   const native = new DatabaseSync(join(f.root, 'conversation_summaries.db'))
   t.after(() => native.close())
-  native.exec('CREATE TABLE conversation_summaries(conversation_id,status,not_fully_idle,killed,step_count,title,workspace_uris,last_modified_time)')
-  native.prepare("INSERT INTO conversation_summaries VALUES(?,'CASCADE_RUN_STATUS_RUNNING',1,0,1,'','[]','')").run(id.slice(8))
+  native.prepare("INSERT OR REPLACE INTO conversation_summaries VALUES(?,'CASCADE_RUN_STATUS_RUNNING',1,0,1,'','[]','')").run(id.slice(8))
   const db = new DatabaseSync(join(f.root, '.persona-pro-sessions.sqlite'), { readOnly: true })
   t.after(() => db.close())
   answer({ answers: { [card.questions[0].question]: '已执行' } })
   await until('old answer discarded', () => db.prepare("SELECT attempt FROM turn_review_cards WHERE request='stale-card'").get()?.attempt)
   assert.equal(db.prepare("SELECT state FROM turns WHERE request='stale-card'").get().state, 'inflight')
   assert.equal(f.calls().filter(c => c.method === 'session/prompt').length, 1)
+})
+
+test('dead ACP with a surviving child and missing summary keeps the turn even after human confirmation', async t => {
+  const f = await setup(t)
+  const id = await f.start('detached 5000', 'detached')
+  await until('real child started', () => f.jobs().length === 1)
+  process.kill(f.calls()[0].pid, 'SIGKILL')
+  f.node.resolve = ix => ({ answers: { [ix.questions[0].question]: '已执行' } })
+  f.node.setHub(true)
+  await until('rejected click yields a new card', () => f.node.asked.filter(ix => ix.session_id === id).length >= 2)
+  assert.equal(f.jobs().length, 1)
+  assert.equal(existsSync(join(f.root, 'conversation_summaries.db')), false)
+  const db = new DatabaseSync(join(f.root, '.persona-pro-sessions.sqlite'), { readOnly: true })
+  try { assert.equal(db.prepare("SELECT state FROM turns WHERE request='detached'").get().state, 'inflight') } finally { db.close() }
+  await f.start('independent 10', 'fresh')
+  await until('both bounded children end', () => f.jobs().filter(j => j.event === 'end').length === 2, 10000)
+  assert.equal(f.calls().filter(c => c.method === 'session/prompt').length, 2)
+})
+
+for (const failure of ['assistant', 'locked', 'different input']) {
+  test(`recovery rejects ${failure} and requires a fresh user click after repair`, async t => {
+    const f = await setup(t)
+    const id = await f.start('crash-before-tool', 'lost')
+    const db = new DatabaseSync(join(f.root, '.persona-pro-sessions.sqlite'), { readOnly: true })
+    t.after(() => db.close())
+    const status = () => db.prepare("SELECT state FROM turns WHERE request='lost'").get().state
+    const offers = []
+    f.node.resolve = ix => new Promise(resolve => offers.push({ id: ix.id, answer: fields =>
+      resolve({ answers: { [ix.questions[0].question]: '已执行' }, ...fields }) }))
+    f.node.setHub(true)
+    await until('first offer', () => offers.length)
+    assert.equal(f.node.asked[0].tool_name, 'agy_turn_review')
+    const summary = new DatabaseSync(join(f.root, 'conversation_summaries.db'))
+    t.after(() => summary.close())
+    if (failure === 'locked') summary.exec('BEGIN EXCLUSIVE')
+    if (failure === 'different input') nativeTerminal(f.root, id.slice(8), 'previous request')
+    offers[0].answer(failure === 'assistant' ? { answered_by: 'assistant' } : {})
+    await until('fresh card after rejected answer', () => offers.length === 2)
+    if (failure === 'locked') summary.exec('ROLLBACK')
+    if (failure === 'different input') nativeTerminal(f.root, id.slice(8), 'crash-before-tool', true)
+    assert.notEqual(offers[1].id, offers[0].id)
+    assert.equal(status(), 'inflight')
+    offers[1].answer({})
+    await until('fresh human answer settles turn', () => status() === 'settled')
+    assert.equal(f.calls().filter(c => c.method === 'session/prompt').length, 1)
+  })
+}
+
+test('interrupting native RUNNING without a local reservation never claims settlement', async t => {
+  const f = await setup(t)
+  const id = await f.start('', 'open')
+  nativeTerminal(f.root, id.slice(8), 'external')
+  const db = new DatabaseSync(join(f.root, 'conversation_summaries.db'))
+  db.exec("UPDATE conversation_summaries SET status='CASCADE_RUN_STATUS_RUNNING',not_fully_idle=1")
+  db.close()
+  assert.deepEqual(await f.node.peer.call('session.interrupt', { session_id: id }), { ok: true })
+})
+
+test('a cold owner publishes the historical bare Pro card only on the unique physical address', async t => {
+  const f = await setup(t)
+  const raw = '12345678-1234-1234-1234-123456789abc'
+  const bare = 'agy-' + raw
+  const logs = join(f.root, 'brain', raw, '.system_generated', 'logs')
+  mkdirSync(logs, { recursive: true })
+  writeFileSync(join(logs, 'transcript_full.jsonl'), '')
+  await f.send(bare, 'crash-before-tool', 'historical')
+  const db = new DatabaseSync(join(f.root, '.persona-pro-sessions.sqlite'), { readOnly: true })
+  t.after(() => db.close())
+  await until('old owner recorded bare address', () => db.prepare('SELECT address FROM sessions WHERE raw=?').get(raw)?.address === bare && existsSync(join(f.root, 'conversation_summaries.db')))
+  await f.runtime.stop()
+  await f.connect({ hub: true })
+  let resolve
+  f.node.resolve = () => new Promise(r => { resolve = r })
+  const card = await until('original agent receives card', () => f.node.asked.find(ix => ix.session_id === bare))
+  assert.equal(f.node.last('runtime.sessions').sessions.filter(row => row.session_id.endsWith(raw)).length, 1)
+  const collision = join(f.home, '.gemini', 'antigravity-cli', 'brain', raw, '.system_generated', 'logs')
+  mkdirSync(collision, { recursive: true })
+  writeFileSync(join(collision, 'transcript.jsonl'), '')
+  resolve({ answers: { [card.questions[0].question]: '已执行' } })
+  await until('ambiguous address removed from inventory', () => !f.node.last('runtime.sessions').sessions.some(row => row.session_id === bare))
+  assert.equal(db.prepare("SELECT state FROM turns WHERE request='historical'").get().state, 'inflight')
+})
+
+test('archive receipt fences new sends across a cold restart until the owner processes restore', async t => {
+  const f = await setup(t)
+  const id = await f.start('archive 10000', 'initial')
+  const control = flags => f.node.peer.call('session.interrupt', {session_id: id, ...flags})
+  assert.deepEqual(await control({archive:true}), {ok:true, archive_ready:true, settled:true})
+  await assert.rejects(f.send(id, 'raced 10', 'raced'), {code:'session_archived'})
+  await f.runtime.stop()
+  await f.connect()
+  await assert.rejects(f.send(id, 'raced 10', 'raced'), {code:'session_archived'})
+  assert.deepEqual(await control({archive:true}), {ok:true, archive_ready:true})
+  assert.deepEqual(await control({restore_archive:true}), {ok:true, archive_ready:true})
+  await f.send(id, 'restored 10', 'raced')
+  await until('restored send completed', () => f.jobs().some(j => j.id === 'restored' && j.event === 'end'))
+  assert.equal(f.calls().filter(c => c.method === 'session/prompt').length, 2)
+})
+
+test('ordinary prompt ok after cancel retains the exact request without terminal evidence', async t => {
+  const f = await setup(t)
+  const id = await f.start('cancel-no-receipt 6000', 'unconfirmed')
+  await until('job started', () => f.jobs().length === 1)
+  await assert.rejects(f.node.peer.call('session.interrupt', {session_id: id}), {code:'agy_recovery_required'})
+  const db = new DatabaseSync(join(f.root, '.persona-pro-sessions.sqlite'), {readOnly:true})
+  try { assert.equal(db.prepare("SELECT state FROM turns WHERE request='unconfirmed'").get().state, 'inflight') } finally { db.close() }
 })

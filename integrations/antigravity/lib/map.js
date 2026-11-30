@@ -369,6 +369,14 @@ export function readTranscript(brainDir, full = false) {
   }
 }
 
+export function nativeActivity(summary) {
+  if (summary?.killed && (summary.status === 'CASCADE_RUN_STATUS_RUNNING' || summary.not_fully_idle)) return 'unknown'
+  if (nativeWorking(summary)) return 'running'
+  if (summary?.killed === 1 || (summary?.status === 'CASCADE_RUN_STATUS_IDLE' &&
+      summary.not_fully_idle === 0 && summary.killed === 0)) return 'terminal'
+  return 'unknown'
+}
+
 export function nativeWorking(summary) {
   return !summary?.killed && (summary?.status === 'CASCADE_RUN_STATUS_RUNNING' || Boolean(summary?.not_fully_idle))
 }

@@ -325,3 +325,40 @@ func TestCodexSubcommandShellBash(t *testing.T) {
 		})
 	}
 }
+
+func TestSharedProArchiveRequiresOwnerReceipt(t *testing.T) {
+	withShellLaunchers(t)
+	n, hub := runtimeNode(t)
+	assistantHub(hub)
+	// A historical bare address identifies shared Pro only through its owner.
+	const id = "agy-01a1b2c3-0000-7000-8000-000000000001"
+	h := dialRuntime(t, n, agyProfileHello(n.home))
+	h.answer = func(method string, params json.RawMessage) (any, error) {
+		if method == "session.start" {
+			return map[string]any{"session": proto.Session{SessionID: id, Cwd: n.home, Status: proto.StatusIdle,
+				AgyExecution: &proto.AgyExecution{Profile: "pro"}}}, nil
+		}
+		return map[string]any{"ok": true}, nil
+	}
+	if _, err := nodeCall(t, n, "session.start", map[string]string{"launcher": "agy-pro", "cwd": n.home}); err != nil {
+		t.Fatal(err)
+	}
+	// An inventory taken before start can arrive after it. The Node still
+	// knows which runtime accepted the start and its settlement requirement.
+	if err := h.peer.Notify("runtime.sessions", map[string]any{"sessions": []proto.Session{}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "start row absent", func() bool { return n.runtimes.ownerOf(id) == nil })
+	raw, err := nodeCall(t, n, "session.archive", map[string]string{"session_id": id})
+	if rpcCode(err) != "archive_unconfirmed" {
+		t.Fatalf("plain ok counted as an archive receipt: %s, %v", raw, err)
+	}
+	calls := h.got("session.interrupt")
+	var p struct {
+		SessionID string `json:"session_id"`
+		Archive   bool   `json:"archive"`
+	}
+	if len(calls) != 1 || json.Unmarshal(calls[0], &p) != nil || p.SessionID != id || !p.Archive {
+		t.Fatalf("archive interrupt: %s", calls)
+	}
+}

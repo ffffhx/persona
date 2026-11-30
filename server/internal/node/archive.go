@@ -43,6 +43,7 @@ const (
 
 // nativeArchiveResult is what session.archive / session.unarchive answer.
 type nativeArchiveResult struct {
+	Settled bool   `json:"settled,omitempty"` // the shared Pro owner confirmed archive settlement
 	Native  string `json:"native"`            // done | unsupported
 	Already bool   `json:"already,omitempty"` // it was so before the call
 	Via     string `json:"via,omitempty"`     // app_server | cli | runtime
