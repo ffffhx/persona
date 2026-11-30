@@ -926,9 +926,15 @@ export function NeedsYouRow({ item, open, onToggle }: { item: NeedsYouItem; open
     opened.current = open;
     if (!first || !row) return;
     // A card taller than the list shows its top: "nearest" would leave its question and buttons below the fold.
+    const list = row.closest("[data-tray-list]");
+    const sidebar = row.closest<HTMLElement>("[data-sidebar-rows]");
+    let sidebarTop = sidebar?.scrollTop;
+    let trayTop = list?.scrollTop;
     const reveal = () => {
-      const list = row.closest("[data-tray-list]");
+      if (sidebar && (sidebar.scrollTop !== sidebarTop || list?.scrollTop !== trayTop)) return;
       row.scrollIntoView?.({ block: list && row.offsetHeight > list.clientHeight ? "start" : "nearest" });
+      sidebarTop = sidebar?.scrollTop;
+      trayTop = list?.scrollTop;
     };
     reveal();
     // The card's body loads after the row opens (a lazy chunk): align again as the row grows, for a moment, so the

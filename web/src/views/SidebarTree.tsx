@@ -32,7 +32,7 @@ import { type GoFn, GroupCount, holdsRow, type NodeMenuFn, type RegFn, rowKey, t
 import { NavRow, SessionRow } from "./SidebarRows";
 import { WindowedRows } from "./WindowedRows";
 import { workspacePinTime, type WorkspaceTarget } from "../lib/workspace-catalog";
-import { selectWorkspace, useWorkspaceSelection } from "../lib/workspace-selection";
+import { selectWorkspace, takeWorkspaceReveal, useWorkspaceSelection } from "../lib/workspace-selection";
 import { DirectionCountsText, DirectionStateText } from "./DirectionMarks";
 
 export type TreeRowProps = { machineLabel: MachineLabel; showHost?: boolean; /** No space · computer at a row's end (the sidebar's 常驻 rows, nested deep, #4352). */ noContext?: boolean; /** Before each agent row's glide key and its children's fold key: a second copy of a row (the sidebar's 常驻 tree) keeps its own, apart from the Agents list's. */ keyPrefix?: string; reg: RegFn; hover: (k: string | null) => void; activeKey: string; go: GoFn; onRowMenu?: RowMenuFn; onNavigate?: () => void };
@@ -134,7 +134,7 @@ function BranchEnd({ n, state, label }: { n: number; state?: TreeState; label?: 
  */
 export function TreeBranch({ branch, top, folded, onToggle, toggleLabel, icon, title, info, end, empty, children }: { branch: string; top?: boolean; folded: boolean; /** None: nothing to unfold, the title stays in the column. */ onToggle?: () => void; toggleLabel: string; icon?: IconName; title: React.ReactNode; info?: React.ReactNode; end: React.ReactNode; empty?: string; children?: React.ReactNode }) {
   const row = (
-    <div data-tree-branch-row className="relative z-10 flex w-full min-w-0 select-none items-center gap-1.5 rounded-control py-1 pl-2 pr-2 text-label text-ink-2 hover:bg-hover">
+    <div data-tree-branch-row={branch} className="relative z-10 flex w-full min-w-0 select-none items-center gap-1.5 rounded-control py-1 pl-2 pr-2 text-label text-ink-2 hover:bg-hover">
       {onToggle ? (
         <button type="button" aria-expanded={!folded} aria-label={toggleLabel} onClick={onToggle} className="touch-hit flex shrink-0 items-center">
           <BranchChevron folded={folded} />
@@ -352,7 +352,8 @@ function RepoWorktreeRows({ w, repo, row, activeKey, go, selected, ...actions }:
   useLayoutEffect(() => {
     const row = selectedRow.current;
     if (selected !== w.key || !row || row.closest("[inert]") || !row.getClientRects().length) return;
-    row.scrollIntoView?.({ block: "nearest" });
+    const sidebar = row.closest("[data-sidebar-rows]");
+    if (!sidebar || takeWorkspaceReveal(sidebar)) row.scrollIntoView?.({ block: "nearest" });
   }, [selected, w.key]);
   const mutes = useStore((st) => st.mutes);
   const running = w.sessions.filter((s) => !isQuiet(s, mutes)).length;

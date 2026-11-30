@@ -326,6 +326,7 @@ export function Collapse({ open, children, className = "", clipClassName = "", l
   const unclippedNow = unclipped && shown && !moving;
   return (
     <div
+      data-sidebar-fold-moving={sidebarFold && moving || undefined}
       className={`grid ${sidebarFold && !unclippedNow ? "overflow-hidden [contain:layout_paint]" : ""} ${sidebarFold ? "transition-[grid-template-rows]" : "transition-[grid-template-rows,opacity] duration-300"} ${className}`}
       style={{
         gridTemplateRows: shown ? "1fr" : "0fr",

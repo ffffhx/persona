@@ -113,6 +113,7 @@ beforeEach(() => {
   vi.stubGlobal("WebSocket", FakeSocket);
   vi.stubGlobal("fetch", vi.fn((url: string) => {
     const path = new URL(url, "http://hub.example.com").pathname;
+    if (path === "/api/v1/usage/refresh") return Promise.resolve(new Response(null, { status: 404 }));
     const answers: Record<string, unknown> = {
       "/api/v1/sessions": { sessions: [agent] },
       "/api/v1/machines": { machines },

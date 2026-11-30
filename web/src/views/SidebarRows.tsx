@@ -1,6 +1,6 @@
 // The sidebar's rows: Persona's main conversation, the pinned heading, a page's row, an agent's row and the personal
 // agents. Imports only SidebarParts among the sidebar's files.
-import { memo, useCallback, useMemo, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../i18n";
 import { awaitsReply, justFinished, sessionSource, sourceName } from "../lib/agent-groups";
 import { addSection, arrangeSessions, assignSection, GROUP_LABEL, isDefaultView, providerLabel, refreshAgentSessions, removeSection, resetView, setView, SHOW_LABEL, SORT_LABEL, toggleProvider, togglePin, totalUnread, updateAgentPrefs, useAgentList, useAgentPrefs, viewOf, type AgentPrefs, type AgentSession, type GroupBy, type ShowMode, type SortBy } from "../lib/agents";
@@ -61,6 +61,7 @@ export const PersonaRow = memo(function PersonaRow({ reg, hover, active, go, mai
   const link = (
     <a
       ref={ref}
+      data-sidebar-row-key="persona"
       href={href(to)}
       onClick={go(to)}
       {...(onMenu ? contextMenuProps((at, el) => onMenu(el, at)) : {})}
@@ -133,6 +134,7 @@ export const NavRow = memo(function NavRow({ k, reg, hover, active, to, go, icon
   const link = (
     <a
       ref={ref}
+      data-sidebar-row-key={k}
       {...(onMenu ? contextMenuProps((at, el) => onMenu(at, el, false)) : {})}
       href={href(to)}
       title={title}
@@ -327,6 +329,7 @@ export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, acti
   const link = (
     <a
       ref={regRow}
+      data-sidebar-row-key={k}
       href={href(to)}
       onClick={(event) => { rememberSessionRow(row); go(to)(event); }}
       // right click (at the pointer), the menu key and Shift+F10 (beside the row): the row's menu, the same as its ⋯
@@ -553,6 +556,10 @@ const LegacyPersonalAgents = memo(function LegacyPersonalAgents({ reg, hover, ac
   const [folded, toggle] = useFolded("personal-agents", false, { holds: activeKey.startsWith("a:") });
   const [q, setQ] = useState("");
   const [searching, setSearching] = useState(false);
+  const searchInput = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (searching) searchInput.current?.focus({ preventScroll: true });
+  }, [searching]);
   const [all, setAll] = useState<Record<string, boolean>>({});
   const menu = useMenu();
   const [page, setPage] = useState<MenuPage>("root");
@@ -602,7 +609,7 @@ const LegacyPersonalAgents = memo(function LegacyPersonalAgents({ reg, hover, ac
       </div>}
       {(searching || q) && (
         <input
-          autoFocus
+          ref={searchInput}
           value={q}
           onChange={(e) => setQ(e.target.value)}
           onKeyDown={(e) => {
@@ -665,6 +672,7 @@ export const AgentRow = memo(function AgentRow({ s, reg, hover, active, go, pinn
     }}>
       <a
         ref={regRow}
+        data-sidebar-row-key={k}
         href={href(to)}
         onClick={go(to)}
         onMouseEnter={() => hover(k)}
