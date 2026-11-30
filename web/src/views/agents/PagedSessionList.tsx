@@ -1,6 +1,6 @@
 // Bounded collection views: filters/counts belong to the server; only the loaded prefix lives in React.
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { elementScroll, useVirtualizer } from "@tanstack/react-virtual";
 import { t } from "../../i18n";
 import { api, errorText } from "../../lib/api";
 import { onShownHint } from "../../lib/shown-hints";
@@ -25,6 +25,7 @@ import { sameValue } from "../../lib/stable-lines";
 import { lazyPage } from "../../lib/lazy-page";
 import { NeedsCount, ShowMoreRow } from "../SidebarSection";
 import type { GroupedSessionsProps, GroupedSource } from "./GroupedSessions";
+import { recordSidebarSizeAdjustment } from "../sidebar-scroll-anchor";
 import { useSessionGroups } from "./use-session-groups";
 
 // The list drawn by group is a chunk of its own, loaded when a Browse by is chosen (or was, last time): the default
@@ -315,10 +316,26 @@ export function PagedSessionList<T>({ root, path, identity, compare, removeIdent
 
   const container = useRef<HTMLDivElement>(null);
   const [margin, setMargin] = useState(0);
-  const getScrollElement = useCallback(() => scrollParent(container.current), []);
+  const [parent, setParent] = useState<HTMLElement | null>(null);
+  const attach = useCallback((el: HTMLDivElement | null) => {
+    container.current = el;
+    setParent(scrollParent(el));
+  }, []);
+  const getScrollElement = useCallback(() => parent, [parent]);
   const virtual = useVirtualizer({
     count: itemCount,
     getScrollElement,
+    scrollToFn(offset, options, instance) {
+      const el = instance.scrollElement;
+      if (el && options.adjustments && el.hasAttribute("data-sidebar-rows")) {
+        const before = el.scrollTop;
+        elementScroll(offset, options, instance);
+        recordSidebarSizeAdjustment(el, el.scrollTop - before);
+      } else elementScroll(offset, options, instance);
+    },
+    // A list can mount halfway down a shared sidebar (e.g. the first personal Agent).
+    enabled: parent !== null,
+    initialOffset: () => parent?.scrollTop ?? 0,
     estimateSize: () => SESSION_LIST_METRICS.estimate,
     getItemKey: (i) => { const row = rowAt(i); return row === null ? EARLIER_KEY : identity(row); },
     overscan: SESSION_LIST_METRICS.overscan,
@@ -326,7 +343,6 @@ export function PagedSessionList<T>({ root, path, identity, compare, removeIdent
   });
   useLayoutEffect(() => {
     const el = container.current;
-    const parent = getScrollElement();
     if (!el || !parent) return;
     const measure = () => setMargin(el.getBoundingClientRect().top - parent.getBoundingClientRect().top + parent.scrollTop);
     measure();
@@ -334,16 +350,14 @@ export function PagedSessionList<T>({ root, path, identity, compare, removeIdent
     ro.observe(parent);
     if (el.parentElement) ro.observe(el.parentElement);
     return () => ro.disconnect();
-  }, [getScrollElement, page.loaded, dimension, sections, facetError]);
+  }, [parent, page.loaded, dimension, sections, facetError]);
   const totalSize = virtual.getTotalSize();
   const scrolled = useRef(false);
   useEffect(() => {
     scrolled.current = false;
-    const parent = getScrollElement();
-    if (parent) parent.scrollTop = 0;
-  }, [list, getScrollElement]);
+    if (parent && !parent.hasAttribute("data-sidebar-rows")) parent.scrollTop = 0;
+  }, [list, parent]);
   useEffect(() => {
-    const parent = getScrollElement();
     if (!parent) return;
     const maybeMore = () => {
       if (!sections && scrolled.current && hasMore && !page.loadingMore && !page.error &&
@@ -355,7 +369,7 @@ export function PagedSessionList<T>({ root, path, identity, compare, removeIdent
     parent.addEventListener("scroll", scroll, { passive: true });
     maybeMore();
     return () => parent.removeEventListener("scroll", scroll);
-  }, [list, getScrollElement, sections, hasMore, page.loadingMore, page.error, margin, totalSize]);
+  }, [list, parent, sections, hasMore, page.loadingMore, page.error, margin, totalSize]);
 
   const stateTotals = scopeCounts?.state ?? {};
   // the quick filters' numbers, as the complete list counts them: Working without the ones waiting in the background
@@ -472,7 +486,7 @@ export function PagedSessionList<T>({ root, path, identity, compare, removeIdent
         {grouped.error && <ListError text={failureText(grouped.error)} onRetry={grouped.retry} />}
         {allGroups && !allGroups.length && !grouped.error && <p className="px-2 py-2 text-xs text-ink-3">{t("sidebar.no_match")}</p>}
       </>}
-      {!sections && <><div ref={container} data-virtual-sessions className="relative" style={{ height: totalSize }}>
+      {!sections && <><div ref={attach} data-virtual-sessions className="relative" style={{ height: totalSize }}>
         {virtual.getVirtualItems().map((item) => {
           const row = rowAt(item.index);
           return (

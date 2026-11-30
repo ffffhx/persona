@@ -30,7 +30,7 @@ import { countsLabel, directionLabel, totalCounts, useDirectionNames, useLeaderC
 import { SidebarDirectionRow } from "./SidebarDirections";
 import { ConversationRowMenu } from "./ConversationMenu";
 import { conversationPage } from "../lib/conversation-page";
-import { href, navigate, onLinkClick, showsSession, type Route } from "../lib/router";
+import { href, navigate, onLinkClick, routePath, showsSession, type Route } from "../lib/router";
 import { retryFullAgentSessions, useAgentSessions, useFullAgentSessions } from "../lib/sessions";
 import { getState, refresh, refreshTodos, useHubUnreachable, useStore } from "../lib/store";
 import { SESSIONS_SIDE_FOLD_FEATURE } from "../lib/side-fold";
@@ -78,6 +78,7 @@ import type { PageSection } from "../lib/sidebar-pages";
 import { WindowedRows } from "./WindowedRows";
 import { scoped, useScope, useScoped, useScopedInteractions, useScopedMachines, useScopedTodos } from "../lib/current-assistant";
 import { AssistantSwitcher } from "./AssistantSwitcher";
+import { sidebarScrollAnchor } from "./sidebar-scroll-anchor";
 import { sidebarPending } from "./sidebar-pending";
 import { usePendingWorkSessions } from "./sidebar-pending-sessions";
 // Declared in the files split out of this one; re-exported so the files that import them from here stay as they are.
@@ -98,7 +99,7 @@ const MarkSeenDialog = memo(MarkSeenDialogContent);
 /** Brings `el` to the middle of its nearest scrolling ancestor when it is not fully in view (rows loading above it
  *  later still leave it on screen). Not `scrollIntoView`: that also scrolls the clipped (overflow-hidden) box of a
  *  Collapse that is still opening, and it stays scrolled. */
-function reveal(el: HTMLElement): boolean {
+function reveal(el: HTMLElement) {
   for (let p = el.parentElement; p; p = p.parentElement) {
     const o = getComputedStyle(p).overflowY;
     if (o !== "auto" && o !== "scroll") continue;
@@ -111,11 +112,10 @@ function reveal(el: HTMLElement): boolean {
       const heading = group.querySelector<HTMLElement>(":scope > [data-sidebar-group-heading]");
       if (heading && !heading.contains(el)) top = Math.max(top, heading.getBoundingClientRect().bottom);
     }
-    if (r.top >= top && r.bottom <= b.bottom) return false;
+    if (r.top >= top && r.bottom <= b.bottom) return;
     p.scrollTop += r.top + r.height / 2 - (b.top + b.height / 2);
-    return true;
+    return;
   }
-  return false;
 }
 
 /** Keep group headings below Persona at every text size, without doing layout work on scroll. The observer's first
@@ -134,18 +134,22 @@ function useStickyTop(ref: React.RefObject<HTMLElement | null>) {
 
 /** The gliding highlight under a list of rows (Beautiful UI's Sidebar Nav): rows register under their keys, and the
  *  one under the pointer gets the box; the open row has its own fill (CURRENT_ROW), so the box doesn't take it away.
- *  The list is the box's scroll container (`nav`). The open row is kept in view from when it opens until the list is
- *  touched (wheel, pointer, keys): it may come later, and rows loading above it push it down.
+ *  The list is the box's scroll container (`nav`). The open row is kept in view when navigating, including when its
+ *  group mounts late. After that, layout changes preserve the rows the user is reading.
  *  The box is measured after each render and again whenever the list's layout moves without one (#2476): a group
  *  folding or opening (its Collapse animates, then ends), rows arriving or changing height, scrolling. It covers only
  *  the part of its row on show and goes away when the row is folded away or gone (lib/glide.ts).
  *  The row under the pointer is kept in a ref and the box in a small store only GlideHighlight reads: hovering
  *  re-measures and moves the box without re-rendering the list that holds the rows. */
-function useGlide(activeKey: string) {
+function useGlide(activeKey: string, route: Route) {
   const nav = useRef<HTMLDivElement>(null);
   const rows = useRef(new Map<string, HTMLElement>());
-  const lastKey = useRef<string | null>(null);
-  const following = useRef(false);
+  // Opening a terminal Agent may replace /s with /t for the same pane during
+  // the fold animation. Both URLs belong to the same reveal request.
+  const path = (route.name === "session" || route.name === "tab") && route.sid
+    ? routePath({ name: "session", mid: route.mid, sid: route.sid, work: route.work }) : routePath(route);
+  const anchor = useRef<ReturnType<typeof sidebarScrollAnchor> | null>(null);
+  const pending = useRef<{ key: string } | null>(null);
   const hovered = useRef<string | null>(null);
   const [box] = useState(glideStore);
   const active = useRef(activeKey);
@@ -165,17 +169,54 @@ function useGlide(activeKey: string) {
     // only a real move updates
     box.set((b) => (next ? (b.on && sameBox(b.at, next) ? b : { at: next, on: true }) : b.on ? { at: b.at, on: false } : b));
   };
-  useEffect(() => {
+  const revealPending = useCallback(() => {
+    const request = pending.current;
+    if (!request) return;
+    // A canonical tab URL can temporarily have no resolved pane while its
+    // session list loads. Keep the target of the navigation through that gap.
+    if (active.current) request.key = active.current;
+    const open = rows.current.get(request.key);
+    if (!open?.offsetHeight || open.closest("[data-sidebar-fold-moving], [inert]")) return;
+    pending.current = null;
+    reveal(open);
+    anchor.current?.capture();
+    return true;
+  }, []);
+  useLayoutEffect(() => {
     const n = nav.current;
     if (!n) return;
-    const stop = () => (following.current = false);
-    const events = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
-    for (const e of events) n.addEventListener(e, stop, { passive: true });
-    // layout moves the list doesn't re-render for, measured once per frame however many come in it
+    const scroller = n.closest<HTMLElement>("[data-row-scroller]")!;
+    const reading = n.hasAttribute("data-sidebar-rows") ? sidebarScrollAnchor(n) : null;
+    anchor.current = reading;
+    let readerMoved = false;
+    let scrollEnded = false;
     let frame = 0;
     const soon = () => {
-      if (!frame) frame = requestAnimationFrame(() => ((frame = 0), measure.current()));
+      if (!frame) frame = requestAnimationFrame(() => {
+        frame = 0;
+        if (!revealPending()) reading?.restore(readerMoved);
+        if (scrollEnded) readerMoved = false;
+        measure.current();
+      });
     };
+    const input = (event: Event) => {
+      pending.current = null;
+      if (event.type === "wheel" || event.type === "touchmove" || event.target === scroller ||
+          (event instanceof KeyboardEvent && ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key))) {
+        readerMoved = true;
+        scrollEnded = false;
+      }
+    };
+    // Only actual input supersedes a navigation. Browser layout and virtualizer
+    // writes dispatch the same scroll event as a reader moving the scrollbar.
+    const events = ["wheel", "touchstart", "touchmove", "pointerdown", "keydown"] as const;
+    for (const e of events) scroller.addEventListener(e, input, { passive: true });
+    const settled = () => {
+      // The last scroll event and its scrollend can arrive before our frame.
+      scrollEnded = true;
+      soon();
+    };
+    scroller.addEventListener("scrollend", settled);
     const ro = new ResizeObserver(soon);
     sizes.current = ro;
     // the list and its blocks (sections) change height as a group inside folds or opens, and as rows come and go;
@@ -186,30 +227,36 @@ function useGlide(activeKey: string) {
       for (const el of rows.current.values()) ro.observe(el);
     };
     watch();
-    const mo = new MutationObserver(() => (ro.disconnect(), watch(), soon()));
-    mo.observe(n, { childList: true });
-    // a Collapse's transition ending (it may end without a size change, e.g. its opacity) and scrolling inside the list
+    const mo = new MutationObserver((changes) => {
+      if (changes.some((change) => change.target === n)) { ro.disconnect(); watch(); }
+      soon(); // reordering siblings can leave all observed sizes unchanged
+    });
+    mo.observe(n, { childList: true, subtree: true, attributeFilter: ["data-sidebar-fold-moving"] });
+    // The drawer becomes interactive on an ancestor outside the observed subtree.
+    const drawer = n.closest("[data-sidebar-column]");
+    if (drawer) mo.observe(drawer, { attributeFilter: ["inert"] });
     n.addEventListener("transitionend", soon);
-    n.addEventListener("scroll", soon, { passive: true, capture: true });
+    scroller.addEventListener("scroll", soon, { passive: true, capture: true });
     return () => {
-      events.forEach((e) => n.removeEventListener(e, stop));
+      events.forEach((e) => scroller.removeEventListener(e, input));
+      scroller.removeEventListener("scrollend", settled);
       n.removeEventListener("transitionend", soon);
-      n.removeEventListener("scroll", soon, { capture: true });
+      scroller.removeEventListener("scroll", soon, { capture: true });
+      reading?.clear();
+      anchor.current = null;
       mo.disconnect();
       ro.disconnect();
       sizes.current = null;
       cancelAnimationFrame(frame);
     };
-  }, []);
+  }, [revealPending]);
   useLayoutEffect(() => {
-    if (lastKey.current !== activeKey) {
-      lastKey.current = activeKey;
-      following.current = true;
-    }
-    const open = following.current ? rows.current.get(activeKey) : undefined;
-    // a group that opened for it is still growing, and the list can't scroll past its end yet: again once it has
-    if (open?.offsetHeight && reveal(open)) setTimeout(() => following.current && open.isConnected && reveal(open), 350);
-    // runs after every render (rows fold, lists change)
+    pending.current = { key: active.current };
+    anchor.current?.capture();
+    return () => { pending.current = null; };
+  }, [path]);
+  useLayoutEffect(() => {
+    revealPending();
     measure.current();
   });
   // keyedRefs keeps a key's entry for the element that holds it (a folded tab's row and its hidden pane row may share a
@@ -218,12 +265,6 @@ function useGlide(activeKey: string) {
   // group draws its part later, WindowedRows) is brought into view the frame after, as the render's would have.
   const [reg] = useState<RegFn>(() => {
     const keyed = keyedRefs(rows.current);
-    let later = 0;
-    const revealLater = () => {
-      later = 0;
-      const open = following.current ? rows.current.get(active.current) : undefined;
-      if (open?.isConnected && open.offsetHeight && reveal(open)) setTimeout(() => following.current && open.isConnected && reveal(open), 350);
-    };
     return (k: string) => {
       const set = keyed(k);
       let mine: HTMLElement | null = null;
@@ -232,7 +273,6 @@ function useGlide(activeKey: string) {
         set(el);
         mine = el;
         if (el) sizes.current?.observe(el);
-        if (el && k === active.current && following.current && !later) later = requestAnimationFrame(revealLater);
       };
     };
   });
@@ -324,7 +364,7 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
   // 最近 folds on its own too (#6228): the choice is kept in this browser, and it opens by itself while it holds the
   // open conversation, so folding never hides where a message lands. The Agents block's Recent uses another key.
   const [recentFolded, toggleRecent] = useFolded("recent-chats", false, { holds: recent.some((c) => activeKey === `j:${c.session_id}`) });
-  const { nav, reg, hover, highlight } = useGlide(activeKey);
+  const { nav, reg, hover, highlight } = useGlide(activeKey, route);
   useStickyTop(nav);
   const go = useGo(onNavigate);
 
@@ -483,7 +523,7 @@ function PendingAgents({ route, reg, hover, go, onNewAgent, onNavigate }: {
 /** The phone's "Agents" page (#1996): the sidebar's Agents block, the same components, filling the page. */
 export function AgentsList({ route, onNewAgent, workspaceActions }: { route: Route; onNewAgent: () => void; workspaceActions?: WorkspaceTreeActions }) {
   const activeKey = useActiveKey(route);
-  const { nav, reg, hover, highlight } = useGlide(activeKey);
+  const { nav, reg, hover, highlight } = useGlide(activeKey, route);
   const go = useGo();
   // no computer and nothing to list (docs/assistant/onboarding.md 4.5): the machines page's empty state, not a bare title
   const bare = useStore((s) => s.loaded && s.machines.length === 0 && Object.keys(s.launches).length === 0);

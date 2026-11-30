@@ -21,6 +21,9 @@ try {
   page.on("pageerror", error => errors.push(String(error)));
   await page.goto(new URL(`?token=mock`, origin).href);
   await page.locator("[data-chat-content] [data-answer]").first().waitFor({ timeout: 30_000 });
+  // Agent groups load independently of chat history. Start the two layout frames
+  // when the nested heading whose offset we assert has actually mounted.
+  await page.locator("[data-sidebar-group] [data-sidebar-group] > [data-sidebar-group-heading]").first().waitFor();
   await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
   assert.deepEqual(errors.filter(text => text.includes("ResizeObserver")), [], "the initial sidebar measurement must not produce a resize loop");
   const headings = await page.locator("[data-sidebar-group-heading]").evaluateAll(elements => elements.map(element => ({

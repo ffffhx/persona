@@ -9,6 +9,7 @@ import { SessionList, type ListCounts } from "../../lib/session-list";
 import { STATE_LABEL } from "../../lib/state-labels";
 import type { AgentState } from "../../lib/types";
 import { SESSION_LIST_METRICS } from "../../ui/list-metrics";
+import * as sidebarAnchor from "../sidebar-scroll-anchor";
 import { PagedSessionList } from "./PagedSessionList";
 
 vi.mock("../../lib/api", async (original) => ({ ...await original<typeof import("../../lib/api")>(), api: vi.fn() }));
@@ -96,6 +97,58 @@ async function search() {
 }
 
 beforeAll(() => loadPages(), 60_000);
+
+it("keeps the shared sidebar offset when the first paged list mounts or changes scope", async () => {
+  host.setAttribute("data-sidebar-rows", "");
+  host.style.overflowY = "auto";
+  host.scrollTop = 275;
+  // Exercise the virtualizer's initial scrollTo too. jsdom has no layout.
+  host.scrollTo = (({ top }: ScrollToOptions) => { if (top !== undefined) host.scrollTop = top; }) as typeof host.scrollTo;
+  await show();
+  expect(host.scrollTop).toBe(275);
+  await search();
+  expect(host.scrollTop).toBe(275);
+});
+
+it("reports the actual shared-scrollbar write when an estimated row above the viewport grows", async () => {
+  host.setAttribute("data-sidebar-rows", "");
+  host.style.overflowY = "auto";
+  host.scrollTop = 275;
+  host.scrollTo = (({ top }: ScrollToOptions) => { if (top !== undefined) host.scrollTop = top; }) as typeof host.scrollTo;
+  Object.defineProperties(host, { offsetHeight: { value: 400 }, clientHeight: { value: 400 }, scrollHeight: { value: 2000 } });
+  const size = SESSION_LIST_METRICS.estimate;
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(size);
+  const geometry = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    return new DOMRect(0, this.hasAttribute("data-virtual-sessions") ? -host.scrollTop : 0, 200, size);
+  });
+  const writes = vi.spyOn(sidebarAnchor, "recordSidebarSizeAdjustment");
+  const measured = new Map<Element, ResizeObserverCallback>();
+  const previous = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    constructor(private readonly report: ResizeObserverCallback) {}
+    observe(el: Element) { measured.set(el, this.report); }
+    unobserve(el: Element) { measured.delete(el); }
+    disconnect() {}
+  };
+  try {
+    const sessions = Array.from({ length: 40 }, (_, i) => ({ id: String(i).padStart(2, "0") }));
+    vi.mocked(api).mockImplementation(async (path) => String(path).includes("counts=") ? counts() : {
+      sessions, total: sessions.length, has_more: false, revision: "rows",
+    });
+    await show();
+    const first = host.querySelector('[data-index="0"]')!;
+    expect(first).toBeTruthy();
+    const entry = { target: first, borderBoxSize: [{ blockSize: size + 20 }] } as unknown as ResizeObserverEntry;
+    act(() => measured.get(first)!([entry], {} as ResizeObserver));
+    expect(host.scrollTop).toBe(295);
+    expect(writes).toHaveBeenCalledWith(host, 20);
+  } finally {
+    globalThis.ResizeObserver = previous;
+    writes.mockRestore();
+    geometry.mockRestore();
+    height.mockRestore();
+  }
+});
 
 describe("paged state chips during count refreshes", () => {
   it("retains every chip and count while a new scope loads, then applies its successful counts", async () => {

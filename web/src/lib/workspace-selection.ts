@@ -4,6 +4,15 @@ import { shownManager, onManagerChoice } from "./manager-choice";
 import type { WorkspaceTarget } from "./workspace-target";
 
 let selected: WorkspaceTarget | undefined;
+const revealed = new WeakMap<Element, WorkspaceTarget>();
+
+/** A selected row can remount when another Agent changes the shape of the repository tree. */
+export function takeWorkspaceReveal(scroller: Element): boolean {
+  if (!selected || revealed.get(scroller) === selected) return false;
+  revealed.set(scroller, selected);
+  return true;
+}
+
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((listener) => listener());
 const clear = () => { if (selected) { selected = undefined; emit(); } };
