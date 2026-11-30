@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
@@ -214,6 +215,7 @@ test('the Pro owner samples both quota windows once per reporter round on the se
   for (const [status, body, reason] of [
     [200, { response: { buckets: buckets.slice(1, 2) } }, 'INCOMPLETE_QUOTA'],
     [503, { message: 'private upstream diagnostic' }, 'HTTP_503'],
+    [503, undefined, 'HTTP_503'],
   ]) {
     api(status, body)
     await received(send())
@@ -224,11 +226,11 @@ test('the Pro owner samples both quota windows once per reporter round on the se
     assert.equal(quota.windows, undefined)
     assert.doesNotMatch(JSON.stringify(quota), /private/)
   }
-  assert.equal(requests().length, 3)
+  assert.equal(requests().length, 4)
   await f.runtime.stop()
   await f.connect()
   await f.start('after-restart 10', 'after-restart')
-  assert.equal(requests().length, 3)
+  assert.equal(requests().length, 4)
   assert.ok(!existsSync(join(f.home, '.config/herdr-app/data/antigravity-profiles/ultra')))
 })
 
@@ -239,4 +241,53 @@ test('a Pro store redirected under Ultra is refused before opening the quota led
   writeFileSync(join(store, '.persona-pro-slots.json'), '{}')
   assert.throws(() => createAgyRuntime({ home: f.home, agyDir: store, log() {} }), /distinct CLI directories/)
   assert.equal(existsSync(join(store, '.persona-pro-sessions.sqlite')), false)
+})
+
+
+test('EMFILE at watch construction leaves Pro sessions available and reports the sampling fault', async t => {
+  const original = fs.watch
+  const mocked = t.mock.method(fs, 'watch', (dir, ...args) => {
+    if (String(dir).endsWith('antigravity-cli')) throw Object.assign(new Error('fixture'), { code: 'EMFILE' })
+    return original(dir, ...args)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { mocked.mock.restore(); syncBuiltinESMExports() })
+  const f = await setup(t)
+  await f.start('healthy 10', 'first')
+  writeFileSync(join(f.root, '.persona-pro-quota-request.json'), JSON.stringify({ id: randomUUID(), expires_at: Date.now() + 20000 }))
+  await until('watcher failure is available to the reporter', () =>
+    JSON.parse(readFileSync(join(f.root, '.persona-pro-runtime.json'))).quota?.error === 'WATCH_EMFILE')
+  assert.equal(f.calls().filter(call => call.path).length, 0)
+  await until('healthy session finishes', () => f.jobs().some(job => job.event === 'end'))
+})
+
+test('a credential alias fails within Pro and a replaced Pro directory never receives failure writes', async t => {
+  const f = await setup(t)
+  const ultra = join(f.home, '.config/herdr-app/data/antigravity-profiles/ultra/home/.gemini/antigravity-cli')
+  mkdirSync(ultra, { recursive: true })
+  writeFileSync(join(ultra, 'test-oauth-token'), '')
+  fs.symlinkSync(join(ultra, 'test-oauth-token'), join(f.root, 'test-oauth-token'))
+  const request = dir => writeFileSync(join(dir, '.persona-pro-quota-request.json'), JSON.stringify({ id: randomUUID(), expires_at: Date.now() + 20000 }))
+  request(f.root)
+  await until('protected failure in original Pro store', () => existsSync(join(f.root, '.persona-pro-runtime.json')))
+  assert.equal(JSON.parse(readFileSync(join(f.root, '.persona-pro-runtime.json'))).quota.error, 'PROFILE_PROTECTED')
+  fs.renameSync(f.root, f.root + '.original')
+  fs.symlinkSync(ultra, f.root)
+  request(ultra) // fixture puts a marker behind the redirect
+  request(f.root + '.original') // wake the watcher bound to the original inode
+  await new Promise(resolve => setTimeout(resolve, 600))
+  assert.deepEqual(fs.readdirSync(ultra).sort(), ['.persona-pro-quota-request.json', 'test-oauth-token'])
+  assert.equal(existsSync(join(f.root + '.original', 'calls')), false)
+})
+
+test('Pro may not enroll a descendant of the physical Ultra CLI root', async t => {
+  const f = await setup(t)
+  const external = join(f.home, 'external-cli')
+  const alias = join(f.home, '.config/herdr-app/data/antigravity-profiles/ultra/home/.gemini')
+  mkdirSync(alias, { recursive: true })
+  mkdirSync(join(external, 'nested'), { recursive: true })
+  fs.symlinkSync(external, join(alias, 'antigravity-cli'))
+  writeFileSync(join(external, 'nested/.persona-pro-slots.json'), '{}')
+  assert.throws(() => createAgyRuntime({ home: f.home, agyDir: join(external, 'nested'), log() {} }), /distinct CLI directories/)
+  assert.deepEqual(fs.readdirSync(join(external, 'nested')), ['.persona-pro-slots.json'])
 })

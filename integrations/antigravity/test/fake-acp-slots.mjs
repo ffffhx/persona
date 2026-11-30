@@ -16,7 +16,8 @@ if (existsSync(quotaFixture)) {
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
     audit({ path: req.url, params: JSON.parse(Buffer.concat(chunks)) })
-    const { status, body } = JSON.parse(readFileSync(quotaFixture))
+    const { status, body, delayMs } = JSON.parse(readFileSync(quotaFixture))
+    if (delayMs) await new Promise(resolve => setTimeout(resolve, delayMs))
     res.writeHead(status).end(JSON.stringify(body))
   })
   await new Promise(resolve => native.listen(0, '127.0.0.1', resolve))

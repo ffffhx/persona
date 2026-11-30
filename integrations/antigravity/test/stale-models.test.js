@@ -1,6 +1,6 @@
 // An agy acp process can keep the model list it had when the account's plan lapsed or the CLI signed out (#10368).
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -17,7 +17,11 @@ const CARBON = 'gemini-carbon-high'
 async function fixture(t, models, configured = 'Gemini Carbon (High)') {
   const home = mkdtempSync(join(tmpdir(), 'agy-stale-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
-  const account = (value) => writeFileSync(join(home, 'account.json'), JSON.stringify(value))
+  writeFileSync(join(home, 'native.json'), '[]')
+  const account = value => {
+    writeFileSync(join(home, 'account.tmp'), JSON.stringify(value))
+    renameSync(join(home, 'account.tmp'), join(home, 'account.json'))
+  }
   account({ models })
   const agyDir = join(home, 'settings')
   mkdirSync(agyDir)

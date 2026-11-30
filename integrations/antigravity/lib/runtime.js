@@ -183,7 +183,7 @@ export function createAgyRuntime(options = {}) {
       throw new Error('Antigravity profile cannot use the legacy host CLI directory')
     }
     if (def === pro && (inConfigTree(path, ultra.env.HOME) ||
-        path === physicalPath(join(ultra.env.HOME, '.gemini', 'antigravity-cli')))) {
+        inConfigTree(path, join(ultra.env.HOME, '.gemini', 'antigravity-cli')))) {
       throw new Error('Antigravity profiles must use distinct CLI directories')
     }
     const env = { HOME: profileHome, ANTIGRAVITY_CLI_CONFIG_DIR: path, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' }
@@ -294,12 +294,50 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   const permissionAsks = new Map() // agyId -> Set of AbortControllers, one per permission card still on the phone
   const cancelling = new Set() // agyId: interrupted, its turn has not ended yet
 
-  const pro = launcher === 'agy-pro' && proSessions(agyDir, log)
+  const ultraHome = join(home, '.config/herdr-app/data/antigravity-profiles/ultra/home')
+  let storeIdentity
+  function checkDirectory() {
+    const stat = statSync(agyDir, { bigint: true })
+    if (physicalPath(agyDir) !== agyDir || inConfigTree(agyDir, ultraHome) ||
+        inConfigTree(agyDir, join(ultraHome, '.gemini', 'antigravity-cli')) ||
+        (storeIdentity && (stat.dev !== storeIdentity.dev || stat.ino !== storeIdentity.ino))) {
+      throw new RpcError('Pro CLI directory changed', 'agy_protection_config_invalid')
+    }
+    storeIdentity = stat
+    for (const name of readdirSync(agyDir)) {
+      if (!name.startsWith('.persona-pro-') && name !== '.persona-agy.lock') continue
+      const entry = lstatSync(join(agyDir, name), { throwIfNoEntry: false })
+      if (entry && (!entry.isFile() || entry.nlink !== 1)) throw new RpcError('Invalid Pro state file', 'agy_protection_config_invalid')
+    }
+  }
+  function checkQuotaStore() {
+    checkDirectory()
+    const isToken = name => name === 'acp_token.json' || name.endsWith('-oauth-token')
+    const tokens = new Set()
+    const ultraDir = join(ultraHome, '.gemini', 'antigravity-cli')
+    const conflict = () => new RpcError('Invalid Pro credential path', 'agy_protection_config_invalid')
+    for (const name of readdirSync(agyDir).filter(isToken)) {
+      const target = physicalPath(join(agyDir, name))
+      if (!target.startsWith(agyDir + '/') || inConfigTree(target, ultraDir) || inConfigTree(target, ultraHome)) throw conflict()
+      const entry = statSync(target)
+      if (!entry.isFile() || entry.nlink !== 1) throw conflict()
+      tokens.add(target)
+    }
+    if (tokens.size && existsSync(ultraDir)) {
+      for (const name of readdirSync(ultraDir).filter(isToken)) {
+        if (tokens.has(physicalPath(join(ultraDir, name)))) throw conflict()
+      }
+    }
+    checkProtection()
+    return storeIdentity
+  }
+  const pro = launcher === 'agy-pro' && proSessions(agyDir, log, checkDirectory)
   if (pro) Object.assign(env, {
     ANTIGRAVITY_CLI_HOME: agyDir, ANTIGRAVITY_CONFIG_DIR: join(env.HOME, '.gemini', 'config'), HERDR_ANTIGRAVITY_PROFILE: 'pro',
   })
   const acp = new AgyAcpClient({
     profileDir: pro ? agyDir : undefined,
+    checkProfile: pro ? checkQuotaStore : undefined,
     bin: existsSync(agyBin) ? agyBin : 'agy',
     env,
     log,
@@ -316,23 +354,20 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   let freshRejection // a replacement process rejected this model too: { generation, model, listed }
   const catalogAbort = new AbortController()
   let stopped = false
-  let quota
-  const publishSnapshot = () => pro.publish(acp.proc?.pid, catalog, catalogAt, quota)
-  function checkQuotaStore() {
-    checkProtection()
-    const ultraHome = join(home, '.config/herdr-app/data/antigravity-profiles/ultra/home')
-    if (physicalPath(agyDir) !== agyDir || inConfigTree(agyDir, ultraHome) ||
-        physicalPath(join(ultraHome, '.gemini', 'antigravity-cli')) === agyDir) {
-      throw new RpcError('Pro CLI directory changed', 'agy_protection_config_invalid')
-    }
+  function publishSnapshot() {
+    if (!acp.proc?.pid) return
+    try { pro.transaction(() => pro.publish(acp.ownerToken, acp.proc.pid, catalog, catalogAt)) }
+    catch { log('Pro runtime snapshot unavailable') }
   }
-  const stopQuota = pro && watchQuotaRequests(agyDir, pro.db, async () => {
-    checkQuotaStore()
-    await acp.ensureStarted()
-  }, () => withAcp(() => {
-    checkQuotaStore()
-    return acp.nativeRequest('RetrieveUserQuotaSummary', { request: {}, forceRefresh: true })
-  }), result => { quota = result; publishSnapshot() }, log)
+  const stopQuota = pro && watchQuotaRequests(agyDir, pro, {
+    checkDirectory,
+    currentToken: () => acp.ownerToken,
+    async prepare() { checkQuotaStore(); await acp.ensureStarted(); return acp.ownerToken },
+    fetchQuota: guard => withAcp(() => acp.nativeRequest('RetrieveUserQuotaSummary', { request: {}, forceRefresh: true },
+      () => { checkQuotaStore(); guard() })),
+    publish: (owner, result) => pro.publish(owner, acp.proc?.pid, catalog, catalogAt, result),
+    log,
+  })
   let leases = 0 // runtime calls, turns and native reads that use agy acp, each held for its whole run (#10368)
   let recycling // while agy acp is being replaced: new users wait for it and start on the new process
 

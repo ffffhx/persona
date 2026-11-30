@@ -3,9 +3,10 @@ import { assistantSearchPaths } from './compat.js'
 import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { createInterface } from 'node:readline'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { request } from 'node:http'
 
 export class AgyAcpClient extends EventEmitter {
@@ -13,6 +14,7 @@ export class AgyAcpClient extends EventEmitter {
     super()
     this.bin = options.bin || 'agy'
     this.profileDir = options.profileDir
+    this.checkProfile = options.checkProfile
     this.env = options.env
     this.args = options.args || ['acp']
     this.log = options.log || (() => {})
@@ -51,6 +53,7 @@ export class AgyAcpClient extends EventEmitter {
   }
 
   async _start() {
+    const identity = this.profileDir && (this.checkProfile?.() || statSync(this.profileDir, { bigint: true }))
     const home = process.env.HOME || '/root'
     const extraPath = assistantSearchPaths(home).join(':')
     const directory = mkdtempSync(join(tmpdir(), 'persona-agy-'))
@@ -62,7 +65,8 @@ export class AgyAcpClient extends EventEmitter {
     if (this.profileDir) {
       // exec preserves the open flock in agy itself, even when the companion dies.
       // The losing process exits before it can initialize or open the account.
-      args = ['-c', ownerExec, join(this.profileDir, '.persona-agy.lock'), bin, ...args, '--process-per-session=false']
+      this.ownerToken = randomUUID()
+      args = ['-c', ownerExec, this.profileDir, String(identity.dev), String(identity.ino), this.checkProfile ? this.ownerToken : '', bin, ...args, '--process-per-session=false']
       bin = 'python3'
     }
     const child = spawn(bin, args, {
@@ -312,7 +316,7 @@ export class AgyAcpClient extends EventEmitter {
   }
 
   /** The native service belongs to this ACP process. Its port comes only from that process's private log. */
-  async nativeRequest(method, params) {
+  async nativeRequest(method, params, beforeSend) {
     await this.ensureStarted()
     const child = this.proc
     const file = this.nativeLogs.get(child)?.file
@@ -329,6 +333,7 @@ export class AgyAcpClient extends EventEmitter {
     if (child !== this.proc) throw new Error('Antigravity process changed during the conversation operation')
     const port = portOf()
     if (!port || port > 65535) throw new Error('Antigravity did not expose its native conversation service')
+    beforeSend?.()
     const body = JSON.stringify(params)
     return new Promise((resolve, reject) => {
       const req = request({ hostname: '127.0.0.1', port,
@@ -341,9 +346,11 @@ export class AgyAcpClient extends EventEmitter {
         res.on('end', () => {
           if (child !== this.proc) return reject(new Error('Antigravity process changed during the conversation operation'))
           let value
-          try { value = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch (error) { return reject(error) }
+          try { value = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch (error) {
+            if (res.statusCode === 200) return reject(error)
+          }
           if (res.statusCode !== 200) return reject(Object.assign(
-            new Error(value.message || `Antigravity conversation service returned ${res.statusCode}`), { status: res.statusCode }))
+            new Error(value?.message || `Antigravity conversation service returned ${res.statusCode}`), { status: res.statusCode }))
           resolve(value)
         })
       })
@@ -451,14 +458,28 @@ export class AgyAcpClient extends EventEmitter {
 }
 
 const ownerExec = `
-import fcntl, os, sys
-lock = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)
+import fcntl, os, sqlite3, sys
+directory = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+st = os.fstat(directory)
+if (st.st_dev, st.st_ino) != (int(sys.argv[2]), int(sys.argv[3])): sys.exit(73)
+lock = os.open('.persona-agy.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=directory)
 try:
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 except BlockingIOError:
     sys.exit(73)
+# Serialize the ownership change with snapshot publication before the new ACP starts.
+if sys.argv[4]:
+    cwd = os.open('.', os.O_RDONLY)
+    os.fchdir(directory)
+    db = sqlite3.connect('.persona-pro-sessions.sqlite')
+    with db:
+        db.execute('INSERT OR REPLACE INTO quota_owner VALUES (1,?,?)', (sys.argv[4], os.getpid()))
+    db.close()
+    os.fchdir(cwd)
+    os.close(cwd)
+os.close(directory)
 os.set_inheritable(lock, True)
-os.execvp(sys.argv[2], sys.argv[2:])
+os.execvp(sys.argv[5], sys.argv[5:])
 `
 
 function unconfirmedOwner(message) {
