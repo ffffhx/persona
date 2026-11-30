@@ -35,6 +35,8 @@
   "empty_week": "過去 7 日間の使用量はありません。",
   "empty_filtered": "この期間、条件に合う使用量はありません。",
   "clear_filters": "絞り込みを解除",
+  "personal_deepseek": "個人用 DeepSeek",
+  "company_deepseek": "会社用 DeepSeek",
   "by_model": "モデル別",
   "by_launcher": "ランチャー別",
   "hit": "ヒット {rate}",

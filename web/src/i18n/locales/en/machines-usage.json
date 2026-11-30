@@ -35,6 +35,8 @@
   "empty_week": "No usage in the last 7 days.",
   "empty_filtered": "No usage for this filter in this range.",
   "clear_filters": "Clear filters",
+  "personal_deepseek": "Personal DeepSeek",
+  "company_deepseek": "Company DeepSeek",
   "by_model": "By model",
   "by_launcher": "By launcher",
   "hit": "Hit {rate}",

@@ -445,6 +445,12 @@ function openFromCard(e: React.MouseEvent<HTMLElement>, to: Route) {
 
 const DEFAULT_VISIBLE_MODELS = 4;
 
+function machineModelLabel(model: string, tier: string): string {
+  if (model === "deepseek-flash") return t("machines-usage.personal_deepseek");
+  if (model === "DeepSeek-V4.1-Flash") return t("machines-usage.company_deepseek");
+  return tier;
+}
+
 // Today's tokens across the computers (#4973): the total (with yesterday comparison), every token per minute now,
 // the cache hit rate, each computer's share, and a compact per-model breakdown (default top 4 + expand toggle).
 function TodayTokens({ machines, metrics }: { machines: Machine[]; metrics: MachineMetrics[] | null }) {
@@ -552,7 +558,7 @@ function TodayTokens({ machines, metrics }: { machines: Machine[]; metrics: Mach
                     <span aria-hidden className="inline-block size-2 shrink-0 rounded-full" style={{ background: row.classification.color }} />
                     {row.classification.tier ? (
                       <>
-                        <span className="shrink-0 font-medium text-ink">{row.classification.tier}</span>
+                        <span className="shrink-0 font-medium text-ink">{machineModelLabel(row.model, row.classification.tier)}</span>
                         <span className="min-w-0 truncate font-mono text-[11px] text-ink-3" title={row.model}>
                           {row.model}
                         </span>

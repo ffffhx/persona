@@ -404,6 +404,29 @@ describe("Machines today's tokens", () => {
     expect(segments()).toBe(3);
   });
 
+  it("labels the two configured DeepSeek IDs separately and preserves other DeepSeek labels", async () => {
+    fake.machines = [{ id: "mac", name: "Mac", online: true }];
+    const metrics = usage("mac", 830_000_000);
+    metrics.usage = {
+      ...metrics.usage!,
+      today: { in: 437_600_000, cache_read: 392_400_000 },
+      models: [
+        { name: "deepseek-flash", in: 3_500_000, cache_read: 350_000_000 },
+        { name: "DeepSeek-V4.1-Flash", in: 42_400_000, cache_read: 42_400_000 },
+        { name: "vendor/deepseek-flash", in: 391_700_000 },
+      ],
+      yesterday: { in: 72_100_000 },
+      yesterday_models: [{ name: "deepseek-flash", in: 72_100_000 }],
+    };
+    metricsReplies = { "/api/v1/metrics": [metrics] };
+    act(() => root.render(<Machines onToggleSidebar={() => {}} />));
+    await flush();
+    const row = (id: string) => host.querySelector(`[data-model="${id}"]`);
+    expect(row("deepseek-flash")?.textContent).toBe("个人 DeepSeekdeepseek-flash354M42.6%命中 99%昨 72.1M +390%");
+    expect(row("DeepSeek-V4.1-Flash")?.textContent).toBe("公司 DeepSeekDeepSeek-V4.1-Flash84.8M10.2%命中 50%昨 0 新增");
+    expect(row("vendor/deepseek-flash")?.textContent).toMatch(/^DeepSeekvendor\/deepseek-flash/);
+  });
+
   it("shows per-model breakdown with tiers, share, hit rate, yesterday comparison, and collapse/expand", async () => {
     fake.machines = [{ id: "mac", name: "Mac", online: true }];
     metricsReplies = {
