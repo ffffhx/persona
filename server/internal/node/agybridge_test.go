@@ -187,4 +187,80 @@ func TestAgyProSharedCompanionDispatch(t *testing.T) {
 		t.Fatal("node lost the start idempotency key")
 	}
 	t.Logf("node RPC submission through command completion: single=%v pair=%v", solo, pair)
+
+	t.Run("archive waits for the target cancellation receipt", func(t *testing.T) {
+		var result struct{ Session proto.Session }
+		raw, err := nodeCall(t, n, "session.start", map[string]string{"launcher": "agy-pro", "prompt": "archive-job 15000", "cwd": n.home, "agy_request_id": "archive"})
+		if err != nil || json.Unmarshal(raw, &result) != nil || result.Session.SessionID == "" {
+			t.Fatalf("start: %s, %v", raw, err)
+		}
+		id := result.Session.SessionID
+		waitFor(t, "node sees the running Pro session", func() bool {
+			for _, s := range n.runtimeOf("agy").sessionsCopy() {
+				if s.SessionID == id && s.AgyExecution != nil && s.AgyExecution.RequestID == "archive" {
+					return true
+				}
+			}
+			return false
+		})
+		if _, err := nodeCall(t, n, "session.archive", map[string]string{"session_id": id}); err != nil {
+			t.Fatal(err)
+		}
+		query := `const db = new (require("node:sqlite").DatabaseSync)(process.argv[1], {readOnly:true});
+const row = db.prepare("SELECT state,evidence FROM turns WHERE request='archive'").get();
+console.log(row.state, JSON.parse(row.evidence).outcome);`
+		got, err := exec.Command(js, "-e", query, filepath.Join(root, ".persona-pro-sessions.sqlite")).Output()
+		if err != nil || strings.TrimSpace(string(got)) != "settled cancelled" {
+			t.Fatalf("archived turn: %s, %v", got, err)
+		}
+	})
+
+	t.Run("crash recovery question reaches the hub and its answer consumes the original request", func(t *testing.T) {
+		asked := make(chan proto.Interaction, 1)
+		reply := make(chan struct{})
+		defer close(reply)
+		hub.mu.Lock()
+		hub.resolve = func(ix proto.Interaction) proto.Resolution {
+			select {
+			case asked <- ix:
+			default:
+			}
+			<-reply
+			if len(ix.Questions) != 1 {
+				return proto.Resolution{Dismiss: true}
+			}
+			return proto.Resolution{Answers: map[string]string{ix.Questions[0].Question: "已核对，未执行"}}
+		}
+		hub.mu.Unlock()
+
+		params := map[string]string{"launcher": "agy-pro", "prompt": "crash-before-tool", "cwd": n.home, "agy_request_id": "crashed"}
+		raw, err := nodeCall(t, n, "session.start", params)
+		var original struct{ Session proto.Session }
+		if err != nil || json.Unmarshal(raw, &original) != nil || original.Session.SessionID == "" {
+			t.Fatalf("start: %s, %v", raw, err)
+		}
+		select {
+		case ix := <-asked:
+			if ix.Kind != proto.IxQuestion || ix.ID == "" || ix.SessionID != original.Session.SessionID || len(ix.Questions) != 1 {
+				t.Fatalf("unexpected recovery interaction: %+v", ix)
+			}
+			opts := ix.Questions[0].Options
+			if len(opts) != 2 || opts[0].Label != "已核对，未执行" || opts[1].Label != "已执行" {
+				t.Fatalf("unexpected recovery choices: %+v", opts)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("hub did not receive a recovery card")
+		}
+		reply <- struct{}{}
+		waitFor(t, "original start key adopted after the card answer", func() bool {
+			raw, err := nodeCall(t, n, "session.start", params)
+			var retry struct{ Session proto.Session }
+			return err == nil && json.Unmarshal(raw, &retry) == nil && retry.Session.SessionID == original.Session.SessionID
+		})
+		rawID := strings.TrimPrefix(original.Session.SessionID, "agy-pro-")
+		audit, err := os.ReadFile(filepath.Join(root, "calls"))
+		if err != nil || strings.Count(string(audit), `"method":"session/prompt","raw":"`+rawID+`"`) != 1 {
+			t.Fatalf("expected a single original prompt: %v, %s", err, audit)
+		}
+	})
 }

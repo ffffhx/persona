@@ -14,7 +14,8 @@ func TestDistBudget(t *testing.T) {
 	// AGY protection for session starts, sends, checks and model discovery adds 477 compressed bytes.
 	// The opt-in Pro owner, slot admission and recovery ledger add 5,109 compressed bytes to AGY alone.
 	// Cold recovery of idle Pro sessions, including their recorded activity time, adds 124 bytes.
-	const budget = 166_373 + 3_195 + 477 + 5_109 + 124
+	// Per-session review, guarded cancellation and recovery cards add 1,678 compressed bytes.
+	const budget = 166_373 + 3_195 + 477 + 5_109 + 124 + 1_678
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

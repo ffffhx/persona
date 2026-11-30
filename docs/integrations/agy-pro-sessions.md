@@ -11,7 +11,16 @@
 
 ## 断线核查
 
-ACP 断线即撤销旧卡片，按原 UUID、cwd 和 MCP 配置加载会话，失败时逐个退避。投递前 SQLite 已记录本轮可能执行。原执行进程的代次、请求键、工具调用 ID 和最后收到的状态留在账本中。工具通知可能漏报，单条 prompt 可以触发多种副作用。只要有一轮结果未知，Pro 暂停新工作，原会话展示“需确认是否已执行”。
+ACP 断线即撤销旧卡片，按原 UUID、cwd 和 MCP 配置加载会话，失败时逐个退避。投递前 SQLite 已记录本轮可能执行。原执行进程的代次、请求键、工具调用 ID 和最后收到的状态留在账本中。工具通知可能漏报，单条 prompt 可以触发多种副作用。待核查的轮次只冻结原会话的输入，其他 Pro 会话仍按槽位启动。原请求键和操作记录保留在账本中。
+
+接替的 ACP 完成初始化、取得同一目录的内核锁后，companion 才能核实旧代次已失去所有权。处于执行中的原会话继续等待。对可以核查的轮次，原 Agent 卡显示提问。请先确认原作业及其子作业均已终止，并核对文件和外部回执。
+
+| 卡片选项 | 账本结果 |
+| --- | --- |
+| 已核对，未执行 | 将该轮标记为 `settled`，记录 `not_executed`。需要执行时可主动发起新请求。 |
+| 已执行 | 将该轮标记为 `settled`，记录 `executed`。原请求键继续去重。 |
+
+两个选项都只写账本，原命令重放次数为 0。取消或归档会话时，companion 撤销该会话排队的输入，等当前 prompt 的终态回执到达后才确认结算。取消通知之后若连接又中断，原轮次保留待核查。其他会话可以继续工作。
 
 在隔离测试或未来维护窗，用只读 SQLite 查询现场。以下的 `$store` 是本次灰度的实际 Pro CLI 目录。未答复的启动也应先用权威会话清单核对原 ID、cwd 和开始时间。
 
@@ -51,6 +60,16 @@ sqlite3 -readonly "$store/.persona-pro-sessions.sqlite" "SELECT * FROM starts WH
 ```sh
 python3 integrations/antigravity/operations/reconcile.py "$store" "$raw" "$request" "$generation" evidence.json
 ```
+
+### 确认全部未结算
+
+在同一维护窗，把已核查的各轮证据对象放入一个 JSON 数组。每个对象采用上面的证据格式，分别填写原生 UUID、请求键和代次，再显式运行：
+
+```sh
+python3 integrations/antigravity/operations/reconcile.py --confirm-all "$store" verified-turns.json
+```
+
+命令取得独占锁，在单一事务内扫描所有 inflight turn，输出 `settled` 和 `retained` 数量。执行者仍持锁时整次操作拒绝写入。作业仍在运行、证据缺失或代次不匹配的轮次留在账本中。重复执行同一清单只处理仍未结算的匹配轮次。未绑定 turn 的启动请求继续走单项启动核查。
 
 ## 回滚
 

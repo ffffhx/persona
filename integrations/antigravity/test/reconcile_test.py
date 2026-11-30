@@ -1,6 +1,8 @@
+import fcntl
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -23,6 +25,41 @@ class Reconciliation(unittest.TestCase):
         ]:
             with self.subTest(changes=changes):
                 self.assertEqual(decide({**complete, **changes}), expected)
+
+    def test_confirm_all_cli_checks_generation_evidence_and_exclusive_owner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db = sqlite3.connect(root / ".persona-pro-sessions.sqlite")
+            with db:
+                db.execute("CREATE TABLE starts(raw,request,generation,ready)")
+                db.execute("CREATE TABLE turns(raw,request,generation,state,evidence)")
+                for key in ("completed", "missing", "live", "unknown", "wrong-generation", "no-evidence"):
+                    db.execute("INSERT INTO turns VALUES('s',?,'g','inflight',NULL)", (key,))
+                    db.execute("INSERT INTO starts VALUES('s',?,'g',0)", (key,))
+            example = dict(raw="s", generation="g", old_job="terminated", files="matched",
+                           receipt="matched", references=["verified job"], all_effects_checked=True, conflict=False)
+            manifest = root / "verified.json"
+            manifest.write_text(json.dumps([
+                dict(example, request="completed"),
+                dict(example, request="missing", files="absent", receipt="absent", preconditions_match=True),
+                dict(example, request="live", old_job="running"),
+                dict(example, request="unknown", old_job="unknown"),
+                dict(example, request="wrong-generation", generation="other"),
+            ]))
+            cli = [sys.executable, str(Path(__file__).resolve().parents[1] / "operations/reconcile.py"),
+                   "--confirm-all", str(root), str(manifest)]
+            with (root / ".persona-agy.lock").open("a+b") as owner:
+                fcntl.flock(owner, fcntl.LOCK_EX)
+                self.assertNotEqual(subprocess.run(cli, capture_output=True).returncode, 0)
+                self.assertEqual(db.execute("SELECT count(*) FROM turns WHERE state='inflight'").fetchone(), (6,))
+            self.assertEqual(json.loads(subprocess.check_output(cli)), dict(settled=2, retained=4))
+            self.assertEqual(json.loads(subprocess.check_output(cli)), dict(settled=0, retained=4))
+            outcomes = {k: json.loads(v)["outcome"] for k, v in db.execute(
+                "SELECT request,evidence FROM turns WHERE state='settled'")}
+            self.assertEqual(outcomes, dict(completed="executed", missing="not_executed"))
+            self.assertEqual(db.execute("SELECT request FROM starts WHERE ready=1 ORDER BY request").fetchall(),
+                             [("completed",), ("missing",)])
+            db.close()
 
     def test_lost_start_requires_inventory_before_allowing_original_key(self):
         with tempfile.TemporaryDirectory() as tmp:

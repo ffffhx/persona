@@ -162,7 +162,10 @@ export function createAgyRuntime(options = {}) {
     version: '0.2.0',
     requires: ['agy_profiles_v1'],
     onHub(online) {
-      if (online && rt.nodeHas('agy_profiles_v1')) void selected({}).models().catch((err) => log(`agy model discovery error: ${err.message}`))
+      if (online && rt.nodeHas('agy_profiles_v1')) {
+        rt.sessionsChanged(0)
+        void selected({}).models().catch((err) => log(`agy model discovery error: ${err.message}`))
+      }
     },
     launcher: 'agy',
     modelSwitch: true,
@@ -189,7 +192,8 @@ export function createAgyRuntime(options = {}) {
       Object.assign(def, catalog)
       if (def === pro) Object.assign(alias, catalog)
       rt.launchersChanged(launchers)
-    }, () => { if (want) void maybeExit() }, (id) => session(id) === profile.driver)
+    }, () => { if (want) void maybeExit() }, (id) => session(id) === profile.driver,
+      raw => historicalPro.has(raw) && bareOwner(raw) === profile ? PREFIX + raw : def.name + '-' + raw)
     if (def === pro && profile.sharedPro) {
       pro.agy_shared_sessions = true
       alias.agy_shared_sessions = true
@@ -255,7 +259,7 @@ export function createAgyRuntime(options = {}) {
   }
 }
 
-function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdle, sessionOwner) {
+function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdle, sessionOwner, reviewAddress) {
   const agyDir = env.ANTIGRAVITY_CLI_CONFIG_DIR
   const toPersonaId = (rawId) => prefix + rawId
   const toAgyId = (pid) => pid.startsWith(prefix) ? pid.slice(prefix.length) : pid.slice(PREFIX.length)
@@ -314,6 +318,51 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   let leases = 0 // runtime calls, turns and native reads that use agy acp, each held for its whole run (#10368)
   let recycling // while agy acp is being replaced: new users wait for it and start on the new process
 
+  // A successful initialize proves this ACP acquired the physical store's flock.
+  // The original generation may still have detached work: the human checks that separately.
+  const reviewCards = new Map()
+  const rejected = new Map() // native terminal RPC errors from the still-connected generation
+  function reviewable(row, native) {
+    return !stopped && acp.proc && acp.initializedProcess === acp.proc &&
+      (row.generation !== pro.epoch + '/' + acp.generation || rejected.get(row.raw) === row.request) &&
+      !pro.active.has(row.raw) &&
+      !activeTurns.has(toPersonaId(row.raw)) && !nativeWorking(native)
+  }
+  function offerReview(row, address, native) {
+    if (!rt.hubConnected || !reviewable(row, native)) return
+    const key = JSON.stringify([row.raw, row.request, row.generation])
+    if (reviewCards.has(key)) return
+    const id = interactionId(RUNTIME, address, 'turn-review', JSON.stringify([row.request, row.generation, row.attempt]))
+    const controller = new AbortController()
+    reviewCards.set(key, controller)
+    // Publish the inventory (including this session) before asking the node for a card.
+    setImmediate(async () => {
+      try {
+        const question = `请核对原作业、文件与外部回执，确认作业已结束后选择（请求 ${row.request}）。`
+        const missing = '已核对，未执行'
+        const completed = '已执行'
+        const reply = await rt.ask({ id, session_id: address, kind: 'question', tool_name: 'AskUserQuestion',
+          questions: [{ question, multi_select: false, options: [{ label: missing }, { label: completed }] }] },
+          { signal: controller.signal })
+        const answer = reply?.answers?.[question]
+        if (!controller.signal.aborted && (answer === missing || answer === completed) &&
+            reviewable(row, readConversationStates(true).get(row.raw)) &&
+            pro.confirm(row, answer === missing ? 'not_executed' : 'executed')) {
+          rejected.delete(row.raw)
+          promptFailures.delete(row.raw)
+          rt.sessionsChanged(0)
+        } else if (!controller.signal.aborted) {
+          pro.renewCard(row)
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) log(`Pro confirmation: ${error.message}`)
+      } finally {
+        // The SDK refreshes inventory after ask(). Avoid an immediate dismiss/reoffer loop.
+        if (!stopped) setTimeout(() => reviewCards.delete(key), 1000).unref()
+      }
+    })
+  }
+
   const reload = new Set()
   let recoveryTimer
   let recoveryDelay = 50
@@ -327,7 +376,13 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
           for (const raw of [...reload]) {
             if (stopped) break
             const context = contexts.get(raw)
-            if (!context) { reload.delete(raw); continue }
+            if (!context) {
+              // Older ledgers can lack session metadata. Establish exclusive ownership
+              // before offering review, even though this UUID cannot be reloaded.
+              await acp.ensureStarted()
+              reload.delete(raw)
+              continue
+            }
             try {
               await loadSession(raw, context.cwd, JSON.parse(context.mcp))
               reload.delete(raw)
@@ -965,7 +1020,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     return check
   }
 
-  function readConversationStates() {
+  function readConversationStates(strict = false) {
     const path = join(agyDir, 'conversation_summaries.db')
     if (!existsSync(path)) return new Map()
     let db
@@ -985,7 +1040,8 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
         } catch {}
         return [row.conversation_id, { ...row, WorkspaceURIs: workspaceUris }]
       }))
-    } catch {
+    } catch (error) {
+      if (strict) throw error
       // A missing or unavailable native summary cannot establish that a text reply ended the turn.
       return new Map()
     } finally {
@@ -1060,7 +1116,8 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
       const summary = meta?.summary
       const native = states.get(rawId)
       const pid = toPersonaId(rawId)
-      const running = activeTurns.has(pid) || nativeWorking(native)
+      const pending = frozen.get(rawId)
+      const running = activeTurns.has(pid) || nativeWorking(native) || Boolean(pending && !reviewable(pending, native))
       const bDir = brainDirOf(rawId)
       const fullTranscript = join(bDir, '.system_generated', 'logs', 'transcript_full.jsonl')
       const transcriptFile = existsSync(fullTranscript) ? fullTranscript : join(bDir, '.system_generated', 'logs', 'transcript.jsonl')
@@ -1132,14 +1189,15 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
       }
       if (pro) {
         const lost = frozen.get(rawId)
+        if (lost) offerReview(lost, reviewAddress(rawId), native)
         row.agy_execution = {
           profile: 'pro', generation: lost?.generation || pro.epoch + '/' + acp.generation,
           capacity, occupied: occupancy,
           request_id: lost?.request || pro.active.get(rawId),
-          recovery: lost ? (reload.has(rawId) ? 'reloading' : 'needs_confirmation') : undefined,
+          recovery: lost ? (reload.has(rawId) || !reviewable(lost, native) ? 'reloading' : 'needs_confirmation') : undefined,
         }
       }
-      if (frozen.has(rawId)) Object.assign(row, {
+      if (frozen.has(rawId) && !running) Object.assign(row, {
         status: 'blocked', turn_error: uncertain, turn_error_after_work: true, turn_error_code: 'agy_recovery_required',
         last_text: uncertain,
       })
@@ -1333,7 +1391,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     const request = pro && (params.request_id || params.session_id || randomUUID())
     const lookup = () => pro.db.prepare('SELECT raw,ready,cwd FROM starts WHERE request=?').get(request)
     const known = pro && lookup()
-    if (pro) pro.admit()
+    if (pro) pro.admit(known?.raw)
     let slot = pro && known?.ready !== 1 && pro.reserve(known?.raw || Symbol(request))
     return busyCall(async () => {
       const cwd = params.cwd || home
@@ -1345,8 +1403,8 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
         // retains its claim until reconciled against native history.
         if (slot?.prior) await slot.prior
         if (known?.ready !== 1) await acp.ensureStarted()
-        pro.admit()
         existing = lookup()
+        pro.admit(existing?.raw)
         if (existing && existing.cwd !== cwd) throw new RpcError('Pro 请求键已绑定其他工作目录', 'invalid_params')
         if (existing?.ready === 0) throw recoveryError()
         if (existing?.ready === -1) pro.db.prepare('UPDATE starts SET ready=0 WHERE request=?').run(request)
@@ -1423,14 +1481,20 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     return busyCall(async () => {
       const rawId = ownedId(params.session_id)
       const pid = toPersonaId(rawId)
+      const request = pro && (params.client_msg_id || randomUUID())
+      const checkCancelled = () => {
+        if (!slot?.cancelled) return
+        if (inherited) pro.db.prepare('UPDATE starts SET ready=1 WHERE request=? AND raw=? AND ready=0').run(request, rawId)
+        throw new RpcError('Pro 输入已取消', 'cancelled')
+      }
       if (slot?.prior) await slot.prior
+      checkCancelled()
       if (pro) {
         checkProtection()
-        pro.admit()
+        pro.admit(rawId)
         if (reload.has(rawId)) throw recoveryError()
       }
       if (rewinding.has(pid)) throw new RpcError('The conversation is being rewound', 'rewind_busy')
-      const request = pro && (params.client_msg_id || randomUUID())
       if (pro && pro.db.prepare('SELECT 1 FROM turns WHERE raw=? AND request=?').get(rawId, request)) return
       completedTurns.delete(pid)
       if (archived.has(rawId)) throw new Error('Antigravity session is closed')
@@ -1449,6 +1513,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
 
       if (rewinding.has(pid)) throw new RpcError('The conversation is being rewound', 'rewind_busy')
 
+      checkCancelled()
       const blocks = []
       let fullText = params.text || ''
       if (typeof params.context === 'string' && params.context.trim()) {
@@ -1519,15 +1584,20 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
         .catch(() => {})
         .then(() => {
           if (pro && (!acp.proc || acp.generation !== generation)) throw recoveryError()
-          if (archived.has(rawId)) return
+          if (slot?.cancelled || archived.has(rawId)) return { stopReason: 'cancelled' }
           if (promptTurns.get(pid) !== turn) beginLiveTurn(rawId, pid, turn)
           if (pro) return acp.promptLoaded(rawId, blocks, generation)
           return acp.prompt(rawId, blocks)
         })
-        .then(() => { if (pro) pro.complete(rawId, request) })
+        .then(result => { if (pro) pro.complete(rawId, request, result?.stopReason) })
         .catch((err) => {
+          if (pro && cancelling.has(rawId) && err.code === -32800) {
+            pro.complete(rawId, request, 'cancelled')
+            return
+          }
           turn.failed = true
           if (pro) {
+            if (typeof err.code === 'number') rejected.set(rawId, request)
             // Even a transport error after visible output can leave a child running.
             pro.active.delete(rawId)
             reload.add(rawId)
@@ -1598,9 +1668,17 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   async function interrupt(params) {
     const rawId = ownedId(params.session_id)
     return busyCall(async () => {
-      if (activeTurns.has(toPersonaId(rawId))) cancelling.add(rawId)
+      const pending = pro && pro.cancelQueued(rawId)
+      const turn = activeTurns.get(toPersonaId(rawId))
+      if (turn) cancelling.add(rawId)
       withdrawPermissionAsks(rawId, 'interrupted')
       await acp.cancel(rawId)
+      if (pro) {
+        // cancel is only a notification. Only the terminal prompt response settles its receipt.
+        await pending
+        pro.admit(rawId)
+        return { settled: true }
+      }
     })
   }
 
@@ -1615,13 +1693,10 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   async function close(params) {
     const rawId = ownedId(params.session_id)
     return busyCall(async () => {
-      if (pro) pro.admit()
       archived.add(rawId)
       unexportedTurns.delete(rawId)
-      await interrupt(params)
-      if (pro) await activeTurns.get(toPersonaId(rawId))?.promise
+      try { await interrupt(params) } catch (error) { archived.delete(rawId); throw error }
       if (pro) {
-        try { pro.admit() } catch (error) { archived.delete(rawId); throw error }
         pro.db.prepare('DELETE FROM sessions WHERE raw=?').run(rawId)
         createdAt.delete(rawId)
         reload.delete(rawId)
@@ -1632,7 +1707,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   }
 
   async function rewind(params) {
-    if (pro) pro.admit()
+    if (pro) pro.admit(ownedId(params.session_id))
     return busyCall(() => rewindConversation(params))
   }
 
@@ -1702,7 +1777,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   }
 
   async function modes(params) {
-    if (pro) pro.admit()
+    if (pro) pro.admit(ownedId(params.session_id))
     return busyCall(async () => {
       const rawId = ownedId(params.session_id)
       if (archived.has(rawId)) throw new Error('Antigravity session is closed')
@@ -1732,6 +1807,8 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     if (stopped) return acp.stop()
     stopped = true
     clearTimeout(recoveryTimer)
+    for (const controller of reviewCards.values()) controller.abort()
+    reviewCards.clear()
     catalogAbort.abort()
     // A turn's transcript poll would otherwise keep running; acp.stop() fails the prompts themselves.
     for (const turn of activeTurns.values()) {

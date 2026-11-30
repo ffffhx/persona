@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { proSessions } from '../lib/pro-sessions.js'
 import { createAgyRuntime } from '../lib/runtime.js'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 
@@ -18,8 +19,8 @@ async function setup(t, config = {}) {
   writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${fake}" "$@"\n`, { mode: 0o700 })
   const read = file => existsSync(join(root, file)) ? readFileSync(join(root, file), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : []
   const f = { root, home, set, calls: () => read('calls'), jobs: () => read('jobs') }
-  f.connect = async () => {
-    const node = await startFakeNode(t, { hub: false })
+  f.connect = async (options = {}) => {
+    const node = await startFakeNode(t, { hub: false, strict: true, ...options })
     const runtime = createAgyRuntime({ home, agyBin: bin, socketPath: node.path, log() {} })
     await runtime.start()
     await node.ready
@@ -81,10 +82,12 @@ test('disconnect reloads original sessions, freezes queued input and persists un
   await f.runtime.stop()
   await f.connect()
   await assert.rejects(f.send(a, 'old-A 900', 'req-a'), { code: 'agy_recovery_required' })
-  await assert.rejects(f.start('replacement 5', 'another'), { code: 'agy_recovery_required' })
-  await until('surviving child jobs exit', () => f.jobs().filter(j => j.event === 'end').length === 2)
-  assert.deepEqual(f.jobs().filter(j => j.event === 'end').map(j => j.id).sort(), ['old-A','old-B'])
-  assert.equal(f.calls().filter(c => c.method === 'session/prompt').length, 2)
+  const fresh = await f.start('replacement 5', 'another')
+  assert.ok(![a, b].includes(fresh))
+  await until('new job finishes despite both old rows', () => f.jobs().some(j => j.id === 'replacement' && j.event === 'end'))
+  await until('surviving child jobs exit', () => f.jobs().filter(j => j.event === 'end').length === 3)
+  assert.deepEqual(f.jobs().filter(j => j.event === 'end').map(j => j.id).sort(), ['old-A','old-B','replacement'])
+  assert.equal(f.calls().filter(c => c.method === 'session/prompt').length, 3)
   const db = new DatabaseSync(join(f.root, '.persona-pro-sessions.sqlite'), { readOnly: true })
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM turns WHERE state='inflight'").get().count, 2)
   db.close()
@@ -94,7 +97,7 @@ test('the kernel rejects a second companion on the same physical store before na
   const f = await setup(t)
   await f.start('first 10', 'first')
   await until('first job exited', () => f.jobs().some(j => j.event === 'end'))
-  const otherNode = await startFakeNode(t, { hub: false })
+  const otherNode = await startFakeNode(t, { hub: false, strict: true })
   const other = createAgyRuntime({ home: f.home, agyBin: join(f.home, 'agy'), socketPath: otherNode.path, log() {} })
   await other.start()
   await otherNode.ready
@@ -170,4 +173,158 @@ test('a cold companion enumerates and loads its open idle sessions without sendi
   })
   assert.equal(f.calls().slice(before).filter(call => call.method === 'session/prompt').length, 0)
   assert.equal(f.node.last('runtime.sessions').sessions.some(row => row.session_id === closed), false)
+})
+
+for (const [label, outcome] of [['已核对，未执行', 'not_executed'], ['已执行', 'executed']]) {
+  test(`cold recovery card settles only its turn as ${outcome}, with zero prompt replays`, async t => {
+    const f = await setup(t)
+    const executed = outcome === 'executed'
+    const original = executed ? 'original 500' : 'crash-before-tool'
+    const old = await f.start(original, 'initial-key')
+    if (executed) {
+      await until('old child started', () => f.jobs().length === 1)
+      process.kill(f.calls()[0].pid, 'SIGKILL')
+      await until('detached job ended', () => f.jobs().length === 2)
+    } else {
+      await until('old ACP disconnected before tool dispatch', () => f.calls().some(c => c.method === 'session/load'))
+    }
+    await f.runtime.stop()
+    await f.connect({ hub: true })
+    const ledger = new DatabaseSync(join(f.root, '.persona-pro-sessions.sqlite'), { readOnly: true })
+    t.after(() => ledger.close())
+    const turn = () => ledger.prepare("SELECT * FROM turns WHERE request='initial-key'").get()
+    let answer
+    f.node.resolve = () => new Promise(resolve => { answer = resolve })
+    const card = await until('real question interaction', () => f.node.asked.find(ix => ix.session_id === old))
+    assert.deepEqual(f.node.refused, [])
+    assert.equal(card.kind, 'question')
+    const [question] = card.questions
+    assert.deepEqual(question.options.map(o => o.label), ['已核对，未执行', '已执行'])
+    assert.equal(turn().state, 'inflight')
+    assert.equal(ledger.prepare("SELECT status FROM operations WHERE request='initial-key'").get()?.status, executed ? 'in_progress' : undefined)
+    answer({ answers: { [question.question]: label } })
+    await until('settlement persisted', () => turn().state === 'settled')
+    assert.equal(JSON.parse(turn().evidence).outcome, outcome)
+    assert.equal(await f.start(original, 'initial-key'), old)
+    await f.send(old, original, 'initial-key')
+    assert.equal(f.calls().filter(c => c.method === 'session/prompt').length, 1)
+    await f.start('new 10', 'fresh-key')
+    await f.send(old, 'followup 10', 'followup-key')
+    await until('fresh requests complete', () => f.jobs().filter(j => j.event === 'end').length === (executed ? 3 : 2))
+    assert.equal(f.jobs().filter(j => j.id === 'original' && j.event === 'begin').length, executed ? 1 : 0)
+  })
+}
+
+for (const method of ['session.interrupt', 'session.close']) {
+  test(`${method} settles only its own confirmed cancellation and drops its queued send`, async t => {
+    const f = await setup(t)
+    const a = await f.start(method === 'session.close' ? 'cancel-rpc 6000' : 'cancel-me 6000', 'a')
+    await f.start('other 2500', 'b')
+    await until('both jobs started', () => f.jobs().length === 2)
+    const queued = assert.rejects(f.send(a, 'queued 10', 'queued-key'), { code: 'cancelled' })
+    await f.node.peer.call(method, { session_id: a })
+    const ledger = new DatabaseSync(join(f.root, '.persona-pro-sessions.sqlite'), { readOnly: true })
+    t.after(() => ledger.close())
+    const turns = ledger.prepare('SELECT request,state,evidence FROM turns ORDER BY request').all()
+    assert.deepEqual(turns.map(r => [r.request, r.state]), [['a','settled'], ['b','inflight']])
+    assert.equal(JSON.parse(turns[0].evidence).outcome, 'cancelled')
+    await queued
+    await f.start('fresh 10', 'new-key')
+    await until('unrelated and new jobs complete', () => f.jobs().filter(j => j.event === 'end').length === 2)
+    assert.equal(f.calls().filter(c => c.method === 'session/prompt').length, 3)
+  })
+}
+
+test('a second companion cannot confirm or cancel the first owner’s live turn even with an old timestamp', async t => {
+  const f = await setup(t)
+  const id = await f.start('still-running 60000', 'live')
+  await until('owner started job', () => f.jobs().length === 1)
+  const db = new DatabaseSync(join(f.root, '.persona-pro-sessions.sqlite'))
+  t.after(() => db.close())
+  db.exec("UPDATE turns SET created='2000-01-01' WHERE request='live'")
+  const peer = await startFakeNode(t, { strict: true })
+  const other = createAgyRuntime({ home: f.home, agyBin: join(f.home, 'agy'), socketPath: peer.path, log() {} })
+  t.after(() => other.stop())
+  await other.start()
+  await peer.ready
+  await until('second companion listed old row', () => peer.last('runtime.sessions')?.sessions.some(s => s.session_id === id))
+  await assert.rejects(peer.peer.call('session.interrupt', { session_id: id }), { code: 'agy_recovery_required' })
+  assert.deepEqual(peer.asked, [])
+  assert.equal(db.prepare("SELECT state FROM turns WHERE request='live'").get().state, 'inflight')
+  await f.node.peer.call('session.interrupt', { session_id: id })
+})
+
+test('ledger admission is per session and a stale decision cannot rewrite a live or settled receipt', t => {
+  const root = mkdtempSync('/tmp/agy-ledger-')
+  writeFileSync(join(root, '.persona-pro-slots.json'), '{}')
+  const ledger = proSessions(root, () => {})
+  t.after(() => { ledger.db.close(); rmSync(root, { recursive: true, force: true }) })
+  const interrupted = { raw: 'old', request: 'same-key', generation: 'old-owner/1' }
+  ledger.db.prepare("INSERT INTO turns(raw,request,generation,state) VALUES(?,?,?,'inflight')")
+    .run(interrupted.raw, interrupted.request, interrupted.generation)
+  const next = ledger.reserve('fresh')
+  ledger.begin('fresh', 'same-key', 1)
+  assert.equal(ledger.confirm({ raw: 'fresh', request: 'same-key', generation: ledger.epoch + '/1' }, 'executed'), false)
+  assert.throws(() => ledger.reserve('old'), { code: 'agy_recovery_required' })
+  assert.equal(ledger.confirm({ ...interrupted, generation: 'another-owner/1' }, 'executed'), false)
+  assert.equal(ledger.confirm(interrupted, 'not_executed'), true)
+  assert.equal(ledger.confirm(interrupted, 'executed'), false)
+  assert.deepEqual(ledger.db.prepare('SELECT raw,state FROM turns ORDER BY raw').all().map(r => [r.raw, r.state]),
+    [['fresh', 'inflight'], ['old', 'settled']])
+  ledger.reserve('old').release()
+  ledger.complete('fresh', 'same-key')
+  next.release()
+})
+
+test('lost terminal receipt after cancel preserves the turn and permits another session', async t => {
+  const f = await setup(t)
+  const id = await f.start('lose-cancel 800', 'interrupted-cancel')
+  await until('job running', () => f.jobs().length === 1)
+  await assert.rejects(f.node.peer.call('session.interrupt', { session_id: id }), { code: 'agy_recovery_required' })
+  await f.start('independent 10', 'independent')
+  await until('both bounded jobs ended', () => f.jobs().filter(j => j.event === 'end').length === 2)
+  const db = new DatabaseSync(join(f.root, '.persona-pro-sessions.sqlite'), { readOnly: true })
+  t.after(() => db.close())
+  assert.equal(db.prepare("SELECT state FROM turns WHERE request='interrupted-cancel'").get().state, 'inflight')
+  assert.equal(f.calls().filter(c => c.method === 'session/prompt').length, 2)
+})
+
+test('an expired recovery question gets a new ID across cold start and still requires a choice', async t => {
+  const f = await setup(t)
+  const id = await f.start('crash-before-tool', 'lost')
+  await until('recovery loaded', () => f.calls().some(c => c.method === 'session/load'))
+  await f.runtime.stop()
+  await f.connect({ hub: true })
+  const db = new DatabaseSync(join(f.root, '.persona-pro-sessions.sqlite'), { readOnly: true })
+  t.after(() => db.close())
+  const expired = await until('dismissal recorded', () =>
+    db.prepare("SELECT attempt FROM turn_review_cards WHERE request='lost'").get()?.attempt && f.node.asked[0])
+  assert.equal(db.prepare("SELECT state FROM turns WHERE request='lost'").get().state, 'inflight')
+  await f.runtime.stop()
+  await f.connect({ hub: true })
+  f.node.resolve = ix => ({ answers: { [ix.questions[0].question]: '已核对，未执行' } })
+  await until('new card accepted', () => db.prepare("SELECT state FROM turns WHERE request='lost'").get().state === 'settled')
+  assert.equal(f.node.asked[0].session_id, id)
+  assert.notEqual(f.node.asked[0].id, expired.id)
+  assert.equal(f.calls().filter(c => c.method === 'session/prompt').length, 1)
+})
+
+test('a card answer rechecks native activity before settling the selected turn', async t => {
+  const f = await setup(t)
+  const id = await f.start('crash-before-tool', 'stale-card')
+  await until('replacement owns the profile', () => f.calls().some(c => c.method === 'session/load'))
+  let answer
+  f.node.resolve = () => new Promise(resolve => { answer = resolve })
+  f.node.setHub(true)
+  const card = await until('card issued', () => f.node.asked.find(ix => ix.session_id === id))
+  const native = new DatabaseSync(join(f.root, 'conversation_summaries.db'))
+  t.after(() => native.close())
+  native.exec('CREATE TABLE conversation_summaries(conversation_id,status,not_fully_idle,killed,step_count,title,workspace_uris,last_modified_time)')
+  native.prepare("INSERT INTO conversation_summaries VALUES(?,'CASCADE_RUN_STATUS_RUNNING',1,0,1,'','[]','')").run(id.slice(8))
+  const db = new DatabaseSync(join(f.root, '.persona-pro-sessions.sqlite'), { readOnly: true })
+  t.after(() => db.close())
+  answer({ answers: { [card.questions[0].question]: '已执行' } })
+  await until('old answer discarded', () => db.prepare("SELECT attempt FROM turn_review_cards WHERE request='stale-card'").get()?.attempt)
+  assert.equal(db.prepare("SELECT state FROM turns WHERE request='stale-card'").get().state, 'inflight')
+  assert.equal(f.calls().filter(c => c.method === 'session/prompt').length, 1)
 })

@@ -46,22 +46,31 @@ export function proSessions(dir, log) {
     CREATE TRIGGER IF NOT EXISTS accept_first_turn AFTER INSERT ON turns BEGIN
       UPDATE starts SET ready=1 WHERE raw=NEW.raw AND request=NEW.request AND ready=0;
     END;
+    CREATE TRIGGER IF NOT EXISTS settle_first_turn AFTER UPDATE OF state ON turns
+    WHEN OLD.state='inflight' AND NEW.state='settled' BEGIN
+      UPDATE starts SET ready=1 WHERE raw=NEW.raw AND request=NEW.request AND ready=0;
+    END;
+    CREATE TABLE IF NOT EXISTS turn_review_cards (
+      raw TEXT, request TEXT, generation TEXT, attempt INTEGER NOT NULL, PRIMARY KEY(raw,request,generation));
     CREATE TABLE IF NOT EXISTS operations (
     raw TEXT, request TEXT, operation TEXT, kind TEXT, status TEXT,
     PRIMARY KEY(raw,request,operation));`)
   const epoch = randomUUID()
   const active = new Map()
   const tails = new Map()
+  const reservations = new Set()
   const rows = () => db.prepare(`SELECT sessions.*, unixepoch(coalesce(
     (SELECT max(created) FROM turns WHERE raw=sessions.raw),
     (SELECT min(created) FROM starts WHERE raw=sessions.raw))) * 1000 AS lastActivity FROM sessions`).all()
-  const open = () => db.prepare("SELECT * FROM turns WHERE state='inflight'").all()
+  const open = () => db.prepare(`SELECT turns.*, coalesce(attempt,0) AS attempt FROM turns
+    LEFT JOIN turn_review_cards USING(raw,request,generation) WHERE state='inflight'`).all()
   const unresolved = () => open().filter(row => active.get(row.raw) !== row.request)
-  function admit() {
-    if (unresolved().length) throw recoveryError()
+  function admit(raw) {
+    if (typeof raw === 'string' && db.prepare("SELECT request FROM turns WHERE raw=? AND state='inflight'")
+      .all(raw).some(row => active.get(raw) !== row.request)) throw recoveryError()
   }
   function reserve(key) {
-    admit()
+    admit(key)
     const prior = tails.get(key)
     const cap = capacity()
     if ((!prior && tails.size >= cap) || cap === 0) {
@@ -70,21 +79,31 @@ export function proSessions(dir, log) {
     let finish
     const done = new Promise(resolve => { finish = resolve })
     const token = {
-      prior,
+      prior, key, cancelled: false,
       bind(raw) {
         if (key === raw) return
         if (tails.has(raw)) throw recoveryError()
         tails.delete(key)
         key = raw
+        token.key = raw
         tails.set(key, done)
       },
-      release() { if (tails.get(key) === done) tails.delete(key); finish() },
+      release() {
+        reservations.delete(token)
+        if (tails.get(key) === done) tails.delete(key)
+        finish()
+      },
     }
     tails.set(key, done)
+    reservations.add(token)
     return token
   }
   return {
     epoch, reportedCapacity: () => lastCapacity, reserve, admit, rows, unresolved, active, tails, db,
+    cancelQueued(raw) {
+      for (const token of reservations) if (token.key === raw) token.cancelled = true
+      return tails.get(raw)
+    },
     publish(pid, models, sampledAt) {
       if (!pid) return
       const file = join(dir, '.persona-pro-runtime.json')
@@ -98,12 +117,26 @@ export function proSessions(dir, log) {
       db.prepare('INSERT OR REPLACE INTO sessions VALUES(?,?,?,?,?)').run(raw, address, cwd, Number(assistant), JSON.stringify(mcp))
     },
     begin(raw, request, generation) {
-      admit()
+      admit(raw)
       db.prepare("INSERT INTO turns(raw, request, generation, state) VALUES(?,?,?,'inflight')").run(raw, request, epoch + '/' + generation)
       active.set(raw, request)
     },
-    complete(raw, request) {
-      db.prepare("UPDATE turns SET state='settled' WHERE raw=? AND request=? AND state='inflight'").run(raw, request)
+    renewCard({ raw, request, generation, attempt }) {
+      // The Hub caches the outcome (including dismissal) of each interaction ID.
+      db.prepare(`INSERT INTO turn_review_cards(raw,request,generation,attempt)
+        SELECT raw,request,generation,? FROM turns WHERE raw=? AND request=? AND generation=? AND state='inflight'
+        ON CONFLICT(raw,request,generation) DO UPDATE SET attempt=excluded.attempt
+        WHERE turn_review_cards.attempt=excluded.attempt-1`).run(attempt + 1, raw, request, generation)
+    },
+    confirm({ raw, request, generation }, outcome) {
+      if (active.has(raw)) return false
+      const evidence = JSON.stringify({ source: 'agent_card', outcome })
+      return db.prepare("UPDATE turns SET state='settled', evidence=? WHERE raw=? AND request=? AND generation=? AND state='inflight'")
+        .run(evidence, raw, request, generation).changes === 1
+    },
+    complete(raw, request, stopReason) {
+      db.prepare("UPDATE turns SET state='settled', evidence=? WHERE raw=? AND request=? AND state='inflight'")
+        .run(stopReason === 'cancelled' ? JSON.stringify({ source: 'acp', outcome: 'cancelled' }) : null, raw, request)
       active.delete(raw)
     },
     operation(raw, update) {

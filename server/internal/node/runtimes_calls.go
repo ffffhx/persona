@@ -284,6 +284,15 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		return okResult(err), err, true
 	case "session.archive", "session.unarchive":
 		// Its own archive (archive.go): one that has none keeps the archive Persona's alone.
+		if !caps.Archive && method == "session.archive" && h.id() == agyRuntimeID {
+			// Persona owns the reversible archive. Let the shared Pro owner finish
+			// cancelling this session before acknowledging the archive to the manager.
+			if s, ok := h.row(p.SessionID); ok && s.AgyExecution != nil && s.AgyExecution.Profile == "pro" {
+				if _, err := call("session.interrupt", map[string]any{"session_id": p.SessionID}); err != nil {
+					return nil, err, true
+				}
+			}
+		}
 		if !caps.Archive || strings.Contains(p.SessionID, subagentSep) {
 			return archiveUnsupported(label + " has no archive the node can drive"), nil, true
 		}

@@ -127,6 +127,7 @@ export class AgyAcpClient extends EventEmitter {
       if (this._forget(child, err)) void this._kill(child)
       throw err
     }
+    this.initializedProcess = child
     this.canLoad = Boolean(init?.agentCapabilities?.loadSession)
     this.agentVersion = init?.agentInfo?.version || ''
     return init
@@ -140,6 +141,7 @@ export class AgyAcpClient extends EventEmitter {
     if (this.proc !== child) return false
     const loaded = [...this.loadedSessions.keys()]
     this.proc = null
+    this.initializedProcess = null
     this.readyPromise = null
     this.loadedSessions.clear()
     if (this.profileDir) this.emit('disconnect', loaded)
