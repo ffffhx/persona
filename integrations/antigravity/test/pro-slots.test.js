@@ -147,3 +147,27 @@ test('first turn acceptance and its start receipt are atomic', async t => {
   assert.match(await f.start('no replay 10', 'task'), /original$/)
   assert.equal(f.calls().filter(c => c.method === 'session/prompt').length, 0)
 })
+
+test('a cold companion enumerates and loads its open idle sessions without sending a prompt', async t => {
+  const f = await setup(t)
+  const a = await f.start('settled 10', 'one')
+  const b = await f.start('', 'two')
+  const closed = await f.start('', 'closed')
+  const ledger = new DatabaseSync(join(f.root, '.persona-pro-sessions.sqlite'), { readOnly: true })
+  t.after(() => ledger.close())
+  await until('first turn settled', () => ledger.prepare("SELECT state FROM turns WHERE request='one'").get()?.state === 'settled')
+  await f.node.peer.call('session.close', { session_id: closed })
+  await f.runtime.stop()
+  const before = f.calls().length
+  await f.connect()
+  const loads = () => f.calls().slice(before).filter(call => call.method === 'session/load')
+  await until('both original sessions loaded without user input', () => loads().length === 2)
+  assert.deepEqual(loads().map(call => 'agy-pro-' + call.raw).sort(), [a, b].sort())
+  assert.ok(loads().every(call => call.cwd === f.home))
+  await until('both idle UUIDs are published', () => {
+    const rows = f.node.last('runtime.sessions')?.sessions || []
+    return [a, b].every(id => rows.some(row => row.session_id === id && row.status === 'idle' && row.cwd === f.home))
+  })
+  assert.equal(f.calls().slice(before).filter(call => call.method === 'session/prompt').length, 0)
+  assert.equal(f.node.last('runtime.sessions').sessions.some(row => row.session_id === closed), false)
+})

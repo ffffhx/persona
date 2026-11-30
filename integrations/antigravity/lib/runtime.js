@@ -351,6 +351,8 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   }
   if (pro) {
     for (const row of pro.rows()) {
+      createdAt.set(row.raw, row.lastActivity || Date.now())
+      reload.add(row.raw)
       sessionCwds.set(row.raw, row.cwd)
       if (row.assistant) assistants.add(toPersonaId(row.raw))
     }
@@ -1063,7 +1065,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
       const fullTranscript = join(bDir, '.system_generated', 'logs', 'transcript_full.jsonl')
       const transcriptFile = existsSync(fullTranscript) ? fullTranscript : join(bDir, '.system_generated', 'logs', 'transcript.jsonl')
       const hasTranscript = existsSync(transcriptFile)
-      if (!frozen.has(rawId) && !hasTranscript && !running && !rt.touched(pid)) continue
+      if (!(pro && createdAt.has(rawId)) && !frozen.has(rawId) && !hasTranscript && !running && !rt.touched(pid)) continue
       if (!frozen.has(rawId) && meta?.is_internal && !summary && !rt.touched(pid) && !running) continue
 
       let mtimeMs = Math.max(
@@ -1315,7 +1317,10 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
       archived.add(rawId)
       if (!pro || acp.proc) await acp.closeSession(rawId)
       // session/new returned an ID but no prompt was handed to the transport.
-      if (pro) pro.db.prepare('DELETE FROM starts WHERE request=? AND raw=? AND ready=0').run(request, rawId)
+      if (pro) {
+        pro.db.prepare('DELETE FROM sessions WHERE raw=?').run(rawId)
+        pro.db.prepare('DELETE FROM starts WHERE request=? AND raw=? AND ready=0').run(request, rawId)
+      }
       rt.sessionsChanged()
       throw err
     }
@@ -1617,6 +1622,9 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
       if (pro) await activeTurns.get(toPersonaId(rawId))?.promise
       if (pro) {
         try { pro.admit() } catch (error) { archived.delete(rawId); throw error }
+        pro.db.prepare('DELETE FROM sessions WHERE raw=?').run(rawId)
+        createdAt.delete(rawId)
+        reload.delete(rawId)
       }
       await acp.closeSession(rawId)
       rt.sessionsChanged()

@@ -52,7 +52,9 @@ export function proSessions(dir, log) {
   const epoch = randomUUID()
   const active = new Map()
   const tails = new Map()
-  const rows = () => db.prepare('SELECT * FROM sessions').all()
+  const rows = () => db.prepare(`SELECT sessions.*, unixepoch(coalesce(
+    (SELECT max(created) FROM turns WHERE raw=sessions.raw),
+    (SELECT min(created) FROM starts WHERE raw=sessions.raw))) * 1000 AS lastActivity FROM sessions`).all()
   const open = () => db.prepare("SELECT * FROM turns WHERE state='inflight'").all()
   const unresolved = () => open().filter(row => active.get(row.raw) !== row.request)
   function admit() {

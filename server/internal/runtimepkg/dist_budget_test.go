@@ -13,7 +13,8 @@ func TestDistBudget(t *testing.T) {
 	// The AGY profile dispatcher and its filesystem identity, ownership and handshake checks add 3,195 compressed bytes.
 	// AGY protection for session starts, sends, checks and model discovery adds 477 compressed bytes.
 	// The opt-in Pro owner, slot admission and recovery ledger add 5,109 compressed bytes to AGY alone.
-	const budget = 166_373 + 3_195 + 477 + 5_109
+	// Cold recovery of idle Pro sessions, including their recorded activity time, adds 124 bytes.
+	const budget = 166_373 + 3_195 + 477 + 5_109 + 124
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
