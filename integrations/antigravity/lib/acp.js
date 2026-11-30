@@ -95,7 +95,7 @@ export class AgyAcpClient extends EventEmitter {
     if (this.profileDir) child.stdout.once('end', () => {
       // A half-closed ACP pipe can leave the process and its jobs alive.
       setImmediate(() => {
-        if (this._forget(child, new Error('Pro ACP 输出已关闭，请核对 profile 所有权'))) void this._kill(child)
+        if (this._forget(child, unconfirmedOwner('Pro ACP 输出已关闭，请核对 profile 所有权'))) void this._kill(child)
       })
     })
     child.stderr.on('data', (chunk) => {
@@ -110,7 +110,8 @@ export class AgyAcpClient extends EventEmitter {
     })
     child.on('exit', (code, sig) => {
       this.log(`agy acp exited (code=${code}, sig=${sig})`)
-      this._forget(child, new Error(this.profileDir && code === 73 ? 'Pro profile 已由另一 companion 占用' : `agy acp exited (${code ?? sig})`))
+      this._forget(child, this.profileDir && code === 73 ? unconfirmedOwner('Pro profile 已由另一 companion 占用')
+        : new Error(`agy acp exited (${code ?? sig})`))
       this._removeNativeLog(child)
     })
 
@@ -341,7 +342,8 @@ export class AgyAcpClient extends EventEmitter {
           if (child !== this.proc) return reject(new Error('Antigravity process changed during the conversation operation'))
           let value
           try { value = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch (error) { return reject(error) }
-          if (res.statusCode !== 200) return reject(new Error(value.message || `Antigravity conversation service returned ${res.statusCode}`))
+          if (res.statusCode !== 200) return reject(Object.assign(
+            new Error(value.message || `Antigravity conversation service returned ${res.statusCode}`), { status: res.statusCode }))
           resolve(value)
         })
       })
@@ -458,6 +460,10 @@ except BlockingIOError:
 os.set_inheritable(lock, True)
 os.execvp(sys.argv[2], sys.argv[2:])
 `
+
+function unconfirmedOwner(message) {
+  return Object.assign(new Error(message), { code: 'AGY_OWNER_UNCONFIRMED' })
+}
 
 function stoppedError() {
   return new Error('agy acp client stopped')

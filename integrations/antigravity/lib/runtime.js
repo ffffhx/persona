@@ -3,6 +3,7 @@ import { contextWrapped, wirePackageName } from '../../runtime-sdk/lib/compat.js
 // Antigravity (agy) runtime for Persona (docs/integrations/runtimes.md).
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, readFileSync, statSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
+import { watchQuotaRequests } from './pro-quota.js'
 import { proSessions, recoveryError, uncertain } from './pro-sessions.js'
 import { homedir } from 'node:os'
 import { basename, dirname, join, normalize, resolve } from 'node:path'
@@ -181,7 +182,8 @@ export function createAgyRuntime(options = {}) {
     if (inConfigTree(agyDir, hostConfig) || inConfigTree(path, hostConfig) || inConfigTree(path, legacyDir)) {
       throw new Error('Antigravity profile cannot use the legacy host CLI directory')
     }
-    if (def === pro && path === physicalPath(join(ultra.env.HOME, '.gemini', 'antigravity-cli'))) {
+    if (def === pro && (inConfigTree(path, ultra.env.HOME) ||
+        path === physicalPath(join(ultra.env.HOME, '.gemini', 'antigravity-cli')))) {
       throw new Error('Antigravity profiles must use distinct CLI directories')
     }
     const env = { HOME: profileHome, ANTIGRAVITY_CLI_CONFIG_DIR: path, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' }
@@ -293,6 +295,9 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   const cancelling = new Set() // agyId: interrupted, its turn has not ended yet
 
   const pro = launcher === 'agy-pro' && proSessions(agyDir, log)
+  if (pro) Object.assign(env, {
+    ANTIGRAVITY_CLI_HOME: agyDir, ANTIGRAVITY_CONFIG_DIR: join(env.HOME, '.gemini', 'config'), HERDR_ANTIGRAVITY_PROFILE: 'pro',
+  })
   const acp = new AgyAcpClient({
     profileDir: pro ? agyDir : undefined,
     bin: existsSync(agyBin) ? agyBin : 'agy',
@@ -311,6 +316,23 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   let freshRejection // a replacement process rejected this model too: { generation, model, listed }
   const catalogAbort = new AbortController()
   let stopped = false
+  let quota
+  const publishSnapshot = () => pro.publish(acp.proc?.pid, catalog, catalogAt, quota)
+  function checkQuotaStore() {
+    checkProtection()
+    const ultraHome = join(home, '.config/herdr-app/data/antigravity-profiles/ultra/home')
+    if (physicalPath(agyDir) !== agyDir || inConfigTree(agyDir, ultraHome) ||
+        physicalPath(join(ultraHome, '.gemini', 'antigravity-cli')) === agyDir) {
+      throw new RpcError('Pro CLI directory changed', 'agy_protection_config_invalid')
+    }
+  }
+  const stopQuota = pro && watchQuotaRequests(agyDir, pro.db, async () => {
+    checkQuotaStore()
+    await acp.ensureStarted()
+  }, () => withAcp(() => {
+    checkQuotaStore()
+    return acp.nativeRequest('RetrieveUserQuotaSummary', { request: {}, forceRefresh: true })
+  }), result => { quota = result; publishSnapshot() }, log)
   let leases = 0 // runtime calls, turns and native reads that use agy acp, each held for its whole run (#10368)
   let recycling // while agy acp is being replaced: new users wait for it and start on the new process
 
@@ -436,7 +458,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
       publishModels(entries)
       if (pro) {
         catalogAt = Date.now()
-        pro.publish(acp.proc?.pid, catalog, catalogAt)
+        publishSnapshot()
       }
     }
   }
@@ -1506,7 +1528,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
         if (!prevTurn && !archived.has(rawId)) beginLiveTurn(rawId, pid, turn)
         if (pro) {
           pro.begin(rawId, request, generation)
-          pro.publish(acp.proc?.pid, catalog, catalogAt)
+          publishSnapshot()
         }
       } catch (error) {
         clearInterval(pollTimer)
@@ -1583,7 +1605,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
             }
           } finally {
             if (slot) slot.release()
-            if (pro) pro.publish(acp.proc?.pid, catalog, catalogAt)
+            if (pro) publishSnapshot()
             leases--
             onIdle()
           }
@@ -1731,6 +1753,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   function stop() {
     if (stopped) return acp.stop()
     stopped = true
+    if (stopQuota) stopQuota()
     clearTimeout(recoveryTimer)
     catalogAbort.abort()
     // A turn's transcript poll would otherwise keep running; acp.stop() fails the prompts themselves.

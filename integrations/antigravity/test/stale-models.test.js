@@ -165,7 +165,8 @@ test('a model change on an existing session resumes it on the replaced agy acp p
   const raw = session.session_id.replace(/^agy-pro-/, '')
   assert.deepEqual(f.calls().filter((call) => call.params?.sessionId === raw && /set_model|resume/.test(call.method))
     .map((call) => [call.pid === fresh ? 'fresh' : call.pid === old ? 'old' : '?', call.method, call.params.modelId]),
-  [['old', 'session/set_model', 'gemini-flash-high'], ['old', 'session/set_model', CARBON],
+  // The initial resume attaches this session's MCP servers after session/new returns its UUID.
+  [['old', 'session/resume', undefined], ['old', 'session/set_model', 'gemini-flash-high'], ['old', 'session/set_model', CARBON],
     ['fresh', 'session/resume', undefined], ['fresh', 'session/set_model', CARBON]])
   await until('the new model', () => f.n.last('runtime.sessions')?.sessions.find((entry) => entry.session_id === session.session_id)?.model === CARBON)
 })

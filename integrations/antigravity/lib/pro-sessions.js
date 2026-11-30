@@ -85,12 +85,12 @@ export function proSessions(dir, log) {
   }
   return {
     epoch, reportedCapacity: () => lastCapacity, reserve, admit, rows, unresolved, active, tails, db,
-    publish(pid, models, sampledAt) {
-      if (!pid) return
+    publish(pid, models, sampledAt, quota) {
+      if (!pid && !quota) return
       const file = join(dir, '.persona-pro-runtime.json')
       const temp = file + '.' + epoch
       try {
-        writeFileSync(temp, JSON.stringify({ pid, active_sessions: active.size, models, sampled_at: sampledAt }), { mode: 0o600 })
+        writeFileSync(temp, JSON.stringify({ pid, active_sessions: active.size, models, sampled_at: sampledAt, quota }), { mode: 0o600 })
         renameSync(temp, file)
       } catch (error) { log(`Pro runtime snapshot: ${error.message}`) }
     },

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -170,4 +171,72 @@ test('a cold companion enumerates and loads its open idle sessions without sendi
   })
   assert.equal(f.calls().slice(before).filter(call => call.method === 'session/prompt').length, 0)
   assert.equal(f.node.last('runtime.sessions').sessions.some(row => row.session_id === closed), false)
+})
+
+test('the Pro owner samples both quota windows once per reporter round on the session ACP', async t => {
+  const f = await setup(t)
+  const fixture = join(f.root, 'quota-fixture.json')
+  const reset = new Date(Date.now() + 7200_000).toISOString()
+  const buckets = [
+    { bucketId: '3p-5h', remainingFraction: 0.9, resetTime: reset },
+    { bucketId: 'gemini-5h', remainingFraction: 0.41, resetTime: reset },
+    { bucketId: 'gemini-weekly', remainingFraction: 0, resetTime: reset },
+  ]
+  const api = (status, body) => writeFileSync(fixture, JSON.stringify({ status, body }))
+  api(200, { response: { groups: [{ buckets }] } })
+  const request = join(f.root, '.persona-pro-quota-request.json')
+  const send = (id = randomUUID()) => {
+    writeFileSync(request, JSON.stringify({ id, expires_at: Date.now() + 20000 }))
+    return id
+  }
+  const snapshot = () => {
+    try { return JSON.parse(readFileSync(join(f.root, '.persona-pro-runtime.json'))) } catch { return {} }
+  }
+  const received = id => until('owner snapshot for the requested round', () => snapshot().quota?.round_id === id)
+  const requests = () => f.calls().filter(call => call.path)
+  const start = Date.now()
+  const first = send()
+  await received(first)
+  const good = snapshot()
+  assert.ok(Date.parse(good.quota.sampled_at) >= start)
+  assert.deepEqual(good.quota.windows, [
+    { minutes: 300, used_percent: 59, resets_at: reset }, { minutes: 10080, used_percent: 100, resets_at: reset },
+  ])
+  assert.deepEqual(requests().map(({ path, params }) => ({ path, params })), [{
+    path: '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary', params: { request: {}, forceRefresh: true },
+  }])
+  send(first)
+  await f.start('quota-turn 200', 'quota-turn')
+  await until('turn finishes', () => f.jobs().some(job => job.event === 'end'))
+  assert.deepEqual(snapshot().quota, good.quota)
+  assert.deepEqual([...new Set(f.calls().map(call => call.pid))], [good.pid])
+  assert.equal(requests().length, 1)
+  for (const [status, body, reason] of [
+    [200, { response: { buckets: buckets.slice(1, 2) } }, 'INCOMPLETE_QUOTA'],
+    [503, { message: 'private upstream diagnostic' }, 'HTTP_503'],
+  ]) {
+    api(status, body)
+    await received(send())
+    const { quota } = snapshot()
+    assert.equal(quota.error, reason)
+    assert.ok(quota.attempted_at)
+    assert.equal(quota.sampled_at, undefined)
+    assert.equal(quota.windows, undefined)
+    assert.doesNotMatch(JSON.stringify(quota), /private/)
+  }
+  assert.equal(requests().length, 3)
+  await f.runtime.stop()
+  await f.connect()
+  await f.start('after-restart 10', 'after-restart')
+  assert.equal(requests().length, 3)
+  assert.ok(!existsSync(join(f.home, '.config/herdr-app/data/antigravity-profiles/ultra')))
+})
+
+test('a Pro store redirected under Ultra is refused before opening the quota ledger', async t => {
+  const f = await setup(t)
+  const store = join(f.home, '.config/herdr-app/data/antigravity-profiles/ultra/home/alternate-store')
+  mkdirSync(store, { recursive: true })
+  writeFileSync(join(store, '.persona-pro-slots.json'), '{}')
+  assert.throws(() => createAgyRuntime({ home: f.home, agyDir: store, log() {} }), /distinct CLI directories/)
+  assert.equal(existsSync(join(store, '.persona-pro-sessions.sqlite')), false)
 })

@@ -1,13 +1,28 @@
 // Test child. Each prompt starts a separate real, bounded subprocess in the fixture directory.
+import { createServer } from 'node:http'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, existsSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 
 const root = process.env.ANTIGRAVITY_CLI_CONFIG_DIR
 const audit = fields => appendFileSync(join(root, 'calls'), JSON.stringify({ time: Date.now(), pid: process.pid, ...fields }) + '\n')
 const reply = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n')
+const quotaFixture = join(root, 'quota-fixture.json')
+if (existsSync(quotaFixture)) {
+  const native = createServer(async (req, res) => {
+    if (req.method !== 'POST' || req.url !== '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary') return res.writeHead(404).end()
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    audit({ path: req.url, params: JSON.parse(Buffer.concat(chunks)) })
+    const { status, body } = JSON.parse(readFileSync(quotaFixture))
+    res.writeHead(status).end(JSON.stringify(body))
+  })
+  await new Promise(resolve => native.listen(0, '127.0.0.1', resolve))
+  writeFileSync(process.argv[process.argv.indexOf('--log-file') + 1],
+    `Language server listening on random port at ${native.address().port} for HTTP\n`)
+}
 const childProgram = `
 const fs = require('node:fs')
 const [path, id, delay] = process.argv.slice(1)
