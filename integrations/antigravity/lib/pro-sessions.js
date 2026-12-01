@@ -100,11 +100,12 @@ export function proSessions(dir, log, checkDirectory) {
     (SELECT min(created) FROM starts WHERE raw=sessions.raw))) * 1000 AS lastActivity FROM sessions`).all()
   const open = () => db.prepare("SELECT * FROM turns WHERE state='inflight'").all()
   const unresolved = () => open().filter(row => active.get(row.raw) !== row.request)
-  function admit() {
-    if (unresolved().length) throw recoveryError()
+  function admit(raw) {
+    if (typeof raw === 'string' && db.prepare("SELECT request FROM turns WHERE raw=? AND state='inflight'")
+      .all(raw).some(row => active.get(raw) !== row.request)) throw recoveryError()
   }
   function reserve(key) {
-    admit()
+    admit(key)
     const prior = tails.get(key)
     const cap = capacity()
     if ((!prior && tails.size >= cap) || cap === 0) {
@@ -149,7 +150,7 @@ export function proSessions(dir, log, checkDirectory) {
       db.prepare('INSERT OR REPLACE INTO sessions VALUES(?,?,?,?,?)').run(raw, address, cwd, Number(assistant), JSON.stringify(mcp))
     },
     begin(raw, request, generation) {
-      admit()
+      admit(raw)
       db.prepare("INSERT INTO turns(raw, request, generation, state) VALUES(?,?,?,'inflight')").run(raw, request, epoch + '/' + generation)
       active.set(raw, request)
     },

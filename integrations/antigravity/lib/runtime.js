@@ -1390,7 +1390,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     const request = pro && (params.request_id || params.session_id || randomUUID())
     const lookup = () => pro.db.prepare('SELECT raw,ready,cwd FROM starts WHERE request=?').get(request)
     const known = pro && lookup()
-    if (pro) pro.admit()
+    if (pro) pro.admit(known?.raw)
     let slot = pro && known?.ready !== 1 && pro.reserve(known?.raw || Symbol(request))
     return busyCall(async () => {
       const cwd = params.cwd || home
@@ -1402,8 +1402,8 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
         // retains its claim until reconciled against native history.
         if (slot?.prior) await slot.prior
         if (known?.ready !== 1) await acp.ensureStarted()
-        pro.admit()
         existing = lookup()
+        pro.admit(existing?.raw)
         if (existing && existing.cwd !== cwd) throw new RpcError('Pro 请求键已绑定其他工作目录', 'invalid_params')
         if (existing?.ready === 0) throw recoveryError()
         if (existing?.ready === -1) pro.db.prepare('UPDATE starts SET ready=0 WHERE request=?').run(request)
@@ -1483,7 +1483,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
       if (slot?.prior) await slot.prior
       if (pro) {
         checkProtection()
-        pro.admit()
+        pro.admit(rawId)
         if (reload.has(rawId)) throw recoveryError()
       }
       if (rewinding.has(pid)) throw new RpcError('The conversation is being rewound', 'rewind_busy')
@@ -1672,13 +1672,13 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   async function close(params) {
     const rawId = ownedId(params.session_id)
     return busyCall(async () => {
-      if (pro) pro.admit()
+      if (pro) pro.admit(rawId)
       archived.add(rawId)
       unexportedTurns.delete(rawId)
       await interrupt(params)
       if (pro) await activeTurns.get(toPersonaId(rawId))?.promise
       if (pro) {
-        try { pro.admit() } catch (error) { archived.delete(rawId); throw error }
+        try { pro.admit(rawId) } catch (error) { archived.delete(rawId); throw error }
         pro.db.prepare('DELETE FROM sessions WHERE raw=?').run(rawId)
         createdAt.delete(rawId)
         reload.delete(rawId)
@@ -1689,7 +1689,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   }
 
   async function rewind(params) {
-    if (pro) pro.admit()
+    if (pro) pro.admit(ownedId(params.session_id))
     return busyCall(() => rewindConversation(params))
   }
 
@@ -1759,7 +1759,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   }
 
   async function modes(params) {
-    if (pro) pro.admit()
+    if (pro) pro.admit(ownedId(params.session_id))
     return busyCall(async () => {
       const rawId = ownedId(params.session_id)
       if (archived.has(rawId)) throw new Error('Antigravity session is closed')
