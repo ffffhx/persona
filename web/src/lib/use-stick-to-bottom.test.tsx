@@ -107,7 +107,7 @@ const mount = async (opts: Partial<StickToBottomOptions> = {}) => {
 };
 
 describe("useStickToBottom shared state machine", () => {
-  it("unpins immediately on upward scroll (< 80 px), cancels pending followLater rAF, and ignores 1-2 px bounces", async () => {
+  it("unpins immediately on upward scroll (< 80 px), cancels pending followLater rAF, and never auto-repins on downward scroll", async () => {
     const sc = await mount();
 
     // Schedule rAF follow while pinned, then user wheels up 40 px before rAF fires.
@@ -140,13 +140,20 @@ describe("useStickToBottom shared state machine", () => {
     });
     expect(api.atEnd.current).toBe(false);
 
-    // Deliberate downward scroll (> 2 px) within 80 px re-pins.
+    // Downward scroll (> 2 px) within 80 px — and even all the way to gap = 0 — must NOT auto re-pin.
     await act(async () => {
       scrollTopValue = 1970;
       sc.dispatchEvent(new Event("scroll", { bubbles: true }));
     });
-    expect(api.atEnd.current).toBe(true);
-    expect(api.away).toBe(false);
+    expect(api.atEnd.current).toBe(false);
+    expect(api.away).toBe(true);
+
+    await act(async () => {
+      scrollTopValue = 2000;
+      sc.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    expect(api.atEnd.current).toBe(false);
+    expect(api.away).toBe(true);
   });
 
   it("never scrolls on ResizeObserver growth while unpinned, and follows via coalesced rAF while pinned", async () => {
@@ -321,5 +328,98 @@ describe("useStickToBottom shared state machine", () => {
     });
     expect(onUserScroll).toHaveBeenCalledTimes(1);
     expect(api.userScrollSeq.current).toBe(seqAfterUnpin + 1);
+  });
+
+  it("stays unpinned across content shrink, downward scroll within 80 px, and resize until explicit toEnd or resetKey change", async () => {
+    const sc = await mount();
+
+    // Unpin via upward scroll within 80 px (gap = 50).
+    await act(async () => {
+      sc.dispatchEvent(new WheelEvent("wheel", { deltaY: -50, bubbles: true }));
+      scrollTopValue = 1950;
+      sc.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    expect(api.atEnd.current).toBe(false);
+    expect(api.away).toBe(true);
+
+    // Content shrinks / card collapses so gap closes to 0 and browser clamps scrollTop: must stay unpinned.
+    scrollTopWrites = 0;
+    await act(async () => {
+      scrollHeightValue = 2400;
+      scrollTopValue = 1900;
+      sc.dispatchEvent(new Event("scroll", { bubbles: true }));
+      for (const cb of resizeCallbacks) cb([]);
+    });
+    await flushRaf();
+    expect(api.atEnd.current).toBe(false);
+    expect(api.away).toBe(true);
+    expect(scrollTopWrites).toBe(0);
+
+    // Subsequent growth must NOT pull back to bottom.
+    await act(async () => {
+      scrollHeightValue = 2800;
+      for (const cb of resizeCallbacks) cb([]);
+    });
+    await flushRaf();
+    expect(scrollTopValue).toBe(1900);
+    expect(scrollTopWrites).toBe(0);
+
+    // Switching resetKey resets to pinned by default.
+    await act(async () => root.render(<Harness resetKey="chat-2" />));
+    expect(api.atEnd.current).toBe(true);
+    expect(api.away).toBe(false);
+  });
+
+  it("stays pinned when a card collapses and streaming grows in the same frame before scroll event arrives (blind review #1)", async () => {
+    const sc = await mount();
+
+    // Start pinned flush at bottom: scrollHeight=2700, clientHeight=500, scrollTop=2200 (gap=0).
+    scrollHeightValue = 2700;
+    act(() => api.setScroll(sc, 2700));
+    expect(scrollTopValue).toBe(2200);
+    expect(api.atEnd.current).toBe(true);
+
+    // 1) Card collapses -200 px (scrollHeight -> 2500, browser clamps scrollTop -> 2000), and BEFORE scroll event
+    // arrives, streaming grows +100 px (scrollHeight -> 2600, gap = 100). Next rAF must NOT unpin!
+    scrollHeightValue = 2600;
+    scrollTopValue = 2000;
+    act(() => api.followLater());
+    await flushRaf();
+    expect(api.atEnd.current).toBe(true);
+    expect(api.away).toBe(false);
+    expect(scrollTopValue).toBe(2100);
+
+    // 2) Same scenario when delayed scroll event fires BEFORE followLater rAF.
+    scrollHeightValue = 2700;
+    act(() => api.setScroll(sc, 2700));
+    expect(scrollTopValue).toBe(2200);
+
+    scrollHeightValue = 2600;
+    scrollTopValue = 2000;
+    await act(async () => {
+      sc.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    expect(api.atEnd.current).toBe(true);
+    expect(api.away).toBe(false);
+    await flushRaf();
+    expect(scrollTopValue).toBe(2100);
+
+    // 3) ResizeObserver observes the intermediate shrink clamp (2700 -> 2500, scrollTop=2000, gap=0),
+    // then streaming grows +300 px (net growth to 2800) before rAF/scroll -> must stay pinned and follow to 2300.
+    scrollHeightValue = 2700;
+    act(() => api.setScroll(sc, 2700));
+    scrollHeightValue = 2500;
+    scrollTopValue = 2000;
+    await act(async () => {
+      for (const cb of resizeCallbacks) cb([]);
+    });
+    scrollHeightValue = 2800;
+    await act(async () => {
+      sc.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    await flushRaf();
+    expect(api.atEnd.current).toBe(true);
+    expect(api.away).toBe(false);
+    expect(scrollTopValue).toBe(2300);
   });
 });

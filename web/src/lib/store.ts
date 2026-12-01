@@ -1,5 +1,6 @@
 import { forgetSentHistory } from "./send-history";
 import { availableConversation, clearConversationDeletions, conversationDeleted, conversationKeyDeleted, deletedConversation, hasDeletedConversations, rememberConversationDeleted } from "./conversation-deleted";
+import { clearReadingPlaces } from "./chat-reading-place";
 import { compatibleEnvelope, setCompatibilityFeatures } from "./compatibility";
 // App-wide state: what the hub pushes over the WebSocket (machines, sessions, interactions), plus the assistant.
 // Views read it with useStore(selector); per-session item streams go to listeners (ChatView subscribes).
@@ -1717,6 +1718,7 @@ function resendSeen() {
 export function reset() {
   disconnect();
   clearConversationDeletions();
+  clearReadingPlaces();
   resetMessageFeedback();
   cursor = NO_CURSOR; // another login: another stream
   hubAway = false; // and its own first connection

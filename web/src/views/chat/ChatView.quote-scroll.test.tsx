@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
-// A quote reply answers something above the newest end (#10346): sending it must not pull an earlier reader away.
-// Ordinary sends keep their existing follow-to-end behavior, including a hand-written Markdown blockquote.
+// Every own send (including a Composer quote reply) returns to the newest end and hides the jump pill.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -96,12 +95,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("sending while reading an earlier message (#10346)", () => {
-  it("keeps the reader's place for a genuine Composer quote reply", async () => {
+describe("sending while reading an earlier message", () => {
+  it("returns to the bottom for a genuine Composer quote reply", async () => {
     await mountChat();
     await readEarlier();
     await send("Answering the earlier point", true);
-    expect(scroller().scrollTop).toBe(1200);
+    expect(scroller().scrollTop).toBe(3000);
+    expect(host.querySelector("[data-jump-pill]")).toBeNull();
   });
 
   it("still follows a quote reply sent from the bottom", async () => {
