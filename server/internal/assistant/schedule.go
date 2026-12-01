@@ -1851,6 +1851,11 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 		return proto.Session{}, s.skipRun(run, errTaskBusy)
 	}
 	defer s.sched.end(t.ID)
+	if cfg := s.settings(ctx); s.isDisabledBackground(cfg, t.SessionID) {
+		s.logf("task %s: target conversation %s is a disabled background supervisor; skipped", t.ID, short(t.SessionID))
+		run.MachineID, run.SessionID = t.MachineID, t.SessionID
+		return proto.Session{}, s.skipRun(run, errBackgroundSupervisorDisabled)
+	}
 	fresh := t.FreshEachRun && t.Repeat != repeatOnce
 	if fresh {
 		// Override the destination only for this dispatch. Keeping the origin on the saved task
@@ -1918,11 +1923,6 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 		return proto.Session{}, err
 	}
 	if t.SessionID != "" {
-		if cfg := s.settings(ctx); s.isDisabledBackground(cfg, t.SessionID) {
-			s.logf("task %s: target conversation %s is a disabled background supervisor; skipped", t.ID, short(t.SessionID))
-			run.MachineID, run.SessionID = t.MachineID, t.SessionID
-			return proto.Session{}, s.skipRun(run, errBackgroundSupervisorDisabled)
-		}
 		if m, ok := s.device(ctx, t.MachineID); ok {
 			// A follow-up the assistant scheduled for itself is a turn of that conversation: it keeps the
 			// conversation's launcher like a message from the phone does. On the task's category launcher (Agents

@@ -355,6 +355,44 @@ func TestBackgroundDecommission_ScheduledTaskSkipsDisabledBG(t *testing.T) {
 			}
 		})
 	}
+
+	// Regression: even when another Push="asked" task has RunSessionID=legacyBG (so quietConversation returns true
+	// and would otherwise clear t.SessionID before the late dispatch check), a one-off Push="" follow-up bound to
+	// legacyBG must still be skipped as runSkipped without spawning a new conversation.
+	t.Run("quiet_conversation_followup_bound_session", func(t *testing.T) {
+		ctx := context.Background()
+		followup := Task{
+			ID: "fu_quiet_bg_legacy", Title: "One-off follow-up on quiet legacy BG", Prompt: "Follow up",
+			Repeat: repeatOnce, Push: "", MachineID: "server", SessionID: legacyBG, RunSessionID: "", Enabled: true,
+		}
+		setTasks(s,
+			Task{
+				ID: "rt_quiet_bg", Title: "Quiet watcher", Prompt: "Watch quietly",
+				Repeat: repeatDaily, Push: "asked", MachineID: "server", RunMachineID: "server", RunSessionID: legacyBG, Enabled: true,
+			},
+			followup,
+		)
+		if !s.quietConversation(ctx, legacyBG) {
+			t.Fatal("fixture precondition failed: expected quietConversation(legacyBG) == true")
+		}
+		startsBefore := len(conversationStarts(f))
+		sess, err := s.runTask(followup, now, now, false, false)
+		if !errors.Is(err, errBackgroundSupervisorDisabled) {
+			t.Fatalf("runTask err = %v, want %v", err, errBackgroundSupervisorDisabled)
+		}
+		if sess.SessionID != "" {
+			t.Fatalf("skipped run returned session %+v", sess)
+		}
+		if got := f.noticesTo(legacyBG); len(got) != 0 {
+			t.Fatalf("scheduled task must NEVER wake disabled legacy BG, got %q", got)
+		}
+		if len(conversationStarts(f)) != startsBefore {
+			t.Fatalf("quietConversation must not bypass skip and spawn a new session: %d -> %d", startsBefore, len(conversationStarts(f)))
+		}
+		if run := lastRunOf(t, s, followup.ID); run.Status != runSkipped || run.SessionID != legacyBG {
+			t.Fatalf("expected skipped run record for %s, got %+v", legacyBG, run)
+		}
+	})
 }
 
 // TestBackgroundDecommission_RescuedSuperviseNotOverwrittenByLaterDigests verifies blind-review Must-Fix 3:
