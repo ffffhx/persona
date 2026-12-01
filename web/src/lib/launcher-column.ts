@@ -37,7 +37,7 @@ export function assistantLauncherGroups(input: ColumnInput, current?: string) {
   const groups = new Map<string, PanelSection[]>();
   const query = input.query.trim();
   const providers = [...input.providers].sort((a, b) => rank(a) - rank(b));
-  const candidates = [...input.providers].sort((a, b) => rank(a) - rank(b)).map((p) => {
+  const candidates = providers.map((p) => {
     const variant = agyVariant(p);
     const searchTerms = [p.id, p.engine, ...(variant ? ["AGY", variant.name, t("ui-modelpanel.agy_profile", { profile: variant.profile })] : [])];
     const section = launcherSection(input, query ? { ...p, searchTerms } : p, query);
