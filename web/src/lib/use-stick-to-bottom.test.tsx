@@ -421,5 +421,28 @@ describe("useStickToBottom shared state machine", () => {
     expect(api.atEnd.current).toBe(true);
     expect(api.away).toBe(false);
     expect(scrollTopValue).toBe(2300);
+
+    // 4) Card collapses (-200 -> 2500, browser clamps scrollTop -> 2000), streaming chunk 1 grows +100 (-> 2600)
+    // and layout check runs readerAlreadyLeft + schedules followLater, then streaming chunk 2 grows +150 (-> 2750,
+    // net taller than the original 2700) BEFORE the followLater rAF fires -> must still stay pinned and follow to 2250.
+    scrollHeightValue = 2700;
+    act(() => api.setScroll(sc, 2700));
+    expect(scrollTopValue).toBe(2200);
+
+    scrollHeightValue = 2600;
+    scrollTopValue = 2000;
+    let leftOnChunk1 = true;
+    act(() => {
+      leftOnChunk1 = api.readerAlreadyLeft(sc);
+      api.followLater();
+    });
+    expect(leftOnChunk1).toBe(false);
+    expect(api.atEnd.current).toBe(true);
+
+    scrollHeightValue = 2750;
+    await flushRaf();
+    expect(api.atEnd.current).toBe(true);
+    expect(api.away).toBe(false);
+    expect(scrollTopValue).toBe(2250);
   });
 });

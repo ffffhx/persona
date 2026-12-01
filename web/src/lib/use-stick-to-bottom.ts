@@ -177,13 +177,15 @@ export function useStickToBottom(opts: StickToBottomOptions) {
     const gap = Math.max(0, maxTop - el.scrollTop);
     if (el.scrollTop < lastTop.current - SCROLLBAR_DEAD_ZONE && gap > SCROLLBAR_DEAD_ZONE) {
       if (!dragging.current && lastMaxTop.current - lastTop.current <= SCROLLBAR_DEAD_ZONE && maxTop < lastMaxTop.current - SCROLLBAR_DEAD_ZONE) {
+        recordPosition(el);
+        clampedTop.current = el.scrollTop;
         return false;
       }
       follow(false);
       return true;
     }
     return false;
-  }, [follow, syncShrinkClamp]);
+  }, [follow, recordPosition, syncShrinkClamp]);
 
   /** Whether scrollTop moved away from the last recorded position without going through setScroll. */
   const hasUnobservedMove = useCallback((el: HTMLDivElement) => {
