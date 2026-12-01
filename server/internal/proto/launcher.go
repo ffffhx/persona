@@ -144,8 +144,10 @@ type LauncherModel struct {
 // LauncherModels is what a launcher's agent offers in its /model menu, for "New agent"'s model picker
 // (node/launcher_models.go). No models: its agent has no list to ask for (a compatible CLI, a runtime's).
 type LauncherModels struct {
-	Agent  string       `json:"agent"`
-	Models []AgentModel `json:"models"`
+	// QuotaSource is the configured Messages route for this assistant launcher, when known.
+	QuotaSource string       `json:"quota_source,omitempty"`
+	Agent       string       `json:"agent"`
+	Models      []AgentModel `json:"models"`
 	// Locked: why a model picked here would not reach the agent (the launcher fixes its own --model); empty: it would.
 	Locked string `json:"locked,omitempty"`
 }

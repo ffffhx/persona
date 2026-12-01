@@ -98,6 +98,14 @@ export function assistantPanel(setup: AssistantSetup, info: AssistantLaunchers |
     providers.push({ id: u.name, name: providerTitle(u), engine: agentId(providerAgent(u.agent || "claude", u.name)), models: null, unavailable: u.reason });
   }
 
+  for (const provider of providers) {
+    const source = listOf(provider.id).list?.quota_source;
+    provider.quotaSourceLabel = source === "company_first" ? t("chat-modelpanel.quota_company_first")
+      : source === "company" ? t("chat-modelpanel.quota_company")
+      : source === "personal" ? t("chat-modelpanel.quota_personal")
+      : t("chat-modelpanel.quota_unknown");
+  }
+
   const own = providers.find((p) => p.id === setup.provider);
   const row = own?.models ? currentModelRow(listOf(setup.provider).list?.models ?? [], setup.model) : undefined;
   const model = row?.id ?? setup.model ?? explicitLauncherModel(launchers.find((l) => l.name === setup.provider)?.model);

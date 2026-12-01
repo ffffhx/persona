@@ -51,6 +51,8 @@ export interface PanelModel {
 
 /** One provider: a launcher (rc-file alias, PATH wrapper, built-in claude, Persona-managed) or a hosted provider. */
 export interface PanelProvider {
+  /** Localized funding policy supplied by the assistant catalog. */
+  quotaSourceLabel?: string;
   /** Launcher name: what a pick sends as the provider. */
   id: string;
   /** What the rail tooltip, group header and second lines call it. */

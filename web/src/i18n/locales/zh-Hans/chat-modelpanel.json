@@ -16,5 +16,9 @@
   "effort_parent": "这个会话的思考档位由父 Agent 控制。",
   "effort_read_only": "这个会话是只读的，请在运行它的应用中修改思考档位。",
   "effort_model_fixed": "这个模型不提供可调的思考档位。",
-  "effort_terminal": "这个 Codex 会话没有共享控制连接，请在它的终端中修改思考档位。"
+  "effort_terminal": "这个 Codex 会话没有共享控制连接，请在它的终端中修改思考档位。",
+  "quota_company_first": "公司优先 · 个人兜底",
+  "quota_company": "公司",
+  "quota_personal": "个人",
+  "quota_unknown": "来源未确认"
 }

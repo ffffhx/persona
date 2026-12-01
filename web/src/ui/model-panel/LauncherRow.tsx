@@ -57,6 +57,7 @@ export function LauncherRow({
         type="button"
         data-panel-launcher={p.id}
         aria-label={p.name}
+        aria-description={p.quotaSourceLabel}
         title={p.idNote ? `${p.name} (${p.idNote})` : p.name}
         aria-expanded={expanded}
         disabled={frozen}
@@ -71,6 +72,7 @@ export function LauncherRow({
         <span className="min-w-0 flex-1">
           <span className="flex min-w-0 items-center gap-1.5 text-meta font-medium">
             <span className="min-w-0 truncate">{p.name}</span>
+            {p.quotaSourceLabel && <span className="shrink-0 text-submeta text-ink-2">{p.quotaSourceLabel}</span>}
             {(current || p.isDefault) && <span className="shrink-0 text-submeta text-ink-3">{current ? t("ui-modelpanel.current_launcher") : t("ui-modelpanel.default_launcher")}</span>}
           </span>
           <span className="block truncate text-submeta text-ink-3" title={detail}>

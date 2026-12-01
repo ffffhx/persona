@@ -42,6 +42,7 @@ export function modelSupportsFast(m: AgentModel | undefined): boolean {
 }
 
 export interface LauncherModels {
+  quota_source?: "company_first" | "company" | "personal";
   /** What the launcher runs: claude, codex, traex, a runtime's agent. */
   agent: string;
   /** Empty: this agent has no list (no picker). */

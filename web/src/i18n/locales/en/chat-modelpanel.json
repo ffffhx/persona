@@ -16,5 +16,9 @@
   "effort_parent": "The parent Agent controls this session's thinking effort.",
   "effort_read_only": "This session is read-only. Change thinking effort in the app that owns it.",
   "effort_model_fixed": "This model does not offer adjustable thinking effort.",
-  "effort_terminal": "This Codex session has no shared control connection. Change thinking effort in its terminal."
+  "effort_terminal": "This Codex session has no shared control connection. Change thinking effort in its terminal.",
+  "quota_company_first": "Company first · Personal fallback",
+  "quota_company": "Company",
+  "quota_personal": "Personal",
+  "quota_unknown": "Source unconfirmed"
 }

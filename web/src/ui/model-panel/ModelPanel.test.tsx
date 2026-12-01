@@ -6,6 +6,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { assistantPanel } from "../../lib/assistant-panel";
 import type { PanelProvider, PanelState } from "../../lib/model-panel";
 import type { LauncherQuotaAnswer } from "../../lib/quota";
 import { effortTitle } from "../../lib/session-actions";
@@ -176,6 +177,32 @@ describe("the model panel", () => {
     expect(launcher("claude").getAttribute("aria-expanded")).toBe("true");
     expect(launcher("codex").getAttribute("aria-expanded")).toBe("false");
     expect(document.body.textContent).toContain("需要新开对话");
+  });
+
+  it("keeps the funding label visible on each assistant default and model, even with identical IDs", async () => {
+    const names = ["claude", "traexcc", "my-deepseek", "unknown"];
+    const sources = ["company_first", "company", "personal", undefined] as const;
+    const labels = ["公司优先 · 个人兜底", "公司", "个人", "来源未确认"];
+    const { providers, state } = assistantPanel({ provider: "claude", source: "default" }, {
+      launchers: names.map((name) => ({ name })), def: { provider: "claude" }, unavailable: [],
+    }, (name) => ({ list: {
+      agent: "claude", quota_source: sources[names.indexOf(name)],
+      models: [{ id: "default", name: "Default", default: true, resolved: "deepseek-flash" }, { id: "deepseek-flash", name: "Flash" }],
+    } }));
+    const { onPick } = await open({ providers, state });
+    for (const [i, name] of names.entries()) {
+      const group = launcher(name);
+      expect(group.getAttribute("aria-description")).toBe(labels[i]);
+      if (group.getAttribute("aria-expanded") !== "true") act(() => group.click());
+      const entries = [...group.closest("[data-panel-section]")!.querySelectorAll<HTMLElement>("[data-panel-row]")];
+      expect(entries).toHaveLength(2);
+      for (const entry of entries) expect([...entry.querySelectorAll("span")].some((s) => s.textContent === labels[i])).toBe(true);
+      if (name === "my-deepseek") {
+        act(() => entries[1].click());
+        await flush();
+        expect(onPick).toHaveBeenCalledWith(expect.objectContaining({ provider: name, model: "deepseek-flash" }));
+      }
+    }
   });
 
   it("distinguishes identical model names by their launcher in All", async () => {

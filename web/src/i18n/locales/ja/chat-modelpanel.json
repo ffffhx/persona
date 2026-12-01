@@ -16,5 +16,9 @@
   "effort_parent": "このセッションの思考レベルは親 Agent が管理しています。",
   "effort_read_only": "このセッションは読み取り専用です。実行元のアプリで思考レベルを変更してください。",
   "effort_model_fixed": "このモデルの思考レベルは変更できません。",
-  "effort_terminal": "この Codex セッションには共有制御の接続がありません。実行元のターミナルで思考レベルを変更してください。"
+  "effort_terminal": "この Codex セッションには共有制御の接続がありません。実行元のターミナルで思考レベルを変更してください。",
+  "quota_company_first": "会社優先 · 個人で補完",
+  "quota_company": "会社",
+  "quota_personal": "個人",
+  "quota_unknown": "利用元未確認"
 }
