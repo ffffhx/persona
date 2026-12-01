@@ -22,7 +22,13 @@ const LazyReviewConclusion = lazy(() => import("./ReviewConclusion"));
 
 export function ReviewConclusionSlot(props: ReviewConclusionSlotProps & { placeholder?: ReactNode }) {
   const { placeholder, ...rest } = props;
-  const loading = placeholder ?? (props.mode === "folded" ? props.fallback : null);
+  const loading = placeholder !== undefined
+    ? placeholder
+    : props.mode === "folded"
+      ? props.fallback
+      : props.showEmpty !== false
+        ? <div aria-hidden data-review-conclusion-slot className="min-h-4 text-xs">&nbsp;</div>
+        : null;
   return (
     <Suspense fallback={loading}>
       <LazyReviewConclusion {...(rest as ReviewConclusionSlotProps)} />
@@ -171,7 +177,7 @@ export function AcceptRow({ row, stacked = false, admission, onBusyChange, block
           row={row}
           feed={feed}
           showEmpty={!deciding}
-          placeholder={shownDetail ? <div className="text-label text-ink-2 [overflow-wrap:anywhere]">{shownDetail}</div> : null}
+          placeholder={shownDetail ? <div className="text-label text-ink-2 [overflow-wrap:anywhere]">{shownDetail}</div> : undefined}
         />
         {row.recommend && <div className="text-label text-ink-2 [overflow-wrap:anywhere]" data-brief-recommend>{t("assistant-brief.recommend", { option: row.recommend })}</div>}
         {foldedDetails.length > 0 && (

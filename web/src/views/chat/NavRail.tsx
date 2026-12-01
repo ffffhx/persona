@@ -19,6 +19,22 @@ function lineParent(scroller: HTMLElement): Element {
   return scroller;
 }
 
+/** Synchronously writes `--chat-nav-clearance` before paint so empty->first-message transitions never shift horizontally. */
+export function syncNavClearance(scroller: HTMLElement | null, fine: boolean) {
+  if (!scroller) return;
+  if (!fine) {
+    scroller.style.removeProperty("--chat-nav-clearance");
+    return;
+  }
+  const content = lineParent(scroller);
+  // Wide chats already have a margin. Add only the missing clearance, keeping that column centered.
+  const margin = Math.max(0, (scroller.clientWidth - content.clientWidth) / 2);
+  const clearance = `${Math.max(0, M.width + M.edgeGap + M.endInset - margin)}px`;
+  if (scroller.style.getPropertyValue("--chat-nav-clearance") !== clearance) {
+    scroller.style.setProperty("--chat-nav-clearance", clearance);
+  }
+}
+
 export function NavRail({ ticks, total, scroller, onJump, reset }: {
   ticks: NavRailTick[];
   total?: number;
@@ -100,6 +116,23 @@ export function NavRail({ ticks, total, scroller, onJump, reset }: {
   }, [measure]);
 
   useLayoutEffect(() => {
+    if (!scroller) return;
+    syncNavClearance(scroller, fine);
+    if (!fine || typeof ResizeObserver === "undefined") {
+      return () => { scroller.style.removeProperty("--chat-nav-clearance"); };
+    }
+    const content = lineParent(scroller);
+    const onResize = () => syncNavClearance(scroller, true);
+    const resize = new ResizeObserver(onResize);
+    resize.observe(scroller);
+    if (content !== scroller) resize.observe(content);
+    return () => {
+      resize.disconnect();
+      scroller.style.removeProperty("--chat-nav-clearance");
+    };
+  }, [scroller, fine]);
+
+  useLayoutEffect(() => {
     dirty.current = true;
     schedule();
   }, [ticks, scroller, schedule]);
@@ -118,7 +151,6 @@ export function NavRail({ ticks, total, scroller, onJump, reset }: {
     if (content) mutations.observe(content, { childList: true, subtree: true });
     return () => {
       scroller.removeEventListener("scroll", scroll);
-      scroller.style.removeProperty("--chat-nav-clearance");
       resize.disconnect();
       mutations.disconnect();
       if (frame.current) cancelAnimationFrame(frame.current);

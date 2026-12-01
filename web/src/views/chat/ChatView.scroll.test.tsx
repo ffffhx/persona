@@ -79,7 +79,7 @@ vi.mock("../../lib/panel", async (importOriginal) => ({ ...await importOriginal<
 vi.mock("../../lib/router", async (importOriginal) => ({ ...await importOriginal<typeof import("../../lib/router")>(), useRoute: () => ({ name: "persona", mid: "m", sid: "s" }) }));
 
 const { ChatView } = await import("./ChatView");
-const { reset, upsertSession } = await import("../../lib/store");
+const { getState, reset, upsertSession } = await import("../../lib/store");
 const { addQuote, setQuotes } = await import("../../lib/drafts");
 const { t } = await import("../../i18n");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -1464,5 +1464,65 @@ describe("never scrolling while unpinned across non-streaming paths", () => {
     expect(jumpPill()).toBeNull();
     expect(scrollTopValue).toBe(2400);
     setQuotes("m/s", []);
+  });
+
+  it("Path 4: snaps scrollTop synchronously before rAF when ask_user or feed cards insert while pinned, without moving while unpinned", async () => {
+    await mountChat("s");
+    const sc = scroller();
+    expect(scrollTopValue).toBe(2000); // scrollHeight=2500, clientHeight=500
+
+    // 1) ask_user card mounts in dock -> clientHeight shrinks 500 -> 200 while pinned.
+    // Must snap scrollTop to 2300 synchronously inside useLayoutEffect BEFORE any rAF fires!
+    clientHeightValue = 200;
+    Object.assign(getState(), {
+      interactions: [
+        {
+          id: "ix-sync-1",
+          machine_id: "m",
+          session_id: "s",
+          kind: "question",
+          tool_name: "ask_user",
+          questions: [{ question: "Proceed?", options: [{ label: "Yes" }] }],
+          created_at: "2026-12-01T07:00:00Z",
+        },
+      ],
+    });
+    await act(async () => root.render(<ChatView mid="m" sid="s" assistant onToggleSidebar={() => {}} />));
+    expect(scrollTopValue).toBe(2300);
+
+    // 2) Feed card (plan) mounts -> scrollHeight grows 2500 -> 2850 while pinned.
+    // Must snap scrollTop to 2650 synchronously inside useLayoutEffect BEFORE any rAF fires!
+    scrollHeightValue = 2850;
+    feedStore.feeds = {
+      s: [{ id: "feed-sync-1", conversation: "s", kind: "plan", ref: "p-sync", at: "2026-12-01T07:01:00Z" } as FeedItem],
+    };
+    await act(async () => root.render(<ChatView mid="m" sid="s" assistant onToggleSidebar={() => {}} />));
+    expect(scrollTopValue).toBe(2650);
+
+    // 3) Unpinned -> another ask_user card shrinking clientHeight must NOT move scrollTop.
+    await act(async () => {
+      sc.dispatchEvent(new WheelEvent("wheel", { deltaY: -300, bubbles: true }));
+      scrollTopValue = 1500;
+      sc.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    scrollTopWrites = 0;
+    clientHeightValue = 160;
+    Object.assign(getState(), {
+      interactions: [
+        ...getState().interactions,
+        {
+          id: "ix-sync-2",
+          machine_id: "m",
+          session_id: "s",
+          kind: "question",
+          tool_name: "ask_user",
+          questions: [{ question: "Second?", options: [{ label: "OK" }] }],
+          created_at: "2026-12-01T07:02:00Z",
+        },
+      ],
+    });
+    await act(async () => root.render(<ChatView mid="m" sid="s" assistant onToggleSidebar={() => {}} />));
+    expect(scrollTopWrites).toBe(0);
+    expect(scrollTopValue).toBe(1500);
   });
 });

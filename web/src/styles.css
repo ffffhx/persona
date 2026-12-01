@@ -400,6 +400,8 @@ body { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; 
   }
   [data-chat-scroll][data-scrollbar-visible="true"] { scrollbar-color: var(--ink-3) transparent; }
 }
+/* Reserve stable scrollbar space so short->overflowing chats never shift horizontally. */
+[data-chat-scroll] { scrollbar-gutter: stable; }
 /* The navigator's measured clearance grows only where the centered column's existing margin is insufficient. */
 [data-chat-scroll] > [data-chat-content] { padding-right: max(calc(var(--spacing) * 5), var(--chat-nav-clearance, 0px)); }
 @media (min-width: 640px) {

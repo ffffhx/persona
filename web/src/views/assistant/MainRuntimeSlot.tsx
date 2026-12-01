@@ -4,5 +4,11 @@ import { lazy, Suspense } from "react";
 const Badge = lazy(() => import("./MainRuntimeBadge").then((m) => ({ default: m.MainRuntimeBadge })));
 
 export function MainRuntimeSlot(props: { sid?: string; starting?: boolean }) {
-  return <Suspense fallback={null}><Badge {...props} /></Suspense>;
+  return (
+    <div data-main-runtime-slot className="h-7 shrink-0">
+      <Suspense fallback={<div aria-hidden className="h-7 shrink-0" />}>
+        <Badge {...props} />
+      </Suspense>
+    </div>
+  );
 }

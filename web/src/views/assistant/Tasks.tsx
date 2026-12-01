@@ -411,10 +411,27 @@ function PlanTaskRow({ n, task, numbered, ultra, busy, onUltra }: { n: number; t
       {task.why && <div className="text-label text-ink-2">{task.why}</div>}
       {/* what the task will be held to, shown before "Start" confirms it (#3822) */}
       {task.brief && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<PlanBriefSlot brief={task.brief} title={task.title} />}>
           <PlanBrief brief={task.brief} title={task.title} />
         </Suspense>
       )}
+    </div>
+  );
+}
+
+/** Reserves PlanBrief's collapsed box height while the lazy TaskBrief chunk loads. */
+function PlanBriefSlot({ brief, title }: { brief: NonNullable<PlanTask["brief"]>; title: string }) {
+  const goal = brief.goal?.trim();
+  const hasMore = Boolean(
+    (brief.done_when?.length ?? 0) > 0
+    || (brief.expect_minutes ?? 0) > 0
+    || (brief.out_of_bounds?.length ?? 0) > 0
+    || (goal && goal !== title.trim()),
+  );
+  return (
+    <div aria-hidden data-plan-brief-slot className="flex min-w-0 flex-col gap-1 rounded-control bg-inset px-3 py-1.5 text-[12.5px] leading-snug shadow-hairline">
+      <div className="min-h-[17px]">&nbsp;</div>
+      {hasMore && <div className="min-h-[16.5px]">&nbsp;</div>}
     </div>
   );
 }
@@ -1090,7 +1107,11 @@ function WaitingTaskRow({ rowKey, todo, status, countsOpenAttr }: { rowKey?: str
 
 const TaskEntries = lazyPage(() => import("./TaskEntries").then(m => m.AssistantActionBar));
 export function AssistantActionBar(props: {conversation: string; ownAsks?: Interaction[]}) {
-  return <Suspense fallback={null}><TaskEntries {...props} /></Suspense>;
+  return (
+    <Suspense fallback={<div className="h-8 shrink-0" aria-hidden data-assistant-actionbar-slot />}>
+      <TaskEntries {...props} />
+    </Suspense>
+  );
 }
 
 export const TaskDock = memo(function TaskDock({ conversation }: { conversation: string }) {

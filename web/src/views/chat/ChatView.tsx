@@ -23,6 +23,7 @@ import { useRuntimeSession } from "../../lib/runtime-session";
 import { ArchivedNotice, SessionDetailNotice } from "../../ui/SessionDetailNotice";
 import { REVIEW_FEATURE } from "../../lib/session-review";
 import { isBackgroundSupervisor } from "../../lib/background-supervisor";
+import { isDone, useInbox } from "../../lib/inbox";
 import { getSession, getState, hubHas, listenSession, refresh, refreshTodos, saveMutes, upsertSession, useStore, viewSession } from "../../lib/store";
 import { codexThreadOf, waitsForFirstMessage } from "../../lib/codex-waiting";
 import { foldRows } from "../../lib/folded-rows";
@@ -977,8 +978,12 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
     return () => clearTimeout(late);
   }, [mid, sid, tr.loading, tr.firstRead, follow, setScroll, scroller, userScrollSeq, hasUnobservedMove, readerAlreadyLeft]);
 
+  const prevInteractionsLen = useRef(interactions.length);
+
   useLayoutEffect(() => {
     const el = scroller.current;
+    const interactionsChanged = prevInteractionsLen.current !== interactions.length;
+    prevInteractionsLen.current = interactions.length;
     if (!el) return;
     if (before.current) {
       if (before.current.oldestKey !== oldestKey) {
@@ -1013,7 +1018,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
     if (tryRestoreKept(el)) return;
     if (atEnd.current && !gliding.current) {
       if (readerAlreadyLeft(el)) return;
-      if (first.current || snapNext.current) {
+      if (first.current || snapNext.current || (interactionsChanged && !before.current && !landing.current && !anchor.current)) {
         stopFollow();
         setScroll(el, el.scrollHeight);
         snapNext.current = false;
@@ -1296,8 +1301,12 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
     if (p.key === key && !atEnd.current && (newItem || newStream || newFeed)) markNew();
   }, [mid, sid, lastId, lastLen, streamLen, feedTail, feedLen, atEnd, markNew]);
   useLayoutEffect(() => {
-    if (feedLen > 0 && atEnd.current && !gliding.current) followLater();
-  }, [feedLen, feedTail, atEnd, gliding, followLater]);
+    const el = scroller.current;
+    if (!el || feedLen <= 0 || !atEnd.current || gliding.current || before.current || landing.current || anchor.current) return;
+    if (readerAlreadyLeft(el)) return;
+    stopFollow();
+    setScroll(el, el.scrollHeight);
+  }, [feedLen, feedTail, scroller, atEnd, gliding, readerAlreadyLeft, stopFollow, setScroll]);
   // The "Today" card's actions say something to Persona here.
   useEffect(() => {
     if (!assistant) return;
@@ -2071,6 +2080,8 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
     />
   );
 
+  const hasWrapUp = useInbox((s) => Boolean(assistant && isMain && s.items.some((it) => !isDone(it) && (it.handoffs ?? []).some((h) => h.session_id === sid) && !(it.handling?.state === "done" && !it.suggestion))));
+
   const overviewId = useId();
   const [overviewOpen, setOverviewOpen] = useState(false);
   const showOverview = !assistant && !embedded && Boolean(session);
@@ -2117,7 +2128,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
       {closeoutShown && session && <CloseoutCard key={`${mid}/${sid}`} session={session} segment={closeoutSegment} expandFold={tr.expandFold} />}
       <div className="relative min-h-0 flex-1">
         {(tr.notLive || refreshFailed) && <NotLivePill error={refreshFailed} onReload={() => { tr.reload(); onRefresh?.(); }} lower={Boolean(picked && !search.open)} />}
-        <div ref={scrollRef} onScroll={onScroll} data-chat-scroll className={cx("relative h-full overflow-y-auto", !away && "[overflow-anchor:none]")}>
+        <div ref={scrollRef} onScroll={onScroll} data-chat-scroll className={cx("relative h-full overflow-y-auto [scrollbar-gutter:stable]", !away && "[overflow-anchor:none]")}>
           <ChatActionsContext.Provider value={actions}>
           <div data-chat-content className="mx-auto flex w-full max-w-[880px] flex-col gap-3.5 px-5 pt-7 pb-10 sm:px-8">
             {session?.start_error && (session.start_error_code ? (
@@ -2275,7 +2286,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
             {voiceState !== "live" && <AssistantActionBar key={sid} conversation={sid} ownAsks={interactions} />}
             {voiceState !== "live" && <RouteChip conversation={sid} />}
             {/* items handed to this conversation that are still open: "Wrap up" asks it for the final write-back (#5932) */}
-            {voiceState !== "live" && isMain && <Suspense fallback={null}><LazyWrapUpChips conversation={sid} /></Suspense>}
+            {voiceState !== "live" && isMain && hasWrapUp && <Suspense fallback={<div className="h-7 shrink-0" aria-hidden data-wrap-up-slot />}><LazyWrapUpChips conversation={sid} /></Suspense>}
           </>
         )}
         {pendingCards}

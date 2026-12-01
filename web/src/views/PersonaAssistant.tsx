@@ -12,7 +12,7 @@ import { uuid } from "../lib/format";
 import { codedFailure, helpTopic, passesBySelf, refreshReadiness, type CodedFailure } from "../lib/readiness";
 import { conversationPage } from "../lib/conversation-page";
 import { navigate } from "../lib/router";
-import { hubHas, refreshAssistant, useStore } from "../lib/store";
+import { hubHas, patchAssistant, refreshAssistant, useStore } from "../lib/store";
 import { effectiveLauncher, NEW_CONVERSATION, pickedEffort, pickedFast, pickedLauncher, pickedModel, pickEffort, pickFast, pickLauncher, usePickedLauncher } from "../lib/assistant-chat";
 import { ASSISTANT_START_SERVICE_TIER_FEATURE } from "../lib/assistant-models";
 import { adoptedConversation, noteSent, outboxMessage } from "../lib/outbox";
@@ -20,7 +20,9 @@ import { CLEAR_MAIN_FEATURE, isClearCommand, mainCommands, useMainCleared } from
 import { Button, cx, EASE, IconButton, Loading } from "../ui/atoms";
 import { Icon } from "../ui/icons";
 import { ChatView, Header } from "./chat/ChatView";
+import { syncNavClearance } from "./chat/NavRail";
 import { MainRuntimeSlot } from "./assistant/MainRuntimeSlot";
+import { useFinePointer } from "../lib/viewport";
 import { UserBubble } from "./chat/SegmentView";
 import { Composer, type Outgoing } from "./chat/Composer";
 import { AssistantModelPill } from "./chat/ModelPill";
@@ -233,6 +235,8 @@ function Centered({ children }: { children: React.ReactNode }) {
 function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?: boolean; onToggleSidebar: () => void }) {
   const assistant = useStore((s) => s.assistant);
   const manager = useShownManager();
+  const fine = useFinePointer();
+  const pendingScroll = useRef<HTMLDivElement>(null);
   const selectedLauncher = usePickedLauncher(NEW_CONVERSATION);
   const mention = useMemo<MentionSource>(() => ({ self: "persona-new", files: () => [], workspaces: true,
     skills: { manager, launcher: selectedLauncher, environment: assistant?.launcher ?? "" },
@@ -271,6 +275,22 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
     if (Math.abs(dy) > 1) el.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }], { duration: MOVE_MS, easing: EASE });
   }, [sending]);
 
+  useLayoutEffect(() => {
+    const el = pendingScroll.current;
+    if (!sending || !el) return;
+    syncNavClearance(el, fine);
+    if (!fine || typeof ResizeObserver === "undefined") {
+      return () => { el.style.removeProperty("--chat-nav-clearance"); };
+    }
+    const onResize = () => syncNavClearance(el, true);
+    const resize = new ResizeObserver(onResize);
+    resize.observe(el);
+    return () => {
+      resize.disconnect();
+      el.style.removeProperty("--chat-nav-clearance");
+    };
+  }, [sending, fine]);
+
   const start = async (out: Outgoing): Promise<boolean> => {
     if (clearable && isClearCommand(out.text, out.images.length)) return true;
     setFailure(null);
@@ -302,6 +322,9 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
         if (launcher) pickLauncher(NEW_CONVERSATION, undefined);
         pickEffort(NEW_CONVERSATION, undefined);
         pickFast(false);
+        if (main && sameManager(chosen, shownManager())) {
+          patchAssistant({ main: r.session.session_id, main_machine_id: r.session.machine_id });
+        }
         void refreshAssistant().catch(() => {});
         navigate(conversationPage(r.session.session_id, r.session.machine_id, from));
         return true;
@@ -369,13 +392,13 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
         </button>
       </header>
       )}
-      <MainRuntimeSlot starting={Boolean(main && sending)} />
+      {main && <MainRuntimeSlot starting={Boolean(sending)} />}
       <div className={docked ? "flex min-h-0 flex-1 flex-col" : "flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-5 pb-[10vh]"}>
-        <div className={docked ? "contents" : "w-full max-w-[640px]"} style={docked ? undefined : { animation: `fade-up 450ms ${EASE} both` }}>
+        <div className={docked ? "contents" : "w-full max-w-[640px]"}>
           {sending ? (
             // the conversation page's middle (ChatView): the message where its bubble will be, "Preparing" where the answer comes
-            <div className="relative min-h-0 flex-1 overflow-y-auto" data-start-pending>
-              <div className="mx-auto flex w-full max-w-[880px] flex-col gap-7 px-5 pt-6 pb-10 sm:px-8" style={{ animation: `fade-up ${MOVE_MS}ms ${EASE} ${MOVE_MS / 2}ms both` }}>
+            <div ref={pendingScroll} className="relative min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]" data-chat-scroll data-start-pending>
+              <div data-chat-content className="mx-auto flex w-full max-w-[880px] flex-col gap-3.5 px-5 pt-7 pb-10 sm:px-8">
                 {/* what the conversation page opens with, before and after its transcript comes (ChatView's `opening`) */}
                 <div className="text-center text-[11.5px] text-ink-3">{t("chat-chatview.chat_start")}</div>
                 <DayLine date={startOfDay(sending.at)} />
@@ -418,6 +441,7 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
           {gate.dialog}
           {/* the box: in the page's middle, or docked at the bottom as the conversation's (ChatView's dock) while the start is on its way */}
           <div ref={box} className={docked ? "mx-auto flex w-full max-w-[880px] flex-col justify-end gap-2 px-4 pb-4 sm:px-7 [@media(max-height:500px)]:pb-2" : undefined}>
+            {docked && <div className="h-8 shrink-0" aria-hidden data-assistant-actionbar-slot />}
             <Composer key={seed} blocked={offline ? undefined : gate.blocked} disabled={Boolean(offline) || Boolean(sending)} draftKey="persona-new" placeholder={offline ? offline.composer : t("personaassistant.ask_placeholder", { name: persona.name })} machineId={assistant?.machine_id} mention={mention} onSend={start} autoFocus commands={commands} trailing={assistant && !sending ? <AssistantModelPill /> : undefined} />
           </div>
           {!docked && (
@@ -430,7 +454,6 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
                 onClick={x.onClick}
                 title={x.hint}
                 className="flex items-center gap-2 rounded-[10px] px-3 py-2 text-left text-[12.5px] text-ink-2 shadow-hairline transition-colors hover:bg-hover hover:text-ink"
-                style={{ animation: `fade-up 380ms ${EASE} ${120 + i * 60}ms both` }}
               >
                 <Icon name={hubSuggestions?.[i]?.local ? "info" : "chevronRight"} size={12} stroke={2.2} className="shrink-0 text-ink-3" />
                 <span className="min-w-0 flex-1 truncate">{x.title}</span>
@@ -440,9 +463,11 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
           </div>
           )}
           {!docked && !offline && !setup && !sending && (
-            <Suspense fallback={null}>
-              <TokenCalendar />
-            </Suspense>
+            <div data-token-calendar-slot className="flow-root min-h-[204px]">
+              <Suspense fallback={<div aria-hidden className="mt-4 h-[188px]" />}>
+                <TokenCalendar />
+              </Suspense>
+            </div>
           )}
         </div>
       </div>
