@@ -238,3 +238,104 @@ test('Ultra enforces credential isolation and reports EMFILE watcher fault witho
   assert.equal(JSON.parse(readFileSync(join(f2.root, '.persona-ultra-runtime.json'), 'utf8')).quota.error, 'PROFILE_PROTECTED')
   assert.equal(f2.calls().filter(c => c.path).length, 0)
 })
+
+test('P1-2 regression: resident Ultra ACP never spawns unlocked agy models on refresh or unknownModel', async t => {
+  const home = mkdtempSync('/tmp/agy-ultra-models-guard-')
+  const root = join(home, '.config/herdr-app/data/antigravity-profiles/ultra/home/.gemini/antigravity-cli')
+  mkdirSync(root, { recursive: true })
+  const modelsLog = join(home, 'models-spawns.log')
+  const acpCalls = join(root, 'acp-calls.jsonl')
+  const fakeScript = join(home, 'fake-ultra.mjs')
+  writeFileSync(fakeScript, `
+import { appendFileSync } from 'node:fs'
+import { createInterface } from 'node:readline'
+if (process.argv.includes('models')) {
+  appendFileSync(${JSON.stringify(modelsLog)}, process.pid + '\\n')
+  console.log('missing-model\\tMissing Model')
+  console.log('ultra-v1\\tUltra v1')
+  process.exit(0)
+}
+const id = '11111111-2222-3333-4444-555555555555'
+const reply = (reqId, payload) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: reqId, ...payload }) + '\\n')
+createInterface({ input: process.stdin }).on('line', line => {
+  const req = JSON.parse(line)
+  if (!req.method) return
+  appendFileSync(${JSON.stringify(acpCalls)}, JSON.stringify({ pid: process.pid, method: req.method, params: req.params }) + '\\n')
+  if (req.method === 'initialize') return reply(req.id, { result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } })
+  if (req.method === 'session/new' || req.method === 'session/load') {
+    return reply(req.id, { result: { sessionId: id, models: { availableModels: [{ modelId: 'ultra-v1', name: 'Ultra v1' }], currentModelId: 'ultra-v1' } } })
+  }
+  if (req.method === 'session/set_model' && req.params.modelId === 'missing-model') {
+    return reply(req.id, { error: { code: -32602, message: 'unknown model: missing-model' } })
+  }
+  if (req.id !== undefined) reply(req.id, { result: {} })
+})
+`)
+  const bin = join(home, 'agy')
+  writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${fakeScript}" "$@"\n`, { mode: 0o700 })
+  const node = await startFakeNode(t, { hub: false })
+  const runtime = createAgyRuntime({ home, agyBin: bin, socketPath: node.path, log() {} })
+  await runtime.start()
+  await node.ready
+  t.after(async () => { await runtime.stop(); rmSync(home, { recursive: true, force: true }) })
+
+  // Start resident Ultra ACP; its session/new populates catalog with ultra-v1.
+  const { session } = await node.peer.call('session.start', { launcher: 'agy-ultra', cwd: home })
+  const readCalls = () => readFileSync(acpCalls, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)
+  const initialPid = readCalls()[0].pid
+
+  // 1) models({ launcher: 'agy-ultra', refresh: true }) must return resident catalog with 0 `agy models` spawns.
+  const catalog = await node.peer.call('launchers.models', { launcher: 'agy-ultra', refresh: true })
+  assert.deepEqual(catalog.models.map(m => m.id), ['ultra-v1'])
+  assert.equal(existsSync(modelsLog), false, 'must NOT spawn unlocked `agy models` while resident Ultra ACP holds flock')
+
+  // 2) unknown model error must NOT trigger recycleForModel (`agy models` spawn or ACP replacement).
+  await assert.rejects(
+    node.peer.call('session.modes', { session_id: session.session_id, model: 'missing-model' }),
+    /unknown model/i,
+  )
+  assert.equal(existsSync(modelsLog), false, 'unknownModel on resident Ultra must NOT spawn `agy models`')
+  assert.deepEqual([...new Set(readCalls().map(c => c.pid))], [initialPid], 'resident Ultra ACP must NOT be recycled')
+})
+
+test('P2-1 regression: watchUltraQuotaRequests guard aborts before nativeRequest if ACP owner dies during lease wait', async t => {
+  const { watchUltraQuotaRequests } = await import('../lib/pro-quota.js')
+  const dir = mkdtempSync('/tmp/agy-ultra-p2-1-')
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  let liveOwner = { pid: 12345, token: 'tok-1' }
+  let nativeCalls = 0
+  let releaseLease
+  const leaseWait = new Promise(resolve => { releaseLease = resolve })
+  let enteredFetch
+  const fetchEntered = new Promise(resolve => { enteredFetch = resolve })
+
+  const watcher = watchUltraQuotaRequests(dir, {
+    checkDirectory() {},
+    isReady: () => Boolean(liveOwner),
+    currentOwner: () => liveOwner,
+    async prepare() { return liveOwner },
+    async fetchQuota(guard) {
+      enteredFetch()
+      await leaseWait
+      // Mirrors runtime.js withAcp callback: synchronous guard() before acp.nativeRequest()
+      guard()
+      nativeCalls += 1
+      return { response: { buckets: [] } }
+    },
+    publish() { return true },
+    log() {},
+  })
+  t.after(() => watcher.stop())
+
+  writeFileSync(join(dir, '.persona-ultra-quota-request.json'), JSON.stringify({
+    id: randomUUID(),
+    expires_at: Date.now() + 20_000,
+  }))
+  watcher.observe()
+  await fetchEntered
+  // Simulate Ultra ACP dying while fetchQuota waited for recycling/lease.
+  liveOwner = null
+  releaseLease()
+  await new Promise(resolve => setTimeout(resolve, 100))
+  assert.equal(nativeCalls, 0, 'guard() inside withAcp must abort before calling nativeRequest/ensureStarted')
+})

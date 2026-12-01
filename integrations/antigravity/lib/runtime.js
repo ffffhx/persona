@@ -438,8 +438,12 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
       if (acp.readyPromise) await acp.readyPromise
       return acp.proc?.pid && acp.ownerToken ? { pid: acp.proc.pid, token: acp.ownerToken } : null
     },
-    fetchQuota: guard => withAcp(() => acp.nativeRequest('RetrieveUserQuotaSummary', { request: {}, forceRefresh: true },
-      () => { checkUltraQuotaStore(); guard() })),
+    fetchQuota: guard => withAcp(() => {
+      checkUltraQuotaStore()
+      guard()
+      return acp.nativeRequest('RetrieveUserQuotaSummary', { request: {}, forceRefresh: true },
+        () => { checkUltraQuotaStore(); guard() })
+    }),
     publish: (owner, result) => publishUltraSnapshot(owner, result),
     log,
   })
@@ -538,7 +542,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   }
 
   async function models(params = {}) {
-    if (pro) {
+    if (pro || (isUltra && (acp.proc || acp.readyPromise))) {
       checkProtection()
       return { agent: RUNTIME, models: catalog }
     }
@@ -630,7 +634,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
    * process, which can keep the model list from a lapsed plan. The listed model when it was replaced, otherwise nothing.
    */
   async function recycleForModel(model) {
-    if (acpBusy(1)) return undefined
+    if (acpBusy(1) || (isUltra && (acp.proc || acp.readyPromise))) return undefined
     let discovered
     try {
       discovered = (await models({ refresh: true })).models
@@ -649,12 +653,13 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
 
   /** Run `attempt`; when agy acp rejects a model a fresh discovery lists, replace the process once and run it again. */
   async function retryStaleModels(attempt) {
-    // Enrolled Pro has only the shared ACP catalog. A second copy of that same
-    // catalog cannot prove the account changed or justify replacing the owner.
-    if (pro) return attempt()
+    // Enrolled Pro and resident Ultra share a single flock-owned ACP process.
+    // Never spawn an unlocked `agy models` probe or replace the resident owner on unknownModel.
+    if (pro || (isUltra && (acp.proc || acp.readyPromise))) return attempt()
     try {
       return await attempt()
     } catch (err) {
+      if (isUltra && (acp.proc || acp.readyPromise)) throw err
       const recycled = err?.unknownModel ? await recycleForModel(err.unknownModel) : undefined
       if (!recycled) throw err
       try {
