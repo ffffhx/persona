@@ -251,7 +251,11 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 				}
 			}
 			return n.sendEchoed(p.SessionID, opts.ClientMsgID, p.Text, len(p.Images), after, func() error { // echo.go
-				out, err := call("session.send", map[string]any{"session_id": p.SessionID, "text": p.Text, "images": p.Images,
+				sendText, imgErr := n.attachRuntimeImages(p.Text, p.Images)
+				if imgErr != nil {
+					return imgErr
+				}
+				out, err := call("session.send", map[string]any{"session_id": p.SessionID, "text": sendText, "images": p.Images,
 					"client_msg_id": opts.ClientMsgID})
 				said = out
 				return err

@@ -57,6 +57,21 @@ func (n *Node) runtimeAssistant(id string) bool {
 // runtime's are its own (DSH: session-<uuid>).
 func runtimeSessionID(id string) bool { return id != "" && !validID(id) && runtimeIDRe.MatchString(id) }
 
+// attachRuntimeImages saves uploaded images under the node's uploads directory and appends
+// an <attached_images> block to text (unless one is already present) so runtimes whose
+// transcripts only persist user text (e.g. Antigravity) preserve image thumbnails across
+// live turns and reloads, while raw images are still forwarded to the runtime.
+func (n *Node) attachRuntimeImages(text string, images []proto.Image) (string, error) {
+	if len(images) == 0 || strings.Contains(text, "<attached_images>") {
+		return text, nil
+	}
+	paths, err := n.saveImages(images)
+	if err != nil {
+		return "", err
+	}
+	return attachImages(text, paths), nil
+}
+
 // assistantSendRuntime is assistantSend on a runtime (h, nil when it is not connected): a new conversation is started
 // there (session.start with assistant), then the message goes with the snapshot as its context, the conversation's
 // permission mode and its memory directory; a new conversation's first message also carries the instructions only a
@@ -149,6 +164,10 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	live, commit := n.turnContext(id, n.assistantContext(id))
 	if st.AwaitingFirstMessage {
 		live = strings.TrimSpace(n.runtimeInstructions(cwd, memDir) + "\n" + live)
+	}
+	var imgErr error
+	if text, imgErr = n.attachRuntimeImages(text, images); imgErr != nil {
+		return "", imgErr
 	}
 	params := map[string]any{"session_id": id, "text": text, "images": images}
 	// The message's own client_msg_id, none when it came without one (#5225): a runtime may put the id it is sent with

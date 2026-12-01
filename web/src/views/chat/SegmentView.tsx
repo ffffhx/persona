@@ -117,7 +117,7 @@ export function segmentHeight(user: UserMessage | undefined, nodes: WorkNode[], 
   // gap: the exchange's blocks stand 14 px apart (`gap-3.5`, cindy's msg-stream-items)
   const line = 24, gap = 14, row = 28;
   const lines = user ? bubbleLines(user.text) : 0;
-  let h = user ? (lines > BUBBLE_MAX_LINES ? 10 : lines) * line + 20 + (user.images.length ? 102 : 0) : 0;
+  let h = user ? (lines > BUBBLE_MAX_LINES ? 10 : lines) * line + 20 + (user.images.length || user.photos?.length ? 102 : 0) : 0;
   for (const n of nodes) h += n.kind === "step" && n.step.kind === "text" ? markdownTextHeight(n.step.item.text ?? "", CHARS_PER_LINE * 2.5, line) : row;
   if (modelChange) h += MODEL_DIVIDER_HEIGHT;
   if (engineSwitch) h += ENGINE_DIVIDER_HEIGHT;

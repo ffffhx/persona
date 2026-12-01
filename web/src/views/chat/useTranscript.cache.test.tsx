@@ -200,31 +200,33 @@ describe("main conversation first-screen cache", () => {
       listener!.items!({ machine_id: "m", session_id: "main", items: [], history: "v2" });
       calls.shift()!.resolve({ items: saved().items, history: "v1" });
     });
-    expect(shown.items).toEqual([]);
+    expect(ids()).toEqual(["question", "answer"]);
     expect(readFeedCache(scope)).toBeNull();
     await answer({ items: [item("new-history", 1)], history: "v2" });
     expect(ids()).toEqual(["new-history"]);
   });
 
-  it("discards rewritten history before reloading, including when that reload fails", async () => {
+  it("discards rewritten history before reloading, keeps items while reloading, and clears if reload fails", async () => {
     writeFeedCache(scope, saved());
     render();
     await answer({ items: saved().items, history: "v1", has_more: true });
     push({ items: [item("new-history", 1)], history: "v2" });
-    expect(shown.items).toEqual([]);
+    expect(ids()).toEqual(["question", "answer"]);
+    expect(shown.hasMore).toBe(true);
     expect(readFeedCache(scope)).toBeNull();
     await fail();
     expect(shown.items).toEqual([]);
   });
 
-  it("discards a rewrite reported by an older page before the replacement read fails", async () => {
+  it("discards a rewrite reported by an older page and clears if the replacement read fails", async () => {
     writeFeedCache(scope, saved());
     render();
     await answer({ items: saved().items, history: "v1", has_more: true });
     act(() => { void shown.loadEarlier(); });
     expect(calls[0].path).toContain("before_seq=10");
     await answer({ items: [item("older-v2", 1)], history: "v2", has_more: true });
-    expect(shown.items).toEqual([]);
+    expect(ids()).toEqual(["question", "answer"]);
+    expect(shown.hasMore).toBe(true);
     expect(readFeedCache(scope)).toBeNull();
     await fail();
     expect(shown.items).toEqual([]);

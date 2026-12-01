@@ -90,11 +90,13 @@ export function taskPlacement(t: Todo, sessions: Session[], asks: Interaction[],
   const dismissed = !!(deferred || review?.at && t.decision_review?.review_at === review.at && t.decision_review.dismissal_id);
   const failedAt = Date.parse(dispatch.at || t.done_at || t.updated_at || t.created_at);
   const retry = failure && !superseded && !archive && !queued && !remedying && !w && now - failedAt < SHELVE_AFTER_MS;
-  const q = !!(ask && (ask.outcome === "cannot" || !ask.outcome || ask.outcome === "decide" && !done && !dismissed)
+  // Completed verification asks ("Please verify" / user_check, whose only action is Pass) belong in Done, not Needs you.
+  const verifyAsk = Boolean(ask && (!ask.outcome || ask.outcome === "verify" || ask.outcome === "user_check"));
+  const q = !!(ask && (ask.outcome === "cannot" || ask.outcome === "decide" && !done && !dismissed)
     || !archive && !final && (asks.length || agents.some(needsOwner) || state === "needs_user" && !dismissed
       || supervision?.waits && current(supervision.waits.at) || check === "needs_user" || held && delivery?.unblock === "user") || retry);
   const accepted = state === "accepted" && (final || review?.verdict === "accepted");
-  const delivered = final || accepted || delivery?.state === "live" || check === "done" || ask?.outcome === "done";
+  const delivered = final || accepted || delivery?.state === "live" || check === "done" || ask?.outcome === "done" || verifyAsk;
   const somedayAt = t.someday_until ? Date.parse(t.someday_until) : NaN;
   const somedayActive = !Number.isNaN(somedayAt) && somedayAt > now;
   // Only task-level parked/paused/someday hides the task; an execution session's goal.status="paused"

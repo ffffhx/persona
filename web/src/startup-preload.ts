@@ -434,7 +434,10 @@ export async function brotliCopies(dir: string, files: string[]): Promise<{ file
 // 2026-12-01 (todo_a37300e4a01acdf5): merge 4 reviewed chat fixes (layout shift + streaming DOM identity, clamped scroll
 // position, bound-launcher model picker, 3-state status capsules & 0-flash queue) onto live web baseline b458fafa9:
 // ja 486,753 B (en 483,635 B, zh-Hans 484,502 B; +213 B over 486,540 B); raise to ja + ~47 B.
-export const FIRST_SCREEN_BUDGET = 486_800;
+// 2026-12-01 (fix/chat-handoff-verify-image): preserve transcript items across AGY :live:/:settled: history switches
+// and loading cutoff guard, move verify/user_check Pass cards to Done, and retain sent image previews across echo:
+// ja 487,323 B (en 484,205 B, zh-Hans 485,072 B; +570 B over 486,753 B); raise to ja + ~77 B.
+export const FIRST_SCREEN_BUDGET = 487_400;
 // The hash in a built file's name: the 8 characters of Rollup's [hash] (url-safe base64) between "-" and the
 // extension, as vite.config.ts names every chunk and asset ("assets/[name]-[hash].js", "[name]-[hash][extname]").
 const NAME_HASH = /-([A-Za-z0-9_-]{8})\.[^./]+$/;

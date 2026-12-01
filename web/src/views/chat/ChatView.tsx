@@ -139,7 +139,8 @@ import { codedFailure, knownAction, refreshReadiness, type CodedFailure } from "
 import { FALLBACK_UNAVAILABLE, recoveryExhausted } from "../../lib/model-fallback";
 import { BASE } from "../../lib/base";
 import { usageLimitLabel } from "../../lib/usage-limit";
-import { displayLines, getFeedState, loadedFrom, loadFeed, loadToday, sendRouted, startOfDay, useFeed, type FeedItem } from "../../lib/feed";
+import { displayLines, getFeedState, loadFeed, loadToday, sendRouted, startOfDay, transcriptFeedFrom, useFeed, type FeedItem } from "../../lib/feed";
+import { bindEchoedImages, hydrateSentImages, rememberSentImages } from "../../lib/sent-images";
 import { CardConversation } from "../../ui/AssistantCard";
 import { SessionMark, sessionMarkName } from "../../ui/AgentMark";
 import { sessionAgentName } from "../../lib/agent-kind";
@@ -418,8 +419,11 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
     const out = launch?.outgoing;
     if (!launch || !out || (!out.text && !out.images.length)) return [];
     const id = launch.messageId;
-    return [{ id, at: Date.now(), msg: { id: `pending:${id}`, ...parseUserText(out.text), images: out.images.map((image, i) => ({ id: `pending:${id}#${i}`, seq: 0, role: "user", kind: "image", image })) } }];
+    const images: Item[] = out.images.map((image, i) => ({ id: `pending:${id}#${i}`, seq: 0, role: "user", kind: "image", image }));
+    if (images.length) rememberSentImages(mid, sid, id, images);
+    return [{ id, at: Date.now(), msg: { id: `pending:${id}`, ...parseUserText(out.text), images } }];
   });
+  const [sentImageRev, setSentImageRev] = useState(0);
   const [draftRefusal, setDraftRefusal] = useState<{ id: string; draft: string; clearable?: string } | null>(null);
   // what other pages sent here ("Ask Persona", "Hand to AI"…): shown like this page's own sending bubbles (lib/outbox.ts)
   const outbox = useStore((s) => s.outbox[outboxKey(mid, sid)] ?? []);
@@ -427,7 +431,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
   const sendFeedback = useMessageFeedback(mid, sid);
   const state = session ? stateOf(session) : "unknown";
   // the message is in, the hub has not said working yet (#3654): the live row and busy-queue detection cover that wait too
-  const segs = useMemo(() => segments(tr.items), [tr.items]);
+  const segs = useMemo(() => hydrateSentImages(segments(tr.items), mid, sid), [tr.items, mid, sid, sentImageRev]);
   const lastSeg = segs[segs.length - 1];
   // the last message's send time: it stays on screen without a hover (#5285)
   const latestTime = lastSeg?.answer?.ts ?? lastSeg?.user?.ts;
@@ -693,6 +697,15 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
     if (!pending.length) return;
     const shown = echoed(pending, users, (p) => ({ id: p.id, text: p.msg.text, images: p.msg.images, at: p.at }), claimed.current);
     const drop = new Set([...shown].map((p) => p.id));
+    let boundImages = false;
+    for (const p of shown) {
+      if (!p.msg.images.length) continue;
+      const matched = segs.slice(-4).map((s) => s.user).find((u) => u && !u.injected && (u.client_msg_id === p.id || (!u.client_msg_id && u.text === p.msg.text)));
+      if (matched && !matched.images.length && !(matched.photos?.length)) {
+        if (bindEchoedImages(mid, sid, p.id, matched.id)) boundImages = true;
+      }
+    }
+    if (boundImages) setSentImageRev((r) => r + 1);
     const now = Date.now();
     for (const p of pending) {
       if (drop.has(p.id) || (!p.waits && !p.posting && state !== "working" && now - (p.acceptedAt ?? p.at) >= SENT_GRACE_MS)) {
@@ -1146,6 +1159,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
       const flight = beginMessageSend(mid, sid, id, out.text);
       // a sending bubble shows picked contexts as quote cards, like the transcript will (not the raw tags)
       const p: Pending = { id, at: Date.now(), posting: true, msg: { id: `pending:${id}`, ...parseUserText(out.text), images: out.images.map((image, i) => ({ id: `pending:${id}#${i}`, seq: 0, role: "user", kind: "image", image })) } };
+      if (p.msg.images.length) rememberSentImages(mid, sid, id, p.msg.images);
       // a new try: an earlier failure's card no longer applies (its bubble stays, with Retry)
       setSendFailure(null);
       noteWritten(id, p.at);
@@ -2210,7 +2224,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
               <CardConversation.Provider value={assistant ? sid : ""}>
               {earlier.host && <Suspense fallback={null}><EarlierStretches {...earlier.host} offscreen={offscreen} /></Suspense>}
               {assistant
-                ? displayLines(lines, feed, tr.hasMore ? loadedFrom(tr.items) : undefined).flatMap((d) => [
+                ? displayLines(lines, feed, transcriptFeedFrom(tr.items, tr.hasMore, tr.loading)).flatMap((d) => [
                     ...failedBefore(d.kind === "chat" ? d.id : ""),
                     d.kind === "feed" ? (
                       <FeedLineView key={d.id} item={d.item} simplified />

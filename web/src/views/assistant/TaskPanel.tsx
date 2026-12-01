@@ -95,6 +95,7 @@ export function TaskPanel({ todoId, manager, onClose }: { todoId: string; manage
       <div className="flex min-h-0 flex-1 flex-col">
         {planned?.workspace && <div className="border-b border-line px-4 py-2"><TaskWorkspaceLine task={planned} /></div>}
         <TaskResultReads todo={todo} />
+        {openAsk(todo) && <TodoAskLine todo={todo} className="border-b border-line bg-inset px-4 py-2.5" />}
         {st.failure || todo.agents?.some((a) => a.start_error) ? (
           <div className="flex flex-col items-start gap-3 p-6 text-[13px]">
             <div className="font-semibold text-red">{t("assistant-taskpanel.start_failed")}</div>

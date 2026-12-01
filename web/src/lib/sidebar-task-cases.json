@@ -17,7 +17,7 @@
   {"id": "F", "name": "中途等用户输入", "input": {"s": [{"id": "A", "state": "unread", "awaits_reply": true, "work": {"phase": "blocked", "on": "user"}}, {"id": "B", "state": "working"}]}, "group": "needs", "rule": "R01"},
   {"id": "G", "name": "进程重启，服务端重建快照", "input": {"t": {"done_at": "T", "done_by": "auto"}, "r": ["A1"], "ack": ["A1"], "ops": [["restart"], ["refresh"]]}, "group": "hidden", "rule": "R09"},
   {"id": "H", "name": "已读回写失败，稍后重试", "input": {"r": ["A1"], "ops": [["display", "A1"], ["write_failed", "A1"]]}, "group": "done", "rule": "R07"},
-  {"id": "G01", "name": "本人核验优先于已验收", "input": {"t": {"done_at": "T", "done_by": "review", "supervision": {"state": "accepted"}, "ask": {"verdict": "请核验", "asked_at": "T"}}, "r": ["accept1"]}, "group": "needs", "rule": "R01"},
+  {"id": "G01", "name": "已验收且仅待本人点通过核验归入已完成", "input": {"t": {"done_at": "T", "done_by": "review", "supervision": {"state": "accepted"}, "ask": {"verdict": "请核验", "asked_at": "T"}}, "r": ["accept1"]}, "group": "done", "rule": "R07"},
   {"id": "G02", "name": "已取消带兼容 review 值与旧 unread", "input": {"t": {"done_at": "T", "done_by": "review", "cancelled_at": "T", "supervision": {"state": "cancelled"}}, "s": [{"id": "A", "state": "unread"}]}, "group": "hidden", "rule": "R02"},
   {"id": "G03", "name": "A 完成、B 运行，随后 B 也交付", "input": {"s": [{"id": "A", "state": "unread"}, {"id": "B", "state": "working"}], "r": ["A1"]}, "group": "running", "rule": "R03"},
   {"id": "G04", "name": "同上，B 停下且完成，A1/B1 均未读", "input": {"s": [{"id": "A", "state": "unread"}, {"id": "B", "state": "unread"}], "r": ["A1", "B1"]}, "group": "done", "rule": "R07"},

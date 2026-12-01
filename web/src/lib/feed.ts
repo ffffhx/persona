@@ -998,6 +998,13 @@ export function loadedFrom(items: Item[]): number | undefined {
   return undefined;
 }
 
+/** Cutoff timestamp for `displayLines`: while the transcript is still loading with no baseline items yet,
+ *  suppress historical feed cards (`Infinity`) so old HandoffCards never flash above an empty list. */
+export function transcriptFeedFrom(items: Item[], hasMore: boolean, loading: boolean): number | undefined {
+  if (loading && items.length === 0) return Number.POSITIVE_INFINITY;
+  return hasMore ? loadedFrom(items) : undefined;
+}
+
 /** The chat's lines with the feed among them (each item at the end of the exchange it happened in), each exchange's
  *  quick results after it, and a day line over the first line of each day. `from`: while older transcript pages are
  *  not loaded yet, the time of the oldest loaded item. The feed always holds the whole history, so its older items would
@@ -1005,7 +1012,9 @@ export function loadedFrom(items: Item[]): number | undefined {
  *  they wait for the page that covers them. */
 export function displayLines(lines: ChatLine[], all: FeedItem[], from?: number): DisplayLine[] {
   // the hand-offs the task cards take in are drawn there, not among the lines (#1542); how a task goes on is its row (#8237)
-  const feed = drawnFeed(shownFeed(all)).filter((it) => from === undefined || !(Date.parse(it.at) < from));
+  const feed = from === Number.POSITIVE_INFINITY
+    ? []
+    : drawnFeed(shownFeed(all)).filter((it) => from === undefined || !(Date.parse(it.at) < from));
   const out: DisplayLine[] = [];
   let next = 0;
   for (const line of lines) {

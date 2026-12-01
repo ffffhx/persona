@@ -587,9 +587,9 @@ describe("Assistant 3-state status capsules (In progress / Needs you / Done)", (
     // the review ends on a decision only the owner can make: moves to Needs you
     act(() => putTodo(reviewed(undefined, { supervision: { supervisor: conversation, state: "needs_user", updated_at: at, reviews: [] } })));
     expect(entries().map((button) => button.textContent)).toEqual([`${label.running}1`, `${label.needs}1`, label.done]);
-    // an open ask (please verify) during a review is the owner's too
+    // an open "Please verify" ask (only action is Pass) belongs in Done, not Needs you
     act(() => putTodo(reviewed("2026-11-10T08:50:00Z", { ask: { verdict: "Please check that the login page loads.", asked_at: at } })));
-    expect(entries().map((button) => button.textContent)).toEqual([`${label.running}1`, `${label.needs}1`, label.done]);
+    expect(entries().map((button) => button.textContent)).toEqual([`${label.running}1`, label.needs, `${label.done}1`]);
     // accepted: moves to Done
     act(() => putTodo(reviewed(undefined, { done_at: at, done_by: "review", ask: undefined, supervision: { supervisor: conversation, state: "accepted", updated_at: at, reviews: [] } })));
     expect(entries().map((button) => button.textContent)).toEqual([`${label.running}1`, label.needs, `${label.done}1`]);

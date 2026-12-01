@@ -35,6 +35,18 @@ export function resetStalePullsForTests() {
   lastPulls.clear();
 }
 
+const TRANSIENT_HISTORY_RE = /:(?:live:\d+:\d+|settled:\d+)$/;
+
+/** Underlying transcript history id without Antigravity's transient `:live:<seq>:<rev>` / `:settled:<seq>` suffix. */
+export function historyBase(h?: string): string {
+  return h ? h.replace(TRANSIENT_HISTORY_RE, "") : "";
+}
+
+/** Whether two history ids belong to the same underlying transcript (differing only by a transient live/settled overlay). */
+export function sameHistoryFamily(a?: string, b?: string): boolean {
+  return Boolean(a && b && historyBase(a) === historyBase(b));
+}
+
 export interface Transcript {
   items: Item[];
   /** Identity of the currently loaded history, independent of how many earlier pages are visible. */
@@ -102,12 +114,16 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
   const history = useRef("");
   const itemsRef = useRef<Item[]>([]);
   itemsRef.current = items;
+  const hasMoreRef = useRef(hasMore);
+  hasMoreRef.current = hasMore;
+  const rewriteKeep = useRef<{ mid: string; sid: string; items: Item[]; hasMore: boolean } | null>(null);
   const gapTimer = useRef<number | undefined>(undefined);
   // Bumped whenever the shown conversation starts over (another session, or the file was rewritten): an older page or a
   // fold asked for before that is dropped when it lands, so it never merges into the conversation shown by then.
   const generation = useRef(0);
   const earlierInFlight = useRef(false); // set at once, unlike loadingEarlier, so scroll events before a render do not ask twice
   const rewrite = useRef<() => void>(() => {}); // the effect's cache invalidation, shared with older-page reads below
+  const softRefresh = useRef<(nextHistory: string) => void>(() => {}); // same-base transient live/settled refresh, shared with older-page reads below
   // The back-off after a failed older page: when loadEarlier may ask again, and how long the last wait was.
   const earlierRetryAt = useRef(0);
   const earlierWait = useRef(0);
@@ -178,14 +194,18 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
       setLoadingEarlier(false);
     };
     disownReads();
+    const keptRewrite = rewriteKeep.current?.mid === mid && rewriteKeep.current?.sid === sid ? rewriteKeep.current : null;
+    rewriteKeep.current = null;
     const kept = snapshot.current;
-    const cached = cacheScope && kept?.scope === cacheScope && kept.page.machineID === mid && kept.page.sessionID === sid && (kept.page.manager ?? "") === cacheManager
-      ? kept.page : cachedPage(mid, sid, opts.cache);
-    setItems(cached?.items ?? []);
+    const cached = keptRewrite ? null : (cacheScope && kept?.scope === cacheScope && kept.page.machineID === mid && kept.page.sessionID === sid && (kept.page.manager ?? "") === cacheManager
+      ? kept.page : cachedPage(mid, sid, opts.cache));
+    if (!keptRewrite) {
+      setItems(cached?.items ?? []);
+      setHasMore(cached?.hasMore ?? false);
+    }
     setLoading(!cached);
     setFirstRead(false);
     setError("");
-    setHasMore(cached?.hasMore ?? false);
     deltas.current.flush("");
     liveRaw.current = liveShown.current = "";
     covered.current = 0;
@@ -206,6 +226,9 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
     let latestMore = cached?.hasMore ?? false;
     let pendingItems: Item[] = []; // pushes after the HTTP request started win over its answer
     let pendingHistory = "";
+    let transientInFlight = false;
+    let transientAgain = false;
+    let transientPending: Item[] = [];
     // The first read was refused as not_loaded (isNotLoaded): the chat keeps loading until the subscribe's items come,
     // instead of showing the refusal for the second or three the load takes (#8321). It shows the refusal, with Retry,
     // only when none came within a read's time (this timer): past the hub's own limits for a backlog (the watch's, then
@@ -238,6 +261,7 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
     };
     const remember = (batch: Item[], gap = false) => {
       if (!ready) pendingItems = mergeItems(pendingItems, batch);
+      if (transientInFlight) transientPending = mergeItems(transientPending, batch);
       latest = mergeItems(latest, batch);
       if (ready && !gap) save(); // a page with a hole is not kept: the fill saves once it is closed
     };
@@ -247,9 +271,58 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
       if (cacheScope) discardFeedCache(cacheScope);
       else discardMemoryPage(memoryScope, mid, sid);
       snapshot.current = null;
+      rewriteKeep.current = itemsRef.current.length ? { mid, sid, items: itemsRef.current, hasMore: hasMoreRef.current } : null;
       setNonce((x) => x + 1);
     };
     rewrite.current = rewritten;
+    // Coalesced in-place refresh for same-base transient history switches (AGY `:live:` / `:settled:`):
+    // keeps rendered items, `hasMore`, feed cache and WebSocket subscription intact while fetching the fresh tail.
+    const refreshTransient = (nextHistory: string) => {
+      history.current = nextHistory;
+      if (transientInFlight) {
+        transientAgain = true;
+        return;
+      }
+      transientInFlight = true;
+      transientPending = [];
+      void (async () => {
+        try {
+          const p = await api<ItemsPage>(`${sessionPath(mid, sid)}/items?${PAGE}`, { signal: ctl.signal, headers: stampedHeaders(manager) });
+          if (dead) return;
+          if (p.history && history.current && !sameHistoryFamily(p.history, history.current)) {
+            rewritten();
+            return;
+          }
+          const batch = p.items ?? [];
+          const prevFloor = latest.length ? latest[0].seq : Infinity;
+          const nextFloor = batch.length ? batch[0].seq : Infinity;
+          const cutoff = Math.min(prevFloor, nextFloor);
+          const mergedTail = mergeItems(batch, withoutFolded(transientPending, batch));
+          setItems((have) => {
+            if (!batch.length) return [];
+            const older = Number.isFinite(cutoff) ? have.filter((i) => i.seq < cutoff) : [];
+            return mergeItems(older, mergedTail);
+          });
+          latest = mergedTail;
+          latestMore = Boolean(p.has_more);
+          setHasMore(latestMore);
+          if (p.history) history.current = p.history;
+          save();
+          showLive(batch);
+          covered.current = p.to_seq ?? Math.max(0, ...batch.map((i) => i.seq));
+          lastArrival = Date.now();
+        } catch {
+          // Keep existing rendered items intact on transient refresh errors; next push or stale pull recovers.
+        } finally {
+          transientInFlight = false;
+          if (!dead && transientAgain) {
+            transientAgain = false;
+            refreshTransient(history.current);
+          }
+        }
+      })();
+    };
+    softRefresh.current = refreshTransient;
 
     // The live text against the newest items, after they changed (`batch`) or a delta came: the assistant's ends at
     // its reply's item; an agent's shows what of its message the latest one does not hold (lib/live-text.ts).
@@ -311,7 +384,8 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
         const p = await api<ItemsPage>(`${sessionPath(mid, sid)}/items?after_seq=${covered.current}&lazy_images=1`, { signal: ctl.signal, headers: stampedHeaders(manager) });
         if (dead) return fresh;
         if (p.history && history.current && p.history !== history.current) {
-          rewritten(); // the file was rewritten: start over
+          if (sameHistoryFamily(p.history, history.current)) refreshTransient(p.history);
+          else rewritten(); // the file was rewritten: start over
           return fresh;
         }
         const got = p.items ?? [];
@@ -363,7 +437,12 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
     const onItems = (e: ItemsEvent) => {
       if (dead) return;
       if (e.history && history.current && e.history !== history.current) {
-        rewritten(); // the file was rewritten: start over
+        if (sameHistoryFamily(e.history, history.current)) {
+          if (ready) refreshTransient(e.history);
+          else pendingHistory = e.history;
+        } else {
+          rewritten(); // the file was rewritten: start over
+        }
         return;
       }
       if (e.history) history.current = e.history;
@@ -426,12 +505,12 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
       try {
         const p = await api<ItemsPage>(`${sessionPath(mid, sid)}/items?${PAGE}`, { signal: ctl.signal, headers: stampedHeaders(manager) });
         if (dead) return;
-        if (pendingHistory && p.history && pendingHistory !== p.history) {
+        if (pendingHistory && p.history && pendingHistory !== p.history && !sameHistoryFamily(pendingHistory, p.history)) {
           rewritten(); // a push already belongs to a newer transcript than this response
           return;
         }
         const batch = p.items ?? [];
-        const replace = !batch.length || skipsCached(batch) || Boolean(p.history && history.current && p.history !== history.current);
+        const replace = Boolean(keptRewrite) || !batch.length || skipsCached(batch) || Boolean(p.history && history.current && p.history !== history.current);
         if (replace) disownReads();
         const refreshed = (have: Item[]) => mergeItems(mergeItems(replace ? [] : withoutFolded(have, batch), batch), withoutFolded(pendingItems, batch));
         setItems(refreshed);
@@ -442,8 +521,15 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
         save();
         showLive(batch);
         covered.current = Math.max(covered.current, p.to_seq ?? Math.max(0, ...batch.map((i) => i.seq)));
+        if (pendingHistory && p.history && pendingHistory !== p.history && sameHistoryFamily(pendingHistory, p.history)) {
+          refreshTransient(pendingHistory);
+        }
       } catch (e) {
         if (dead) return;
+        if (keptRewrite) {
+          setItems([]);
+          setHasMore(false);
+        }
         if (e instanceof ApiError && e.code === "conversation_deleted") { markConversationDeleted(mid, sid); return; }
         // a session that is still starting has no transcript yet
         if (!opts.starting) {
@@ -495,6 +581,15 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
       const p = await api<ItemsPage>(`${sessionPath(mid, sid)}/items?${PAGE}&before_seq=${first.seq}`, { headers: stampedHeaders(manager) });
       if (gen !== generation.current) return;
       if (p.history && history.current && p.history !== history.current) {
+        if (sameHistoryFamily(p.history, history.current)) {
+          apply(p.items ?? []);
+          setHasMore(Boolean(p.has_more));
+          setError("");
+          earlierRetryAt.current = 0;
+          earlierWait.current = 0;
+          softRefresh.current(p.history);
+          return;
+        }
         rewrite.current();
         return;
       }
