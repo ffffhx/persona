@@ -876,8 +876,8 @@ func (s *Service) mayReviewForLeader(ctx context.Context, self string, t Todo) b
 		return false
 	}
 	// The background supervisor stands in for the main conversation above a task leader no leader conversation
-	// supervises: the leader's decisions come to it (digestTo).
-	return up == self || s.isBackground(ctx, self) && !s.isLeader(ctx, up)
+	// supervises: the leader's decisions come to it (digestTo), only while the background supervisor is enabled.
+	return up == self || s.isBackground(ctx, self) && s.backgroundOn(s.settings(ctx)) && !s.isLeader(ctx, up)
 }
 
 // leaderTaskOf is the open task leader agent lead leads.

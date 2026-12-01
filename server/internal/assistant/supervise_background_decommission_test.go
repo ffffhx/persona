@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -245,5 +246,194 @@ func TestBackgroundDecommissionPreservesDeterministicSupervisionFlow(t *testing.
 	}
 	if todoNow(s, todo.ID).DoneAt == nil {
 		t.Fatal("expected task to be closed after main review acceptance")
+	}
+}
+
+// TestBackgroundDecommissionD2_WorkerTaskReviewRefusedAfterHotDisable verifies blind-review Must-Fix 1:
+// in a Main -> task leader -> worker hierarchy, hot-disabling the resident background supervisor must immediately
+// revoke mayReviewForLeader so the old background supervisor cannot cancel or accept the worker task.
+func TestBackgroundDecommissionD2_WorkerTaskReviewRefusedAfterHotDisable(t *testing.T) {
+	s, _, worker := newSupervisedService(t)
+	enableResidentBackgroundForTest(s)
+	ctx := context.Background()
+
+	legacyBG := "bg_worker_revoke"
+	setSettings(t, s, func(v *Settings) {
+		v.BackgroundSupervisor = legacyBG
+		v.BackgroundSupervisorMachineID = "server"
+	})
+
+	leader := Todo{
+		ID:          "todo_task_leader_d2",
+		Title:       "Lead rollout",
+		Origin:      "conv1",
+		Agents:      []TodoAgent{{MachineID: "box", SessionID: "leader1", Source: sourceLeader}},
+		Supervision: &Supervision{Supervisor: "conv1"},
+	}
+	putTodo(s, leader)
+	worker.Origin = leaderRef("box", "leader1")
+	worker.Supervision.Supervisor = worker.Origin
+	putTodo(s, worker)
+
+	if !s.mayReviewForLeader(ctx, legacyBG, todoNow(s, worker.ID)) {
+		t.Fatal("expected opted-in background supervisor to have mayReviewForLeader before hot-disable")
+	}
+
+	// Hot-disable immediately revokes mayReviewForLeader for the legacy background supervisor.
+	s.background.enabled.Store(false)
+	if s.mayReviewForLeader(ctx, legacyBG, todoNow(s, worker.ID)) {
+		t.Fatal("disabled legacy BG must immediately lose mayReviewForLeader permission")
+	}
+	if !s.mayReviewForLeader(ctx, "conv1", todoNow(s, worker.ID)) {
+		t.Fatal("main conversation must retain mayReviewForLeader permission")
+	}
+	if _, err := runJSON(t, s, legacyBG, "task_review", map[string]any{
+		"todo_id": worker.ID, "verdict": reviewCancelled, "note": "unauthorized worker cancel",
+	}); err == nil {
+		t.Fatal("disabled legacy BG must be refused when reviewing/cancelling a worker task")
+	}
+	got := todoNow(s, worker.ID)
+	if got.DoneAt != nil || got.Cancelled() {
+		t.Fatalf("worker task must remain open after refused review from disabled BG: doneAt=%v cancelled=%v", got.DoneAt, got.Cancelled())
+	}
+}
+
+// TestBackgroundDecommission_ScheduledTaskSkipsDisabledBG verifies blind-review Must-Fix 2:
+// scheduled follow-ups or repeating tasks bound to a disabled legacy background supervisor session must be skipped
+// (never waking the legacy BG via DeviceAssistantSend and never spawning a new orphan session).
+func TestBackgroundDecommission_ScheduledTaskSkipsDisabledBG(t *testing.T) {
+	s, f, _ := newSupervisedService(t)
+	s.noBackground = false
+	legacyBG := "bg_sched_legacy"
+	f.known[legacyBG] = true
+	setSettings(t, s, func(v *Settings) {
+		v.BackgroundSupervisor = legacyBG
+		v.BackgroundSupervisorMachineID = "server"
+	})
+	f.setSessions("server",
+		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+		proto.Session{SessionID: legacyBG, MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+	)
+
+	now := time.Now()
+	for _, tc := range []struct {
+		name string
+		task Task
+	}{
+		{
+			name: "followup_bound_session",
+			task: Task{
+				ID: "fu_bg_legacy", Title: "Check task again", Prompt: "Follow up on task",
+				Repeat: repeatOnce, MachineID: "server", SessionID: legacyBG, Enabled: true,
+			},
+		},
+		{
+			name: "repeating_bound_session",
+			task: Task{
+				ID: "rt_bg_legacy", Title: "Periodic bg check", Prompt: "Periodic check",
+				Repeat: repeatDaily, MachineID: "server", SessionID: legacyBG, Enabled: true,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			startsBefore := len(conversationStarts(f))
+			sess, err := s.runTask(tc.task, now, now, false, false)
+			if !errors.Is(err, errBackgroundSupervisorDisabled) {
+				t.Fatalf("runTask err = %v, want %v", err, errBackgroundSupervisorDisabled)
+			}
+			if sess.SessionID != "" {
+				t.Fatalf("skipped run returned session %+v", sess)
+			}
+			if got := f.noticesTo(legacyBG); len(got) != 0 {
+				t.Fatalf("scheduled task must NEVER wake disabled legacy BG, got %q", got)
+			}
+			if len(conversationStarts(f)) != startsBefore {
+				t.Fatalf("skipped scheduled task must not spawn a new session: %d -> %d", startsBefore, len(conversationStarts(f)))
+			}
+			if run := lastRunOf(t, s, tc.task.ID); run.Status != runSkipped || run.SessionID != legacyBG {
+				t.Fatalf("expected skipped run record for %s, got %+v", legacyBG, run)
+			}
+		})
+	}
+}
+
+// TestBackgroundDecommission_RescuedSuperviseNotOverwrittenByLaterDigests verifies blind-review Must-Fix 3:
+// when a persisted supervision message A is rescued from a disabled legacy BG queue to Main while Main is busy,
+// subsequent digests B and C arriving while Main stays busy must merge B+C without overwriting rescued message A.
+func TestBackgroundDecommission_RescuedSuperviseNotOverwrittenByLaterDigests(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
+	s.noBackground = false
+	ctx := context.Background()
+
+	legacyBG := "bg_rescue_preserve"
+	f.known[legacyBG] = true
+	setSettings(t, s, func(v *Settings) {
+		v.BackgroundSupervisor = legacyBG
+		v.BackgroundSupervisorMachineID = "server"
+	})
+	// Main is busy (StatusWorking) throughout the rescue and subsequent digests B and C.
+	f.setSessions("server",
+		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusWorking},
+		proto.Session{SessionID: legacyBG, MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+	)
+
+	// 1. Seed persisted message A on legacy BG (with supervise.queued[legacyBG] empty, as after hub restart).
+	const rescuedText = "RESCUED_DIGEST_A_MUST_SURVIVE"
+	s.queueRelay(legacyBG, relayMsg{
+		From: superviseTool, FromTitle: "督办", Tool: superviseTool, Text: rescuedText, At: time.Now().UTC().Add(-2 * time.Minute),
+	})
+	s.backgroundStranded(ctx)
+
+	if got := s.queuedFor(legacyBG); got != 0 {
+		t.Fatalf("legacy BG queue = %d, want 0 after rescue", got)
+	}
+	if got := s.queuedFor("conv1"); got != 1 {
+		t.Fatalf("main queue = %d, want 1 (rescued A)", got)
+	}
+
+	// 2. While Main is still busy, digest B arrives and queues behind A.
+	now := time.Now()
+	sigB := superviseSignal{Todo: todo.ID, Kind: sigIdle, Key: "turn-B", Machine: "box", Session: "s1", Detail: "SIGNAL_B_DETAIL", At: now}
+	if !s.deliverDigest(ctx, s.settings(ctx), "conv1", []superviseSignal{sigB}, testWeb, now, time.Time{}) {
+		t.Fatal("deliverDigest for signal B failed")
+	}
+	// 3. While Main is still busy, digest C arrives and triggers replaceQueuedSupervise to merge B+C.
+	sigC := superviseSignal{Todo: todo.ID, Kind: sigReport, Key: "report-C", Report: "blocked", Machine: "box", Session: "s1", Detail: "SIGNAL_C_DETAIL", At: now.Add(time.Second)}
+	if !s.deliverDigest(ctx, s.settings(ctx), "conv1", []superviseSignal{sigC}, testWeb, now.Add(time.Second), now) {
+		t.Fatal("deliverDigest for signal C failed")
+	}
+
+	// Verify Main's queue has 2 distinct messages: q[0] is untouched rescued A, q[1] is merged B+C.
+	s.relays.mu.Lock()
+	q := append([]relayMsg(nil), s.relays.st.Queue["conv1"]...)
+	s.relays.mu.Unlock()
+	if len(q) != 2 {
+		t.Fatalf("main queue len = %d, want 2 (rescued A + merged B/C); queue=%+v", len(q), q)
+	}
+	if !q[0].Rescued || !strings.Contains(q[0].Text, rescuedText) {
+		t.Fatalf("q[0] lost rescued message A: rescued=%v text=%q", q[0].Rescued, q[0].Text)
+	}
+	if q[1].Rescued || !strings.Contains(q[1].Text, "signal=idle") || !strings.Contains(q[1].Text, "SIGNAL_C_DETAIL") {
+		t.Fatalf("q[1] did not merge B+C cleanly: rescued=%v text=%q", q[1].Rescued, q[1].Text)
+	}
+
+	// 4. When Main becomes idle, draining delivers both queued messages (priority order may deliver urgent B+C before A),
+	// preserving rescued A intact and never waking legacyBG.
+	idleMain := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
+	f.setSessions("server", idleMain, proto.Session{SessionID: legacyBG, MachineID: "server", Assistant: true, Status: proto.StatusIdle})
+	s.drainRelays("server", []proto.Session{idleMain})
+	waitFor(t, "first queued digest delivered to main", func() bool { return len(f.noticesTo("conv1")) >= 1 })
+	s.drainRelays("server", []proto.Session{idleMain})
+	waitFor(t, "both rescued A and merged B+C delivered to main", func() bool {
+		joined := strings.Join(f.noticesTo("conv1"), "\n")
+		return strings.Contains(joined, rescuedText) &&
+			strings.Contains(joined, "signal=idle") &&
+			strings.Contains(joined, "SIGNAL_C_DETAIL")
+	})
+	if got := s.queuedFor("conv1"); got != 0 {
+		t.Fatalf("main queue should be empty after draining both digests, got %d", got)
+	}
+	if got := f.noticesTo(legacyBG); len(got) != 0 {
+		t.Fatalf("legacy BG must never be woken, got %q", got)
 	}
 }

@@ -46,6 +46,10 @@ var backgroundGrace, backgroundRetry = 2 * time.Minute, 10 * time.Minute
 // background supervisor LLM session. Unset / false by default.
 const envResidentBackgroundSupervisor = "PERSONA_RESIDENT_BACKGROUND_SUPERVISOR"
 
+// errBackgroundSupervisorDisabled is returned when a caller tries to start or wake the decommissioned resident
+// background supervisor LLM session while it is disabled.
+var errBackgroundSupervisorDisabled = errors.New("resident background supervisor LLM session is disabled")
+
 // backgroundBook holds the background supervisor's start still: one at a time, and not again right after a failure.
 // rounds is what its rounds' answers said (supervise_round.go), under its own lock.
 // enabled is an in-process opt-in (used by tests / runtime rollback) that defaults to false (decommissioned).
@@ -99,6 +103,11 @@ func (s *Service) isBackground(ctx context.Context, id string) bool {
 	}
 	cfg := s.settings(ctx)
 	return id != cfg.Main && cfg.BackgroundSupervisor == id
+}
+
+// isDisabledBackground reports whether id is a decommissioned/disabled legacy background supervisor session.
+func (s *Service) isDisabledBackground(cfg Settings, id string) bool {
+	return id != "" && id == cfg.BackgroundSupervisor && id != cfg.Main && !s.backgroundOn(cfg)
 }
 
 // backgroundSupervises: conversation self is the active background supervisor (only while backgroundOn is true) and
@@ -207,6 +216,9 @@ func (s *Service) backgroundLost(ctx context.Context, old, to, web string) []sup
 				continue // told again from its signals
 			}
 			if to != "" {
+				if msg.Tool == superviseTool {
+					msg.Rescued = true // never overwritten by later in-process digest merges (replaceQueuedSupervise)
+				}
 				r.st.Queue[to] = append(r.st.Queue[to], msg)
 				moved++
 			} else {
@@ -334,7 +346,7 @@ func (s *Service) backgroundFresh(cfg Settings, id string) bool {
 // Refuses with an error while decommissioned (default).
 func (s *Service) startBackground(ctx context.Context) (string, error) {
 	if !s.backgroundOn(s.settings(ctx)) {
-		return "", errors.New("resident background supervisor LLM session is disabled")
+		return "", errBackgroundSupervisorDisabled
 	}
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 100*time.Second)
 	defer cancel()

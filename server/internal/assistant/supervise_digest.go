@@ -405,6 +405,8 @@ func mergeSignals(a, b []superviseSignal) []superviseSignal {
 }
 
 // replaceQueuedSupervise: a supervision message still waits in the queue: msg takes its place (true).
+// Scans from the tail and skips Rescued messages so an earlier supervision digest rescued from a legacy
+// background supervisor is never overwritten when later in-process digests merge.
 func (s *Service) replaceQueuedSupervise(to string, msg relayMsg) bool {
 	b := &s.relays
 	b.mu.Lock()
@@ -413,8 +415,8 @@ func (s *Service) replaceQueuedSupervise(to string, msg relayMsg) bool {
 		return false
 	}
 	q := b.st.Queue[to]
-	for i := range q {
-		if q[i].Tool == superviseTool && (i > 0 || !b.draining[to]) {
+	for i := len(q) - 1; i >= 0; i-- {
+		if q[i].Tool == superviseTool && !q[i].Rescued && (i > 0 || !b.draining[to]) {
 			q[i] = msg.replacing(q[i], time.Now()) // it waited since then (relay_presence.go)
 			s.saveRelayLocked()
 			return true

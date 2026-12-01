@@ -254,6 +254,9 @@ type relayMsg struct {
 	// (ask_later.go). It is not held for their presence (holdLocked): it is what they are waiting to see taken up. A
 	// version that does not know it drops it on its next save: the answer is then held as any late answer is.
 	Owner bool `json:"owner,omitempty"`
+	// Rescued: moved from a legacy/gone background supervisor queue whose structured signals are not tracked in
+	// supervise.queued; replaceQueuedSupervise never overwrites it when merging later digests.
+	Rescued bool `json:"rescued,omitempty"`
 	// Private renews Just me when the message is actually dispatched, including
 	// a result that waited in the durable queue or across a manager restart.
 	Private bool `json:"private,omitempty"`
@@ -880,7 +883,7 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 			b.mu.Unlock()
 			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 			// Never wake a disabled legacy background supervisor when it turns idle; release draining and rescue to Main.
-			if cfg := s.settings(ctx); cfg.BackgroundSupervisor != "" && id == cfg.BackgroundSupervisor && id != cfg.Main && !s.backgroundOn(cfg) {
+			if cfg := s.settings(ctx); s.isDisabledBackground(cfg, id) {
 				cancel()
 				b.mu.Lock()
 				delete(b.draining, id)

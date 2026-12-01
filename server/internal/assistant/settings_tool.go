@@ -249,12 +249,11 @@ func (s *Service) ownSettings() []ownSetting {
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.inboxSignalsOn(ctx)), nil },
 			set: s.setInboxSignals},
 		{Setting: Setting{Key: "assistant.main_supervises_own_tasks", Title: "The main chat supervises its own tasks", Actions: getSet,
-			About: "off (the default): the background supervisor, one built-in Persona conversation made on first use, follows up " +
-				"every supervised task no leader supervises: their supervision messages go to it and it reviews them with task_review, " +
-				"so the main conversation stays free to answer the user. The main conversation still hears of failed starts and of " +
-				"what the background supervisor hands to the user, and may review any of these tasks itself. on: the main conversation " +
-				"gets these supervision messages itself, as before the background supervisor existed. Applies to signals raised from " +
-				"the change on (a supervision message already with the background supervisor is finished there); tasks keep running",
+			About: "on (the default while the resident background supervisor LLM is decommissioned; stored false values also read " +
+				"back as true and route signals to the main conversation unless PERSONA_RESIDENT_BACKGROUND_SUPERVISOR=1 is set " +
+				"at hub startup): the main conversation gets supervision messages for tasks no leader supervises directly. " +
+				"Turning it on while the emergency rollback env is enabled immediately hot-disables the background supervisor " +
+				"and revokes its review authority",
 			Value: "true or false"},
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.mainSupervisesOwnTasks(ctx)), nil },
 			set: s.setMainSupervisesOwnTasks},

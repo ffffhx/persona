@@ -1918,6 +1918,11 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 		return proto.Session{}, err
 	}
 	if t.SessionID != "" {
+		if cfg := s.settings(ctx); s.isDisabledBackground(cfg, t.SessionID) {
+			s.logf("task %s: target conversation %s is a disabled background supervisor; skipped", t.ID, short(t.SessionID))
+			run.MachineID, run.SessionID = t.MachineID, t.SessionID
+			return proto.Session{}, s.skipRun(run, errBackgroundSupervisorDisabled)
+		}
 		if m, ok := s.device(ctx, t.MachineID); ok {
 			// A follow-up the assistant scheduled for itself is a turn of that conversation: it keeps the
 			// conversation's launcher like a message from the phone does. On the task's category launcher (Agents
@@ -1955,6 +1960,10 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 	if t.RunSessionID != "" {
 		m, ok := s.device(ctx, t.RunMachineID)
 		switch {
+		case s.isDisabledBackground(s.settings(ctx), t.RunSessionID):
+			s.logf("task %s: its conversation %s is a disabled background supervisor; skipped", t.ID, short(t.RunSessionID))
+			run.MachineID, run.SessionID = t.RunMachineID, t.RunSessionID
+			return proto.Session{}, s.skipRun(run, errBackgroundSupervisorDisabled)
 		case t.RunLauncher != launcher:
 			s.logf("task %s: launcher %s → %s, its conversation %s can't go on; starting a new one", t.ID, t.RunLauncher, launcher, short(t.RunSessionID))
 		case (t.pushesOnlyAsked() || t.Repeat != repeatOnce) && s.mayBeMain(ctx, t.RunSessionID):
