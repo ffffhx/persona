@@ -64,17 +64,18 @@ it("requires a connected, visible result in the foreground", () => {
   vi.unstubAllGlobals();
 });
 
-it("covers 192 mutually exclusive placements and reaches all ten rules", () => {
+it("covers 192 mutually exclusive placements and reaches all rules", () => {
   const hits = new Map<string, number>();
   for (const l of ["archive","open","final"] as const)
     for (const u of ["unread","unresolved","seen","none"] as const)
       for (let bits = 0; bits < 16; ++bits) {
         const f: TaskFacts = { l, u, q: !!(bits & 1), w: !!(bits & 2), h: !!(bits & 4), n: !!(bits & 8) };
         const { rule, group } = classifyTask(f);
-        expect(["needs","running","unread","followUp"]).toContain(group);
+        expect(["needs","running","done","hidden"]).toContain(group);
         hits.set(rule, (hits.get(rule) || 0) + 1);
       }
   expect(Object.fromEntries([...hits].sort())).toEqual({ R01:96, R02:32, R03:4, R04:12, R05:8, R06:4, R07:9, R08:9, R09:9, R10:9 });
+  expect(classifyTask({ l: "open", q: false, w: false, p: true, h: true, n: true, u: "unread" })).toEqual({ group: "hidden", rule: "R05p" });
 });
 
 it("R2-9 applies the pending GET publishing B after the real PUT for A commits", async () => {

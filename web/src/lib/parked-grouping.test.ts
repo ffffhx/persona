@@ -31,7 +31,7 @@ describe("Parked grouping", () => {
     expect([page.open, page.shelved, page.finished]).toEqual([1, 0, 0]);
   });
 
-  it("shares one wait group and open count across the tray, To-dos and All board, even with multiple PRs", () => {
+  it("filters explicitly parked tasks out of the 3 status capsules while keeping them on To-dos and All board", () => {
     const list = [
       task("supplier", { supervision: hold() }),
       task("review", { pr_url: url, pr_status: facts, other_prs: [{ ...facts, url: "https://github.com/example/demo/pull/41" }] }),
@@ -42,13 +42,10 @@ describe("Parked grouping", () => {
     const page = triageTodos(list, lookup, now);
     expect(page.todoCounts.parked).toBe(2);
     const entries = assistantEntries({ conversation: "main", main: "main", todos: list, sessions: [worker], interactions: [], plans: {}, feed: [], now });
-    expect(entries).toHaveProperty("followUp");
-    expect(entries.followUp.map((item) => item.key).sort()).toEqual(["task:review", "task:supplier"]);
-    expect(entries.running.map((item) => item.key)).toEqual(["task:active"]);
+    // Explicitly parked tasks are filtered out of the 3 status capsules; active work & open PR review stay in running.
+    expect(entries.running.map((item) => item.key).sort()).toEqual(["task:active", "task:review"]);
     expect(entries.needsYou.map((item) => item.key)).toEqual(["task:decision"]);
-    const counted = [...entries.needsYou, ...entries.running, ...entries.followUp, ...entries.unread].filter((item) => item.kind === "task" && item.countsOpen);
-    expect(counted).toHaveLength(page.open);
-    expect(new Set(counted.map((item) => item.key)).size).toBe(page.open);
+    expect(entries.done).toEqual([]);
     const board = boardSections(list.map((todo) => ({ todo, status: todoStatus(todo, lookup), parked: triage(todo, lookup, now).section === "parked" })), []);
     expect(board.find((section) => section.key === "parked")?.rows.map(({ todo }) => todo.id).sort()).toEqual(["review", "supplier"]);
   });
@@ -68,8 +65,7 @@ describe("Parked grouping", () => {
     const todo = task("review", { pr_url: url, pr_status: facts, ...patch });
     expect(triage(todo, lookup, now).section).not.toBe("parked");
     const entries = assistantEntries({ conversation: "main", main: "main", todos: [todo], sessions: [worker], interactions: [], plans: {}, feed: [], now });
-    expect(entries).toHaveProperty("followUp");
-    expect(entries.followUp.filter(r => r.kind === "task" && r.reason === "external")).toEqual([]);
+    expect(entries.running.filter(r => r.kind === "task" && r.reason === "external")).toEqual([]);
   });
 
   it("lets real work and owner decisions outrank an explicit hold", () => {
@@ -78,18 +74,17 @@ describe("Parked grouping", () => {
     expect(triage(live, lookup, now).section).toBe("working");
     expect(triage(decided, lookup, now).section).toBe("waiting");
     const entries = assistantEntries({ conversation: "main", main: "main", todos: [live, decided], sessions: [worker], interactions: [], plans: {}, feed: [], now });
-    expect(entries).toHaveProperty("followUp");
-    expect(entries.followUp.filter(r => r.kind === "task" && r.reason === "external")).toEqual([]);
+    expect(entries.running.filter(r => r.kind === "task" && r.reason === "external")).toEqual([]);
     expect(entries.running.map((item) => item.key)).toEqual(["task:active"]);
     expect(entries.needsYou.map((item) => item.key)).toEqual(["task:decision"]);
   });
 
-  it("keeps a seen supervisor review open without calling it an external wait", () => {
+  it("keeps a seen supervisor review in In progress without calling it an external wait", () => {
     const todo = task("review", { pr_url: url, pr_status: facts, seen_at: "2026-11-16T12:00:00Z",
       supervision: { supervisor: "main", state: "pending_review" } });
     expect(triage(todo, lookup, now)).toMatchObject({ section: "other", rule: "rest" });
     expect(triageTodos([todo], lookup, now).open).toBe(1);
     const entries = assistantEntries({ conversation: "main", main: "main", todos: [todo], sessions: [worker], interactions: [], plans: {}, feed: [], now });
-    expect(entries.followUp).toMatchObject([{ key: "task:review", countsOpen: true }]);
+    expect(entries.running.filter((item) => item.kind === "task")).toMatchObject([{ key: "task:review", reason: "review", countsOpen: true }]);
   });
 });

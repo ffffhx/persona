@@ -1,4 +1,5 @@
 import { backgroundWork, taskBackgroundWork, type BackgroundWork } from "./background-work";
+import type { DoneClearedMap } from "./done-cleared";
 import { cardDismissed, cardFiled, cardSent, startFailure, type FeedItem, type TaskPlan } from "./feed";
 import { type TaskCardMetadata } from "./task-cards";
 import { sidebarTaskRows } from "./sidebar-task-groups";
@@ -7,7 +8,7 @@ import { byTime } from "./times";
 import { homeKey } from "./folded-rows";
 import type { Interaction, Session } from "./types";
 
-/** Each task belongs to one of four groups. Standalone agents and messages have no task badge. */
+/** Each visible task belongs to one of three status groups (running, needsYou, done); parked/paused/cleared/archived items are hidden. */
 export type NeedsYouItem =
   /** A task whose agent asks something (`asks`, oldest first), or that waits for the user's decision.
    *  `countsOpen` says whether the To-dos page's "Not done" counts the to-do (#3331): the row stays visible whatever
@@ -21,16 +22,15 @@ export type NeedsYouItem =
   | { kind: "message"; key: string; item: FeedItem };
 
 export type RunningItem =
-  /** A dispatched task not finished and not waiting on the user. `countsOpen`: see NeedsYouItem. */
-  | { kind: "task"; key: string; card: TaskCardMetadata; todo: Todo; reason?: string; rule?: string; status: TodoStatus; activity?: BackgroundWork; countsOpen: boolean }
+  /** A task shown in In progress or Done. `signature` identifies the completion round for Done clearing. */
+  | { kind: "task"; key: string; card: TaskCardMetadata; todo: Todo; reason?: string; rule?: string; status: TodoStatus; activity?: BackgroundWork; countsOpen: boolean; signature: string }
   /** A working Agent that belongs to no task. */
   | { kind: "agent"; key: string; session: Session; activity?: BackgroundWork };
 
 export interface AssistantEntries {
   needsYou: NeedsYouItem[];
   running: RunningItem[];
-  unread: RunningItem[];
-  followUp: RunningItem[];
+  done: RunningItem[];
 }
 
 export interface AssistantEntriesInput {
@@ -50,6 +50,8 @@ export interface AssistantEntriesInput {
   cards?: TaskCardMetadata[];
   /** Message cards and task-decision rounds the user put off locally (`later`). */
   deferred?: Record<string, unknown>;
+  /** Completed tasks the user cleared from the Done capsule, keyed by doneClearKey -> doneSignature. */
+  clearedDone?: DoneClearedMap;
   /** Looks up a task's agents; defaults to `sessions`. */
   lookup?: SessionLookup;
   now?: number;
@@ -93,15 +95,16 @@ export function assistantEntries(input: AssistantEntriesInput): AssistantEntries
   const lookup = input.lookup ?? makeSessionLookup(sessions);
   const { rows, plans: waitingPlans } = sidebarTaskRows(input);
   const needsYou: NeedsYouItem[] = [];
-  const running: RunningItem[] = [], unread: RunningItem[] = [], followUp: RunningItem[] = [];
-  const groups = { running, unread, followUp };
+  const running: RunningItem[] = [], done: RunningItem[] = [];
+  const groups = { running, done };
   const folded = new Set<string>();
   for (const row of rows) {
     const { todo, card, key } = row;
     for (const agent of todo.agents ?? []) if (!agent.released_at) folded.add(sessionKey(agent.machine_id, agent.session_id));
+    if (row.group === "hidden") continue;
     const status = entryStatus(todo, lookup, plans);
     if (row.group === "needs") needsYou.push({ kind: "task", key, todo, status, asks: row.asks, countsOpen: true });
-    else groups[row.group].push({ kind: "task", key, todo, card, status, rule: row.rule, reason: row.reason,
+    else groups[row.group].push({ kind: "task", key, todo, card, status, rule: row.rule, reason: row.reason, signature: row.signature,
       activity: row.group === "running" ? taskBackgroundWork(todo, lookup) : undefined, countsOpen: !todo.done_at });
   }
   const asksOf = new Map<string, Interaction[]>();
@@ -124,7 +127,7 @@ export function assistantEntries(input: AssistantEntriesInput): AssistantEntries
     .map((plan) => ({ kind: "plan", key: `plan:${plan.id}`, plan }));
   const messages: NeedsYouItem[] = feed.filter((it) => messageWaits(it, input.deferred)).map((item) => ({ kind: "message", key: `message:${item.id}`, item }));
 
-  return { needsYou: [...needsYou, ...plansWaiting, ...agentsAsking, ...messages], running: [...running, ...agentsRunning], unread, followUp };
+  return { needsYou: [...needsYou, ...plansWaiting, ...agentsAsking, ...messages], running: [...running, ...agentsRunning], done };
 
 }
 

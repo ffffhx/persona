@@ -7,9 +7,9 @@ import { isPlanList, planTodos, type Todo } from "../../lib/work-groups";
 
 /** The chat's newest plan: the latest plan list (work-groups.ts `isPlanList`, the same rule as the card) in its newest
  *  exchange that has one, also when the hub folded it away with the work around it (the fold keeps the list, #5602). `superseded`: a message of the user's
- *  came after the exchange it was made in (cindy's `isPlanUserBoundary`), so it is an earlier turn's plan. */
-export function latestPlan(segs: Segment[]): { id: string; todos: Todo[]; superseded: boolean } | undefined {
-  let later = false;
+ *  came after the exchange it was made in (cindy's `isPlanUserBoundary`), or a new non-queued user turn is already in flight (`pendingTurn`), so it is an earlier turn's plan. */
+export function latestPlan(segs: Segment[], pendingTurn = false): { id: string; todos: Todo[]; superseded: boolean } | undefined {
+  let later = pendingTurn;
   for (let i = segs.length - 1; i >= 0; i--) {
     for (let k = segs[i].steps.length - 1; k >= 0; k--) {
       const st = segs[i].steps[k];

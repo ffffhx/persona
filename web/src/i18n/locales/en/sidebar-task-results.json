@@ -1,6 +1,4 @@
 {
-  "unread": "Completed, unread",
-  "follow_up": "Completed (follow-up)",
   "legacy": "Historical read status unverified",
   "unknown": "Status unverified",
   "review": "Awaiting supervisor review",
@@ -12,5 +10,10 @@
   "mark": "Mark this result as read",
   "results": "Task results",
   "dispatch": "Awaiting dispatch confirmation",
-  "remedying": "Recovering failed start"
+  "remedying": "Recovering failed start",
+  "done": "Done",
+  "empty_done": "No completed tasks",
+  "clear": "Clear",
+  "clear_one": "Clear \"{title}\"",
+  "clear_all": "Clear all"
 }

@@ -56,12 +56,17 @@ function run(caseId: string, input: Scenario, stage?: string) {
     interactions: [], feed: [], plans, cards: c.cards, now: c.now ? Date.parse(c.now) : T };
   const { rows } = sidebarTaskRows(facts);
   const entries = assistantEntries(facts);
-  const groups = { needs: entries.needsYou, running: entries.running, unread: entries.unread, followUp: entries.followUp };
+  const groups = { needs: entries.needsYou, running: entries.running, done: entries.done };
   const placement = rows.find(r => r.todo.id === "X");
-  return Object.entries(groups).flatMap(([group, list]) => list.flatMap(item => {
+  const visible = Object.entries(groups).flatMap(([group, list]) => list.flatMap(item => {
     if (c.planOnly) return item.kind === "plan" ? [{ group, rule: "R01", reason: undefined }] : [];
     return item.kind === "task" && item.todo.id === "X" ? [{ group, rule: placement?.rule, reason: placement?.reason }] : [];
   }));
+  if (!c.planOnly && placement?.group === "hidden") {
+    expect(visible).toEqual([]);
+    return [{ group: "hidden", rule: placement.rule, reason: placement.reason }];
+  }
+  return visible;
 }
 
 describe("sidebar-task-states-rules.html", () => {

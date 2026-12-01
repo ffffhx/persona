@@ -177,12 +177,12 @@ describe("wait-age ordering on task surfaces", () => {
     expect(list().sort((a, b) => compareWaitAge(a, b, now)).map((td) => td.id)).toEqual(["older", "newer", "unknown"]);
     expect([make("b", 2), make("a", 2)].sort((a, b) => compareWaitAge(a, b, now)).map((td) => td.id)).toEqual(["a", "b"]);
   });
-  it("keeps the existing conversation tray's membership and open count for lazy wait ordering", () => {
+  it("filters parked waits out of the 3 status capsules while keeping them in To-dos and All", () => {
     const todos = list();
     const got = assistantEntries({ conversation: "main", main: "main", todos, sessions: [], interactions: [], plans: {}, feed: [], now });
-    expect(got.followUp.map((item) => item.kind === "task" ? item.todo.id : "").sort()).toEqual(["newer", "older", "unknown"]);
-    expect(got.followUp.filter((item) => item.kind === "task" && item.countsOpen)).toHaveLength(3);
-    expect(got.needsYou).toHaveLength(0);
+    expect(got.running).toEqual([]);
+    expect(got.needsYou).toEqual([]);
+    expect(got.done).toEqual([]);
   });
   it("orders To-dos waiting sections using the same starts", () => {
     const got = orderWaitGroups(triageTodos(list(), undefined, now), now);

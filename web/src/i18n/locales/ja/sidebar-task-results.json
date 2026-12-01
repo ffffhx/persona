@@ -1,6 +1,4 @@
 {
-  "unread": "完了・未読",
-  "follow_up": "完了（要フォロー）",
   "legacy": "過去の既読状態を確認できません",
   "unknown": "状態を要確認",
   "review": "監督者の確認待ち",
@@ -12,5 +10,10 @@
   "mark": "この結果を既読にする",
   "results": "タスクの結果",
   "dispatch": "起動確認待ち",
-  "remedying": "起動を復旧中"
+  "remedying": "起動を復旧中",
+  "done": "完了",
+  "empty_done": "完了したタスクはありません",
+  "clear": "クリア",
+  "clear_one": "「{title}」をクリア",
+  "clear_all": "すべてクリア"
 }

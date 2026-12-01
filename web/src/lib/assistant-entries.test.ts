@@ -57,17 +57,19 @@ describe("an Agent several to-dos list", () => {
   const run = (todos: Todo[], session = asking) => assistantEntries({ conversation: "main", main: "main", todos, sessions: [session], interactions: [approval], plans: {}, feed: [], now: Date.parse(at) });
   const withAsks = (got: ReturnType<typeof assistantEntries>) => got.needsYou.filter((i) => (i.kind === "task" || i.kind === "agent") && i.asks.length).map((i) => i.key);
 
-  it("asks under the to-do the hub ties its session to; the others await follow-up", () => {
+  it("asks under the to-do the hub ties its session to; the others stay out of the status bars", () => {
     const got = run([todo("cache"), todo("release"), todo("tests")], { ...asking, todo: { id: "release", title: "release" } });
     expect(withAsks(got)).toEqual(["task:release"]);
     expect(got.needsYou.map((i) => i.key)).toEqual(["task:release"]);
-    expect(got.followUp.map((i) => i.key).sort()).toEqual(["task:cache", "task:tests"]);
+    expect(got.running).toEqual([]);
+    expect(got.done).toEqual([]);
   });
 
   it("asks under the first to-do that lists it when the hub ties it to none of them", () => {
     const got = run([todo("cache"), todo("tests")]);
     expect(withAsks(got)).toEqual(["task:cache"]);
-    expect(got.followUp.map((i) => i.key)).toEqual(["task:tests"]);
+    expect(got.running).toEqual([]);
+    expect(got.done).toEqual([]);
   });
 
   it("keeps another to-do's own decision in Needs you, without the Agent's card", () => {
@@ -88,5 +90,6 @@ it("keeps the same task and session IDs in two manager domains separate", () => 
   const entries = assistantEntries({ manager: "one", conversation: "main", main: "main",
     todos: [{...base, manager: "one"}, {...base, manager: "two"}], sessions, interactions: [], feed: [], plans: {} });
   expect(entries.running.map(r => r.key)).toEqual([JSON.stringify(["one","X"])]);
-  expect(entries.followUp.map(r => r.key)).toEqual([JSON.stringify(["two","X"])]);
+  expect(entries.needsYou).toEqual([]);
+  expect(entries.done).toEqual([]);
 });

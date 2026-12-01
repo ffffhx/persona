@@ -52,10 +52,10 @@ describe("cardBucket", () => {
 const entryRows = (conversation: string, todos: Todo[], plans: Record<string, TaskPlan>, main?: string) => {
   const got = assistantEntries({ conversation, main, todos, sessions: [], interactions: [], plans, feed: [], lookup: noSessions, now: NOW });
   const ids = (items: typeof got.running) => items.map((item) => (item.kind === "task" ? item.todo.id : item.key));
-  return { open: ids(got.running), followUp: ids(got.followUp).sort(), unread: ids(got.unread), needsYou: got.needsYou.map((item) => item.key) };
+  return { running: ids(got.running), done: ids(got.done), needsYou: got.needsYou.map((item) => item.key) };
 };
 
-describe("In progress counts what the To-dos page counts", () => {
+describe("3-state assistantEntries separates active work, done, and dormant todos", () => {
   const todos: Todo[] = [
     todo({ id: "open" }),
     todo({ id: "shelved", created_at: hoursAgo(80), updated_at: hoursAgo(60) }),
@@ -66,18 +66,18 @@ describe("In progress counts what the To-dos page counts", () => {
   ];
   const plans = { p: plan("p", "open", "main", 2) };
 
-  it("the main conversation: every to-do, the same open number, shelved folded, plans not counted", () => {
+  it("the main conversation: surfaces accepted in done, open plan in needsYou, and hides dormant/manual/archived todos", () => {
     const main = todos.map((td) => (td.origin === "c" ? { ...td, origin: "main" } : td));
     const rows = entryRows("main", main, plans, "main");
-    expect(rows.open).toEqual([]);
-    expect(rows.followUp).toEqual(["done", "elsewhere", "manual", "open", "shelved"]);
-    expect(rows.unread).toEqual(["accepted"]);
+    expect(rows.running).toEqual([]);
+    expect(rows.done).toEqual(["accepted"]);
     expect(rows.needsYou).toEqual(["plan:p"]);
   });
 
-  it("another conversation counts only the tasks it handed out, by the same rule", () => {
+  it("another conversation includes only its own active/done/needs tasks", () => {
     const rows = entryRows("c", todos, {});
-    expect(rows.open).toEqual([]);
-    expect(rows.followUp).toEqual(["done", "open", "shelved"]);
+    expect(rows.running).toEqual([]);
+    expect(rows.done).toEqual(["accepted"]);
+    expect(rows.needsYou).toEqual([]);
   });
 });

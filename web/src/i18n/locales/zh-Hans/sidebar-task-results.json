@@ -1,6 +1,4 @@
 {
-  "unread": "完成未看",
-  "follow_up": "已完成（待跟进）",
   "legacy": "历史已读无法核实",
   "unknown": "状态待核实",
   "review": "待督办复核",
@@ -12,5 +10,10 @@
   "mark": "我看过这份结果",
   "results": "任务结果",
   "dispatch": "待确认启动",
-  "remedying": "正在补救启动失败"
+  "remedying": "正在补救启动失败",
+  "done": "已完成",
+  "empty_done": "没有已完成的任务",
+  "clear": "清除",
+  "clear_one": "清除「{title}」",
+  "clear_all": "清除全部"
 }

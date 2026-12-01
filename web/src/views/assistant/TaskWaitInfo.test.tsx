@@ -48,10 +48,17 @@ describe("task wait information", () => {
     const older = { ...makeTodo({ kind: "person_reply", target: "Design team", wake: "They reply", contact }), id: "older", origin: "conversation-1" };
     const newer = { ...makeTodo({ kind: "person_reply", target: "Design team", wake: "They reply",
       contact: { ...contact, sent_at: "2026-11-17T08:00:00Z" } }), id: "newer", origin: "conversation-1" };
+    // Parked tasks are filtered out of the 3 status capsules, while ParkedTaskRows still orders explicit parked rows by wait start.
     const entries = assistantEntries({ conversation: "conversation-1", main: "conversation-1", todos: [newer, older],
-      sessions: [], interactions: [], plans: {}, feed: [], now: NOW }).followUp;
-    const items = ["newer", "older"].map((id) => entries.find((item) => item.kind === "task" && item.todo.id === id)!);
-    expect(items).not.toContain(undefined);
+      sessions: [], interactions: [], plans: {}, feed: [], now: NOW });
+    expect(entries.running).toEqual([]);
+    expect(entries.needsYou).toEqual([]);
+    expect(entries.done).toEqual([]);
+    const items = [newer, older].map((todo) => ({
+      kind: "task" as const, key: `task:${todo.id}`, todo,
+      card: { id: `task:${todo.id}`, todo_id: todo.id, at: todo.created_at, updated_at: todo.updated_at, state: "not_started" },
+      status: "follow_up" as const, countsOpen: true, signature: "",
+    }));
     await act(async () => root.render(<ParkedTaskRows items={items} />));
     expect([...host.querySelectorAll("[data-parked-task-row]")].map((row) => row.getAttribute("data-parked-task-row")))
       .toEqual(["older", "newer"]);

@@ -111,6 +111,7 @@ import { UltracodeLostNote } from "./Ultracode";
 import { isUltracodeQueued, ultracodeQueueDone } from "../../lib/ultracode";
 import { ChatActionsContext, liveValue, type ChatActions } from "./chat-actions";
 import { QueueStrip } from "./QueueStrip";
+import { useStableQueue } from "./queue-visibility";
 import type { LoadOutcome } from "./ChatSearch";
 import { forgetReveals, revealItem, undoReveals, clearReveal } from "./search-reveal";
 import { jumpWhenOpen, openForward, peekJump, takeJump, type ForwardChat, type ForwardPick } from "../../lib/forward";
@@ -424,9 +425,28 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
   const outbox = useStore((s) => s.outbox[outboxKey(mid, sid)] ?? []);
   const online = useStore((s) => s.conn === "online");
   const sendFeedback = useMessageFeedback(mid, sid);
+  const state = session ? stateOf(session) : "unknown";
+  // Messages sent while this chat was idle: Claude Code briefly emits command_lifecycle "queued" before "started",
+  // so QueueStrip waits out the transient window instead of flashing above the composer for one frame.
+  const [idleSends, setIdleSends] = useState<{ id: string; text: string }[]>([]);
+  useEffect(() => {
+    setIdleSends([]);
+  }, [mid, sid]);
+  const idleSendTexts = useMemo(() => idleSends.map((s) => s.text), [idleSends]);
   // a message Claude queued shows in the queue strip, not as a sending bubble too (ChatView.swift chatScroll)
   const queued = session?.queued ?? [];
-  const shownPending = queued.length ? pending.filter((p) => !queued.some((q) => sameMessage(q, p.msg.text))) : pending;
+  const showQueue = useStableQueue({
+    chatKey: `${mid}/${sid}`,
+    queued,
+    relayed: session?.queued_relayed ?? 0,
+    working: state === "working" || Boolean(tr.streaming),
+    idleSendTexts,
+  });
+  useEffect(() => {
+    if (!idleSends.length) return;
+    if (tr.streaming || (queued.length === 0 && pending.length === 0)) setIdleSends([]);
+  }, [idleSends.length, tr.streaming, queued.length, pending.length]);
+  const shownPending = showQueue ? pending.filter((p) => !queued.some((q) => sameMessage(q, p.msg.text))) : pending;
   // the owner's messages the assistant keeps after they could not go in, from the row: on every device (#10194)
   // (not one this page still draws as sending: the row can come before the send's answer)
   const keptUndelivered = shownUndelivered(session, tr.items, pending.map((p) => p.id));
@@ -443,7 +463,6 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
   }, [pending, mid, sid]);
   const outgoing = shownPending.length + outbox.filter((e) => e.state !== "failed").length;
   const persona = usePersona();
-  const state = session ? stateOf(session) : "unknown";
   // Voice chat (docs/web/web.md "Voice"): the call belongs to this page (the same chat may be open twice, a page and a
   // side panel), and ends as the page leaves the conversation. ChatView learns only whether a call is on here.
   const voiceId = useId();
@@ -484,6 +503,8 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
     return () => clearTimeout(timer);
   }, [lastSeg, state, lastAnswered]);
   const working = state === "working" || Boolean(tr.streaming) || outgoing > 0 || awaiting;
+  const busyForSend = useRef(false);
+  busyForSend.current = state === "working" || Boolean(tr.streaming) || awaiting;
   // still starting only until the conversation has anything in it: the flag the caller passes may outlive the start
   const starting = Boolean(launching) && !tr.items.length && !tr.streaming && state !== "working";
   // a new conversation with its first message on the way and no transcript yet (#1697): the lines the transcript opens
@@ -1128,6 +1149,8 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
       // a new try: an earlier failure's card no longer applies (its bubble stays, with Retry)
       setSendFailure(null);
       noteWritten(id, p.at);
+      if (busyForSend.current) setIdleSends([]);
+      else setIdleSends((list) => [...list.filter((x) => x.id !== id), { id, text: out.text }]);
       setPending((ps) => [...ps.filter((x) => x.id !== id), p]);
       // Every own send (including quote replies) returns to the newest end and cancels any pending reading-place restore.
       snapNext.current = true;
@@ -1153,6 +1176,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
           // it did not go in, and the assistant keeps it and sends it by itself: the row's bubble shows it from now on
           flight.finish("failed");
           forgetOutgoing(key, id);
+          setIdleSends((list) => list.filter((x) => x.id !== id));
           setPending((ps) => ps.filter((x) => x.id !== id));
           showKept(mid, sid, reply?.undelivered);
           return true;
@@ -1182,6 +1206,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
         if (!assistant && isUltracodeQueued(e) && attempt < ULTRACODE_SEND_TRIES) {
           setPending((ps) => ps.map((x) => (x.id === id ? { ...x, waits: true } : x)));
           void ultracodeQueueDone(mid, sid).then((through) => {
+            setIdleSends((list) => list.filter((x) => x.id !== id));
             setPending((ps) => ps.filter((x) => x.id !== id));
             if (through) {
               forgetOutgoing(key, id);
@@ -1190,6 +1215,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
           });
           return true;
         }
+        setIdleSends((list) => list.filter((x) => x.id !== id));
         setPending((ps) => ps.filter((x) => x.id !== id));
         // an edit's send the node did not take (#4605): nothing went, so the words go back into the box with the node's
         // reason (a draft in Claude's box…), not into a failed bubble whose Retry would send them without the rewind's care.
@@ -1845,8 +1871,10 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
   useEffect(() => () => void msgLanding.current++, [mid, sid]); // another chat ends a landing on its way
   const rounds = useMemo(() => segs.filter((x) => x.user).length, [segs]);
 
-  // the newest plan of the chat (PlanCard.tsx planCardStep draws its card): while that card is out of view, a pill above the composer
-  const plan = useMemo(() => latestPlan(segs), [segs]);
+  // the newest plan of the chat (PlanCard.tsx planCardStep draws its card): while that card is out of view, a pill above the composer.
+  // An optimistic non-queued user message already starts the next turn, so an older unfinished plan is superseded immediately
+  // and cannot briefly flash its PlanPill when scrolling pushes the old plan card out of view before echo.
+  const plan = useMemo(() => latestPlan(segs, outgoing > 0), [segs, outgoing]);
   const planOut = usePlanOutOfView(scroller, plan?.id);
   // Close Plan in the pill's flyout hides it until the plan changes (cindy's PinnedPlanPanel)
   const [planClosed, closePlan] = usePlanClosed(`${mid}/${sid}`, plan);
@@ -2003,7 +2031,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
   const running = session && dockBarShown ? <RunningStatusBar mid={mid} sid={sid} working={state === "working" || awaiting} done={done} startedAt={runStart} clock={barClock.current} plain={assistant} step={step} background={!backgroundState || backgroundState.kind === "workflow" ? background : null} wait={wait} subtasks={subtasks} command={command} /> : null;
   // at the top of the composer's card, as cindy's pending queue (#5327); a phone on its side keeps it to one line beside
   // the run's status. The same element while nothing in it changes: the composer is memoized.
-  const hasQueue = queued.length > 0;
+  const hasQueue = showQueue;
   const queue = useMemo(
     () => (session && hasQueue ? <QueueStrip session={session} draftKey={draftKey} canEdit={canCompose} compact={short} persona={assistant ? persona.name : undefined} onWithdrawn={withdrawn} photosOf={assistant ? queuedPhotos : undefined} /> : null),
     [session, hasQueue, draftKey, canCompose, short, assistant, persona.name, withdrawn, queuedPhotos],
