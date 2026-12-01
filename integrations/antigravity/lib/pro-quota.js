@@ -21,7 +21,7 @@ data = json.load(sys.stdin)
 try:
     with open(target) as snapshot:
         previous = json.load(snapshot)
-except (FileNotFoundError, ValueError):
+except FileNotFoundError:
     previous = {}
 previous_quota = previous.get('quota') or {}
 quota = data.get('quota')
@@ -29,6 +29,20 @@ if quota and previous_quota.get('round_id') == quota['round_id']:
     sys.exit(2)
 result = data.get('runtime', previous.copy())
 quota = quota or previous_quota
+if target == '.persona-ultra-runtime.json':
+    if quota and quota.get('error'):
+        prev_windows = previous_quota.get('windows') or previous.get('last_quota_windows')
+        prev_sampled = previous_quota.get('sampled_at') or previous.get('last_quota_sampled_at')
+        if prev_windows and not quota.get('windows'):
+            quota = dict(quota)
+            quota['windows'] = prev_windows
+        if prev_sampled and not quota.get('sampled_at'):
+            quota = dict(quota)
+            quota['sampled_at'] = prev_sampled
+    if quota and not quota.get('error') and quota.get('windows'):
+        result['last_quota_windows'] = quota['windows']
+    elif previous.get('last_quota_windows'):
+        result['last_quota_windows'] = previous['last_quota_windows']
 if quota:
     result['quota'] = quota
     last = quota.get('sampled_at') or previous.get('last_quota_sampled_at') or previous_quota.get('sampled_at')

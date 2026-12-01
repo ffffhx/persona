@@ -1,6 +1,7 @@
 import { daemonBinary, mcpServers } from './compat.js'
 import { contextWrapped, wirePackageName } from '../../runtime-sdk/lib/compat.js'
 // Antigravity (agy) runtime for Persona (docs/integrations/runtimes.md).
+import { spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, readFileSync, statSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { watchQuotaRequests, watchUltraQuotaRequests, writeRuntimeSnapshot } from './pro-quota.js'
@@ -33,6 +34,28 @@ import {
 // agy acp's answer to a model it does not offer, and agy models' answer while the CLI is signed out (#10368).
 const UNKNOWN_MODEL = /\bunknown model\b|\bmodel_not_found\b/i
 const SIGNED_OUT = /\b(?:sign(?:ed)?|log(?:ged)?)[ -]?in\b/i
+
+const checkProfileLock = `
+import fcntl, os, sys
+try:
+    directory = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+except FileNotFoundError:
+    sys.exit(0)
+try:
+    fd = os.open('.persona-agy.lock', os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory)
+except FileNotFoundError:
+    os.close(directory)
+    sys.exit(0)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    sys.exit(0)
+except BlockingIOError:
+    sys.exit(73)
+finally:
+    os.close(fd)
+    os.close(directory)
+`
 
 // Resolve existing path components, including a symlinked parent of a not-yet-created CLI directory.
 function physicalPath(path) {
@@ -541,8 +564,18 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     publishCatalog({ model: selected?.name || readAgySettings().model || '', models: catalog })
   }
 
+  function isUltraLockHeld() {
+    if (!existsSync(join(agyDir, '.persona-agy.lock'))) return false
+    const result = spawnSync('python3', ['-c', checkProfileLock, agyDir], { timeout: 3000 })
+    return result.status !== 0
+  }
+
+  function ultraActive() {
+    return isUltra && (Boolean(acp.proc || acp.readyPromise) || isUltraLockHeld())
+  }
+
   async function models(params = {}) {
-    if (pro || (isUltra && (acp.proc || acp.readyPromise))) {
+    if (pro || ultraActive()) {
       checkProtection()
       return { agent: RUNTIME, models: catalog }
     }
@@ -634,7 +667,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
    * process, which can keep the model list from a lapsed plan. The listed model when it was replaced, otherwise nothing.
    */
   async function recycleForModel(model) {
-    if (acpBusy(1) || (isUltra && (acp.proc || acp.readyPromise))) return undefined
+    if (acpBusy(1) || ultraActive()) return undefined
     let discovered
     try {
       discovered = (await models({ refresh: true })).models
@@ -655,11 +688,11 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   async function retryStaleModels(attempt) {
     // Enrolled Pro and resident Ultra share a single flock-owned ACP process.
     // Never spawn an unlocked `agy models` probe or replace the resident owner on unknownModel.
-    if (pro || (isUltra && (acp.proc || acp.readyPromise))) return attempt()
+    if (pro || ultraActive()) return attempt()
     try {
       return await attempt()
     } catch (err) {
-      if (isUltra && (acp.proc || acp.readyPromise)) throw err
+      if (ultraActive()) throw err
       const recycled = err?.unknownModel ? await recycleForModel(err.unknownModel) : undefined
       if (!recycled) throw err
       try {

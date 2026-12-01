@@ -117,3 +117,14 @@ finally: pathlib.Path(${JSON.stringify(finished)}).touch()
   await until('orphan resumes', () => existsSync(finished))
   assert.deepEqual(f.snapshot().quota, next)
 })
+
+test('corrupted Pro runtime snapshot raises an error and preserves the damaged file without overwriting', t => {
+  const f = setup(t)
+  const runtimePath = join(f.dir, '.persona-pro-runtime.json')
+  writeFileSync(runtimePath, '{corrupted-pro-json')
+  assert.throws(
+    () => f.store.transaction(() => f.store.publish('first', process.pid, [], 0, { round_id: f.id, error: 'HTTP_503' })),
+    /Pro runtime snapshot write failed/,
+  )
+  assert.equal(readFileSync(runtimePath, 'utf8'), '{corrupted-pro-json')
+})

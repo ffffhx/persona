@@ -120,7 +120,8 @@ test('Ultra runs single-instance flock ACP with --process-per-session=false and 
     const snap = snapshot()
     assert.equal(snap.quota.error, expected)
     assert.ok(snap.quota.attempted_at)
-    assert.equal(snap.quota.windows, undefined)
+    assert.deepEqual(snap.quota.windows, good.quota.windows)
+    assert.equal(snap.quota.sampled_at, good.quota.sampled_at)
     assert.equal(snap.last_quota_sampled_at, good.quota.sampled_at)
     assert.doesNotMatch(JSON.stringify(snap.quota), /secret/)
   }
@@ -338,4 +339,107 @@ test('P2-1 regression: watchUltraQuotaRequests guard aborts before nativeRequest
   releaseLease()
   await new Promise(resolve => setTimeout(resolve, 100))
   assert.equal(nativeCalls, 0, 'guard() inside withAcp must abort before calling nativeRequest/ensureStarted')
+})
+
+test('Fix #2 regression: Ultra timeout and RPC errors preserve prior 5h/7d windows and sampled_at in .persona-ultra-runtime.json', async t => {
+  const f = await setupUltra(t)
+  const reset = new Date(Date.now() + 7200_000).toISOString()
+  writeFileSync(join(f.root, 'quota-fixture.json'), JSON.stringify({
+    status: 200,
+    body: {
+      response: {
+        buckets: [
+          { bucketId: 'gemini-5h', remainingFraction: 0.72, resetTime: reset },
+          { bucketId: 'gemini-weekly', remainingFraction: 0.85, resetTime: reset },
+        ],
+      },
+    },
+  }))
+  await f.start('win-keep 40')
+  await until('job finishes', () => f.jobs().some(j => j.id === 'win-keep' && j.event === 'end'))
+  const snapshot = () => {
+    try { return JSON.parse(readFileSync(join(f.root, '.persona-ultra-runtime.json'), 'utf8')) } catch { return {} }
+  }
+  const reqFile = join(f.root, '.persona-ultra-quota-request.json')
+  const round1 = randomUUID()
+  writeFileSync(reqFile, JSON.stringify({ id: round1, expires_at: Date.now() + 20_000 }))
+  await until('round 1 succeeds', () => snapshot().quota?.round_id === round1)
+  const good = snapshot()
+  assert.equal(good.quota.windows.length, 2)
+
+  // Round 2: timeout must preserve prior 5h/7d windows and sampled_at.
+  const round2 = randomUUID()
+  writeFileSync(reqFile, JSON.stringify({ id: round2, status: 'timeout', expires_at: Date.now() - 1000 }))
+  await until('round 2 timeout recorded', () => snapshot().quota?.round_id === round2)
+  const afterTimeout = snapshot()
+  assert.equal(afterTimeout.quota.error, 'TIMEOUT')
+  assert.deepEqual(afterTimeout.quota.windows, good.quota.windows)
+  assert.equal(afterTimeout.quota.sampled_at, good.quota.sampled_at)
+  assert.equal(afterTimeout.last_quota_sampled_at, good.quota.sampled_at)
+
+  // Round 3: subsequent HTTP_503 must STILL preserve prior 5h/7d windows and sampled_at.
+  writeFileSync(join(f.root, 'quota-fixture.json'), JSON.stringify({ status: 503, body: { message: 'boom' } }))
+  const round3 = randomUUID()
+  writeFileSync(reqFile, JSON.stringify({ id: round3, expires_at: Date.now() + 20_000 }))
+  await until('round 3 error recorded', () => snapshot().quota?.round_id === round3)
+  const afterError = snapshot()
+  assert.equal(afterError.quota.error, 'HTTP_503')
+  assert.deepEqual(afterError.quota.windows, good.quota.windows)
+  assert.equal(afterError.quota.sampled_at, good.quota.sampled_at)
+})
+
+test('Fix #3 regression: cross-companion Ultra flock blocks unlocked agy models in a second companion', async t => {
+  const home = mkdtempSync('/tmp/agy-ultra-cross-lock-')
+  const root = join(home, '.config/herdr-app/data/antigravity-profiles/ultra/home/.gemini/antigravity-cli')
+  mkdirSync(root, { recursive: true })
+  const modelsLog = join(home, 'models-spawns.log')
+  const fakeScript = join(home, 'fake-ultra.mjs')
+  writeFileSync(fakeScript, `
+import { appendFileSync } from 'node:fs'
+import { createInterface } from 'node:readline'
+if (process.argv.includes('models')) {
+  appendFileSync(${JSON.stringify(modelsLog)}, process.pid + '\\n')
+  console.log('ultra-v1\\tUltra v1')
+  process.exit(0)
+}
+const id = '11111111-2222-3333-4444-555555555555'
+const reply = (reqId, result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: reqId, result }) + '\\n')
+createInterface({ input: process.stdin }).on('line', line => {
+  const req = JSON.parse(line)
+  if (!req.method) return
+  if (req.method === 'initialize') return reply(req.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } })
+  if (req.method === 'session/new' || req.method === 'session/load') {
+    return reply(req.id, { sessionId: id, models: { availableModels: [{ modelId: 'ultra-v1', name: 'Ultra v1' }], currentModelId: 'ultra-v1' } })
+  }
+  if (req.id !== undefined) reply(req.id, {})
+})
+`)
+  const bin = join(home, 'agy')
+  writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${fakeScript}" "$@"\n`, { mode: 0o700 })
+
+  const nodeA = await startFakeNode(t, { hub: false })
+  const rtA = createAgyRuntime({ home, agyBin: bin, socketPath: nodeA.path, log() {} })
+  await rtA.start()
+  await nodeA.ready
+
+  const nodeB = await startFakeNode(t, { hub: false })
+  const rtB = createAgyRuntime({ home, agyBin: bin, socketPath: nodeB.path, log() {} })
+  await rtB.start()
+  await nodeB.ready
+  t.after(async () => {
+    await Promise.allSettled([rtA.stop(), rtB.stop()])
+    rmSync(home, { recursive: true, force: true })
+  })
+
+  // Companion A starts Ultra ACP and holds .persona-agy.lock; Companion B has no in-memory ACP handle.
+  await nodeA.peer.call('session.start', { launcher: 'agy-ultra', cwd: home })
+  const resWhileLocked = await nodeB.peer.call('launchers.models', { launcher: 'agy-ultra', refresh: true })
+  assert.deepEqual(resWhileLocked.models, [])
+  assert.equal(existsSync(modelsLog), false, 'Companion B must NOT spawn unlocked `agy models` while Companion A holds .persona-agy.lock')
+
+  // Once Companion A releases .persona-agy.lock, Companion B may discover models normally.
+  await rtA.stop()
+  const resAfterRelease = await nodeB.peer.call('launchers.models', { launcher: 'agy-ultra', refresh: true })
+  assert.deepEqual(resAfterRelease.models.map(m => m.id), ['ultra-v1'])
+  assert.equal(existsSync(modelsLog), true)
 })
