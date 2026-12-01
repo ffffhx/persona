@@ -412,6 +412,7 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
           <span aria-hidden data-persona-divider className="mx-2 my-1 h-px shrink-0 bg-line" />
         </div>
         {/* a phone's drawer has Pages as its grid of icons; every other group (#9071) is a section, as on a wide screen */}
+        {/* SidebarTasks derives main-chat ownAsks from the store inside its own memo boundary so Needs you matches ChatView */}
         {assistant?.main && <Suspense fallback={null}><SidebarTasks sidebar manager={manager} conversation={assistant.main} /></Suspense>}
         {narrow && <NavGrid pages={sections.find((g) => !g.id)?.pages ?? []} more={more} activeKey={activeKey} go={go} onNavigate={onNavigate} />}
         {sections

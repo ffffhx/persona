@@ -56,6 +56,24 @@ const WORKER_REVIEW = {
   status: "idle",
   cwd: "/work",
   updated_at: AT,
+  goal: { objective: "Await blind review", status: "paused" },
+};
+const WORKER_PARKED = {
+  machine_id: MACHINE.id,
+  session_id: "worker-parked",
+  title: "Parked worker",
+  state: "working",
+  status: "working",
+  cwd: "/work",
+  updated_at: AT,
+};
+const MAIN_PERM = {
+  id: "ix-main-perm",
+  machine_id: MACHINE.id,
+  session_id: MAIN,
+  kind: "permission",
+  tool_name: "Bash",
+  created_at: AT,
 };
 
 const TODOS = [
@@ -109,6 +127,8 @@ const TODOS = [
     origin: MAIN,
     created_at: AT,
     updated_at: AT,
+    agents: [{ machine_id: MACHINE.id, session_id: WORKER_PARKED.session_id, linked_at: AT }],
+    ask: { outcome: "decide", asked_at: AT, verdict: "待外部拍板", recommend: "先等" },
     supervision: {
       supervisor: MAIN,
       state: "parked",
@@ -193,22 +213,34 @@ try {
         // Idle send: simulate Claude Code's 5ms command_lifecycle "queued" followed by 45ms "started".
         setTimeout(() => {
           mainSession = makeMainSession({ state: "working", status: "working", queued: [text], updated_at: new Date().toISOString() });
-          broadcast({ type: "sessions", machine_id: MACHINE.id, sessions: [mainSession, WORKER_RUNNING, WORKER_REVIEW] });
+          broadcast({ type: "sessions", machine_id: MACHINE.id, sessions: [mainSession, WORKER_RUNNING, WORKER_REVIEW, WORKER_PARKED] });
         }, 5);
         setTimeout(() => {
           seq++;
           const userItem = { id: `u${seq}#0`, seq, role: "user", kind: "text", text, client_msg_id: clientId, ts: new Date().toISOString() };
           items = [...items, userItem];
-          mainSession = makeMainSession({ state: "working", status: "working", queued: [], updated_at: new Date().toISOString() });
+          // Echo the user message while state briefly returns to idle (awaiting reply!) to test immediate busy queue on send #2.
+          mainSession = makeMainSession({ state: "idle", status: "idle", queued: [], updated_at: new Date().toISOString() });
           broadcast({ type: "items", machine_id: MACHINE.id, session_id: MAIN, items: [userItem] });
-          broadcast({ type: "sessions", machine_id: MACHINE.id, sessions: [mainSession, WORKER_RUNNING, WORKER_REVIEW] });
+          broadcast({ type: "sessions", machine_id: MACHINE.id, sessions: [mainSession, WORKER_RUNNING, WORKER_REVIEW, WORKER_PARKED] });
         }, 45);
-      } else {
-        // Busy send: genuinely queued while the turn is running.
+      } else if (sendCount === 2) {
+        // Busy send while awaiting reply from Turn 1 -> queued immediately.
         setTimeout(() => {
-          mainSession = makeMainSession({ state: "working", status: "working", queued: [text], updated_at: new Date().toISOString() });
-          broadcast({ type: "sessions", machine_id: MACHINE.id, sessions: [mainSession, WORKER_RUNNING, WORKER_REVIEW] });
+          mainSession = makeMainSession({ state: "idle", status: "idle", queued: [text], updated_at: new Date().toISOString() });
+          broadcast({ type: "sessions", machine_id: MACHINE.id, sessions: [mainSession, WORKER_RUNNING, WORKER_REVIEW, WORKER_PARKED] });
         }, 10);
+      } else {
+        // Third send adds a 2nd queued item, then withdraws back to 1 item to verify zero flicker on shrink.
+        const firstQueued = mainSession.queued?.[0] || "顺便补个 E2E";
+        setTimeout(() => {
+          mainSession = makeMainSession({ state: "working", status: "working", queued: [firstQueued, text], updated_at: new Date().toISOString() });
+          broadcast({ type: "sessions", machine_id: MACHINE.id, sessions: [mainSession, WORKER_RUNNING, WORKER_REVIEW, WORKER_PARKED] });
+        }, 10);
+        setTimeout(() => {
+          mainSession = makeMainSession({ state: "working", status: "working", queued: [firstQueued], updated_at: new Date().toISOString() });
+          broadcast({ type: "sessions", machine_id: MACHINE.id, sessions: [mainSession, WORKER_RUNNING, WORKER_REVIEW, WORKER_PARKED] });
+        }, 80);
       }
       return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ delivered: true }) });
     }
@@ -216,8 +248,8 @@ try {
       return route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
     }
     const data = path === "/machines" ? { machines: [MACHINE] }
-      : path === "/sessions" ? { sessions: [mainSession, WORKER_RUNNING, WORKER_REVIEW] }
-      : path === "/interactions" ? { interactions: [] }
+      : path === "/sessions" ? { sessions: [mainSession, WORKER_RUNNING, WORKER_REVIEW, WORKER_PARKED] }
+      : path === "/interactions" ? { interactions: [MAIN_PERM] }
       : path === "/assistant" ? { machine_id: MACHINE.id, main: MAIN, conversations: [mainSession], tasks: [], memory: [] }
       : path.endsWith("/feed") ? { items: [], plans: {}, task_cards: [] }
       : path === "/todos" ? { todos: TODOS }
@@ -245,9 +277,11 @@ try {
   );
   const initialBars = await readBars();
   assert.equal(initialBars.length, 2, "Expected sidebar and composer actionbars");
+  // Main chat has 1 needs_user task + 1 own permission card -> BOTH Sidebar and Composer MUST say 要你处理2!
+  // Parked task (even with working agent + open decide) is excluded; goal-paused executor + pending_review stays in 进行中!
   for (const bar of initialBars) {
     assert.deepEqual(bar.map((x) => x.key), ["running", "needs", "done"]);
-    assert.deepEqual(bar.map((x) => x.text), ["进行中2", "要你处理1", "已完成2"]);
+    assert.deepEqual(bar.map((x) => x.text), ["进行中2", "要你处理2", "已完成2"]);
   }
 
   // Open 进行中 on composer bar: verify pending_review is inside 进行中 and parked/someday are excluded.
@@ -276,7 +310,7 @@ try {
   await page.waitForFunction(() => document.querySelectorAll("[data-assistant-actionbar]").length === 2, { timeout: 15_000 });
   const barsAfterReload = await readBars();
   for (const bar of barsAfterReload) {
-    assert.deepEqual(bar.map((x) => x.text), ["进行中2", "要你处理1", "已完成"]);
+    assert.deepEqual(bar.map((x) => x.text), ["进行中2", "要你处理2", "已完成"]);
   }
 
   // ── Check 2: 0-flash idle send (QueueStrip & PlanPill) + immediate busy QueuePanel ──
@@ -329,12 +363,34 @@ try {
   assert.equal(idleFlashes.planPillAddedAfterSend, 0, `PlanPill appeared ${idleFlashes.planPillAddedAfterSend} times after Enter`);
   assert.equal(idleFlashes.planPillAfterSend, false, "PlanPill must stay hidden after sending a new message");
 
-  // Send message 2 while session is genuinely busy -> QueuePanel MUST appear!
+  // Send message 2 while Turn 1 already echoed & is awaiting reply (state="idle") -> QueuePanel MUST appear immediately (<200ms, NOT 350ms)!
+  const busySendStart = Date.now();
   await textarea.fill("顺便补个 E2E");
   await textarea.press("Enter");
   await page.locator("[data-queue-panel]").waitFor({ timeout: 5_000 });
+  const awaitingQueueMountMs = Date.now() - busySendStart;
+  assert.ok(awaitingQueueMountMs < 250, `Expected immediate awaiting-reply QueuePanel (<250ms), took ${awaitingQueueMountMs}ms`);
   const queueText = await page.locator("[data-queue-panel]").textContent();
   assert.ok(queueText?.includes("顺便补个 E2E"), `Expected busy queued text in QueuePanel, got: ${queueText}`);
+
+  // Send message 3 so queue grows 1 -> 2 -> shrinks back to 1: confirmed QueuePanel MUST NEVER disappear!
+  await page.evaluate(() => {
+    window.__queueDropsDuringShrink = 0;
+    const obs = new MutationObserver(() => {
+      if (!document.querySelector("[data-queue-panel]")) window.__queueDropsDuringShrink++;
+    });
+    obs.observe(document.body, { childList: true, subtree: true });
+    window.__shrinkObserver = obs;
+  });
+  await textarea.fill("第二条排队消息");
+  await textarea.press("Enter");
+  await page.waitForTimeout(250);
+  const queueDropsDuringShrink = await page.evaluate(() => {
+    window.__shrinkObserver?.disconnect();
+    return window.__queueDropsDuringShrink;
+  });
+  assert.equal(queueDropsDuringShrink, 0, `QueuePanel disappeared ${queueDropsDuringShrink} times when shrinking 2->1`);
+  assert.ok(await page.locator("[data-queue-panel]").isVisible(), "QueuePanel should stay visible after shrinking 2->1");
 
   assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join("; ")}`);
 
@@ -347,6 +403,8 @@ try {
     idleSendPlanPillAfterSend: idleFlashes.planPillAfterSend,
     planCardPresentBeforeSend: idleFlashes.planCardPresentBeforeSend,
     planPillBeforeSend: idleFlashes.planPillBeforeSend,
+    awaitingQueueMountMs,
+    queueDropsDuringShrink,
     busyQueueShown: true,
     pageErrors: pageErrors.length,
   };

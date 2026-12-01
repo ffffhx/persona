@@ -426,6 +426,33 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
   const online = useStore((s) => s.conn === "online");
   const sendFeedback = useMessageFeedback(mid, sid);
   const state = session ? stateOf(session) : "unknown";
+  // the message is in, the hub has not said working yet (#3654): the live row and busy-queue detection cover that wait too
+  const segs = useMemo(() => segments(tr.items), [tr.items]);
+  const lastSeg = segs[segs.length - 1];
+  // the last message's send time: it stays on screen without a hover (#5285)
+  const latestTime = lastSeg?.answer?.ts ?? lastSeg?.user?.ts;
+  const [awaitNow, setAwaitNow] = useState(() => Date.now());
+  const turnFailure = session?.failure_reason ? { since: session.state_since } : undefined;
+  // a message whose wait the hub took a stop for (#2450): it is no longer worked on, so Working… and Interrupt go at
+  // once instead of after AWAIT_MS; a turn the hub reports later still shows through `state`
+  const [stoppedTurn, setStoppedTurn] = useState<string>();
+  const awaitedTurn = awaitingTurn(lastSeg, state, awaitNow, turnFailure) ? lastSeg?.user?.id : undefined;
+  const awaiting = awaitedTurn !== undefined && awaitedTurn !== stoppedTurn;
+  const awaitingNow = useRef<string | undefined>(undefined);
+  awaitingNow.current = awaiting ? awaitedTurn : undefined;
+  const lastAnswered = Boolean(lastSeg?.steps.length || lastSeg?.answer);
+  useEffect(() => {
+    // draw again when the wait runs out, so a message nobody picks up stops looking worked on; once something answers
+    // it there is nothing to wait for (and no clock to reset on every streamed item)
+    if (lastAnswered) return;
+    const at = lastSeg?.user?.ts ? Date.parse(lastSeg.user.ts) : NaN;
+    if (Number.isNaN(at)) return;
+    setAwaitNow(Date.now());
+    const left = at + AWAIT_MS - Date.now();
+    if (left <= 0) return;
+    const timer = window.setTimeout(() => setAwaitNow(Date.now()), left + 10);
+    return () => clearTimeout(timer);
+  }, [lastSeg, state, lastAnswered]);
   // Messages sent while this chat was idle: Claude Code briefly emits command_lifecycle "queued" before "started",
   // so QueueStrip waits out the transient window instead of flashing above the composer for one frame.
   const [idleSends, setIdleSends] = useState<{ id: string; text: string }[]>([]);
@@ -439,7 +466,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
     chatKey: `${mid}/${sid}`,
     queued,
     relayed: session?.queued_relayed ?? 0,
-    working: state === "working" || Boolean(tr.streaming),
+    working: state === "working" || Boolean(tr.streaming) || awaiting,
     idleSendTexts,
   });
   useEffect(() => {
@@ -475,33 +502,6 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
   itemsNow.current = tr.items;
   const readItems = useCallback(() => itemsNow.current, []);
   const voiceEntry = useVoiceEntry({ ...voiceOwner, session, items: readItems, label: voiceLabel, off: Boolean(offlineLine) || !sessionCan(session, "send") });
-  // the message is in, the hub has not said working yet (#3654): the live row covers that wait too
-  const segs = useMemo(() => segments(tr.items), [tr.items]);
-  const lastSeg = segs[segs.length - 1];
-  // the last message's send time: it stays on screen without a hover (#5285)
-  const latestTime = lastSeg?.answer?.ts ?? lastSeg?.user?.ts;
-  const [awaitNow, setAwaitNow] = useState(() => Date.now());
-  const turnFailure = session?.failure_reason ? { since: session.state_since } : undefined;
-  // a message whose wait the hub took a stop for (#2450): it is no longer worked on, so Working… and Interrupt go at
-  // once instead of after AWAIT_MS; a turn the hub reports later still shows through `state`
-  const [stoppedTurn, setStoppedTurn] = useState<string>();
-  const awaitedTurn = awaitingTurn(lastSeg, state, awaitNow, turnFailure) ? lastSeg?.user?.id : undefined;
-  const awaiting = awaitedTurn !== undefined && awaitedTurn !== stoppedTurn;
-  const awaitingNow = useRef<string | undefined>(undefined);
-  awaitingNow.current = awaiting ? awaitedTurn : undefined;
-  const lastAnswered = Boolean(lastSeg?.steps.length || lastSeg?.answer);
-  useEffect(() => {
-    // draw again when the wait runs out, so a message nobody picks up stops looking worked on; once something answers
-    // it there is nothing to wait for (and no clock to reset on every streamed item)
-    if (lastAnswered) return;
-    const at = lastSeg?.user?.ts ? Date.parse(lastSeg.user.ts) : NaN;
-    if (Number.isNaN(at)) return;
-    setAwaitNow(Date.now());
-    const left = at + AWAIT_MS - Date.now();
-    if (left <= 0) return;
-    const timer = window.setTimeout(() => setAwaitNow(Date.now()), left + 10);
-    return () => clearTimeout(timer);
-  }, [lastSeg, state, lastAnswered]);
   const working = state === "working" || Boolean(tr.streaming) || outgoing > 0 || awaiting;
   const busyForSend = useRef(false);
   busyForSend.current = state === "working" || Boolean(tr.streaming) || awaiting;

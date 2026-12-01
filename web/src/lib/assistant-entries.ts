@@ -22,8 +22,8 @@ export type NeedsYouItem =
   | { kind: "message"; key: string; item: FeedItem };
 
 export type RunningItem =
-  /** A task shown in In progress or Done. `signature` identifies the completion round for Done clearing. */
-  | { kind: "task"; key: string; card: TaskCardMetadata; todo: Todo; reason?: string; rule?: string; status: TodoStatus; activity?: BackgroundWork; countsOpen: boolean; signature: string }
+  /** A task shown in In progress or Done. `signature` and `doneAt` identify the completion round for Done clearing. */
+  | { kind: "task"; key: string; card: TaskCardMetadata; todo: Todo; reason?: string; rule?: string; status: TodoStatus; activity?: BackgroundWork; countsOpen: boolean; signature: string; doneAt?: number }
   /** A working Agent that belongs to no task. */
   | { kind: "agent"; key: string; session: Session; activity?: BackgroundWork };
 
@@ -104,7 +104,7 @@ export function assistantEntries(input: AssistantEntriesInput): AssistantEntries
     if (row.group === "hidden") continue;
     const status = entryStatus(todo, lookup, plans);
     if (row.group === "needs") needsYou.push({ kind: "task", key, todo, status, asks: row.asks, countsOpen: true });
-    else groups[row.group].push({ kind: "task", key, todo, card, status, rule: row.rule, reason: row.reason, signature: row.signature,
+    else groups[row.group].push({ kind: "task", key, todo, card, status, rule: row.rule, reason: row.reason, signature: row.signature, doneAt: row.doneAt,
       activity: row.group === "running" ? taskBackgroundWork(todo, lookup) : undefined, countsOpen: !todo.done_at });
   }
   const asksOf = new Map<string, Interaction[]>();

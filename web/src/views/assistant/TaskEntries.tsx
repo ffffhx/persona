@@ -2,12 +2,14 @@ import { memo, Suspense, useEffect, useId, useMemo, useRef, useState } from "rea
 import { t } from "../../i18n";
 import { assistantEntries, needsYouBySupervisor, type NeedsYouItem } from "../../lib/assistant-entries";
 import { backgroundWorkLine, type BackgroundWork } from "../../lib/background-work";
-import { clearDoneTasks, useDoneCleared } from "../../lib/done-cleared";
+import { clearAllDoneTasks, clearDoneTasks, useDoneCleared } from "../../lib/done-cleared";
 import { useFeed, type FeedItem } from "../../lib/feed";
+import { mainConversationMachine } from "../../lib/feed-cache";
 import { sessionTitle } from "../../lib/format";
 import { openAgent } from "../../lib/handoff";
 import { lazyPage } from "../../lib/lazy-page";
 import { useShownManager, useLinkManager } from "../../lib/manager-choice";
+import { navigate } from "../../lib/router";
 import { EDITABLE } from "../../lib/shortcuts";
 import { useStore } from "../../lib/store";
 import { stateName } from "../../lib/state-labels";
@@ -63,7 +65,7 @@ function OwnAskRow({ ix, onOpen }: { ix: Interaction; onOpen: () => void }) {
   );
 }
 
-export const AssistantActionBar = memo(function AssistantActionBar({ conversation, manager: owner, ownAsks = NO_ASKS, sidebar = false }: { conversation: string; manager?: string; ownAsks?: Interaction[]; sidebar?: boolean }) {
+export const AssistantActionBar = memo(function AssistantActionBar({ conversation, manager: owner, ownAsks: passedOwnAsks, sidebar = false }: { conversation: string; manager?: string; ownAsks?: Interaction[]; sidebar?: boolean }) {
   useEffect(() => {
     retryResultReads();
     window.addEventListener("online", retryResultReads);
@@ -99,12 +101,21 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
   const sessionRows = useStoreRows<Session>((s) => s.features.includes("sessions_list") ? s.sessionSummaries : Object.values(s.sessions).flat());
   const interactions = useStore((s) => s.interactions);
   const answered = useStore((s) => s.answered);
-  const main = useStore((s) => s.assistant?.main);
+  const assistant = useStore((s) => s.assistant);
+  const main = assistant?.main;
   const lookup = useTaskLookup();
   const clearedDone = useDoneCleared();
   const linked = useLinkManager();
   const shown = useShownManager();
   const manager = owner ?? linked ?? shown;
+  const conversationMachine = conversation === main
+    ? mainConversationMachine(assistant)
+    : assistant?.conversations.find((c) => c.session_id === conversation)?.machine_id ?? assistant?.machine_id;
+  const resolvedOwnAsks = useMemo(() => {
+    if (passedOwnAsks !== undefined) return passedOwnAsks;
+    if (!conversationMachine) return NO_ASKS;
+    return interactions.filter((ix) => ix.machine_id === conversationMachine && (ix.session_id === conversation || ix.folded_under === conversation || ix.folded_side === conversation));
+  }, [passedOwnAsks, conversationMachine, interactions, conversation]);
   // a minute's tick moves tasks across the 48 h shelving line while nothing else changes, as on the To-dos page
   const [tick, setTick] = useState(0);
   useEffect(() => {
@@ -129,13 +140,21 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
     const row = conversations?.find((c) => c.session_id === id);
     return row ? conversationTitle(row) : t("assistant-tasks.needs_group_another");
   };
+  const taskAskIds = useMemo(
+    () => new Set(entries.needsYou.flatMap((i) => (i.kind === "task" || i.kind === "agent" ? i.asks.map((a) => a.id) : []))),
+    [entries.needsYou],
+  );
+  const ownAsks = useMemo(
+    () => resolvedOwnAsks.filter((ix) => !taskAskIds.has(ix.id)),
+    [resolvedOwnAsks, taskAskIds],
+  );
   const counts: Record<AssistantTray, number> = {
     running: entries.running.length,
     needs: entries.needsYou.length + ownAsks.length,
     done: entries.done.length,
   };
   const clearAllDone = () => {
-    clearDoneTasks(entries.done.flatMap((item) => item.kind === "task" ? [{ todo: item.todo, signature: item.signature }] : []));
+    clearAllDoneTasks(entries.done.flatMap((item) => item.kind === "task" ? [{ todo: item.todo, signature: item.signature, doneAt: item.doneAt }] : []));
   };
   // the card is in the chat already: close the tray onto it and bring it into view. A folded stack shows only its first
   // card, so use its existing expander before looking for another one (#10347).
@@ -154,6 +173,10 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
     requestAnimationFrame(() => {
       if (scrollOwn(id, keepBar)) return;
       const dock = bar.current?.closest("[data-chat-dock]");
+      if (!dock && sidebar) {
+        navigate({ name: "persona" });
+        return;
+      }
       // On a narrow screen a keyboard or short height first folds the whole stack to one row; that row is the first
       // expander, then the position chip opens the other cards. Desktop starts at the position-chip step.
       dock?.querySelector<HTMLButtonElement>("[data-chat-cards-position][aria-expanded='false'], [data-chat-cards-fold]")?.click();
@@ -240,7 +263,7 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
                     data-clear-done={item.todo.id}
                     aria-label={t("sidebar-task-results.clear_one", { title: item.todo.title })}
                     title={t("sidebar-task-results.clear")}
-                    onClick={() => clearDoneTasks([{ todo: item.todo, signature: item.signature }])}
+                    onClick={() => clearDoneTasks([{ todo: item.todo, signature: item.signature, doneAt: item.doneAt }])}
                     className="touch-hit mr-1.5 flex size-7 shrink-0 items-center justify-center rounded-control text-ink-3 transition-colors hover:bg-hover hover:text-ink"
                   >
                     <Icon name="x" size={14} />
@@ -268,7 +291,7 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
           open tray is the selected capsule. The scroller pads by the focus ring's width and takes it back, as the
           dock's did, so a large font scrolls sideways instead of clipping the ring. */}
       <div className={sidebar ? "flex flex-wrap gap-1 p-1" : "scrollbar-none -my-1 flex min-w-0 shrink-0 items-center gap-2 overflow-x-auto py-1"}>
-        {ownAsks.length > 0 && (
+        {!sidebar && ownAsks.length > 0 && (
           <button type="button" data-next-own-ask onClick={openNextOwn} className={cx(DOCK_CAPSULE, "gap-2 bg-field font-medium text-ink hover:bg-hover")}>
             <span className="whitespace-nowrap">{t("assistant-tasks.next_unanswered")}</span>
             <span className="tabular-nums text-ink-2">{ownAsks.length}</span>

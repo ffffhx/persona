@@ -68,15 +68,16 @@ describe("Parked grouping", () => {
     expect(entries.running.filter(r => r.kind === "task" && r.reason === "external")).toEqual([]);
   });
 
-  it("lets real work and owner decisions outrank an explicit hold", () => {
+  it("keeps explicitly parked tasks filtered out of the 3 status capsules even with live work or an open decision", () => {
     const live = task("active", { supervision: hold(), agents: active });
     const decided = task("decision", { supervision: hold(), ask: { outcome: "decide", asked_at: at, verdict: "Choose a supplier", recommend: "Use the available supplier" } });
+    // To-dos page triage still surfaces working/waiting, while the 3 status capsules strictly exclude parked tasks.
     expect(triage(live, lookup, now).section).toBe("working");
     expect(triage(decided, lookup, now).section).toBe("waiting");
     const entries = assistantEntries({ conversation: "main", main: "main", todos: [live, decided], sessions: [worker], interactions: [], plans: {}, feed: [], now });
-    expect(entries.running.filter(r => r.kind === "task" && r.reason === "external")).toEqual([]);
-    expect(entries.running.map((item) => item.key)).toEqual(["task:active"]);
-    expect(entries.needsYou.map((item) => item.key)).toEqual(["task:decision"]);
+    expect(entries.running.filter((item) => item.kind === "task")).toEqual([]);
+    expect(entries.needsYou).toEqual([]);
+    expect(entries.done).toEqual([]);
   });
 
   it("keeps a seen supervisor review in In progress without calling it an external wait", () => {

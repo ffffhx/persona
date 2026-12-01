@@ -142,19 +142,20 @@ describe("Assistant 3-state status capsules (In progress / Needs you / Done)", (
     expect(section!.querySelector(".text-green")).toBeNull();
   });
 
-  it("hides an explicitly parked task from all 3 capsules and brings it back to In progress once live work resumes", () => {
+  it("keeps an explicitly parked task hidden even if its agent is working, and restores it once unparked", () => {
     const held: Todo = {
       ...todo, agents: [{ machine_id: "demo", session_id: "idle-worker", linked_at: at }],
       supervision: { supervisor: conversation, state: "parked", parked: { reason: "Awaiting the supplier", until: at, waiting_on: "someone_else", count: 1 } },
     };
     act(() => {
       putTodo(held);
-      upsertSession({ machine_id: "demo", session_id: "idle-worker", title: "Example worker", cwd: "/demo", status: "idle", state: "unread", updated_at: at });
+      upsertSession({ machine_id: "demo", session_id: "idle-worker", title: "Example worker", cwd: "/demo", status: "working", state: "working", updated_at: at });
     });
     expect(entry("running").textContent).toBe(label.running);
     expect(entry("needs").textContent).toBe(label.needs);
     expect(entry("done").textContent).toBe(label.done);
-    act(() => upsertSession({ machine_id: "demo", session_id: "idle-worker", title: "Example worker", cwd: "/demo", status: "working", state: "working", updated_at: at }));
+    // Unparking the task brings live work back into In progress.
+    act(() => putTodo({ ...held, supervision: { supervisor: conversation, state: "rework" } }));
     expect(entry("running").textContent).toBe(`${label.running}1`);
   });
 

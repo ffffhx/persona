@@ -483,3 +483,25 @@ it("R2-7 Sidebar and the selected conversation apply B's plan slot to B/X with a
     act(()=>chooseManager(null));
   }
 });
+
+it("keeps Sidebar and Composer Needs-you capsule counts identical when the main conversation has a pending permission card", async () => {
+  const { AssistantActionBar } = await import("./assistant/TaskEntries");
+  const { getState } = await import("../lib/store");
+  const at = new Date().toISOString();
+  const info = { machine_id: "m", main: "main", conversations: [] };
+  const perm = { id: "ix-main-perm", machine_id: "m", session_id: "main", kind: "permission" as const, tool_name: "Bash", created_at: at };
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response(JSON.stringify(
+    String(url).includes("/assistant") ? info : {}), { headers: { "Content-Type": "application/json" } })));
+  await refresh();
+  const state = getState();
+  state.todos = [{ id: "t-needs", title: "Needs decision", origin: "main", created_at: at, updated_at: at, supervision: { supervisor: "main", state: "needs_user", updated_at: at } }];
+  state.interactions = [perm];
+  await act(async () => root.render(<>
+    <Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />
+    <AssistantActionBar conversation="main" ownAsks={[perm]} />
+  </>));
+  await vi.waitFor(async () => { await flush(); expect(host.querySelectorAll("[data-assistant-actionbar]")).toHaveLength(2); });
+  const bars = [...host.querySelectorAll("[data-assistant-actionbar]")];
+  const needsTexts = bars.map((b) => b.querySelector('[data-tray-entry="needs"]')?.textContent?.trim());
+  expect(needsTexts).toEqual(["要你处理2", "要你处理2"]);
+});

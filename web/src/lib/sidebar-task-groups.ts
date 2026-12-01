@@ -1,6 +1,6 @@
 import { backgroundWork } from "./background-work";
 import { foldedState } from "./child-sessions";
-import { doneSignature, isDoneCleared, type DoneClearedMap } from "./done-cleared";
+import { doneSignature, doneTimestamp, isDoneCleared, type DoneClearedMap } from "./done-cleared";
 import { homeKey } from "./folded-rows";
 import { stateOf } from "./format";
 import { type FeedItem, type TaskPlan } from "./feed";
@@ -23,12 +23,12 @@ export interface TaskFacts {
 }
 
 export function classifyTask(f: TaskFacts): { group: TaskGroup; rule: string } {
+  if (f.l === "open" && f.p) return { group: "hidden", rule: "R05p" };
   if (f.q) return { group: "needs", rule: "R01" };
   if (f.l === "archive") return { group: "hidden", rule: "R02" };
   if (f.l === "open") {
     if (f.w && f.u === "unread") return { group: "running", rule: "R03" };
     if (f.w) return { group: "running", rule: "R04" };
-    if (f.p) return { group: "hidden", rule: "R05p" };
     if (f.h) return { group: "running", rule: "R05" };
     if (f.n) return { group: "running", rule: "R06" };
   }
@@ -97,8 +97,9 @@ export function taskPlacement(t: Todo, sessions: Session[], asks: Interaction[],
   const delivered = final || accepted || delivery?.state === "live" || check === "done" || ask?.outcome === "done";
   const somedayAt = t.someday_until ? Date.parse(t.someday_until) : NaN;
   const somedayActive = !Number.isNaN(somedayAt) && somedayAt > now;
-  const goalPaused = agents.length > 0 && agents.every((s) => s.goal?.status === "paused");
-  const paused = !delivered && (state === "parked" || state === "paused" || somedayActive || goalPaused);
+  // Only task-level parked/paused/someday hides the task; an execution session's goal.status="paused"
+  // belongs to the executor session rather than the task (e.g. a task awaiting supervisor review stays in running).
+  const paused = !delivered && (state === "parked" || state === "paused" || somedayActive);
   const prs = openMergePRs(t, now);
   const external = prs.some(p => p.review === "required" || p.review === "changes_requested" || p.checks !== "pending");
   const wait = delivered || paused ? undefined : state === "pending_review" ? "review" : external ? "external" : undefined;
@@ -112,21 +113,22 @@ export function taskPlacement(t: Todo, sessions: Session[], asks: Interaction[],
     (s.work?.phase === "done" || s.work?.just_finished || stateOf(s) === "unread") && !!(s.last_text || s.work?.line)));
   const u = results.some(r => !r.seen && !r.legacy) ? "unread" : legacy || results.some(r => !r.seen && r.legacy) ? "unresolved" : results.length ? "seen" : "none";
   const signature = doneSignature(t, agents, retired);
+  const doneAt = doneTimestamp(t, agents, retired);
   let placement = classifyTask({ l: archive ? "archive" : final ? "final" : "open", q, w, p: paused, h: !!wait, n: !!incomplete, u });
   let reason = placement.rule === "R08" ? "legacy" : placement.rule === "R05" ? wait :
     placement.rule === "R05p" ? "parked" :
     placement.rule === "R10" && (!sessions.length && !!t.agents?.some(a => !a.released_at) || sessions.some(unverified)) ? "unknown" :
     placement.rule === "R06" && freshDispatch && !remedying && !queued ? "dispatch" :
     placement.rule === "R06" && remedying ? "remedying" : placement.rule === "R06" && queued ? "queued" : undefined;
-  if (placement.group === "done" && isDoneCleared(clearedDone, t, signature)) {
+  if (placement.group === "done" && isDoneCleared(clearedDone, t, signature, doneAt)) {
     placement = { group: "hidden", rule: "R09c" };
     reason = "cleared";
   }
-  return { ...placement, reason, signature };
+  return { ...placement, reason, signature, doneAt };
 }
 
 export interface SidebarTaskRow {
-  key: string; todo: Todo; card: TaskCardMetadata; asks: Interaction[]; group: TaskGroup; rule: string; reason?: string; signature: string;
+  key: string; todo: Todo; card: TaskCardMetadata; asks: Interaction[]; group: TaskGroup; rule: string; reason?: string; signature: string; doneAt: number;
 }
 
 export function sidebarTaskRows(input: Input) {

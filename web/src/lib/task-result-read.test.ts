@@ -76,6 +76,7 @@ it("covers 192 mutually exclusive placements and reaches all rules", () => {
       }
   expect(Object.fromEntries([...hits].sort())).toEqual({ R01:96, R02:32, R03:4, R04:12, R05:8, R06:4, R07:9, R08:9, R09:9, R10:9 });
   expect(classifyTask({ l: "open", q: false, w: false, p: true, h: true, n: true, u: "unread" })).toEqual({ group: "hidden", rule: "R05p" });
+  expect(classifyTask({ l: "open", q: true, w: true, p: true, h: true, n: true, u: "unread" })).toEqual({ group: "hidden", rule: "R05p" });
 });
 
 it("R2-9 applies the pending GET publishing B after the real PUT for A commits", async () => {

@@ -55,13 +55,38 @@ afterEach(() => {
 });
 
 describe("queue visibility debounce & immediate busy queueing", () => {
-  it("pure decision: delays idle single-item queue, shows immediately on busy turn / multi-item / relayed", () => {
+  it("pure decision: delays idle single-item queue, shows immediately on busy turn / multi-item / relayed / alreadyVisible", () => {
     expect(shouldShowQueueImmediately({ queued: [], relayed: 0, turnAlreadyRunning: true, idleSendTexts: [] })).toBe(false);
     expect(shouldShowQueueImmediately({ queued: ["hello"], relayed: 0, turnAlreadyRunning: false, idleSendTexts: ["hello"] })).toBe(false);
     expect(shouldShowQueueImmediately({ queued: ["hello"], relayed: 0, turnAlreadyRunning: true, idleSendTexts: ["hello"] })).toBe(false);
+    expect(shouldShowQueueImmediately({ queued: ["hello"], relayed: 0, turnAlreadyRunning: false, idleSendTexts: ["hello"], alreadyVisible: true })).toBe(true);
     expect(shouldShowQueueImmediately({ queued: ["follow up"], relayed: 0, turnAlreadyRunning: true, idleSendTexts: [] })).toBe(true);
     expect(shouldShowQueueImmediately({ queued: ["one", "two"], relayed: 0, turnAlreadyRunning: false, idleSendTexts: ["one"] })).toBe(true);
     expect(shouldShowQueueImmediately({ queued: ["from other chat"], relayed: 1, turnAlreadyRunning: false, idleSendTexts: [] })).toBe(true);
+  });
+
+  it("keeps a confirmed queue continuously visible when shrinking from 2 items back to 1 (no 350ms disappearance)", () => {
+    vi.useFakeTimers();
+    const history: boolean[] = [];
+    function Probe(props: StableQueueInput) {
+      const visible = useStableQueue(props);
+      history.push(visible);
+      return <div data-visible={visible ? "true" : "false"} />;
+    }
+    const base: StableQueueInput = { chatKey: "m/s", queued: [], relayed: 0, working: false, idleSendTexts: [] };
+
+    // Idle -> 1st message debouncing -> 2nd message arrives (confirmed real & visible)
+    act(() => root.render(<Probe {...base} />));
+    act(() => root.render(<Probe {...base} working queued={["msg1"]} idleSendTexts={["msg1"]} />));
+    expect(host.querySelector("[data-visible]")!.getAttribute("data-visible")).toBe("false");
+    act(() => root.render(<Probe {...base} working queued={["msg1", "msg2"]} idleSendTexts={["msg1"]} />));
+    expect(host.querySelector("[data-visible]")!.getAttribute("data-visible")).toBe("true");
+
+    // User withdraws msg2 -> queue shrinks back to ["msg1"]: MUST remain visible without hiding!
+    history.length = 0;
+    act(() => root.render(<Probe {...base} working queued={["msg1"]} idleSendTexts={["msg1"]} />));
+    expect(host.querySelector("[data-visible]")!.getAttribute("data-visible")).toBe("true");
+    expect(history).toEqual([true]);
   });
 
   it("useStableQueue suppresses transient <350ms queued flash on idle sends even across unrelated re-renders, and reveals persistent or busy queues", () => {
@@ -219,5 +244,35 @@ describe("ChatView send flash regression (QueueStrip & PlanPill)", () => {
     // User sends a new message: even BEFORE tr.items contains the new message, PlanPill disappears immediately (no flash!)
     await sendFromComposer("开始新任务");
     expect(host.querySelector("[data-plan-pill]")).toBeNull();
+  });
+
+  it("shows QueuePanel immediately (0ms) when previous turn already echoed and is awaiting reply even before state flips to working", async () => {
+    vi.useFakeTimers();
+    const nowIso = new Date().toISOString();
+    // Previous turn's user message echoed with no assistant answer yet, while session.state is still "idle" (awaiting === true).
+    transcript.items = [{ id: "u1#0", seq: 1, role: "user", kind: "text", text: "上一轮问题", ts: nowIso }];
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ delivered: true }), {
+      status: 200, headers: { "Content-Type": "application/json" },
+    })));
+    upsertSession({
+      machine_id: "m", session_id: "s", title: "Assistant", cwd: "/w",
+      status: "idle", state: "idle", agent: "claude", assistant: true,
+    } as Session);
+
+    act(() => root.render(<ChatView mid="m" sid="s" assistant onToggleSidebar={() => {}} />));
+    await act(async () => { await Promise.resolve(); });
+
+    // User sends a follow-up while awaiting Turn 1's reply -> QueuePanel MUST mount immediately without waiting 350ms!
+    await sendFromComposer("追加要求");
+    act(() => {
+      upsertSession({
+        machine_id: "m", session_id: "s", title: "Assistant", cwd: "/w",
+        status: "idle", state: "idle", agent: "claude", assistant: true,
+        queued: ["追加要求"],
+      } as Session);
+    });
+    await act(async () => { await vi.dynamicImportSettled(); await Promise.resolve(); });
+    expect(host.querySelector("[data-queue-panel]")).not.toBeNull();
+    expect(host.querySelector("[data-queue-panel]")!.textContent).toContain("追加要求");
   });
 });
