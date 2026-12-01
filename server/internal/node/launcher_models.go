@@ -79,6 +79,14 @@ func (n *Node) launcherModels(ctx context.Context, name, agentType string, refre
 		return proto.LauncherModels{}, fmt.Errorf("Antigravity profile runtime is unavailable")
 	}
 	agent := n.launcherModelsAgent(ctx, name, agentType)
+	res, err := n.cachedLauncherModels(ctx, name, agent, refresh)
+	if err == nil && agent == "claude" && assistantLauncherPurpose(ctx) {
+		res.QuotaSource = n.assistantQuotaSource(ctx, name)
+	}
+	return res, err
+}
+
+func (n *Node) cachedLauncherModels(ctx context.Context, name, agent string, refresh bool) (proto.LauncherModels, error) {
 	key := n.home + "\x00" + name + "\x00" + agent + "\x00" + n.executionFingerprint(name, modelExecution{})
 	launcherModelsCache.Lock()
 	at, ok := launcherModelsCache.at[key]
