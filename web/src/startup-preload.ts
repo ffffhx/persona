@@ -431,7 +431,10 @@ export async function brotliCopies(dir: string, files: string[]): Promise<{ file
 // 2026-11-27 (todo_d907d19984790962): render inline 1-3 line conclusions via lazy ReviewConclusion.tsx chunk
 // (strict current-round finalized filtering, visual-width folding with caveat preservation, empty state, and clickable
 // PR/report/conversation links): ja 484,499 B (en 481,371 B, zh-Hans 482,237 B; +262 B over e76a67b3, 2,041 B under 486,540 B).
-export const FIRST_SCREEN_BUDGET = 486_540;
+// 2026-12-01 (todo_a37300e4a01acdf5): merge 4 reviewed chat fixes (layout shift + streaming DOM identity, clamped scroll
+// position, bound-launcher model picker, 3-state status capsules & 0-flash queue) onto live web baseline b458fafa9:
+// ja 486,753 B (en 483,635 B, zh-Hans 484,502 B; +213 B over 486,540 B); raise to ja + ~47 B.
+export const FIRST_SCREEN_BUDGET = 486_800;
 // The hash in a built file's name: the 8 characters of Rollup's [hash] (url-safe base64) between "-" and the
 // extension, as vite.config.ts names every chunk and asset ("assets/[name]-[hash].js", "[name]-[hash][extname]").
 const NAME_HASH = /-([A-Za-z0-9_-]{8})\.[^./]+$/;
