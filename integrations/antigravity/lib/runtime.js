@@ -3,7 +3,7 @@ import { contextWrapped, wirePackageName } from '../../runtime-sdk/lib/compat.js
 // Antigravity (agy) runtime for Persona (docs/integrations/runtimes.md).
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, readFileSync, statSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { watchQuotaRequests } from './pro-quota.js'
+import { watchQuotaRequests, watchUltraQuotaRequests, writeRuntimeSnapshot } from './pro-quota.js'
 import { proSessions, recoveryError, uncertain } from './pro-sessions.js'
 import { homedir } from 'node:os'
 import { basename, dirname, join, normalize, resolve } from 'node:path'
@@ -295,6 +295,9 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   const cancelling = new Set() // agyId: interrupted, its turn has not ended yet
 
   const ultraHome = join(home, '.config/herdr-app/data/antigravity-profiles/ultra/home')
+  const proHome = join(home, '.config/herdr-app/data/antigravity-profiles/pro/home')
+  const proDir = (options.agyDir && physicalPath(options.agyDir)) || join(proHome, '.gemini', 'antigravity-cli')
+  const isUltra = launcher === 'agy-ultra'
   let storeIdentity
   function checkDirectory() {
     const stat = statSync(agyDir, { bigint: true })
@@ -331,13 +334,58 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     checkProtection()
     return storeIdentity
   }
+  let ultraStoreIdentity
+  function checkUltraDirectory({ create = false } = {}) {
+    if (create && !existsSync(agyDir)) {
+      checkProtection()
+      const target = physicalPath(agyDir)
+      if (target !== agyDir || inConfigTree(target, proHome) || inConfigTree(target, proDir) || inConfigTree(target, join(home, '.gemini'))) {
+        throw new RpcError('Ultra CLI directory changed', 'agy_protection_config_invalid')
+      }
+      mkdirSync(agyDir, { recursive: true, mode: 0o700 })
+    }
+    const stat = statSync(agyDir, { bigint: true })
+    if (physicalPath(agyDir) !== agyDir || inConfigTree(agyDir, proHome) || inConfigTree(agyDir, proDir) ||
+        (ultraStoreIdentity && (stat.dev !== ultraStoreIdentity.dev || stat.ino !== ultraStoreIdentity.ino))) {
+      throw new RpcError('Ultra CLI directory changed', 'agy_protection_config_invalid')
+    }
+    ultraStoreIdentity = stat
+    for (const name of readdirSync(agyDir)) {
+      if (!name.startsWith('.persona-ultra-') && name !== '.persona-agy.lock') continue
+      const entry = lstatSync(join(agyDir, name), { throwIfNoEntry: false })
+      if (entry && (!entry.isFile() || entry.nlink !== 1)) throw new RpcError('Invalid Ultra state file', 'agy_protection_config_invalid')
+    }
+    return ultraStoreIdentity
+  }
+  function checkUltraQuotaStore({ create = false } = {}) {
+    checkProtection()
+    const identity = checkUltraDirectory({ create })
+    const isToken = name => name === 'acp_token.json' || name.endsWith('-oauth-token')
+    const tokens = new Set()
+    const conflict = () => new RpcError('Invalid Ultra credential path', 'agy_protection_config_invalid')
+    for (const name of readdirSync(agyDir).filter(isToken)) {
+      const target = physicalPath(join(agyDir, name))
+      if (!target.startsWith(agyDir + '/') || inConfigTree(target, proDir) || inConfigTree(target, proHome)) throw conflict()
+      const entry = statSync(target)
+      if (!entry.isFile() || entry.nlink !== 1) throw conflict()
+      tokens.add(target)
+    }
+    if (tokens.size && existsSync(proDir)) {
+      for (const name of readdirSync(proDir).filter(isToken)) {
+        if (tokens.has(physicalPath(join(proDir, name)))) throw conflict()
+      }
+    }
+    return identity
+  }
   const pro = launcher === 'agy-pro' && proSessions(agyDir, log, checkDirectory)
-  if (pro) Object.assign(env, {
-    ANTIGRAVITY_CLI_HOME: agyDir, ANTIGRAVITY_CONFIG_DIR: join(env.HOME, '.gemini', 'config'), HERDR_ANTIGRAVITY_PROFILE: 'pro',
+  if (pro || isUltra) Object.assign(env, {
+    ANTIGRAVITY_CLI_HOME: agyDir, ANTIGRAVITY_CONFIG_DIR: join(env.HOME, '.gemini', 'config'), HERDR_ANTIGRAVITY_PROFILE: isUltra ? 'ultra' : 'pro',
   })
   const acp = new AgyAcpClient({
-    profileDir: pro ? agyDir : undefined,
-    checkProfile: pro ? checkQuotaStore : undefined,
+    profileDir: pro || isUltra ? agyDir : undefined,
+    checkProfile: pro ? checkQuotaStore : isUltra ? () => checkUltraQuotaStore({ create: true }) : undefined,
+    recordQuotaOwner: Boolean(pro),
+    profileLabel: isUltra ? 'Ultra' : 'Pro',
     bin: existsSync(agyBin) ? agyBin : 'agy',
     env,
     log,
@@ -354,10 +402,23 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   let freshRejection // a replacement process rejected this model too: { generation, model, listed }
   const catalogAbort = new AbortController()
   let stopped = false
+  function publishUltraSnapshot(owner, quota) {
+    const pid = owner ? owner.pid : acp.proc?.pid
+    const token = owner ? owner.token : acp.ownerToken
+    if (!pid || !token || acp.proc?.pid !== pid || acp.ownerToken !== token) return false
+    const identity = checkUltraDirectory()
+    const runtime = { pid, models: catalog, sampled_at: catalogAt, active_sessions: activeTurns.size }
+    return writeRuntimeSnapshot(agyDir, identity, '.persona-ultra-runtime.json', { runtime, quota }, 'Ultra')
+  }
   function publishSnapshot() {
     if (!acp.proc?.pid) return
-    try { pro.transaction(() => pro.publish(acp.ownerToken, acp.proc.pid, catalog, catalogAt)) }
-    catch { log('Pro runtime snapshot unavailable') }
+    if (pro) {
+      try { pro.transaction(() => pro.publish(acp.ownerToken, acp.proc.pid, catalog, catalogAt)) }
+      catch { log('Pro runtime snapshot unavailable') }
+    } else if (isUltra) {
+      try { publishUltraSnapshot() }
+      catch { log('Ultra runtime snapshot unavailable') }
+    }
   }
   const stopQuota = pro && watchQuotaRequests(agyDir, pro, {
     checkDirectory,
@@ -366,6 +427,20 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     fetchQuota: guard => withAcp(() => acp.nativeRequest('RetrieveUserQuotaSummary', { request: {}, forceRefresh: true },
       () => { checkQuotaStore(); guard() })),
     publish: (owner, result) => pro.publish(owner, acp.proc?.pid, catalog, catalogAt, result),
+    log,
+  })
+  const ultraQuota = isUltra && watchUltraQuotaRequests(agyDir, {
+    checkDirectory: () => checkUltraDirectory(),
+    isReady: () => Boolean(acp.proc || acp.readyPromise),
+    currentOwner: () => (acp.proc?.pid && acp.ownerToken ? { pid: acp.proc.pid, token: acp.ownerToken } : null),
+    async prepare() {
+      checkUltraQuotaStore()
+      if (acp.readyPromise) await acp.readyPromise
+      return acp.proc?.pid && acp.ownerToken ? { pid: acp.proc.pid, token: acp.ownerToken } : null
+    },
+    fetchQuota: guard => withAcp(() => acp.nativeRequest('RetrieveUserQuotaSummary', { request: {}, forceRefresh: true },
+      () => { checkUltraQuotaStore(); guard() })),
+    publish: (owner, result) => publishUltraSnapshot(owner, result),
     log,
   })
   let leases = 0 // runtime calls, turns and native reads that use agy acp, each held for its whole run (#10368)
@@ -423,6 +498,15 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
       if (!stopped) { rt.sessionsChanged(0); scheduleRecovery() }
     })
     scheduleRecovery()
+  }
+  if (isUltra) {
+    acp.on('ready', () => {
+      publishSnapshot()
+      ultraQuota.observe()
+    })
+    acp.on('disconnect', loaded => {
+      for (const raw of loaded) withdrawPermissionAsks(raw, 'Ultra ACP disconnected')
+    })
   }
 
   function checkProtection() {
@@ -491,7 +575,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   function publishSessionModels(entries) {
     if (acp.generation > discoveredGeneration) {
       publishModels(entries)
-      if (pro) {
+      if (pro || isUltra) {
         catalogAt = Date.now()
         publishSnapshot()
       }
@@ -1640,7 +1724,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
             }
           } finally {
             if (slot) slot.release()
-            if (pro) publishSnapshot()
+            if (pro || isUltra) publishSnapshot()
             leases--
             onIdle()
           }
@@ -1648,6 +1732,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
       handedOff = true
       turn.promise = promise
       activeTurns.set(pid, turn)
+      if (isUltra) publishSnapshot()
       rt.sessionsChanged(0)
     }).finally(() => { if (slot && !handedOff) slot.release() })
   }
@@ -1789,6 +1874,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     if (stopped) return acp.stop()
     stopped = true
     if (stopQuota) stopQuota()
+    if (ultraQuota) ultraQuota.stop()
     clearTimeout(recoveryTimer)
     catalogAbort.abort()
     // A turn's transcript poll would otherwise keep running; acp.stop() fails the prompts themselves.

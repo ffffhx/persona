@@ -1,0 +1,240 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { createAgyRuntime } from '../lib/runtime.js'
+import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
+
+async function setupUltra(t, { precreateDir = true } = {}) {
+  const home = mkdtempSync('/tmp/agy-ultra-quota-')
+  const root = join(home, '.config/herdr-app/data/antigravity-profiles/ultra/home/.gemini/antigravity-cli')
+  if (precreateDir) mkdirSync(root, { recursive: true })
+  const fake = fileURLToPath(new URL('./fake-acp-slots.mjs', import.meta.url))
+  const bin = join(home, 'agy')
+  writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${join(home, 'ultra-argv.log')}"\nexec "${process.execPath}" "${fake}" "$@"\n`, { mode: 0o700 })
+  const read = file => existsSync(join(root, file)) ? readFileSync(join(root, file), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : []
+  const f = {
+    home,
+    root,
+    bin,
+    calls: () => read('calls'),
+    jobs: () => read('jobs'),
+    argvLog: () => existsSync(join(home, 'ultra-argv.log')) ? readFileSync(join(home, 'ultra-argv.log'), 'utf8').trim().split('\n').filter(Boolean) : [],
+  }
+  f.connect = async () => {
+    const node = await startFakeNode(t, { hub: false })
+    const runtime = createAgyRuntime({ home, agyBin: bin, socketPath: node.path, log() {} })
+    await runtime.start()
+    await node.ready
+    Object.assign(f, { node, runtime })
+  }
+  await f.connect()
+  t.after(async () => { await f.runtime.stop(); rmSync(home, { recursive: true, force: true }) })
+  f.start = (prompt = '', request) => f.node.peer.call('session.start', {
+    launcher: 'agy-ultra', cwd: home, prompt, ...(request ? { session_id: request } : {}),
+  }).then(r => r.session.session_id)
+  f.send = (id, text, request) => f.node.peer.call('session.send', { session_id: id, text, client_msg_id: request })
+  return f
+}
+
+test('Ultra runs single-instance flock ACP with --process-per-session=false and answers quota RPC without Pro SQLite ledger or gate', async t => {
+  const f = await setupUltra(t)
+  const fixture = join(f.root, 'quota-fixture.json')
+  const reset = new Date(Date.now() + 7200_000).toISOString()
+  const buckets = [
+    { bucketId: '3p-5h', remainingFraction: 0.9, resetTime: reset },
+    { bucketId: 'gemini-5h', remainingFraction: 0.72, resetTime: reset },
+    { bucketId: 'gemini-weekly', remainingFraction: 0.85, resetTime: reset },
+  ]
+  const api = (status, body) => writeFileSync(fixture, JSON.stringify({ status, body }))
+  api(200, { response: { groups: [{ buckets }] } })
+
+  // Start an Ultra session so the resident Ultra ACP starts under flock.
+  const sessionId = await f.start('ultra-a 120')
+  await until('first ultra job ends', () => f.jobs().some(j => j.id === 'ultra-a' && j.event === 'end'))
+  assert.ok(f.argvLog().every(line => line.includes('--process-per-session=false')), 'Ultra ACP must launch with --process-per-session=false')
+  assert.equal(existsSync(join(f.root, '.persona-agy.lock')), true)
+  assert.equal(existsSync(join(f.root, '.persona-pro-sessions.sqlite')), false)
+  assert.equal(existsSync(join(f.root, '.persona-pro-slots.json')), false)
+  assert.equal(existsSync(join(f.root, '.persona-pro-runtime.json')), false)
+
+  const snapshot = () => {
+    try { return JSON.parse(readFileSync(join(f.root, '.persona-ultra-runtime.json'), 'utf8')) } catch { return {} }
+  }
+  await until('resident Ultra runtime snapshot published', () => Number.isInteger(snapshot().pid))
+  const acpPid = snapshot().pid
+  assert.deepEqual([...new Set(f.calls().map(c => c.pid))], [acpPid])
+
+  // Kernel flock rejects a second companion on the same physical Ultra store before native initialization.
+  const otherNode = await startFakeNode(t, { hub: false })
+  const other = createAgyRuntime({ home: f.home, agyBin: f.bin, socketPath: otherNode.path, log() {} })
+  await other.start()
+  await otherNode.ready
+  t.after(() => other.stop())
+  await assert.rejects(otherNode.peer.call('session.start', { launcher: 'agy-ultra', cwd: f.home }), /所有权|占用/)
+  assert.deepEqual([...new Set(f.calls().map(c => c.pid))], [acpPid])
+
+  // Send a quota request ("递纸条") to Ultra's independent request file.
+  const requestFile = join(f.root, '.persona-ultra-quota-request.json')
+  const sendRequest = (id = randomUUID()) => {
+    writeFileSync(requestFile, JSON.stringify({ id, expires_at: Date.now() + 20_000 }))
+    return id
+  }
+  const received = id => until('Ultra snapshot updated for requested round', () => snapshot().quota?.round_id === id)
+  const rpcCalls = () => f.calls().filter(c => c.path)
+
+  const start = Date.now()
+  const round1 = sendRequest()
+  await received(round1)
+  const good = snapshot()
+  assert.equal(good.pid, acpPid)
+  assert.ok(Date.parse(good.quota.sampled_at) >= start)
+  assert.equal(good.last_quota_sampled_at, good.quota.sampled_at)
+  assert.deepEqual(good.quota.windows, [
+    { minutes: 300, used_percent: 28, resets_at: reset },
+    { minutes: 10080, used_percent: 15, resets_at: reset },
+  ])
+  assert.deepEqual(rpcCalls().map(({ path, params }) => ({ path, params })), [{
+    path: '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary',
+    params: { request: {}, forceRefresh: true },
+  }])
+
+  // Rewriting the same round_id does not trigger a duplicate RPC.
+  sendRequest(round1)
+  await f.send(sessionId, 'ultra-b 80', 'msg-b')
+  await until('second ultra job ends', () => f.jobs().some(j => j.id === 'ultra-b' && j.event === 'end'))
+  assert.deepEqual(snapshot().quota, good.quota)
+  assert.equal(rpcCalls().length, 1)
+  assert.deepEqual([...new Set(f.calls().map(c => c.pid))], [acpPid])
+
+  // Upstream errors are reported structurally without leaking private error bodies and preserve last_quota_sampled_at.
+  for (const [status, body, expected] of [
+    [200, { response: { buckets: buckets.slice(1, 2) } }, 'INCOMPLETE_QUOTA'],
+    [503, { message: 'secret upstream diagnostic' }, 'HTTP_503'],
+  ]) {
+    api(status, body)
+    await received(sendRequest())
+    const snap = snapshot()
+    assert.equal(snap.quota.error, expected)
+    assert.ok(snap.quota.attempted_at)
+    assert.equal(snap.quota.windows, undefined)
+    assert.equal(snap.last_quota_sampled_at, good.quota.sampled_at)
+    assert.doesNotMatch(JSON.stringify(snap.quota), /secret/)
+  }
+  assert.equal(rpcCalls().length, 3)
+
+  // Still zero Pro ledger files in Ultra, and Pro directory was never touched.
+  assert.equal(existsSync(join(f.root, '.persona-pro-sessions.sqlite')), false)
+  assert.equal(existsSync(join(f.home, '.config/herdr-app/data/antigravity-profiles/pro')), false)
+
+  // Stopping the first companion releases the flock so the second companion can take over.
+  await f.runtime.stop()
+  await otherNode.peer.call('session.start', { launcher: 'agy-ultra', cwd: f.home })
+  assert.equal(new Set(f.calls().map(c => c.pid)).size, 2)
+})
+
+test('Ultra crash does NOT trigger Pro recovery gate or freeze sessions', async t => {
+  const f = await setupUltra(t)
+  const id = await f.start('before-crash 1200')
+  await until('ultra job started', () => f.jobs().some(j => j.id === 'before-crash' && j.event === 'begin'))
+  const oldPid = f.calls()[0].pid
+  process.kill(oldPid, 'SIGKILL')
+  await until('killed Ultra ACP exited', () => {
+    try { process.kill(oldPid, 0); return false } catch (err) { return err.code === 'ESRCH' }
+  })
+  await new Promise(resolve => setTimeout(resolve, 100))
+
+  // Immediately able to start a new session and send a follow-up on the original session without Pro admit() freeze.
+  const freshId = await f.start('after-crash 40')
+  assert.notEqual(freshId, id)
+  await f.send(id, 'resume-after-crash 40')
+  await until('post-crash turns finish', () =>
+    f.jobs().some(j => j.id === 'after-crash' && j.event === 'end') &&
+    f.jobs().some(j => j.id === 'resume-after-crash' && j.event === 'end'), 8000)
+
+  const rows = f.node.last('runtime.sessions')?.sessions || []
+  assert.equal(rows.some(r => r.turn_error_code === 'agy_recovery_required'), false)
+  assert.equal(existsSync(join(f.root, '.persona-pro-sessions.sqlite')), false)
+})
+
+test('Cold Ultra companion without resident ACP does NOT spawn a competing agy process on quota request', async t => {
+  const f = await setupUltra(t)
+  writeFileSync(join(f.root, '.persona-ultra-quota-request.json'), JSON.stringify({
+    id: randomUUID(),
+    expires_at: Date.now() + 20_000,
+  }))
+  await new Promise(resolve => setTimeout(resolve, 650))
+  assert.equal(f.calls().length, 0)
+  assert.equal(f.argvLog().length, 0)
+  assert.equal(existsSync(join(f.root, '.persona-ultra-runtime.json')), false)
+  assert.equal(existsSync(join(f.root, '.persona-pro-sessions.sqlite')), false)
+})
+
+test('Ultra stays immune to an existing 0-byte .persona-pro-sessions.sqlite file', async t => {
+  const f = await setupUltra(t)
+  const zeroSqlite = join(f.root, '.persona-pro-sessions.sqlite')
+  writeFileSync(zeroSqlite, '')
+  const reset = new Date(Date.now() + 7200_000).toISOString()
+  writeFileSync(join(f.root, 'quota-fixture.json'), JSON.stringify({
+    status: 200,
+    body: {
+      response: {
+        buckets: [
+          { bucketId: 'gemini-5h', remainingFraction: 0.9, resetTime: reset },
+          { bucketId: 'gemini-weekly', remainingFraction: 0.8, resetTime: reset },
+        ],
+      },
+    },
+  }))
+  await f.start('immune 40')
+  await until('job ends', () => f.jobs().some(j => j.id === 'immune' && j.event === 'end'))
+  const id = randomUUID()
+  writeFileSync(join(f.root, '.persona-ultra-quota-request.json'), JSON.stringify({ id, expires_at: Date.now() + 20_000 }))
+  await until('Ultra quota written despite 0-byte sqlite', () => {
+    try { return JSON.parse(readFileSync(join(f.root, '.persona-ultra-runtime.json'), 'utf8')).quota?.round_id === id } catch { return false }
+  })
+  assert.equal(statSync(zeroSqlite).size, 0, 'Ultra must never open or write to .persona-pro-sessions.sqlite')
+})
+
+test('Ultra enforces credential isolation and reports EMFILE watcher fault without breaking sessions', async t => {
+  const original = fs.watch
+  const mocked = t.mock.method(fs, 'watch', (dir, ...args) => {
+    if (String(dir).includes('/ultra/') && String(dir).endsWith('antigravity-cli')) {
+      throw Object.assign(new Error('fixture'), { code: 'EMFILE' })
+    }
+    return original(dir, ...args)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { mocked.mock.restore(); syncBuiltinESMExports() })
+
+  const f = await setupUltra(t)
+  await f.start('healthy-emfile 40')
+  await until('session finishes despite watcher EMFILE', () => f.jobs().some(j => j.id === 'healthy-emfile' && j.event === 'end'))
+  const id = randomUUID()
+  writeFileSync(join(f.root, '.persona-ultra-quota-request.json'), JSON.stringify({ id, expires_at: Date.now() + 20_000 }))
+  await until('watcher failure reported in Ultra runtime snapshot', () => {
+    try { return JSON.parse(readFileSync(join(f.root, '.persona-ultra-runtime.json'), 'utf8')).quota?.error === 'WATCH_EMFILE' } catch { return false }
+  })
+  assert.equal(f.calls().filter(c => c.path).length, 0)
+
+  // Cross-profile token symlink fails closed with PROFILE_PROTECTED.
+  mocked.mock.restore()
+  syncBuiltinESMExports()
+  const f2 = await setupUltra(t)
+  await f2.start('iso 30')
+  await until('iso job ends', () => f2.jobs().some(j => j.id === 'iso' && j.event === 'end'))
+  const proDir = join(f2.home, '.config/herdr-app/data/antigravity-profiles/pro/home/.gemini/antigravity-cli')
+  mkdirSync(proDir, { recursive: true })
+  writeFileSync(join(proDir, 'test-oauth-token'), '')
+  symlinkSync(join(proDir, 'test-oauth-token'), join(f2.root, 'test-oauth-token'))
+  const id2 = randomUUID()
+  writeFileSync(join(f2.root, '.persona-ultra-quota-request.json'), JSON.stringify({ id: id2, expires_at: Date.now() + 20_000 }))
+  await until('cross-profile token rejected', () => {
+    try { return JSON.parse(readFileSync(join(f2.root, '.persona-ultra-runtime.json'), 'utf8')).quota?.round_id === id2 } catch { return false }
+  })
+  assert.equal(JSON.parse(readFileSync(join(f2.root, '.persona-ultra-runtime.json'), 'utf8')).quota.error, 'PROFILE_PROTECTED')
+  assert.equal(f2.calls().filter(c => c.path).length, 0)
+})

@@ -15,6 +15,8 @@ export class AgyAcpClient extends EventEmitter {
     this.bin = options.bin || 'agy'
     this.profileDir = options.profileDir
     this.checkProfile = options.checkProfile
+    this.recordQuotaOwner = options.recordQuotaOwner ?? Boolean(options.checkProfile)
+    this.profileLabel = options.profileLabel || 'Pro'
     this.env = options.env
     this.args = options.args || ['acp']
     this.log = options.log || (() => {})
@@ -66,7 +68,7 @@ export class AgyAcpClient extends EventEmitter {
       // exec preserves the open flock in agy itself, even when the companion dies.
       // The losing process exits before it can initialize or open the account.
       this.ownerToken = randomUUID()
-      args = ['-c', ownerExec, this.profileDir, String(identity.dev), String(identity.ino), this.checkProfile ? this.ownerToken : '', bin, ...args, '--process-per-session=false']
+      args = ['-c', ownerExec, this.profileDir, String(identity.dev), String(identity.ino), this.recordQuotaOwner ? this.ownerToken : '', bin, ...args, '--process-per-session=false']
       bin = 'python3'
     }
     const child = spawn(bin, args, {
@@ -99,7 +101,7 @@ export class AgyAcpClient extends EventEmitter {
     if (this.profileDir) child.stdout.once('end', () => {
       // A half-closed ACP pipe can leave the process and its jobs alive.
       setImmediate(() => {
-        if (this._forget(child, unconfirmedOwner('Pro ACP 输出已关闭，请核对 profile 所有权'))) void this._kill(child)
+        if (this._forget(child, unconfirmedOwner(`${this.profileLabel} ACP 输出已关闭，请核对 profile 所有权`))) void this._kill(child)
       })
     })
     child.stderr.on('data', (chunk) => {
@@ -114,7 +116,7 @@ export class AgyAcpClient extends EventEmitter {
     })
     child.on('exit', (code, sig) => {
       this.log(`agy acp exited (code=${code}, sig=${sig})`)
-      this._forget(child, this.profileDir && code === 73 ? unconfirmedOwner('Pro profile 已由另一 companion 占用')
+      this._forget(child, this.profileDir && code === 73 ? unconfirmedOwner(`${this.profileLabel} profile 已由另一 companion 占用`)
         : new Error(`agy acp exited (${code ?? sig})`))
       this._removeNativeLog(child)
     })
@@ -134,6 +136,7 @@ export class AgyAcpClient extends EventEmitter {
     }
     this.canLoad = Boolean(init?.agentCapabilities?.loadSession)
     this.agentVersion = init?.agentInfo?.version || ''
+    if (this.profileDir && this.proc === child) this.emit('ready', child.pid)
     return init
   }
 
@@ -379,7 +382,7 @@ export class AgyAcpClient extends EventEmitter {
     const res = this.profileDir
       ? await this._rawCall(this.canLoad ? 'session/load' : 'session/resume', params, 30_000)
       : await this.call('session/resume', params, 30_000)
-    if (this.profileDir && child !== this.proc) throw new Error('Pro ACP changed while loading the session')
+    if (this.profileDir && child !== this.proc) throw new Error(`${this.profileLabel} ACP changed while loading the session`)
     this.loadedSessions.set(sessionId, mcpServers.length > 0)
     if (res?.models?.availableModels) this.availableModels = res.models.availableModels
     return res

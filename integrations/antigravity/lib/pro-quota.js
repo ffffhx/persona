@@ -1,7 +1,54 @@
-// The reporter owns the sampling schedule. An enrolled Pro owner consumes its round
-// request and queries the language server belonging to its already fenced ACP client.
-import { readFileSync, watch } from 'node:fs'
+// The reporter owns the sampling schedule. An enrolled Pro owner or active Ultra ACP
+// consumes its profile's round request and queries the language server belonging to its already fenced ACP client.
+import { spawnSync } from 'node:child_process'
+import { existsSync, readFileSync, watch } from 'node:fs'
 import { join } from 'node:path'
+
+// Relative writes stay in the verified directory even if its pathname is replaced.
+const replaceSnapshot = `
+import fcntl, json, os, sys, uuid
+directory = os.open(sys.argv[1], os.O_DIRECTORY | os.O_NOFOLLOW)
+st = os.fstat(directory)
+if (st.st_dev, st.st_ino) != (int(sys.argv[2]), int(sys.argv[3])):
+    sys.exit(1)
+os.fchdir(directory)
+# The worker can outlive a killed JS parent and its transaction.
+# Order the rename against other publications and kernel-owner transitions.
+fcntl.flock(directory, fcntl.LOCK_EX)
+if os.getppid() != int(sys.argv[4]): sys.exit(2)
+target = sys.argv[5]
+data = json.load(sys.stdin)
+try:
+    with open(target) as snapshot:
+        previous = json.load(snapshot)
+except (FileNotFoundError, ValueError):
+    previous = {}
+previous_quota = previous.get('quota') or {}
+quota = data.get('quota')
+if quota and previous_quota.get('round_id') == quota['round_id']:
+    sys.exit(2)
+result = data.get('runtime', previous.copy())
+quota = quota or previous_quota
+if quota:
+    result['quota'] = quota
+    last = quota.get('sampled_at') or previous.get('last_quota_sampled_at') or previous_quota.get('sampled_at')
+    if last: result['last_quota_sampled_at'] = last
+temp = target[:-5] + '.' + uuid.uuid4().hex
+try:
+    with os.fdopen(os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'wb') as f:
+        f.write(json.dumps(result).encode())
+    os.replace(temp, target)
+finally:
+    if os.path.exists(temp): os.unlink(temp)
+`
+
+export function writeRuntimeSnapshot(dir, identity, target, payload, label = 'Runtime') {
+  const result = spawnSync('python3', ['-c', replaceSnapshot, dir, String(identity.dev), String(identity.ino), String(process.pid), target],
+    { input: JSON.stringify(payload), timeout: 3000 })
+  if (result.status === 2) return false
+  if (result.status !== 0) throw new Error(`${label} runtime snapshot write failed`)
+  return true
+}
 
 function quotaWindows({ response } = {}, at) {
   const windows = new Map()
@@ -123,4 +170,114 @@ export function watchQuotaRequests(dir, pro, { checkDirectory, currentToken, pre
   timer.unref()
   observe()
   return () => { stopped = true; clearInterval(timer); watcher?.close() }
+}
+
+export function watchUltraQuotaRequests(dir, { checkDirectory, isReady, currentOwner, prepare, fetchQuota, publish, log, watchDir = watch }) {
+  const filename = '.persona-ultra-quota-request.json'
+  const runtimeFile = '.persona-ultra-runtime.json'
+  const read = name => {
+    if (!existsSync(dir)) return null
+    checkDirectory()
+    try { return JSON.parse(readFileSync(join(dir, name), 'utf8')) } catch (err) {
+      if (err.code === 'ENOENT' || err instanceof SyntaxError) return null
+      throw err
+    }
+  }
+  const active = new Set()
+  const claimed = new Set()
+  let stopped = false
+  let settled
+  let observed
+  let watcher
+  let watcherError
+  function pending(req, timeout = false) {
+    const current = read(filename)
+    return !stopped && current?.id === req.id &&
+      (!current.status || (timeout && current.status === 'timeout')) &&
+      read(runtimeFile)?.quota?.round_id !== req.id
+  }
+  function finish(req, owner, result) {
+    if (!pending(req, result.error === 'TIMEOUT')) return false
+    const live = currentOwner()
+    if (!live || (owner && (live.token !== owner.token || live.pid !== owner.pid))) return false
+    if (Date.now() >= req.expires_at) result = { error: 'TIMEOUT' }
+    if (result.error) result.attempted_at = new Date().toISOString()
+    if (publish(owner || live, { round_id: req.id, ...result })) {
+      settled = req.id
+      return true
+    }
+    return false
+  }
+  async function consume() {
+    if (stopped || !existsSync(dir)) return
+    const req = read(filename)
+    if (!req || !/^[0-9a-f-]{36}$/.test(req.id) || !Number.isFinite(req.expires_at) || settled === req.id) return
+    observed = req.id
+    if (!pending(req, req.status === 'timeout')) { settled = req.id; return }
+    if (!isReady()) return
+    if (req.status === 'timeout' || Date.now() >= req.expires_at) {
+      const live = currentOwner()
+      if (live) finish(req, live, { error: 'TIMEOUT' })
+      return
+    }
+    if (active.has(req.id)) return
+    active.add(req.id)
+    let owner
+    try {
+      owner = await prepare()
+      if (stopped || !owner) return
+      if (!pending(req)) return
+      const live = currentOwner()
+      if (!live || live.token !== owner.token || live.pid !== owner.pid) return
+      if (claimed.has(req.id)) return finish(req, owner, { error: 'RESULT_UNKNOWN' })
+      if (Date.now() >= req.expires_at) return finish(req, owner, { error: 'TIMEOUT' })
+      if (watcherError) return finish(req, owner, { error: watcherError })
+      claimed.add(req.id)
+      if (claimed.size > 64) claimed.delete(claimed.values().next().value)
+      const guard = () => {
+        const nowOwner = currentOwner()
+        if (!pending(req) || !nowOwner || nowOwner.token !== owner.token || nowOwner.pid !== owner.pid || Date.now() >= req.expires_at) {
+          throw new Error('request timed out')
+        }
+      }
+      guard()
+      const result = await fetchQuota(guard)
+      const at = Date.now()
+      if (!stopped) finish(req, owner, { sampled_at: new Date(at).toISOString(), windows: quotaWindows(result, at) })
+    } catch (err) {
+      if (!stopped && err.code !== 'AGY_OWNER_UNCONFIRMED') {
+        const live = currentOwner()
+        if (owner || live) finish(req, owner || live, { error: errorCode(err, owner ? 'QUOTA_RPC_FAILED' : 'ACP_START_FAILED') })
+      }
+    } finally { active.delete(req.id) }
+  }
+  const observe = () => { void consume().catch(() => log('Ultra quota request could not be processed')) }
+  const unavailable = err => {
+    watcherError = 'WATCH_' + (['EMFILE', 'ENFILE', 'EACCES', 'ENOSPC'].includes(err?.code) ? err.code : 'UNAVAILABLE')
+    log('Ultra quota request watcher unavailable: ' + watcherError)
+    observe()
+  }
+  function attachWatcher() {
+    if (stopped || watcher || watcherError || !existsSync(dir)) return
+    try {
+      watcher = watchDir(dir, { persistent: false }, (_event, changed) => {
+        if (!changed || changed === filename) observe()
+      })
+      watcher.on('error', unavailable)
+    } catch (err) {
+      if (err?.code === 'ENOENT') return
+      unavailable(err)
+    }
+  }
+  const timer = setInterval(() => {
+    if (!watcher && !watcherError) attachWatcher()
+    if (watcherError || (isReady() && observed !== settled)) observe()
+  }, 500)
+  timer.unref()
+  attachWatcher()
+  observe()
+  return {
+    observe() { attachWatcher(); observe() },
+    stop() { stopped = true; clearInterval(timer); watcher?.close() },
+  }
 }
