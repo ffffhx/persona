@@ -77,3 +77,101 @@ func TestSendRefusesALauncherOfAnotherAgentKind(t *testing.T) {
 		t.Fatalf("refused without the list: %v", err)
 	}
 }
+
+// Antigravity profile sessions (agy-pro vs agy-ultra) bind to their account at session start by session_id prefix and
+// cannot switch accounts in place: picking the other AGY profile (or another engine) is refused with launcher_other_kind
+// on both SendParams and pickModel, while same-profile picks stay allowed and an unpicked default change stays non-fatal.
+func TestSendAndPickRefuseAgyCrossAccountSwitch(t *testing.T) {
+	ctx := context.Background()
+	s, f := mainChatFixture(t)
+	f.launcherList = append(f.launcherList,
+		proto.Launcher{Name: "agy-pro", Agent: "agy", Source: "agy", Assistant: true},
+		proto.Launcher{Name: "agy-ultra", Agent: "agy", Source: "agy", Assistant: true},
+	)
+	const proSID = "agy-pro-11111111-2222-3333-4444-555555555555"
+	const ultraSID = "agy-ultra-11111111-2222-3333-4444-555555555555"
+	setModel(t, s, "assistant", ModelBinding{Provider: "launcher.agy-ultra"})
+	setSettings(t, s, func(v *Settings) { v.Main = proSID })
+	f.setSessions("server",
+		proto.Session{SessionID: proSID, Agent: "agy", Launcher: "agy-pro", Assistant: true},
+		proto.Session{SessionID: ultraSID, Agent: "agy", Launcher: "agy-ultra", Assistant: true},
+		proto.Session{SessionID: "claude-side", Agent: "claude", Launcher: "claude", Assistant: true},
+		proto.Session{SessionID: "codex-side", Agent: "codex", Launcher: "cx", Assistant: true},
+	)
+	send := func(sid, launcher, lang string) (map[string]any, error) {
+		p := map[string]any{"text": "hi"}
+		if launcher != "" {
+			p["launcher"] = launcher
+		}
+		return s.SendParams(ctx, SendParams{MachineID: "server", SessionID: sid, Lang: lang, Params: p})
+	}
+	for _, c := range []struct{ sid, launcher, conv, picked string }{
+		{proSID, "agy-ultra", "agy-pro", "agy-ultra"},
+		{ultraSID, "agy-pro", "agy-ultra", "agy-pro"},
+		{ultraSID, "agy", "agy-ultra", "agy-pro"},
+		{proSID, "claude", "agy-pro", "claude"},
+		{ultraSID, "cx", "agy-ultra", "codex"},
+		{"claude-side", "agy-ultra", "claude", "agy-ultra"},
+		{"codex-side", "agy-pro", "codex", "agy-pro"},
+	} {
+		_, err := send(c.sid, c.launcher, "en")
+		var re *rpc.Error
+		if !errors.As(err, &re) || re.Code != assistantwire.CodeLauncherOtherKind {
+			t.Fatalf("send %s picked %s: got %v, want %s", c.sid, c.launcher, err, assistantwire.CodeLauncherOtherKind)
+		}
+		var data map[string]string
+		if err := json.Unmarshal(re.Data, &data); err != nil || data["conversation_agent"] != c.conv || data["launcher"] != c.launcher ||
+			data["launcher_agent"] != c.picked || data["delivered"] != "none" {
+			t.Fatalf("send %s picked %s: data %s (%v)", c.sid, c.launcher, re.Data, err)
+		}
+	}
+	if _, err := send(proSID, "agy-ultra", "zh-Hans"); err == nil ||
+		!strings.Contains(err.Error(), "Antigravity (Ultra)") || !strings.Contains(err.Error(), "Antigravity (Pro)") {
+		t.Fatalf("localized AGY refusal: %v", err)
+	}
+	// Persisting a cross-account model_pick via pickModel is refused with 409 launcher_other_kind as well.
+	for _, c := range []struct{ sid, launcher string }{
+		{proSID, "agy-ultra"},
+		{ultraSID, "agy-pro"},
+	} {
+		_, err := s.pickModel(ctx, c.sid, "server", proto.ModelPick{Launcher: c.launcher}, "en")
+		var re *rpc.Error
+		if !errors.As(err, &re) || re.Code != assistantwire.CodeLauncherOtherKind {
+			t.Fatalf("pickModel %s -> %s: got %v, want %s", c.sid, c.launcher, err, assistantwire.CodeLauncherOtherKind)
+		}
+	}
+	// Same-account picks succeed on both pickModel and SendParams.
+	for _, c := range []struct{ sid, launcher string }{
+		{proSID, "agy-pro"},
+		{ultraSID, "agy-ultra"},
+	} {
+		if _, err := s.pickModel(ctx, c.sid, "server", proto.ModelPick{Launcher: c.launcher}, "en"); err != nil {
+			t.Fatalf("same-account pickModel %s -> %s: %v", c.sid, c.launcher, err)
+		}
+		if p, err := send(c.sid, c.launcher, "en"); err != nil || p["launcher"] != c.launcher {
+			t.Fatalf("same-account send %s -> %s: %v %v", c.sid, c.launcher, p, err)
+		}
+	}
+	// A stale persisted pick for the other account is also refused on sendOnPick.
+	if err := s.setModelPick(ctx, proSID, &modelPick{MachineID: "server", Launcher: "agy-ultra"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := send(proSID, "", "en"); err == nil {
+		t.Fatalf("stale cross-account pick should be refused")
+	} else {
+		var re *rpc.Error
+		if !errors.As(err, &re) || re.Code != assistantwire.CodeLauncherOtherKind {
+			t.Fatalf("stale cross-account pick: got %v, want %s", err, assistantwire.CodeLauncherOtherKind)
+		}
+	}
+	// Without a pick, a main chat whose global default moved to agy-ultra still sends (node backstop keeps agy-pro).
+	if err := s.setModelPick(ctx, proSID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := send(proSID, "", "en"); err != nil {
+		var re *rpc.Error
+		if errors.As(err, &re) && re.Code == assistantwire.CodeLauncherOtherKind {
+			t.Fatalf("unpicked default mismatch refused unexpectedly: %v", err)
+		}
+	}
+}

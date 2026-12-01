@@ -9,7 +9,7 @@
 // same way, from the next message, so "Recommended" is the provider the chat runs on now and the others keep their own
 // groups. Loaded with the panel, not with the composer.
 import { t } from "../i18n";
-import { agentId, agentName, providerAgent } from "./agent-kind";
+import { agentId, providerAgent } from "./agent-kind";
 import { explicitLauncherModel } from "./compatibility";
 import type { AssistantSetup } from "./assistant-models";
 import { ALL_EFFORTS, defaultModel, modelName, modelSupportsFast, typedModelOffered, type AgentModel, type LauncherModels } from "./launcher-models";
@@ -44,8 +44,8 @@ export interface AssistantPanelOptions {
   typed?: boolean;
   /** The engine the chat runs, for a launcher the list doesn't have. */
   engine?: string;
-  /** The chat already runs on `engine`: a provider of another engine can't take it over (the hub refuses it, 409
-   *  `launcher_other_kind`), so it is listed off with why. Not set on the new-conversation page. */
+  /** The chat already has a bound session: show only its current launcher and that launcher's selectable models,
+   *  omitting other launchers/accounts and unavailable providers. Not set on the new-conversation page. */
   running?: boolean;
   /** A new conversation may choose an advertised native speed for its first turn. */
   starting?: boolean;
@@ -54,12 +54,18 @@ export interface AssistantPanelOptions {
   fastOn?: boolean;
 }
 
+const canonicalLauncher = (name: string) => name.startsWith("launcher.") ? name.slice("launcher.".length) : name;
+
 /** The panel's providers and state for a Persona chat running `setup`: `info` the computer's launchers for the main chat
  *  (undefined before they are read), `listOf` each launcher's list as read. */
 export function assistantPanel(setup: AssistantSetup, info: AssistantLaunchers | undefined, listOf: (launcher: string) => ModelList, o: AssistantPanelOptions = {}): AssistantPanel {
   const { typed = false, engine = "claude", running = false } = o;
-  const runs = agentId(engine);
-  const launchers = info?.launchers ?? [];
+  const allLaunchers = info?.launchers ?? [];
+  const exactBound = running ? allLaunchers.find((l) => l.name === setup.provider) : undefined;
+  const canonicalBound = running && !exactBound
+    ? allLaunchers.find((l) => canonicalLauncher(l.name) === canonicalLauncher(setup.provider))
+    : undefined;
+  const launchers = running ? (exactBound ? [exactBound] : canonicalBound ? [canonicalBound] : []) : allLaunchers;
   const providers: PanelProvider[] = launchers.map((l) => {
     const kind = agentId(providerAgent(l.agent_type || l.agent || "claude", l.name));
     const e = listOf(l.name);
@@ -80,22 +86,24 @@ export function assistantPanel(setup: AssistantSetup, info: AssistantLaunchers |
       if (!models.length && configured) models = [{ id: configured, name: modelLabel(configured), efforts: kind === "claude" ? ALL_EFFORTS : [] }];
       p.models = models;
     }
-    // the provider it runs on stays as it is, whatever its kind: it is what the panel says the chat runs
-    if (running && kind !== runs && l.name !== setup.provider) p.unavailable = t("chat-modelpanel.other_engine", { from: agentName(runs), to: agentName(kind) });
-    else if (typed && typedModelOffered(kind, e.list)) p.typable = true;
+    if (typed && typedModelOffered(kind, e.list)) p.typable = true;
     return p;
   });
+  const activeProvider = (exactBound ?? canonicalBound)?.name ?? setup.provider;
   // what the chat runs on, when the list doesn't have it (yet): plain claude is always there; another one is gone
-  if (info && !providers.some((p) => p.id === setup.provider)) {
-    const claude = setup.provider === "claude";
-    const e = listOf(setup.provider);
+  if (info && !providers.some((p) => p.id === activeProvider)) {
+    const claude = activeProvider === "claude";
+    const e = listOf(activeProvider);
     const models = e.list ? e.list.models.map((m) => panelModel(m, engine, Boolean(o.starting))) : setup.model ? [{ id: setup.model, name: modelLabel(setup.model), efforts: [] }] : [];
-    providers.unshift({ id: setup.provider, name: setup.provider, engine, models: claude && !e.list ? null : models, ...(claude ? (e.list ? {} : { loading: true }) : { unavailable: t("chat-modelpill.provider_gone") }) });
+    providers.unshift({ id: activeProvider, name: activeProvider, engine, models: claude && !e.list ? null : models, ...(claude ? (e.list ? {} : { loading: true }) : { unavailable: t("chat-modelpill.provider_gone") }) });
   }
-  // what can't run it, a Paseo provider among them: that provider is its engine, never "paseo" (#8142)
-  for (const u of info?.unavailable ?? []) {
-    if (providers.some((p) => p.id === u.name)) continue;
-    providers.push({ id: u.name, name: providerTitle(u), engine: agentId(providerAgent(u.agent || "claude", u.name)), models: null, unavailable: u.reason });
+  // what can't run it, a Paseo provider among them: that provider is its engine, never "paseo" (#8142).
+  // Shown only on the new-conversation page; an existing bound chat keeps only its own launcher's selectable models.
+  if (!running) {
+    for (const u of info?.unavailable ?? []) {
+      if (providers.some((p) => p.id === u.name)) continue;
+      providers.push({ id: u.name, name: providerTitle(u), engine: agentId(providerAgent(u.agent || "claude", u.name)), models: null, unavailable: u.reason });
+    }
   }
 
   for (const provider of providers) {
@@ -106,15 +114,15 @@ export function assistantPanel(setup: AssistantSetup, info: AssistantLaunchers |
       : t("chat-modelpanel.quota_unknown");
   }
 
-  const own = providers.find((p) => p.id === setup.provider);
-  const row = own?.models ? currentModelRow(listOf(setup.provider).list?.models ?? [], setup.model) : undefined;
-  const model = row?.id ?? setup.model ?? explicitLauncherModel(launchers.find((l) => l.name === setup.provider)?.model);
+  const own = providers.find((p) => p.id === activeProvider);
+  const row = own?.models ? currentModelRow(listOf(activeProvider).list?.models ?? [], setup.model) : undefined;
+  const model = row?.id ?? setup.model ?? explicitLauncherModel(launchers.find((l) => l.name === activeProvider)?.model);
   if (o.fast && model && own?.models) own.models = own.models.map((m) => (m.id === model ? { ...m, fast: true } : m));
   const currentRow = own?.models?.find((m) => m.id === model);
   const canFast = Boolean(currentRow?.fast || o.fast);
   const state: PanelState = {
-    current: model ? cleanSetup({ provider: setup.provider, model, effort: setup.effort, fast: canFast && Boolean(setup.fast || o.fastOn) }) : null,
-    recommended: own && !own.unavailable ? [setup.provider] : [],
+    current: model ? cleanSetup({ provider: activeProvider, model, effort: setup.effort, fast: canFast && Boolean(setup.fast || o.fastOn) }) : null,
+    recommended: own && !own.unavailable ? [activeProvider] : [],
   };
   return { providers, state };
 }

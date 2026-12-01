@@ -2,12 +2,14 @@ package node
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -131,5 +133,63 @@ func TestAssistantSendNeverResumesACodexThreadOnClaude(t *testing.T) {
 	}
 	if _, err := os.Stat(ran); err == nil {
 		t.Fatal("a Codex thread was resumed by claude")
+	}
+}
+
+// Antigravity profile sessions (agy-pro vs agy-ultra) share one runtime connection, so assistantResumeLauncher must
+// distinguish their profile bindings and never overwrite st.Launcher or leak the other profile's model on send.
+func TestAssistantResumeLauncherKeepsAgyProfile(t *testing.T) {
+	n, hub := runtimeNode(t)
+	assistantHub(hub)
+	rt := dialRuntime(t, n, agyProfileHello(n.home))
+	const proSID = "agy-pro-11111111-2222-3333-4444-555555555555"
+	const ultraSID = "agy-ultra-11111111-2222-3333-4444-555555555555"
+	dir := identity.AssistantDir(n.home)
+	n.state.put(proSID, sessionState{Launcher: "agy-pro", Cwd: dir})
+	n.state.put(ultraSID, sessionState{Launcher: "agy-ultra", Cwd: dir})
+	for _, c := range []struct {
+		name, id, asked, own string
+		want                 string
+		switched             bool
+	}{
+		{"pro session asked ultra: keeps agy-pro", proSID, "agy-ultra", "agy-pro", "agy-pro", true},
+		{"ultra session asked pro: keeps agy-ultra", ultraSID, "agy-pro", "agy-ultra", "agy-ultra", true},
+		{"ultra session asked bare agy: keeps agy-ultra", ultraSID, "agy", "agy-ultra", "agy-ultra", true},
+		{"pro session with corrupted stored launcher: recovers agy-pro", proSID, "agy-ultra", "agy-ultra", "agy-pro", true},
+		{"pro session asked claude: keeps agy-pro", proSID, "claude", "agy-pro", "agy-pro", true},
+		{"pro session asked agy-pro: unchanged", proSID, "agy-pro", "agy-pro", "agy-pro", false},
+		{"ultra session asked agy-ultra: unchanged", ultraSID, "agy-ultra", "agy-ultra", "agy-ultra", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, switched := n.assistantResumeLauncher(context.Background(), c.id, c.asked, sessionState{Launcher: c.own, Cwd: dir})
+			if got != c.want || switched != c.switched {
+				t.Fatalf("assistantResumeLauncher = %q, %v; want %q, %v", got, switched, c.want, c.switched)
+			}
+		})
+	}
+
+	// End-to-end node send: sending an agy-ultra default+model to an existing agy-pro session drops the ultra model
+	// and keeps st.Launcher as agy-pro instead of silently overwriting it to agy-ultra.
+	var gotSend map[string]any
+	rt.answer = func(method string, raw json.RawMessage) (any, error) {
+		if method == "session.send" {
+			_ = json.Unmarshal(raw, &gotSend)
+		}
+		return map[string]bool{"ok": true}, nil
+	}
+	if _, err := n.assistantSend(context.Background(), proSID, dir, "agy-ultra", "hello", nil, "", "",
+		modelExecution{Model: "ultra-only-model", Fingerprint: "ultra-binding"}); err != nil {
+		t.Fatalf("assistantSend on pro session: %v", err)
+	}
+	if gotSend["model"] != nil && gotSend["model"] != "" {
+		t.Fatalf("ultra model leaked to pro session: %v", gotSend)
+	}
+	if st, _ := n.state.get(proSID); st.Launcher != "agy-pro" {
+		t.Fatalf("st.Launcher overwritten to %q, want agy-pro", st.Launcher)
+	}
+
+	// Direct assistantSendRuntime call with mismatched profile is refused as defense in depth.
+	if _, err := n.assistantSendRuntime(context.Background(), n.assistantRuntime("agy-ultra"), proSID, dir, "agy-ultra", "hi", nil, ""); err == nil {
+		t.Fatalf("expected direct cross-profile assistantSendRuntime to fail")
 	}
 }

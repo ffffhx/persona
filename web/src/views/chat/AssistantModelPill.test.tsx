@@ -8,7 +8,6 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
-import { agentName } from "../../lib/agent-kind";
 import { NEW_CONVERSATION, pickedEffort, pickedFast, pickedLauncher, pickedModel, pickEffort, pickFast, pickLauncher, pickModel } from "../../lib/assistant-chat";
 import { panelSections } from "../../lib/model-panel";
 import { parseAPIError } from "../../lib/api-errors";
@@ -50,6 +49,14 @@ const codexList = { agent: "codex", models: [
   { id: "gpt-fast", name: "GPT Fast", efforts: ["low", "high"], service_tiers: [{ id: "default", name: "Standard" }, { id: "priority", name: "Fast" }] },
   { id: "gpt-standard", name: "GPT Standard", efforts: ["low", "high"] },
 ] };
+const agyUltraList = { agent: "agy", models: [
+  { id: "gemini-4-ultra", name: "Gemini 4 Ultra", default: true, efforts: ALL },
+  { id: "gemini-4-flash", name: "Gemini 4 Flash", efforts: ["low", "high"] },
+] };
+const agyProList = { agent: "agy", models: [
+  { id: "gemini-3-pro", name: "Gemini 3 Pro", default: true, efforts: ALL },
+  { id: "gemini-3-flash", name: "Gemini 3 Flash", efforts: ["low", "high"] },
+] };
 const sharedLaunchers = launcherFixture.cases[0];
 let machine = 0;
 let host: HTMLDivElement;
@@ -59,6 +66,7 @@ let pickAnswer: () => Response;
 let defaultSetup: { provider: string; model: string; effort: string };
 let superviseSetup: { provider: string; model: string; effort: string };
 let sharedPicker = false;
+let includeAgyLaunchers = false;
 
 const mid = () => `persona-${machine}`;
 const chat = (x: Partial<Session> = {}): Session =>
@@ -73,11 +81,14 @@ beforeEach(() => {
   defaultSetup = { provider: "claude", model: "opus", effort: "high" };
   superviseSetup = defaultSetup; // the supervisor's own purpose follows Main chat until it is set apart
   sharedPicker = false;
+  includeAgyLaunchers = false;
   Object.assign(getState(), { features: ["assistant_model_pick", "assistant_start_service_tier", "typed_models"], sessions: {}, assistant: { machine_id: mid(), launcher: "claude", main: "c1", conversations: [] } });
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     calls.push({ method: init?.method ?? "GET", url, body });
+    if (url.includes("/agy-ultra/models")) return json(agyUltraList);
+    if (url.includes("/agy-pro/models")) return json(agyProList);
     if (url.includes("/codex/models")) return json(codexList);
     if (sharedPicker && url.includes("/runtime/models")) return json({ agent: "claude", models: [] });
     if (url.includes("/models")) return json(claudeList);
@@ -87,11 +98,19 @@ beforeEach(() => {
       default: defaultSetup,
       unavailable: [],
     } : {
-      launchers: [{ name: "claude", source: "builtin" }, { name: "relay", source: "zshrc" }, { name: "codex", source: "builtin", agent: "codex", agent_type: "codex" }],
+      launchers: [
+        ...(includeAgyLaunchers ? [
+          { name: "agy-ultra", source: "agy", agent: "agy", agent_type: "agy", assistant: true, display_name: "Antigravity Ultra" },
+          { name: "agy-pro", source: "agy", agent: "agy", agent_type: "agy", assistant: true, display_name: "Antigravity Pro" },
+        ] : []),
+        { name: "claude", source: "builtin" },
+        { name: "relay", source: "zshrc" },
+        { name: "codex", source: "builtin", agent: "codex", agent_type: "codex" },
+      ],
       default: defaultSetup,
       unavailable: [{ name: "gpt-direct", kind: "api", code: "api_protocol", reason: "Responses API" }],
     });
-    if (url.includes("/assistant/conversations/c1/model")) return pickAnswer();
+    if (url.includes("/assistant/conversations/")) return pickAnswer();
     return json({ ok: true });
   }));
   host = document.createElement("div");
@@ -124,18 +143,73 @@ const strip = () => document.querySelector<HTMLElement>("[data-pick-strip]");
 const sent = (method: string) => calls.filter((c) => c.method === method && c.url.includes("/assistant/conversations/c1/model")).map((c) => c.body ?? null);
 
 describe("a Persona chat's pill on a hub that keeps picks", () => {
-  it("shows what the main chat runs, opens the panel with its providers and says it follows the default", async () => {
+  it("shows what the main chat runs, opens the panel with only its current launcher and says it follows the default", async () => {
     await show(chat());
     expect(pill().textContent).toContain("Opus 5.5");
     expect(calls.some((c) => c.url.includes(`/machines/${mid()}/launchers?purpose=assistant`))).toBe(true);
     await open();
     expect(panel.props!.scope).toBe("assistant");
-    // codex is another engine than this Claude Code chat runs: off, with why (a new conversation is needed)
-    const otherEngine = t("chat-modelpanel.other_engine", { from: agentName("claude"), to: agentName("codex") });
-    expect(panel.props!.providers.map((p) => [p.id, p.unavailable ?? ""])).toEqual([["claude", ""], ["relay", ""], ["codex", otherEngine], ["gpt-direct", "Responses API"]]);
+    // An existing bound conversation lists only its own launcher and selectable models (no other launchers/unavailable).
+    expect(panel.props!.providers.map((p) => [p.id, p.unavailable ?? ""])).toEqual([["claude", ""]]);
     expect(panel.props!.state.current).toEqual({ provider: "claude", model: "opus", effort: "high" });
     expect(strip()!.getAttribute("data-pick-strip")).toBe("default");
     expect(strip()!.textContent).toBe(t("chat-modelpill.header_default", { setup: "claude · Opus 5.5" }));
+    expect(document.querySelector("[data-switch-launcher-hint]")?.getAttribute("data-switch-launcher-hint")).toBe("bound");
+  });
+
+  it("shows only agy-ultra models for an existing agy-ultra main chat and keeps agy-pro honest when default switches to agy-ultra", async () => {
+    includeAgyLaunchers = true;
+    defaultSetup = { provider: "agy-ultra", model: "gemini-4-ultra", effort: "high" };
+    getState().assistant!.launcher = "agy-ultra";
+    getState().assistant!.main = "agy-ultra-main";
+
+    // 1. Existing agy-ultra main chat: lists ONLY agy-ultra models, never agy-pro / codex / claude.
+    await show(chat({ session_id: "agy-ultra-main", agent: "agy", launcher: "agy-ultra", model: "gemini-4-ultra" }));
+    expect(pill().textContent).toContain("Gemini 4 Ultra");
+    calls = [];
+    await open();
+    expect(panel.props!.providers.map((p) => p.id)).toEqual(["agy-ultra"]);
+    expect(panel.props!.providers[0].models?.map((m) => m.id)).toEqual(["gemini-4-ultra", "gemini-4-flash"]);
+    expect(calls.some((c) => c.url.includes("/agy-pro/models") || c.url.includes("/codex/models"))).toBe(false);
+    expect(strip()!.getAttribute("data-pick-strip")).toBe("default");
+    expect(document.querySelector("[data-switch-launcher-hint]")?.textContent).toBe(t("chat-modelpill.switch_launcher_hint"));
+
+    // Reset panel before mounting the agy-pro main chat.
+    act(() => root.render(<></>));
+    await flush();
+
+    // 2. Existing agy-pro main chat while global default is agy-ultra: must NOT mis-display as agy-ultra.
+    getState().assistant!.main = "agy-pro-main";
+    const proSession = chat({ session_id: "agy-pro-main", agent: "agy", launcher: "agy-pro", model: "gemini-3-pro" });
+    await show(proSession);
+    expect(pill().textContent).toContain("Gemini 3 Pro");
+    expect(pill().textContent).not.toContain("Gemini 4 Ultra");
+    await open();
+    expect(panel.props!.providers.map((p) => p.id)).toEqual(["agy-pro"]);
+    expect(panel.props!.providers[0].models?.map((m) => m.id)).toEqual(["gemini-3-pro", "gemini-3-flash"]);
+    expect(panel.props!.state.current).toEqual({ provider: "agy-pro", model: "gemini-3-pro", effort: "high" });
+    expect(strip()!.getAttribute("data-pick-strip")).toBe("own");
+    expect(strip()!.textContent).toBe(t("chat-modelpill.header_own", { setup: "Antigravity Pro · Gemini 3 Pro" }));
+    const hint = document.querySelector("[data-switch-launcher-hint]")!;
+    expect(hint.getAttribute("data-switch-launcher-hint")).toBe("mismatch");
+    expect(hint.textContent).toBe(t("chat-modelpill.switch_launcher_mismatch", { configured: "Antigravity Ultra" }));
+
+    // Picking another model within agy-pro offers "Undo pick", never "Follow default" (which points at agy-ultra).
+    expect(await act(() => panel.props!.onPick({ provider: "agy-pro", model: "gemini-3-flash", effort: "low" }))).toBe(true);
+    act(() => root.render(<AssistantModelPill session={getSession(mid(), "agy-pro-main")!} />));
+    await flush();
+    expect(strip()!.getAttribute("data-pick-strip")).toBe("pick");
+    expect(strip()!.querySelector("button")!.textContent).toBe(t("chat-modelpill.undo_pick"));
+
+    // Reset before checking the empty new-conversation page.
+    act(() => root.render(<></>));
+    await flush();
+
+    // 3. Empty new conversation: all available launchers remain selectable and no bound-session hint is shown.
+    await show(undefined);
+    await open();
+    expect(panel.props!.providers.filter((p) => !p.unavailable).map((p) => p.id)).toEqual(["agy-ultra", "agy-pro", "claude", "relay", "codex"]);
+    expect(document.querySelector("[data-switch-launcher-hint]")).toBeNull();
   });
 
   it("keeps a pick for the conversation (PUT), drawn at once, and follows the default again (DELETE)", async () => {
@@ -436,7 +510,7 @@ describe("an older hub and the new-conversation page", () => {
     await show(chat({ launcher: "runtime", agent: "claude", model: undefined, effort: "high" }));
     await open();
     const mainProviders = panel.props!.providers;
-    expect(mainProviders.filter((p) => !p.unavailable).map((p) => p.id)).toEqual(sharedLaunchers.assistant);
+    expect(mainProviders.filter((p) => !p.unavailable).map((p) => p.id)).toEqual(["runtime"]);
     expect(newNames).toEqual(sharedLaunchers.assistant);
     expect(mainProviders.map((p) => p.id)).not.toContain("codex-gw");
 

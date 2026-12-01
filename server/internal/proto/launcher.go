@@ -516,6 +516,39 @@ func IsAgyProfileLauncher(name string) bool {
 	return name == "agy" || name == "agy-pro" || name == "agy-ultra"
 }
 
+// AgyLauncherProfile returns the Antigravity profile launcher identity ("agy-pro" or "agy-ultra")
+// for a built-in AGY profile launcher name, or "" for other launchers.
+func AgyLauncherProfile(name string) string {
+	name = strings.TrimPrefix(strings.TrimSpace(name), "launcher.")
+	switch name {
+	case "agy-ultra":
+		return "agy-ultra"
+	case "agy-pro", "agy":
+		return "agy-pro"
+	}
+	return ""
+}
+
+// AgySessionProfile returns the bound Antigravity profile launcher identity ("agy-pro" or "agy-ultra")
+// of an existing session, preferring session ID prefix and execution metadata over the mutable launcher field.
+func AgySessionProfile(sessionID, launcher string, exec *AgyExecution) string {
+	switch {
+	case strings.HasPrefix(sessionID, "agy-ultra-"):
+		return "agy-ultra"
+	case strings.HasPrefix(sessionID, "agy-pro-"):
+		return "agy-pro"
+	}
+	if exec != nil {
+		switch exec.Profile {
+		case "ultra":
+			return "agy-ultra"
+		case "pro":
+			return "agy-pro"
+		}
+	}
+	return AgyLauncherProfile(launcher)
+}
+
 // AgyHomeProfile classifies the two supported launcher HOME paths without
 // exposing the machine's home directory in a health record.
 func AgyHomeProfile(home string) string {

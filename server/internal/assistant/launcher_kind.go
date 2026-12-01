@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -48,24 +49,68 @@ func assistantKind(agent string) string {
 	return ""
 }
 
-// otherKindPick refuses launcher, picked for a message to conversation sid on machine, when it runs the other agent
-// kind. Anything unknown (a conversation the machine doesn't list, a launcher list that didn't come, a runtime) lets
-// the message go as before: nothing is refused on a guess.
-func (s *Service) otherKindPick(ctx context.Context, machine, sid, launcher string) error {
-	c, known := s.session(ctx, machine, sid)
-	conv := assistantKind(c.Agent)
-	if !known || conv == "" {
-		return nil
+// conversationKind is the immutable binding kind of an existing conversation: "agy-pro" / "agy-ultra" for local
+// Antigravity profile sessions (which route by session_id prefix and cannot switch accounts in place), otherwise the
+// conversation's assistantKind ("claude", "codex", or "").
+func conversationKind(c proto.Session) string {
+	if profile := proto.AgySessionProfile(c.SessionID, c.Launcher, c.AgyExecution); profile != "" {
+		return profile
 	}
-	var picked string
+	return assistantKind(c.Agent)
+}
+
+// agyEnvProfile classifies a managed AGY launcher's HOME line into "agy-pro" / "agy-ultra", or "" when unknown.
+func agyEnvProfile(env string) string {
+	for _, line := range strings.Split(env, "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok || strings.TrimSpace(k) != "HOME" {
+			continue
+		}
+		v = strings.Trim(strings.TrimSpace(v), `"'`)
+		switch proto.AgyHomeProfile(v) {
+		case "ultra":
+			return "agy-ultra"
+		case "pro":
+			return "agy-pro"
+		}
+	}
+	return ""
+}
+
+// pickedKind resolves the binding kind of a launcher picked for an existing conversation.
+func (s *Service) pickedKind(ctx context.Context, machine, launcher string) (string, error) {
+	if profile := proto.AgyLauncherProfile(launcher); profile != "" {
+		return profile, nil
+	}
 	if proto.IsExternalLauncher(launcher) {
 		agent, err := s.externalLauncherAgent(ctx, machine, launcher)
 		if err != nil {
-			return err
+			return "", err
 		}
-		picked = assistantKind(agent)
-	} else {
-		picked = assistantKind(s.launcherAgent(ctx, machine, launcher))
+		return assistantKind(agent), nil
+	}
+	if m, managed := s.managedNamed(ctx, launcher); managed && m.AgentType() == "agy" {
+		if env, err := s.openKey(m.EnvSealed); err == nil {
+			if profile := agyEnvProfile(env); profile != "" {
+				return profile, nil
+			}
+		}
+	}
+	return assistantKind(s.launcherAgent(ctx, machine, launcher)), nil
+}
+
+// otherKindPick refuses launcher, picked for a message to conversation sid on machine, when it runs another agent
+// kind or another Antigravity profile account. Anything unknown (a conversation the machine doesn't list, a launcher
+// list that didn't come, a generic runtime) lets the message go as before: nothing is refused on a guess.
+func (s *Service) otherKindPick(ctx context.Context, machine, sid, launcher string) error {
+	c, known := s.session(ctx, machine, sid)
+	conv := conversationKind(c)
+	if !known || conv == "" {
+		return nil
+	}
+	picked, err := s.pickedKind(ctx, machine, launcher)
+	if err != nil {
+		return err
 	}
 	if picked == "" || picked == conv {
 		return nil

@@ -79,6 +79,13 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	if launcher == "" {
 		launcher = st.Launcher
 	}
+	if id != "" {
+		if ownProfile := n.agySessionProfile(id, st.Launcher); ownProfile != "" {
+			if askedProfile := n.agyLauncherProfile(launcher); askedProfile != "" && askedProfile != ownProfile {
+				return "", fmt.Errorf("Antigravity conversation %s belongs to %s, not %s", short(id), ownProfile, askedProfile)
+			}
+		}
+	}
 	if pickedModel == "" && !proto.IsAgyProfileLauncher(launcher) {
 		if m, ok := n.managedLauncher(launcher); ok && m.Model != "" {
 			pickedModel = m.Model

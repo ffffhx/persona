@@ -8,7 +8,7 @@
 import { useMemo } from "react";
 import { t } from "../../i18n";
 import { api, errorText, sessionPath } from "../../lib/api";
-import { assistantPickKey, assistantSetup, ASSISTANT_START_SERVICE_TIER_FEATURE, type AssistantChat, type AssistantSetup } from "../../lib/assistant-models";
+import { assistantPickKey, assistantSetup, ASSISTANT_START_SERVICE_TIER_FEATURE, mainChatAgentMismatch, type AssistantChat, type AssistantSetup } from "../../lib/assistant-models";
 import { assistantPanel, assistantPickOf } from "../../lib/assistant-panel";
 import { pickEffort, pickFast, pickLauncher, pickModel } from "../../lib/assistant-chat";
 import { conversationModelPath, dropConversationPick } from "../../lib/assistant-pick";
@@ -56,8 +56,20 @@ async function setEffort(s: Session, effort: string): Promise<boolean> {
   }
 }
 
-/** The strip on top: where the setup comes from and, for a pick, the way back. */
-export function PickStrip({ chat, setup, named, onBack }: { chat: AssistantChat; setup: AssistantSetup; named: string; onBack?: () => void }) {
+/** The strip on top: where the setup comes from, the way back for a pick, and a concise hint for bound chats. */
+export function PickStrip({
+  chat,
+  setup,
+  named,
+  mismatchConfigured,
+  onBack,
+}: {
+  chat: AssistantChat;
+  setup: AssistantSetup;
+  named: string;
+  mismatchConfigured?: string;
+  onBack?: () => void;
+}) {
   const text = !chat.session
     ? t("chat-modelpill.header_new", { setup: named })
     : setup.source === "pick"
@@ -65,15 +77,30 @@ export function PickStrip({ chat, setup, named, onBack }: { chat: AssistantChat;
       : setup.source === "default"
         ? t("chat-modelpill.header_default", { setup: named })
         : t("chat-modelpill.header_own", { setup: named });
-  // the main chat and the new one go back to the default; another chat's pick is undone (it then keeps what it runs)
-  const back = chat.session && !(chat.followsDefault ?? chat.isMain) ? t("chat-modelpill.undo_pick") : t("chat-modelpill.follow_default");
+  // When the system default has moved to another incompatible launcher/account, undoing a pick stays on this chat's
+  // own bound launcher rather than following the new default.
+  const back = chat.session && (!(chat.followsDefault ?? chat.isMain) || Boolean(mismatchConfigured))
+    ? t("chat-modelpill.undo_pick")
+    : t("chat-modelpill.follow_default");
+  const hint = chat.session
+    ? mismatchConfigured
+      ? t("chat-modelpill.switch_launcher_mismatch", { configured: mismatchConfigured })
+      : t("chat-modelpill.switch_launcher_hint")
+    : undefined;
   return (
-    <div data-pick-strip={setup.source} className="flex min-w-0 items-baseline gap-2 border-b border-line px-3.5 py-2 text-[12px] leading-[1.45] text-ink-2">
-      <span className="min-w-0 flex-1 break-words">{text}</span>
-      {setup.source === "pick" && onBack && (
-        <button type="button" onClick={onBack} className="shrink-0 font-medium whitespace-nowrap text-accent-ink hover:underline">
-          {back}
-        </button>
+    <div className="border-b border-line px-3.5 py-2">
+      <div data-pick-strip={setup.source} className="flex min-w-0 items-baseline gap-2 text-[12px] leading-[1.45] text-ink-2">
+        <span className="min-w-0 flex-1 break-words">{text}</span>
+        {setup.source === "pick" && onBack && (
+          <button type="button" onClick={onBack} className="shrink-0 font-medium whitespace-nowrap text-accent-ink hover:underline">
+            {back}
+          </button>
+        )}
+      </div>
+      {hint && (
+        <p data-switch-launcher-hint={mismatchConfigured ? "mismatch" : "bound"} className="mt-1 text-[11px] leading-[1.4] text-ink-3">
+          {hint}
+        </p>
       )}
     </div>
   );
@@ -87,8 +114,9 @@ export function AssistantModelPanel({ chat, mid, anchor, onClose }: { chat: Assi
   const { info } = assistantLaunchers(mid);
   const setup = assistantSetup(chat, info);
   const engine = chat.session?.agent || "claude";
-  // a chat that runs keeps its engine; one whose agent isn't known is refused nothing on a guess, as on the hub
-  const running = Boolean(chat.session?.agent);
+  // Any existing conversation is bound to its current launcher/account; only the empty new-chat page offers all launchers.
+  const running = Boolean(chat.session);
+  const defaultMismatch = mainChatAgentMismatch(chat, info, { ignorePick: true });
   const fast = Boolean(chat.session?.service_tiers?.some((x) => x.id === "priority"));
   const fastOn = Boolean(setup.fast);
   const { providers, state } = useMemo(
@@ -178,6 +206,12 @@ export function AssistantModelPanel({ chat, mid, anchor, onClose }: { chat: Assi
   const launcher = info?.launchers.find((l) => l.name === setup.provider);
   const row = providers.find((p) => p.id === setup.provider)?.models?.find((m) => m.id === state.current?.model);
   const named = [launcher ? providerTitle(launcher) : setup.provider, row?.name].filter(Boolean).join(" · ");
+  const mismatchLauncher = defaultMismatch
+    ? info?.launchers.find((l) => l.name === defaultMismatch.configuredLauncher)
+    : undefined;
+  const mismatchConfigured = defaultMismatch
+    ? (mismatchLauncher ? providerTitle(mismatchLauncher) : defaultMismatch.configuredLauncher)
+    : undefined;
 
   const quotas = usePanelQuotas(mid, providers, info?.launchers);
 
@@ -194,7 +228,7 @@ export function AssistantModelPanel({ chat, mid, anchor, onClose }: { chat: Assi
       onApplyCurrent={onApplyCurrent}
       onReload={onReload}
       onForget={onForget}
-      header={<PickStrip chat={chat} setup={setup} named={named} onBack={back} />}
+      header={<PickStrip chat={chat} setup={setup} named={named} mismatchConfigured={mismatchConfigured} onBack={back} />}
     />
   );
 }

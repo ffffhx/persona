@@ -16,5 +16,7 @@
   "follow_default": "デフォルトに戻す",
   "undo_pick": "選択を取り消す",
   "provider_gone": "このプロバイダーはもうこのコンピューターにありません",
-  "pick_dropped": "「{launcher}」では Persona のチャットを実行できないため、デフォルトに戻しました"
+  "pick_dropped": "「{launcher}」では Persona のチャットを実行できないため、デフォルトに戻しました",
+  "switch_launcher_hint": "現在のランチャーで選べるモデルのみ表示しています。アカウントやランチャーを切り替えるには新しい会話を始めてください",
+  "switch_launcher_mismatch": "デフォルトは {configured} に変更されました。アカウントやランチャーを切り替えるには新しい会話を始めてください"
 }

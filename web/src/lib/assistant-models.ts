@@ -77,20 +77,62 @@ export interface MainChatAgentMismatch {
 // Model configuration prefixes launcher providers; a session names the same launcher without that prefix.
 const canonicalLauncher = (name: string) => name.startsWith("launcher.") ? name.slice("launcher.".length) : name;
 
-/** A confirmed Main-chat-setting mismatch: both launchers are known and their agent kinds differ. An unloaded list,
- *  an unknown default, another launcher of the same kind, or a conversation's own pick changes nothing. */
-export function mainChatAgentMismatch(c: AssistantChat, info: AssistantLaunchers | undefined): MainChatAgentMismatch | undefined {
+/** The built-in Antigravity account profile a launcher name maps to ("agy-pro" or "agy-ultra"), or undefined for others. */
+export function agyLauncherProfile(name: string | undefined | null): "agy-pro" | "agy-ultra" | undefined {
+  const canonical = canonicalLauncher((name ?? "").trim());
+  if (canonical === "agy-ultra") return "agy-ultra";
+  if (canonical === "agy-pro" || canonical === "agy") return "agy-pro";
+  return undefined;
+}
+
+/** The Antigravity account profile an existing session is permanently bound to (session_id prefix and execution metadata
+ *  take precedence over the mutable launcher field). */
+export function sessionAgyProfile(s: Pick<Session, "session_id" | "launcher" | "agy_execution">): "agy-pro" | "agy-ultra" | undefined {
+  if (s.session_id.startsWith("agy-ultra-")) return "agy-ultra";
+  if (s.session_id.startsWith("agy-pro-")) return "agy-pro";
+  if (s.agy_execution?.profile === "ultra") return "agy-ultra";
+  if (s.agy_execution?.profile === "pro") return "agy-pro";
+  return agyLauncherProfile(s.launcher);
+}
+
+/** The launcher an existing session is bound to: for AGY profile sessions, resolves to the matching profile launcher
+ *  even if `session.launcher` is missing or stale; for others, `session.launcher`. */
+export function sessionBoundLauncher(s: Pick<Session, "session_id" | "launcher" | "agy_execution">, info?: AssistantLaunchers): string | undefined {
+  const profile = sessionAgyProfile(s);
+  if (profile) {
+    if (s.launcher && agyLauncherProfile(s.launcher) === profile) {
+      if (info?.launchers.some((l) => l.name === s.launcher)) return s.launcher;
+      if (info?.launchers.some((l) => l.name === profile)) return profile;
+      return s.launcher;
+    }
+    return profile;
+  }
+  return s.launcher || undefined;
+}
+
+/** A confirmed default-setting mismatch: both launchers' binding kinds are known and differ (different engine, or
+ *  different Antigravity account profile such as agy-pro vs agy-ultra). An unloaded list, an unknown default, another
+ *  launcher of the same binding kind, or (unless `ignorePick` is set) a conversation's own pick changes nothing. */
+export function mainChatAgentMismatch(
+  c: AssistantChat,
+  info: AssistantLaunchers | undefined,
+  options?: { ignorePick?: boolean },
+): MainChatAgentMismatch | undefined {
   const s = c.session;
-  if (!s || !c.isMain || !s.launcher || !info || assistantPick(c)) return undefined;
-  const configuredLauncher = info.def?.provider || c.config;
-  if (!configuredLauncher || canonicalLauncher(configuredLauncher) === canonicalLauncher(s.launcher)) return undefined;
+  if (!s || !(c.followsDefault ?? c.isMain) || !info || (!options?.ignorePick && assistantPick(c))) return undefined;
+  const actualLauncher = sessionBoundLauncher(s, info);
+  if (!actualLauncher) return undefined;
+  const def = c.def === undefined ? info.def : c.def;
+  const configuredLauncher = def?.provider || c.config;
+  if (!configuredLauncher || canonicalLauncher(configuredLauncher) === canonicalLauncher(actualLauncher)) return undefined;
   const configured = info.launchers.find((l) => l.name === configuredLauncher)
     ?? info.launchers.find((l) => canonicalLauncher(l.name) === canonicalLauncher(configuredLauncher));
-  if (!configured) return undefined;
-  const configuredAgent = agentId(configured.agent_type || configured.agent);
-  const actualAgent = agentId(sessionAgent(s).agent);
+  const configuredProfile = agyLauncherProfile(configured?.name ?? configuredLauncher);
+  if (!configured && !configuredProfile) return undefined;
+  const configuredAgent = configuredProfile ?? agentId(configured!.agent_type || configured!.agent);
+  const actualAgent = sessionAgyProfile(s) ?? agentId(sessionAgent(s).agent);
   if (configuredAgent === actualAgent) return undefined;
-  return { configuredLauncher, configuredAgent, actualLauncher: s.launcher, actualAgent };
+  return { configuredLauncher, configuredAgent, actualLauncher, actualAgent };
 }
 
 /** The setup the chat's next message runs on (as the hub decides it, assistant/start.go sendModel). */
@@ -102,19 +144,25 @@ export function assistantSetup(c: AssistantChat, info: AssistantLaunchers | unde
   const mismatch = mainChatAgentMismatch(c, info);
   if (s && mismatch) return { provider: mismatch.actualLauncher, model: s.model, effort: s.effort, ...(fast ? { fast: true } : {}), source: "own" };
   const def = c.def === undefined ? info?.def : c.def;
+  const bound = s ? sessionBoundLauncher(s, info) : undefined;
   if (!s || (c.followsDefault ?? c.isMain)) {
-    const provider = def?.provider || c.config || s?.launcher || "claude";
-    return { provider, model: def?.model || (s?.launcher === provider ? s.model : undefined), effort: s?.effort ?? (def?.effort || undefined), ...(fast ? { fast: true } : {}), source: "default" };
+    const provider = def?.provider || c.config || bound || "claude";
+    return { provider, model: def?.model || (bound === provider ? s?.model : undefined), effort: s?.effort ?? (def?.effort || undefined), ...(fast ? { fast: true } : {}), source: "default" };
   }
-  // a launcher the list no longer offers is not what the next message runs on: the hub moves the chat to the assistant's
-  const own = launcherOffered(info?.launchers ?? null, s.launcher) ? s.launcher : undefined;
+  // a launcher the list no longer offers is not what the next message runs on: the hub moves the chat to the assistant's,
+  // except an AGY profile session whose session_id stays bound to its profile.
+  const own = bound && launcherOffered(info?.launchers ?? null, bound) ? bound : undefined;
+  if (!own && sessionAgyProfile(s) && bound) {
+    return { provider: bound, model: s.model, effort: s.effort, ...(fast ? { fast: true } : {}), source: "own" };
+  }
   return { provider: own || c.config || "claude", model: own ? s.model : undefined, effort: s.effort, ...(fast ? { fast: true } : {}), source: "own" };
 }
 
 /** What the pill draws: the launcher (its name for people), the model as its list names it (none set: its default entry,
  *  else the model it is configured with), the effort, Fast. */
 export function assistantPillView(c: AssistantChat, setup: AssistantSetup, info: AssistantLaunchers | undefined, e: ModelList): PillView {
-  const launcher = info?.launchers.find((l) => l.name === setup.provider);
+  const launcher = info?.launchers.find((l) => l.name === setup.provider)
+    ?? info?.launchers.find((l) => canonicalLauncher(l.name) === canonicalLauncher(setup.provider));
   const row = currentModelRow(e.list?.models ?? [], setup.model);
   const id = setup.model || explicitLauncherModel(launcher?.model);
   const out: PillView = {

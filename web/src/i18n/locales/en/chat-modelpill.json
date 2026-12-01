@@ -16,5 +16,7 @@
   "follow_default": "Follow default",
   "undo_pick": "Undo pick",
   "provider_gone": "This provider isn't on this computer anymore",
-  "pick_dropped": "{launcher} can't run Persona chats, so this chat is back on the default"
+  "pick_dropped": "{launcher} can't run Persona chats, so this chat is back on the default",
+  "switch_launcher_hint": "Showing models for this launcher only; start a new chat to switch accounts or launchers",
+  "switch_launcher_mismatch": "Default is now {configured}; start a new chat to switch accounts or launchers"
 }

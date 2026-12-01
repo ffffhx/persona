@@ -194,6 +194,10 @@ func harnessName(agent string) string {
 		return "Codex"
 	case "agy":
 		return "Antigravity"
+	case "agy-pro":
+		return "Antigravity (Pro)"
+	case "agy-ultra":
+		return "Antigravity (Ultra)"
 	case "omp":
 		return "Oh My Pi"
 	}

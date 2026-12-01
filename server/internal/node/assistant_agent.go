@@ -59,8 +59,17 @@ func (n *Node) assistantResumeLauncher(ctx context.Context, id, launcher string,
 		return launcher, false // explicit adapter picks must be refused, not silently replaced
 	}
 	if n.runtimeAssistant(id) {
+		ownProfile := n.agySessionProfile(id, st.Launcher)
 		if n.assistantRuntime(launcher) == nil {
+			if ownProfile != "" {
+				return n.agyResumeLauncher(st.Launcher, ownProfile), true
+			}
 			return "", true
+		}
+		if ownProfile != "" {
+			if askedProfile := n.agyLauncherProfile(launcher); askedProfile != "" && askedProfile != ownProfile {
+				return n.agyResumeLauncher(st.Launcher, ownProfile), true
+			}
 		}
 		return launcher, false
 	}
@@ -92,6 +101,46 @@ func (n *Node) launcherKind(ctx context.Context, launcher string) string {
 		return ""
 	}
 	return kind
+}
+
+// agySessionProfile returns the bound Antigravity profile ("agy-pro" / "agy-ultra") for session id, or "" for others.
+func (n *Node) agySessionProfile(id, launcher string) string {
+	var exec *proto.AgyExecution
+	if row, _, ok := n.runtimes.rowOf(id); ok {
+		exec = row.AgyExecution
+		if launcher == "" {
+			launcher = row.Launcher
+		}
+	}
+	return proto.AgySessionProfile(id, launcher, exec)
+}
+
+// agyLauncherProfile returns the Antigravity profile ("agy-pro" / "agy-ultra") of launcher, or "" for others.
+func (n *Node) agyLauncherProfile(launcher string) string {
+	if p := proto.AgyLauncherProfile(launcher); p != "" {
+		return p
+	}
+	if m, ok := n.managedLauncher(launcher); ok && m.AgentType() == agyAgent {
+		for _, kv := range launcherEnvVars(m.Env) {
+			if kv[0] == "HOME" {
+				switch proto.AgyHomeProfile(proto.ExpandHome(kv[1], n.home)) {
+				case "ultra":
+					return "agy-ultra"
+				case "pro":
+					return "agy-pro"
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// agyResumeLauncher returns the launcher name that keeps an AGY conversation on ownProfile.
+func (n *Node) agyResumeLauncher(stored, ownProfile string) string {
+	if stored != "" && n.agyLauncherProfile(stored) == ownProfile {
+		return stored
+	}
+	return ownProfile
 }
 
 // launcherOr is launcher, or the conversation's own when none is given.

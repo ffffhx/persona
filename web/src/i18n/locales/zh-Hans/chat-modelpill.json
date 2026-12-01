@@ -16,5 +16,7 @@
   "follow_default": "恢复跟随默认",
   "undo_pick": "撤销单独选择",
   "provider_gone": "这台电脑上已经没有这个服务商了",
-  "pick_dropped": "「{launcher}」跑不了 Persona 对话，已换回默认"
+  "pick_dropped": "「{launcher}」跑不了 Persona 对话，已换回默认",
+  "switch_launcher_hint": "仅展示当前启动器的可选模型，换账号或启动器请新建对话",
+  "switch_launcher_mismatch": "默认已改为 {configured}，换账号或启动器请新建对话"
 }

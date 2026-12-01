@@ -4,9 +4,8 @@
 // lists; what can't, off with the hub's reason; another engine than a running chat's, off) and what a pick keeps.
 import { afterEach, describe, expect, it } from "vitest";
 import { t } from "../i18n";
-import { agentName } from "./agent-kind";
 import { NEW_CONVERSATION, pickEffort, pickLauncher, pickModel } from "./assistant-chat";
-import { assistantPick, assistantPillView, assistantSetup, type AssistantChat } from "./assistant-models";
+import { assistantPick, assistantPillView, assistantSetup, mainChatAgentMismatch, type AssistantChat } from "./assistant-models";
 import { assistantPanel, assistantPickOf } from "./assistant-panel";
 import type { LauncherModels } from "./launcher-models";
 import { panelSections } from "./model-panel";
@@ -153,21 +152,104 @@ describe("the panel's providers", () => {
     expect(providers.find((p) => p.id === "team-api")!.models).toEqual([{ id: "claude-sonnet-5-5", name: "sonnet 5.5", efforts: ALL }]);
   });
 
-  it("a chat that runs keeps its engine: another engine's providers are off with why, as in an Agent's panel; the new-chat page offers every kind", () => {
+  it("a bound running chat lists only its current launcher and models; the new-chat page offers every launcher", () => {
     const pickable = (ps: { id: string; unavailable?: string }[]) => ps.filter((p) => !p.unavailable).map((p) => p.id);
     const claudeChat = assistantPanel(assistantSetup(chat({ isMain: true }), info), info, listOf, { typed: true, engine: "claude", running: true }).providers;
-    expect(claudeChat.find((p) => p.id === "codex")).toMatchObject({ unavailable: t("chat-modelpanel.other_engine", { from: agentName("claude"), to: agentName("codex") }) });
-    expect(claudeChat.find((p) => p.id === "codex")!.typable).toBeUndefined();
-    expect(pickable(claudeChat)).toEqual(["claude", "relay", "team-api"]);
-    // the hub's own reasons stay theirs
-    expect(claudeChat.find((p) => p.id === "far-gw")!.unavailable).toBe("这个服务商不对这台电脑开放");
-    // a Codex chat: the Claude Code providers are the other engine; the one it runs on stays
+    expect(claudeChat.map((p) => p.id)).toEqual(["claude"]);
+    expect(claudeChat[0].unavailable).toBeUndefined();
+    expect(claudeChat[0].typable).toBe(true);
+    // a Codex chat: only its own codex launcher stays; other launchers and unavailable providers are omitted
     const c = chat({ session: session({ agent: "codex", launcher: "codex", model: "gpt-5.5" }) });
     const codexChat = assistantPanel(assistantSetup(c, info), info, listOf, { engine: "codex", running: true }).providers;
-    expect(pickable(codexChat)).toEqual(["codex"]);
-    expect(codexChat.find((p) => p.id === "relay")!.unavailable).toBe(t("chat-modelpanel.other_engine", { from: agentName("codex"), to: agentName("claude") }));
-    // the new-chat page runs nothing yet
+    expect(codexChat.map((p) => p.id)).toEqual(["codex"]);
+    // the new-chat page runs nothing yet: every available launcher (and unavailable list) stays visible
     expect(pickable(assistantPanel(assistantSetup(chat({ session: undefined }), info), info, listOf, { typed: true }).providers)).toEqual(["claude", "relay", "team-api", "codex"]);
+  });
+
+  it("AGY profile sessions isolate agy-ultra vs agy-pro and never mis-display a switched default account", () => {
+    const agyInfo: AssistantLaunchers = {
+      launchers: [
+        { name: "agy-ultra", source: "agy", agent: "agy", display_name: "Antigravity Ultra" },
+        { name: "agy-pro", source: "agy", agent: "agy", display_name: "Antigravity Pro" },
+        { name: "claude", source: "builtin" },
+        { name: "codex", source: "builtin", agent: "codex" },
+      ],
+      def: { provider: "agy-ultra", model: "gemini-4-ultra", effort: "high" },
+      unavailable: [{ name: "gpt-direct", kind: "api", code: "api_protocol", reason: "Responses API" }],
+    };
+    const agyLists = (name: string): ModelList => {
+      if (name === "agy-ultra") {
+        return {
+          list: {
+            agent: "agy",
+            models: [
+              { id: "gemini-4-ultra", name: "Gemini 4 Ultra", default: true, efforts: ALL },
+              { id: "gemini-4-flash", name: "Gemini 4 Flash", efforts: ALL },
+            ],
+          },
+        };
+      }
+      if (name === "agy-pro") {
+        return {
+          list: {
+            agent: "agy",
+            models: [
+              { id: "gemini-3-pro", name: "Gemini 3 Pro", default: true, efforts: ALL },
+              { id: "gemini-3-flash", name: "Gemini 3 Flash", efforts: ALL },
+            ],
+          },
+        };
+      }
+      return listOf(name);
+    };
+
+    // 1. Existing agy-ultra main chat: lists ONLY agy-ultra models, never agy-pro / codex / claude / unavailable.
+    const ultraMain = chat({
+      isMain: true,
+      config: "agy-ultra",
+      session: session({ session_id: "agy-ultra-1", agent: "agy", launcher: "agy-ultra", model: "gemini-4-ultra" }),
+    });
+    const ultraSetup = assistantSetup(ultraMain, agyInfo);
+    expect(ultraSetup).toEqual({ provider: "agy-ultra", model: "gemini-4-ultra", effort: "medium", source: "default" });
+    const ultraPanel = assistantPanel(ultraSetup, agyInfo, agyLists, { engine: "agy", running: true });
+    expect(ultraPanel.providers.map((p) => p.id)).toEqual(["agy-ultra"]);
+    expect(ultraPanel.providers[0].models?.map((m) => m.id)).toEqual(["gemini-4-ultra", "gemini-4-flash"]);
+
+    // 2. Existing agy-pro main chat after default switched to agy-ultra: detects mismatch, stays on agy-pro, lists ONLY agy-pro.
+    const proMain = chat({
+      isMain: true,
+      config: "agy-ultra",
+      session: session({ session_id: "agy-pro-1", agent: "agy", launcher: "agy-pro", model: "gemini-3-pro" }),
+    });
+    expect(mainChatAgentMismatch(proMain, agyInfo)).toEqual({
+      configuredLauncher: "agy-ultra",
+      configuredAgent: "agy-ultra",
+      actualLauncher: "agy-pro",
+      actualAgent: "agy-pro",
+    });
+    const proSetup = assistantSetup(proMain, agyInfo);
+    expect(proSetup).toEqual({ provider: "agy-pro", model: "gemini-3-pro", effort: "medium", source: "own" });
+    expect(assistantPillView(proMain, proSetup, agyInfo, agyLists("agy-pro"))).toMatchObject({
+      engine: "agy",
+      provider: "Antigravity Pro",
+      model: "Gemini 3 Pro",
+    });
+    const proPanel = assistantPanel(proSetup, agyInfo, agyLists, { engine: "agy", running: true });
+    expect(proPanel.providers.map((p) => p.id)).toEqual(["agy-pro"]);
+    expect(proPanel.providers[0].models?.map((m) => m.id)).toEqual(["gemini-3-pro", "gemini-3-flash"]);
+
+    // Even if session.launcher was stale/corrupted to agy-ultra, session_id prefix "agy-pro-" keeps it on agy-pro.
+    const staleLauncherPro = chat({
+      isMain: true,
+      config: "agy-ultra",
+      session: session({ session_id: "agy-pro-stale", agent: "agy", launcher: "agy-ultra", model: "gemini-3-pro" }),
+    });
+    expect(assistantSetup(staleLauncherPro, agyInfo)).toEqual({ provider: "agy-pro", model: "gemini-3-pro", effort: "medium", source: "own" });
+
+    // 3. Empty new conversation: all available launchers remain selectable.
+    const freshSetup = assistantSetup(chat({ session: undefined, config: "agy-ultra" }), agyInfo);
+    const freshPanel = assistantPanel(freshSetup, agyInfo, agyLists, { running: false });
+    expect(freshPanel.providers.filter((p) => !p.unavailable).map((p) => p.id)).toEqual(["agy-ultra", "agy-pro", "claude", "codex"]);
   });
 
   it("a pick whose launcher is gone stays shown, off, with why", () => {

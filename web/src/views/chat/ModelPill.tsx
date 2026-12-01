@@ -347,13 +347,13 @@ export const AssistantModelPill = memo(function AssistantModelPill({ session }: 
   const sid = session?.session_id;
   useEffect(() => (sid && mid ? onModelPicker(assistantPickerKey(mid, sid), () => setAnchor(button.current)) : undefined), [mid, sid]);
   const shown = Boolean(anchor) && Boolean(mid);
-  // every list again behind the one shown, once per opening
+  // every list again behind the one shown, once per opening (for an existing chat, only its bound launcher's list)
   useEffect(() => {
     if (!shown) return;
     void readModels(mid, setup.provider, { purpose: "assistant", again: true, first: true });
     if (supervisor) void readSuperviseDefault(mid, { again: true });
     void readAssistantLaunchers(mid, { again: true }).then(() => {
-      if (scope !== assistantCatalogScope()) return;
+      if (scope !== assistantCatalogScope() || session) return;
       for (const l of assistantLaunchers(mid).info?.launchers ?? []) if (l.name !== setup.provider) void readModels(mid, l.name, { purpose: "assistant", again: true });
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per opening
