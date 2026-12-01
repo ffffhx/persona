@@ -203,7 +203,7 @@ func (s *Service) superviseRoundAnswered(to string, res superviseRoundReply) {
 // message that went in meanwhile would run in an archived conversation that is no longer the background supervisor,
 // its task_review refused. background.mu is held.
 func (s *Service) backgroundOutgrown(ctx context.Context, cfg Settings, id string) string {
-	if backgroundKeepsContext(cfg) {
+	if !s.backgroundOn(cfg) || backgroundKeepsContext(cfg) {
 		return ""
 	}
 	r := &s.background.rounds
@@ -251,6 +251,10 @@ func (s *Service) releaseBackground(ctx context.Context, machine, id string) {
 // next try is after backgroundRetry). background.mu is held, and old is reserved (backgroundOutgrown): the caller
 // moves what waits for it (backgroundLost), which ends the reservation.
 func (s *Service) replaceBackground(ctx context.Context, cfg Settings, old, why string) string {
+	if !s.backgroundOn(cfg) {
+		s.releaseBackground(ctx, cfg.MachineID, old)
+		return old
+	}
 	r := &s.background.rounds
 	r.mu.Lock()
 	r.replacedAt = time.Now()

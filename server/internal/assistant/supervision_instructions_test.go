@@ -139,9 +139,15 @@ func TestSupervisionInstructionsFirstStartAndWarm(t *testing.T) {
 		})
 	}
 	s.noBackground = false
+	if _, err := s.startBackground(ctx); err == nil {
+		t.Fatal("startBackground succeeded even though resident background supervisor LLM is decommissioned by default")
+	}
+	setSettings(t, s, func(v *Settings) { v.MainSupervisesOwnTasks = nil })
+	enableResidentBackgroundForTest(s)
 	if _, err := s.startBackground(ctx); err != nil {
 		t.Fatal(err)
 	}
+	setSettings(t, s, func(v *Settings) { v.MainSupervisesOwnTasks = &yes })
 	f.mu.Lock()
 	got := f.sends[len(f.sends)-1]["supervision_instructions"]
 	f.mu.Unlock()

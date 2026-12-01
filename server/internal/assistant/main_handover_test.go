@@ -183,7 +183,7 @@ func TestSettingsMainSwitchHandsOverTasks(t *testing.T) {
 func TestMainTaskHandoverKeepsBackgroundSupervision(t *testing.T) {
 	s, f, todo, led, _, _ := handoverFixture(t)
 	ctx := context.Background()
-	s.noBackground = false
+	enableResidentBackgroundForTest(s)
 	f.known["conv2"], f.known["bg1"] = true, true
 	f.setSessions("server",
 		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},

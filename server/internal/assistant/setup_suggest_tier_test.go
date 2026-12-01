@@ -133,7 +133,7 @@ func TestSetupTierThresholds(t *testing.T) {
 func newTierService(t *testing.T, l proto.ManagedLauncher) (*Service, *fakeRuleEvidence) {
 	t.Helper()
 	s, ev := newRuleService(t)
-	s.noBackground = false
+	enableResidentBackgroundForTest(s)
 	if err := s.putSetting(context.Background(), launchersManagedKey, []storedLauncher{{ManagedLauncher: l}}); err != nil {
 		t.Fatal(err)
 	}

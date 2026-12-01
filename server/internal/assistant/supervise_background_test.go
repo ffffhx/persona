@@ -17,13 +17,19 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// newBackgroundService is newSupervisedService with the background supervisor on, as it is by default: the main
-// conversation conv1 handed out one task (agent s1 on box). The conversations the fake starts get ids from s101 on, so
-// the background supervisor's is not the agent's.
+// enableResidentBackgroundForTest opts a test Service into the emergency rollback resident background supervisor path.
+func enableResidentBackgroundForTest(s *Service) {
+	s.noBackground = false
+	s.background.enabled.Store(true)
+}
+
+// newBackgroundService is newSupervisedService with the resident background supervisor explicitly opted in
+// (rollback path): the main conversation conv1 handed out one task (agent s1 on box). The conversations the fake
+// starts get ids from s101 on, so the background supervisor's is not the agent's.
 func newBackgroundService(t *testing.T) (*Service, *fakeHub, Todo) {
 	t.Helper()
 	s, f, todo := newSupervisedService(t)
-	s.noBackground = false
+	enableResidentBackgroundForTest(s)
 	f.mu.Lock()
 	f.made = 100
 	f.mu.Unlock()
@@ -317,10 +323,17 @@ func TestMainSupervisesOwnTasksSetting(t *testing.T) {
 	if cur := todoNow(s, todo.ID); cur.DoneAt != nil || cur.Supervision.Supervisor != "conv1" {
 		t.Fatalf("the task changed with the setting: %+v %+v", cur, cur.Supervision)
 	}
-	// What the background supervisor was sent before the switch it may still finish.
+	// Once switched off (hot-disabled), the old background supervisor immediately loses permission to review/mutate tasks.
+	if s.backgroundSupervises(ctx, bg, todoNow(s, todo.ID)) {
+		t.Fatal("disabled background supervisor must not retain supervision permission")
+	}
 	if _, err := runJSON(t, s, bg, "task_review", map[string]any{"todo_id": todo.ID, "verdict": "accepted", "note": "好了",
+		"checks": completeReviewChecks(todoNow(s, todo.ID))}); err == nil {
+		t.Fatal("disabled background supervisor was still allowed to review after hot-disable")
+	}
+	if _, err := runJSON(t, s, "conv1", "task_review", map[string]any{"todo_id": todo.ID, "verdict": "accepted", "note": "好了",
 		"checks": completeReviewChecks(todoNow(s, todo.ID))}); err != nil {
-		t.Fatalf("the background supervisor finishing what it was sent: %v", err)
+		t.Fatalf("the main conversation finishing after hot-disable: %v", err)
 	}
 }
 
@@ -495,7 +508,7 @@ func TestDigestToWithBackgroundSupervisor(t *testing.T) {
 func TestAsksOfUnledTasksGoToTheBackgroundSupervisor(t *testing.T) {
 	e := newRouteEnv(t, nil, true)
 	ctx := context.Background()
-	e.s.noBackground = false
+	enableResidentBackgroundForTest(e.s)
 	e.f.known["bg1"] = true
 	convs := []proto.Session{{SessionID: "conv1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle},
 		{SessionID: "lead1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle},
@@ -566,7 +579,7 @@ func TestAsksOfUnledTasksGoToTheBackgroundSupervisor(t *testing.T) {
 // Without leader conversations a card is the user's as it comes, background supervisor or not.
 func TestBackgroundSupervisorAloneDoesNotRouteAsks(t *testing.T) {
 	e := newRouteEnv(t, nil, false)
-	e.s.noBackground = false
+	enableResidentBackgroundForTest(e.s)
 	setSettings(t, e.s, func(v *Settings) { v.BackgroundSupervisor, v.BackgroundSupervisorMachineID = "bg1", "server" })
 	if _, _, _, ok := e.s.askLadder(context.Background(), "mac", "worker-1"); ok {
 		t.Fatal("a card is routed with no leader conversation")
@@ -750,7 +763,7 @@ func TestGoldenBackgroundSupervisor(t *testing.T) {
 	s := newTestService(t, bare)
 	s.kb.dir = "<hub>/data"
 	off := s.claudeMD(context.Background(), "server", false)
-	s.noBackground = false
+	enableResidentBackgroundForTest(s)
 	on := s.claudeMD(context.Background(), "server", false)
 	golden(t, "assistant_claude_md.background", on)
 	for _, common := range []string{off, on} {

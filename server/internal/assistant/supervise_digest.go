@@ -104,14 +104,23 @@ func (s *Service) sendDigest(ctx context.Context) {
 	var leaderOrder []TodoAgent
 	gone := map[string]bool{}      // leaders whose conversation is not there: their signals go to the main one
 	s.rehomeLeaderlessWorkers(ctx) // a worker whose leader's task closed gets a supervisor that can act, before routing
-	if s.backgroundNeeded(here, list) {
-		// The background supervisor is made the first time a signal is for it, and again when it is gone. One that
-		// cannot start leaves here as it was: the gone check below sends its signals to the main conversation.
-		id, was := s.ensureBackground(ctx)
-		if id != "" {
-			here = s.settings(ctx)
+	// Resident BackgroundSupervisor LLM session is off by default (decommissioned). When explicitly enabled for
+	// rollback, ensure/replace it as before; while disabled, never auto-create or wake it and rescue any signals
+	// left queued on a legacy BackgroundSupervisor id to Main.
+	if s.backgroundOn(here) {
+		if s.backgroundNeeded(here, list) {
+			bg, old := s.ensureBackground(ctx)
+			if bg != "" {
+				here = s.settings(ctx) // BackgroundSupervisor is now bg
+			}
+			if old != "" && old != bg {
+				if lost := s.backgroundLost(ctx, old, cmp.Or(bg, here.Main), web); len(lost) > 0 {
+					list = mergeSignals(lost, list)
+				}
+			}
 		}
-		if lost := s.backgroundLost(ctx, was, cmp.Or(id, here.Main), web); len(lost) > 0 { // what waited for the one that is gone goes out with these
+	} else if here.BackgroundSupervisor != "" && here.BackgroundSupervisor != here.Main {
+		if lost := s.backgroundLost(ctx, here.BackgroundSupervisor, here.Main, web); len(lost) > 0 {
 			list = mergeSignals(lost, list)
 		}
 	}
@@ -231,7 +240,12 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 		s.agentDecisionRepliesTold(ctx, kept)
 		s.turnsTold(ctx, holds) // and how a turn ended: kept went, the rest of them was said the same within the window
 	}()
-	background := to != here.Main && to == here.BackgroundSupervisor // the leader's message, told that the tasks are not its own (supervise_background.go)
+	// Defensive guard: never wake a legacy BackgroundSupervisor LLM session while decommissioned.
+	bgOn := s.backgroundOn(here)
+	if !bgOn && to != here.Main && to == here.BackgroundSupervisor && here.Main != "" {
+		to = here.Main
+	}
+	background := bgOn && to != here.Main && to == here.BackgroundSupervisor // the leader's message, told that the tasks are not its own (supervise_background.go)
 	leader := background || to != here.Main && s.isLeader(ctx, to)
 	fresh := background && !backgroundKeepsContext(here) // a round that starts from the first turn (supervise_round.go)
 	render := func(list []prompts.SuperviseEntry) string {

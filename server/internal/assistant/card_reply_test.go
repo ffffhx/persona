@@ -41,7 +41,7 @@ func cardReplySendsTo(f *fakeHub, conv string) []map[string]any {
 func setupBackgroundSupervisor(t *testing.T, s *Service, f *fakeHub) string {
 	t.Helper()
 	bg := "bg_sup"
-	s.noBackground = false
+	enableResidentBackgroundForTest(s)
 	setSettings(t, s, func(v *Settings) {
 		v.BackgroundSupervisor = bg
 		v.BackgroundSupervisorMachineID = "server"

@@ -2,8 +2,12 @@ package assistant
 
 import (
 	"context"
+	"errors"
 	"maps"
+	"os"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -38,27 +42,48 @@ const purposeSupervise = "assistant.supervise"
 // conversation meanwhile).
 var backgroundGrace, backgroundRetry = 2 * time.Minute, 10 * time.Minute
 
+// envResidentBackgroundSupervisor is the emergency rollback opt-in env toggle for the decommissioned resident
+// background supervisor LLM session. Unset / false by default.
+const envResidentBackgroundSupervisor = "PERSONA_RESIDENT_BACKGROUND_SUPERVISOR"
+
 // backgroundBook holds the background supervisor's start still: one at a time, and not again right after a failure.
 // rounds is what its rounds' answers said (supervise_round.go), under its own lock.
+// enabled is an in-process opt-in (used by tests / runtime rollback) that defaults to false (decommissioned).
 type backgroundBook struct {
 	mu       sync.Mutex
 	failedAt time.Time
 	rounds   superviseRounds
+	enabled  atomic.Bool
 }
 
-// backgroundOn: the background supervisor is on with settings cfg (assistant.main_supervises_own_tasks is not on).
+// residentBackgroundEnabled reports whether the resident background supervisor LLM session has been explicitly
+// opted back in (off by default).
+func (s *Service) residentBackgroundEnabled() bool {
+	if s.background.enabled.Load() {
+		return true
+	}
+	v := strings.TrimSpace(os.Getenv(envResidentBackgroundSupervisor))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+// backgroundOn reports whether the resident background supervisor LLM session is active.
+// Off by default (decommissioned); requires an explicit opt-in and still honors noBackground and
+// assistant.main_supervises_own_tasks so turning it off takes effect immediately without restart.
 func (s *Service) backgroundOn(cfg Settings) bool {
-	return !s.noBackground && (cfg.MainSupervisesOwnTasks == nil || !*cfg.MainSupervisesOwnTasks)
+	return !s.noBackground &&
+		(cfg.MainSupervisesOwnTasks == nil || !*cfg.MainSupervisesOwnTasks) &&
+		s.residentBackgroundEnabled()
 }
 
-// mainSupervisesOwnTasks is assistant.main_supervises_own_tasks in effect: the main conversation follows up its own
-// tasks itself (off by default: the background supervisor does).
+// mainSupervisesOwnTasks reports whether the main conversation follows up its own tasks (true by default while the
+// resident background supervisor LLM session is decommissioned).
 func (s *Service) mainSupervisesOwnTasks(ctx context.Context) bool {
 	return !s.backgroundOn(s.settings(ctx))
 }
 
-// ownSupervisor is the conversation that gets the signals of the tasks no leader supervises, with settings cfg: the
-// background supervisor while it is on and there is one on the assistant's machine, else the main conversation.
+// ownSupervisor returns the conversation that receives signals for tasks with no leader: cfg.Main while the resident
+// background supervisor is off (default), or the active background supervisor on the assistant's machine when
+// explicitly opted back in.
 func (s *Service) ownSupervisor(cfg Settings) string {
 	if id := cfg.BackgroundSupervisor; s.backgroundOn(cfg) && id != "" && id != cfg.Main && cfg.BackgroundSupervisorMachineID == cfg.MachineID {
 		return id
@@ -67,7 +92,7 @@ func (s *Service) ownSupervisor(cfg Settings) string {
 }
 
 // isBackground: conversation id is the one kept as the background supervisor, on or off. It stays listed, is neither
-// archived nor made a leader, and may finish what it was sent before the setting was switched off.
+// archived nor made a leader.
 func (s *Service) isBackground(ctx context.Context, id string) bool {
 	if id == "" {
 		return false
@@ -76,11 +101,15 @@ func (s *Service) isBackground(ctx context.Context, id string) bool {
 	return id != cfg.Main && cfg.BackgroundSupervisor == id
 }
 
-// backgroundSupervises: conversation self is the background supervisor and task t is one whose signals it gets: a
-// supervised task whose ledger names no current leader conversation and no task leader's agent. It may review it,
-// change its scope, answer and escalate its cards and speak to its agent as the task's own supervisor does.
+// backgroundSupervises: conversation self is the active background supervisor (only while backgroundOn is true) and
+// task t is one whose signals it gets: a supervised task whose ledger names no current leader conversation and no task
+// leader's agent. Once disabled (including hot disable), a legacy background supervisor immediately loses permission
+// to review, cancel, change scope, answer cards, or otherwise mutate tasks.
 func (s *Service) backgroundSupervises(ctx context.Context, self string, t Todo) bool {
 	if t.Origin == "" || t.Supervision == nil || !s.isBackground(ctx, self) {
+		return false
+	}
+	if !s.backgroundOn(s.settings(ctx)) {
 		return false
 	}
 	sup := t.Supervision.Supervisor
@@ -99,18 +128,21 @@ func (s *Service) followUpWords(ctx context.Context, self string) string {
 	return "you get a supervision message (📋) when it needs you, and close it with task_review"
 }
 
-// ensureBackground is the background supervisor to send to now, made if there is none yet or the one there was is
-// gone; "" while it is off, there is no main conversation or machine, or it cannot start (its tasks' signals then go
-// to the main conversation, and the start is tried again after backgroundRetry). gone is the one it found gone (on
-// another machine than the assistant's now, or no longer listed), or the one it replaced because its rounds can no
-// longer start from its first turn (backgroundOutgrown, supervise_round.go), whose queued message the caller takes
-// back (backgroundLost).
+// ensureBackground returns the background supervisor to send to now when explicitly enabled (starting/replacing it if
+// needed). While disabled (the default), it never creates or wakes a resident BackgroundSupervisor LLM session, and
+// returns any legacy BackgroundSupervisor id as gone so stranded queue entries are rescued to the main conversation.
 func (s *Service) ensureBackground(ctx context.Context) (id, gone string) {
 	b := &s.background
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	cfg := s.settings(ctx)
-	if !s.backgroundOn(cfg) || cfg.Main == "" || cfg.MachineID == "" {
+	if !s.backgroundOn(cfg) {
+		if cfg.BackgroundSupervisor != "" && cfg.BackgroundSupervisor != cfg.Main {
+			return "", cfg.BackgroundSupervisor
+		}
+		return "", ""
+	}
+	if cfg.Main == "" || cfg.MachineID == "" {
 		return "", ""
 	}
 	if id := s.ownSupervisor(cfg); id != cfg.Main {
@@ -152,6 +184,14 @@ func (s *Service) backgroundLost(ctx context.Context, old, to, web string) []sup
 	if old == "" || old == to {
 		return nil
 	}
+	if to == "" {
+		// No destination conversation (e.g. Main not set yet): never silently discard queued signals or messages.
+		r := &s.relays
+		r.mu.Lock()
+		delete(r.replacing, old)
+		r.mu.Unlock()
+		return nil
+	}
 	b := &s.supervise
 	b.mu.Lock()
 	lost := b.queued[old]
@@ -161,6 +201,7 @@ func (s *Service) backgroundLost(ctx context.Context, old, to, web string) []sup
 	r := &s.relays
 	r.mu.Lock()
 	if s.relayLocked(ctx) && len(r.st.Queue[old]) > 0 && !r.draining[old] {
+		var kept []relayMsg
 		for _, msg := range r.st.Queue[old] {
 			if msg.Tool == superviseTool && len(lost) > 0 {
 				continue // told again from its signals
@@ -168,9 +209,15 @@ func (s *Service) backgroundLost(ctx context.Context, old, to, web string) []sup
 			if to != "" {
 				r.st.Queue[to] = append(r.st.Queue[to], msg)
 				moved++
+			} else {
+				kept = append(kept, msg)
 			}
 		}
-		delete(r.st.Queue, old)
+		if len(kept) > 0 {
+			r.st.Queue[old] = kept
+		} else {
+			delete(r.st.Queue, old)
+		}
 		s.saveRelayLocked()
 	}
 	delete(r.replacing, old)
@@ -191,21 +238,23 @@ func (s *Service) backgroundLost(ctx context.Context, old, to, web string) []sup
 	return lost
 }
 
-// backgroundStranded, from the watch loop: a message still queued for a background supervisor that is gone would wait
-// for ever when no new signal comes for it. Its signals go back among the pending ones, and the next digest sends them
-// to a new background supervisor, or to the main conversation; a message whose signals are not known (queued before a
-// restart) waits for the main conversation instead.
+// backgroundStranded, from the watch loop: rescues any message still queued for a legacy background supervisor
+// from before decommissioning, moving it to the main conversation so nothing waits forever. Never deletes the
+// queue while cfg.Main is empty.
 func (s *Service) backgroundStranded(ctx context.Context) {
 	cfg := s.settings(ctx)
 	id := cfg.BackgroundSupervisor
-	if id == "" || id == cfg.Main {
+	if id == "" || cfg.Main == "" || id == cfg.Main {
 		return
 	}
 	b := &s.supervise
 	b.mu.Lock()
 	waiting := len(b.queued[id]) > 0
 	b.mu.Unlock()
-	if !waiting && s.queuedFor(id) == 0 || cfg.BackgroundSupervisorMachineID == cfg.MachineID && s.backgroundThere(ctx, cfg, id) {
+	if !waiting && s.queuedFor(id) == 0 {
+		return
+	}
+	if s.backgroundOn(cfg) && cfg.BackgroundSupervisorMachineID == cfg.MachineID && s.backgroundThere(ctx, cfg, id) {
 		return
 	}
 	b.dedupMu.Lock()
@@ -281,11 +330,12 @@ func (s *Service) backgroundFresh(cfg Settings, id string) bool {
 	return id != "" && id == cfg.BackgroundSupervisor && at != nil && time.Since(*at) < backgroundGrace
 }
 
-// startBackground starts the background supervisor on the assistant's machine with what it is for
-// (prompts/assistant/supervisor_start), under its own model purpose, and keeps its id in the settings (replacing one
-// that is gone). It is listed with the scheduled tasks' conversations (origin task), titled in the owner's language,
-// and its turns are held from the pushes as a supervision message's are.
+// startBackground starts the background supervisor on the assistant's machine when explicitly opted back in.
+// Refuses with an error while decommissioned (default).
 func (s *Service) startBackground(ctx context.Context) (string, error) {
+	if !s.backgroundOn(s.settings(ctx)) {
+		return "", errors.New("resident background supervisor LLM session is disabled")
+	}
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 100*time.Second)
 	defer cancel()
 	sctx = context.WithValue(sctx, supervisionStartup{}, true)
@@ -309,8 +359,12 @@ func (s *Service) startBackground(ctx context.Context) (string, error) {
 	return c.SessionID, nil
 }
 
-// backgroundNeeded: one of the signals list would go to the background supervisor if there were one (digestTo).
+// backgroundNeeded reports whether one of the signals in list would route to the background supervisor when enabled.
+// Returns false while decommissioned (default).
 func (s *Service) backgroundNeeded(cfg Settings, list []superviseSignal) bool {
+	if !s.backgroundOn(cfg) {
+		return false
+	}
 	const probe = "\x00background"
 	cfg.BackgroundSupervisor, cfg.BackgroundSupervisorMachineID = probe, cfg.MachineID
 	for _, g := range list {

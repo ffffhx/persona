@@ -439,7 +439,7 @@ func TestBackgroundRoundAsksTheOwnerWithNeedsUser(t *testing.T) {
 			posts := func() []string { return nil }
 			if bot {
 				s, f, todo, posts, _ = conclusionService(t, false)
-				s.noBackground = false
+				enableResidentBackgroundForTest(s)
 				f.mu.Lock()
 				f.made = 100
 				f.mu.Unlock()

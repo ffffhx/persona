@@ -394,7 +394,7 @@ func TestSettingsTool(t *testing.T) {
 func TestBoolSettingsSet(t *testing.T) {
 	ctx := context.Background()
 	s := newTestService(t, newFakeHub().withMachine())
-	s.noBackground = false // assistant.main_supervises_own_tasks is the setting's own, as on a hub
+	enableResidentBackgroundForTest(s) // opt in to test toggling assistant.main_supervises_own_tasks
 	tool := func(args string) (string, bool) {
 		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: "c1"})
 		return r.Content[0].Text, r.IsError

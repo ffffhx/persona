@@ -34,7 +34,7 @@ func newRoundService(t *testing.T) (*Service, *fakeHub, Todo, Store) {
 	t.Helper()
 	st := planUpdateStore{&planMemStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}}
 	s, f, todo := newSupervisedServiceOn(t, st)
-	s.noBackground = false
+	enableResidentBackgroundForTest(s)
 	f.mu.Lock()
 	f.made = 100
 	f.mu.Unlock()
@@ -357,7 +357,7 @@ func TestBackgroundQueuedWakeAfterManagerRestart(t *testing.T) {
 	f.settings = nil // the new manager reads its settings from the database, as on a hub
 	f.mu.Unlock()
 	again := newServiceOn(t, f, st)
-	again.noBackground = false
+	enableResidentBackgroundForTest(again)
 	stopHolds(t, again)
 	if again.queuedFor(bg) != 1 {
 		t.Fatal("the queue did not outlive the restart")

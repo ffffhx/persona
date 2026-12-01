@@ -879,6 +879,17 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 			msg := q[0]
 			b.mu.Unlock()
 			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			// Never wake a disabled legacy background supervisor when it turns idle; release draining and rescue to Main.
+			if cfg := s.settings(ctx); cfg.BackgroundSupervisor != "" && id == cfg.BackgroundSupervisor && id != cfg.Main && !s.backgroundOn(cfg) {
+				cancel()
+				b.mu.Lock()
+				delete(b.draining, id)
+				b.mu.Unlock()
+				if cfg.Main != "" {
+					s.backgroundStranded(context.Background())
+				}
+				return
+			}
 			// A needs notice may have been answered on the phone after it queued while the agent's node still
 			// reported blocked (#4332): ask the task once more right before it would interrupt. A node that cannot
 			// be reached is not an answer, so its notice stays queued for a later drain.
