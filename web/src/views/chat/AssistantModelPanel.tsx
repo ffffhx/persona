@@ -188,6 +188,7 @@ export function AssistantModelPanel({ chat, mid, anchor, onClose }: { chat: Assi
       providers={providers}
       state={state}
       scope="assistant"
+      currentLauncher={setup.provider}
       quotas={quotas}
       onPick={onPick}
       onApplyCurrent={onApplyCurrent}

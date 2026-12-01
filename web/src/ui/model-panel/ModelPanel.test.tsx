@@ -107,6 +107,8 @@ afterEach(() => {
 });
 
 interface Opts {
+  scope?: "agent" | "assistant";
+  currentLauncher?: string;
   providers?: PanelProvider[];
   state?: PanelState;
   onPick?: (c: unknown) => Promise<boolean>;
@@ -129,7 +131,8 @@ async function open(o: Opts = {}) {
         onClose={onClose}
         providers={extra.providers ?? o.providers ?? [claude(), codex()]}
         state={extra.state ?? o.state ?? baseState}
-        scope="agent"
+        scope={o.scope ?? "agent"}
+        currentLauncher={extra.currentLauncher ?? o.currentLauncher}
         onPick={onPick}
         onApplyCurrent={onApplyCurrent}
         onReload={o.onReload}
@@ -164,6 +167,70 @@ function type(el: HTMLInputElement, value: string) {
   });
 }
 const stored = (kind: "favorites" | "recent" | "overrides") => JSON.parse(localStorage.getItem(panelStoreKey("agent", kind)) ?? "null");
+
+describe("assistant launcher groups", () => {
+  const agy = (id: string): PanelProvider => ({
+    id, name: id, engine: "agy", defaultModel: "existing-model",
+    models: [{ id: "gemini", name: "Gemini", efforts: [] }],
+  });
+  const providers = [agy("agy"), codex(), agy("agy-ultra"), agy("agy-pro"), claude()];
+  const launchers = () => [...document.querySelectorAll<HTMLElement>("[data-panel-launcher]")];
+  const openAssistant = (o: Opts = {}) => open({ scope: "assistant", providers, ...o });
+
+  it("pins the active launcher above recent launchers and groups AGY under one heading", async () => {
+    localStorage.setItem(panelStoreKey("assistant", "recent"), JSON.stringify([{ provider: "codex", model: "gpt-5.5" }]));
+    await openAssistant();
+    expect(launchers().map((el) => el.dataset.panelLauncher)).toEqual(["claude", "codex", "agy-pro", "agy-ultra", "agy"]);
+    expect(launchers().filter((el) => el.getAttribute("aria-expanded") === "true")).toEqual([launcher("claude")]);
+    const group = document.querySelector('[role="group"][aria-label="AGY"]')!;
+    expect(group.querySelectorAll("[data-panel-launcher]")).toHaveLength(3);
+    expect(launcher("agy").textContent).toContain("默认");
+    expect(launcher("agy").textContent).toContain("Pro 配置");
+    expect(launcher("agy-ultra").textContent).toContain("Ultra 配置");
+    expect(group.textContent).not.toContain("existing-model");
+  });
+
+  it("opens the active AGY variant when the launcher arrives before its current model", async () => {
+    const { render } = await openAssistant({ state: { current: null, recommended: [] } });
+    act(() => render({ currentLauncher: "agy-ultra" }));
+    expect(launchers()[0]).toBe(launcher("agy-ultra"));
+    expect(launchers().filter((el) => el.getAttribute("aria-expanded") === "true")).toEqual([launcher("agy-ultra")]);
+  });
+
+  it("searches launcher and model labels live, expands matches, and restores manual folds", async () => {
+    const { onPick } = await openAssistant({ header: <span data-strip>pick</span> });
+    expect(search().compareDocumentPosition(document.querySelector("[data-strip]")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    act(() => launcher("agy").click());
+    type(search(), "Gemini");
+    expect(launchers().map((el) => el.dataset.panelLauncher)).toEqual(["agy-pro", "agy-ultra", "agy"]);
+    expect(launchers().every((el) => el.getAttribute("aria-expanded") === "true")).toBe(true);
+    type(search(), "ultra gemini");
+    expect(launchers()).toEqual([launcher("agy-ultra")]);
+    act(() => row("Gemini").click());
+    expect(onPick).toHaveBeenCalledWith({ provider: "agy-ultra", model: "gemini" });
+    await flush();
+    type(search(), "");
+    expect(launcher("agy").getAttribute("aria-expanded")).toBe("true");
+    expect(launcher("agy-ultra").getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("keeps a failed catalog's skeleton and retry inside its collapsed summary", async () => {
+    const onReload = vi.fn();
+    const error = "HTTP 502";
+    const failed = { ...agy("agy-ultra"), error, models: null };
+    const { render } = await openAssistant({ providers: [failed, claude()], onReload });
+    const summary = launcher("agy-ultra").parentElement!;
+    expect(summary.querySelector('[aria-label="HTTP 502"]')).not.toBeNull();
+    expect(summary.textContent).not.toContain(error);
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    act(() => summary.querySelector<HTMLButtonElement>('button[title="HTTP 502"]')!.click());
+    expect(onReload).toHaveBeenCalledExactlyOnceWith("agy-ultra");
+    expect(launcher("agy-ultra").getAttribute("aria-expanded")).toBe("false");
+    act(() => render({ providers: [{ ...failed, error: undefined, loading: true }, claude()] }));
+    expect(summary.querySelectorAll("button")).toHaveLength(1);
+    expect(row("Opus")).toBeTruthy();
+  });
+});
 
 describe("the model panel", () => {
   it("opens only the current launcher and leaves every launcher summary visible", async () => {

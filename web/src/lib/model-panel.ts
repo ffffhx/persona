@@ -57,6 +57,8 @@ export interface PanelProvider {
   id: string;
   /** What the rail tooltip, group header and second lines call it. */
   name: string;
+  /** Additional launcher/profile labels shown in the assistant picker. */
+  searchTerms?: string[];
   /** The engine it runs (AgentMark ids): claude, codex, agy…; one of Paseo's providers is that provider (grok…, #8142). */
   engine: string;
   /** What the engine is called when the app has no name of its own for it: the session's own provider's label ("Grok",
@@ -254,8 +256,8 @@ export function rowCustomizable(row: Pick<PanelRow, "kind" | "current" | "provid
 
 /** The search (every word, any case): the model's name, id, the model it stands for, the spellings folded into it, its
  *  description, the provider's name. */
-export function matchesQuery(provider: Pick<PanelProvider, "name">, model: Pick<PanelModel, "id" | "name" | "resolved" | "aliases" | "description">, query: string): boolean {
-  return matches([model.name, model.id, model.resolved, ...(model.aliases ?? []), model.description, provider.name], query);
+export function matchesQuery(provider: Pick<PanelProvider, "name" | "searchTerms">, model: Pick<PanelModel, "id" | "name" | "resolved" | "aliases" | "description">, query: string): boolean {
+  return matches([model.name, model.id, model.resolved, ...(model.aliases ?? []), model.description, provider.name, ...(provider.searchTerms ?? [])], query);
 }
 
 /** What the list shows: one rail cell's view. A search shows "all" whatever cell is on. */

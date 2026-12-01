@@ -15,14 +15,16 @@ import {
   type PanelProvider,
   type PanelRow,
   type PanelScope,
+  type PanelSection,
   type PanelState,
 } from "../../lib/model-panel";
-import { launcherSections, launcherSearch, quickPicks } from "../../lib/launcher-column";
+import { assistantLauncherGroups, launcherSections, launcherSearch, quickPicks } from "../../lib/launcher-column";
 import { navigate } from "../../lib/router";
 import type { LauncherQuotaAnswer } from "../../lib/quota";
 import { hasFinePointer, keyboardFrame } from "../../lib/viewport";
 import { settingsHref } from "../../views/settings/nav";
-import { cx, Spinner } from "../atoms";
+import { Collapse, cx, Spinner } from "../atoms";
+import { CountBadge } from "../CountBadge";
 import { Icon } from "../icons";
 import { NARROW_QUERY, returnFocus, SHEET_QUERY, useMedia } from "../overlay";
 import { Flyout, type FlyoutMode } from "./Flyout";
@@ -37,6 +39,8 @@ export interface ModelPanelProps {
   providers: PanelProvider[];
   state: PanelState;
   scope: PanelScope;
+  /** The assistant can know the active launcher before its catalog resolves a model. */
+  currentLauncher?: string;
   /** Applies a whole setup (a row, a favorite, a recent entry); true when it was applied: the panel then records it in
    *  Recent and closes. false: the caller has said why; the panel stays open with the old setup. */
   onPick: (config: PanelConfig) => Promise<boolean>;
@@ -95,9 +99,13 @@ interface Geometry {
 
 const rowsOf = (list: HTMLElement | null) => (list ? [...list.querySelectorAll<HTMLElement>("[data-panel-row], [data-panel-launcher]")] : []);
 
-export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, onApplyCurrent, onReload, onForget, quotas, currentExtra, header, follow, presets, onPreset, engines, onHelp, onConfigure, held }: ModelPanelProps): ReactNode {
+export function ModelPanel({ anchor, onClose, providers, state, scope, currentLauncher, onPick, onApplyCurrent, onReload, onForget, quotas, currentExtra, header, follow, presets, onPreset, engines, onHelp, onConfigure, held }: ModelPanelProps): ReactNode {
   const store = usePanelStore(scope);
   const listId = useId();
+  const assistant = scope === "assistant";
+  const active = currentLauncher ?? state.current?.provider;
+  const [foldOverrides, setFoldOverrides] = useState<Record<string, boolean>>({});
+  const [searchFolds, setSearchFolds] = useState<ReadonlySet<string>>(new Set());
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set(state.current ? [state.current.provider] : []));
   const [query, setQuery] = useState("");
   // families unfolded during this opening ("Earlier versions"); a new opening starts folded again
@@ -116,9 +124,10 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
     }),
     [providers, state, query, store.favorites, store.recent, store.overrides, presets, openFamilies],
   );
-  const sections = useMemo(() => launcherSections(input), [input]);
+  const groups = useMemo(() => assistant ? assistantLauncherGroups(input, active) : [], [assistant, input, active]);
+  const sections = useMemo(() => assistant ? groups.flatMap((g) => g.sections) : launcherSections(input), [assistant, groups, input]);
   const quick = useMemo(() => quickPicks(input), [input]);
-  const found = useMemo(() => (searching ? launcherSearch(input) : []), [input, searching]);
+  const found = useMemo(() => (searching && !assistant ? launcherSearch(input) : []), [input, searching, assistant]);
   const presetSections = useMemo(() => panelSections({ ...input, view: { kind: "all" } }).filter((s) => s.kind === "presets"), [input]);
   const matches = providers.filter((p) =>
     query
@@ -141,10 +150,11 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
       if (!next.delete(key)) next.add(key);
       return next;
     });
-  const rows = useMemo(
-    () => (searching ? found : [...quick, ...presetSections.flatMap((s) => s.rows), ...sections.filter((s) => expanded.has(s.provider!.id)).flatMap((s) => s.rows)]),
-    [searching, found, quick, presetSections, sections, expanded],
-  );
+  const isExpanded = (id: string) => assistant
+    ? searching ? !searchFolds.has(id) : foldOverrides[id] ?? (id === active)
+    : expanded.has(id);
+  const visibleRows = sections.filter((s) => isExpanded(s.provider!.id)).flatMap((s) => s.rows);
+  const rows = searching ? (assistant ? visibleRows : found) : [...quick, ...presetSections.flatMap((s) => s.rows), ...visibleRows];
 
   const panel = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
@@ -477,9 +487,99 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
       />
     );
   };
+  const renderSection = (s: PanelSection) => {
+    const id = s.provider!.id;
+    const open = isExpanded(id);
+    const toggle = () => {
+      if (!assistant) return toggleLauncher(id);
+      setFly(null);
+      if (searching) {
+        setSearchFolds((folds) => {
+          const next = new Set(folds);
+          if (!next.delete(id)) next.add(id);
+          return next;
+        });
+      } else setFoldOverrides((now) => ({ ...now, [id]: !open }));
+    };
+    const body = (
+      <div className="ml-2 border-l border-line pl-1">
+        {s.loading && !assistant && (
+          <div role="status" className="flex items-center gap-2 px-3 py-2 text-[12px] text-ink-3">
+            <Spinner size={12} />
+            {t("ui-modelpanel.loading")}
+          </div>
+        )}
+        {s.blocks
+          ? s.blocks.map((b) =>
+              b.family ? (
+                <div key={b.key} role="group" aria-label={b.family.label} data-panel-family={b.family.key}>
+                  <div className="flex min-w-0 items-center gap-2 px-3 pt-1.5 pb-0.5">
+                    <span aria-hidden className="min-w-0 truncate text-submeta leading-[1.4] text-ink-3">
+                      {b.family.label}
+                    </span>
+                    {b.older > 0 && (
+                      <button
+                        type="button"
+                        aria-expanded={Boolean(b.open)}
+                        aria-label={
+                          b.open
+                            ? t("ui-modelpanel.hide_older_of", {
+                                family: b.family.label,
+                              })
+                            : t("ui-modelpanel.older_of", {
+                                family: b.family.label,
+                                count: b.older,
+                              })
+                        }
+                        data-panel-fold={b.key}
+                        disabled={picking}
+                        onClick={() => toggleFamily(b.key)}
+                        className="ml-auto flex shrink-0 items-center gap-0.5 rounded-control px-1.5 py-0.5 text-submeta leading-[1.4] whitespace-nowrap text-ink-3 transition-colors duration-150 outline-none enabled:hover:bg-hover-2 enabled:hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed"
+                      >
+                        {b.open
+                          ? t("ui-modelpanel.hide_older")
+                          : t("ui-modelpanel.older", {
+                              count: b.older,
+                            })}
+                        <Icon name="chevron" size={11} className={cx("shrink-0 transition-transform duration-150", b.open && "rotate-180")} />
+                      </button>
+                    )}
+                  </div>
+                  {b.rows.map(renderRow)}
+                </div>
+              ) : (
+                <div key={b.key}>{b.rows.map(renderRow)}</div>
+              ),
+            )
+          : s.rows.map(renderRow)}
+      </div>
+    );
+    return (
+      <div key={s.key} role="group" aria-label={s.provider!.name} data-panel-section="provider">
+        <LauncherRow
+          provider={s.provider!}
+          state={state}
+          quota={quotas?.[s.provider!.id]}
+          expanded={open}
+          assistant={assistant}
+          activeLauncher={active}
+          frozen={picking}
+          onToggle={toggle}
+          onReload={onReload}
+          onHelp={onHelp}
+        />
+        {assistant ? <Collapse open={open} lazy>{body}</Collapse> : open && body}
+      </div>
+    );
+  };
+  const quickGroup = !searching && quick.length > 0 && (
+    <div role="group" aria-label={t("ui-modelpanel.quick_picks")} data-panel-quick className="relative mb-1 border-b border-line pb-1">
+      {quick.map(renderRow)}
+    </div>
+  );
   const flyMode = (row: PanelRow): FlyoutMode => (row.kind === "favorite" ? "favorite" : row.customized ? "customized" : "recommended");
   const loading = sections.some((s) => s.loading);
-  const empty = searching ? !found.length && !matches.length && !loading : !sections.length;
+  const empty = !assistant && searching ? !found.length && !matches.length && !loading : !sections.length;
   const notes = [
     state.busy && {
       icon: "info" as const,
@@ -527,7 +627,7 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
             animation: geo ? "model-panel-content var(--model-panel-fade) var(--model-panel-ease) var(--model-panel-fade-delay) backwards" : undefined,
           }}
         >
-          {header && <div className="shrink-0">{header}</div>}
+          {!assistant && header && <div className="shrink-0">{header}</div>}
           <div className="flex shrink-0 items-center gap-2 border-b border-line px-3.5 py-3 text-ink-3">
             <Icon name="search" size={14} className="shrink-0" />
             <input
@@ -537,6 +637,7 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
               onChange={(e) => {
                 setFly(null);
                 setQuery(e.target.value);
+                setSearchFolds(new Set());
               }}
               onKeyDown={searchKey}
               placeholder={t("ui-modelpanel.search")}
@@ -547,6 +648,7 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
               className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-3"
             />
           </div>
+          {assistant && header && <div className="shrink-0">{header}</div>}
           <div ref={body} className="flex min-h-0 min-w-0 shrink" style={{ height: geo?.body ?? BODY }}>
             <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
               <div
@@ -581,18 +683,21 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
                   <div className="w-0 min-w-full px-3 py-6 text-center text-[13px] text-ink-3">{t("ui-modelpanel.no_match")}</div>
                 ) : (
                   <>
-                    {!searching && quick.length > 0 && (
-                      <div role="group" aria-label={t("ui-modelpanel.quick_picks")} data-panel-quick className="relative mb-1 border-b border-line pb-1">
-                        {quick.map(renderRow)}
-                      </div>
-                    )}
+                    {!assistant && quickGroup}
                     {!searching &&
                       presetSections.map((s) => (
                         <div key={s.key} role="group" aria-label={t("ui-modelpanel.presets")} data-panel-section="presets">
                           {s.rows.map(renderRow)}
                         </div>
                       ))}
-                    {searching ? (
+                    {assistant ? groups.map(({ key, sections: members }) => key === "family:agy" ? (
+                      <div key={key} role="group" aria-label="AGY">
+                        <div className="flex items-center gap-2 px-3 py-1.5 text-meta font-medium">AGY
+                          <CountBadge dense tone="neutral" count={members.length} label={false} />
+                        </div>
+                        {members.map(renderSection)}
+                      </div>
+                    ) : members.map(renderSection)) : searching ? (
                       <>
                         {matches.map((p) => (
                           <LauncherRow
@@ -614,74 +719,9 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
                         {loading && <div role="status" className="flex items-center gap-2 px-3 py-2 text-label text-ink-3"><Spinner size={12} />{t("ui-modelpanel.loading")}</div>}
                       </>
                     ) : (
-                      sections.map((s) => (
-                        <div key={s.key} role="group" aria-label={s.provider!.name} data-panel-section="provider">
-                          <LauncherRow
-                            provider={s.provider!}
-                            state={state}
-                            quota={quotas?.[s.provider!.id]}
-                            expanded={expanded.has(s.provider!.id)}
-                            frozen={picking}
-                            onToggle={() => toggleLauncher(s.provider!.id)}
-                            onReload={onReload}
-                            onHelp={onHelp}
-                          />
-                          {expanded.has(s.provider!.id) && (
-                            <div className="ml-2 border-l border-line pl-1">
-                              {s.loading && (
-                                <div role="status" className="flex items-center gap-2 px-3 py-2 text-[12px] text-ink-3">
-                                  <Spinner size={12} />
-                                  {t("ui-modelpanel.loading")}
-                                </div>
-                              )}
-                              {s.blocks
-                                ? s.blocks.map((b) =>
-                                    b.family ? (
-                                      <div key={b.key} role="group" aria-label={b.family.label} data-panel-family={b.family.key}>
-                                        <div className="flex min-w-0 items-center gap-2 px-3 pt-1.5 pb-0.5">
-                                          <span aria-hidden className="min-w-0 truncate text-submeta leading-[1.4] text-ink-3">
-                                            {b.family.label}
-                                          </span>
-                                          {b.older > 0 && (
-                                            <button
-                                              type="button"
-                                              aria-expanded={Boolean(b.open)}
-                                              aria-label={
-                                                b.open
-                                                  ? t("ui-modelpanel.hide_older_of", {
-                                                      family: b.family.label,
-                                                    })
-                                                  : t("ui-modelpanel.older_of", {
-                                                      family: b.family.label,
-                                                      count: b.older,
-                                                    })
-                                              }
-                                              data-panel-fold={b.key}
-                                              disabled={picking}
-                                              onClick={() => toggleFamily(b.key)}
-                                              className="ml-auto flex shrink-0 items-center gap-0.5 rounded-control px-1.5 py-0.5 text-submeta leading-[1.4] whitespace-nowrap text-ink-3 transition-colors duration-150 outline-none enabled:hover:bg-hover-2 enabled:hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed"
-                                            >
-                                              {b.open
-                                                ? t("ui-modelpanel.hide_older")
-                                                : t("ui-modelpanel.older", {
-                                                    count: b.older,
-                                                  })}
-                                              <Icon name="chevron" size={11} className={cx("shrink-0 transition-transform duration-150", b.open && "rotate-180")} />
-                                            </button>
-                                          )}
-                                        </div>
-                                        {b.rows.map(renderRow)}
-                                      </div>
-                                    ) : (
-                                      <div key={b.key}>{b.rows.map(renderRow)}</div>
-                                    ),
-                                  )
-                                : s.rows.map(renderRow)}
-                            </div>
-                          )}
-                        </div>
-                      ))
+                      sections.map(renderSection)
                     )}
+                    {assistant && quickGroup}
                   </>
                 )}
               </div>
