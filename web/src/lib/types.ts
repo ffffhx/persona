@@ -446,6 +446,8 @@ export interface Session {
   engine_history?: EngineLeg[];
   /** Claude Code workflow runs it launched in the last day, newest first (#2935); older hubs leave it out. */
   workflows?: Workflow[];
+  /** Enrolled Pro companion local execution metadata (mirrors server/internal/proto/session.go AgyExecution). */
+  agy_execution?: { profile: string; generation?: string; request_id?: string; recovery?: string; capacity?: number; occupied?: number };
   /** Working only because of background work: its turn is over, workflows / background commands / subagents run on
    *  (#2935). Older hubs leave it out. */
   background_working?: boolean;
