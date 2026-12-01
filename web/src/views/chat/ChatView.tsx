@@ -45,7 +45,7 @@ import { t as tr } from "../../i18n";
 import { lastEditablePrompt, promptsOf, rewindBlock, rewindDone, rewindSession, rewindTarget, type RewindRestore } from "../../lib/rewind";
 import { EDIT_SEND_SETTLE_MS } from "../../lib/edit-last-key";
 import { sendDraft } from "../../lib/drafts";
-import { chatLines, freshWords, insideFold, openRecap, parseUserText, segments, type ChatLine, type UserMessage } from "../../lib/turns";
+import { chatLines, createLiveLineKeyState, freshWords, insideFold, openRecap, parseUserText, reconcileLiveLineKeys, segments, type ChatLine, type LiveLineKeyState, type UserMessage } from "../../lib/turns";
 import { foldsBackgroundRounds } from "../../lib/background-fold";
 import type { Interaction, Item, Session, Subagent } from "../../lib/types";
 import { anchoredScroll, followsAfterUnfold, jumpLabel, UNFOLD_PAUSE, type ScrollAnchor } from "../../lib/disclosure";
@@ -1400,6 +1400,14 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
     [earlier.liveItems, lastLive, outgoing, foldBackground],
   );
   lastLines.current = lines;
+  // Keep a stable React key across the live placeholder ("live") -> persisted segment ("seg:...") handoff so the DOM
+  // node updates in place instead of unmounting and remounting on the first landed item.
+  const liveKeyState = useRef<LiveLineKeyState>(createLiveLineKeyState(`${mid}/${sid}`));
+  const lineKeys = useMemo(() => {
+    const scope = `${mid}/${sid}`;
+    if (liveKeyState.current.scope !== scope) liveKeyState.current = createLiveLineKeyState(scope);
+    return reconcileLiveLineKeys(liveKeyState.current, lines);
+  }, [mid, sid, lines]);
   // a DayLine over the first line of each new calendar day (#8160); day-only keys keep them stable as pages and
   // midnight arrivals land. Days the earlier stretches already open with a divider are not repeated here.
   const dayTaken = useMemo(() => new Set(earlier.stretchDays), [earlier.stretchDays]);
@@ -2184,7 +2192,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
                       <DayLine key={d.id} date={d.date} />
                     ) : d.line.id === bannerError?.id ? null : (
                       <ChatLineView
-                        key={d.id}
+                        key={lineKeys.get(d.id) ?? d.id}
                         line={d.line}
                         mid={mid}
                         sid={sid}
@@ -2208,7 +2216,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
                 <OpenRecapLine key={row.line.id} open={open} onClose={dismissRecap} />
               ) : row.line.id === bannerError?.id ? null : (
                 <ChatLineView
-                  key={row.line.id}
+                  key={lineKeys.get(row.line.id) ?? row.line.id}
                   line={row.line}
                   // only a live line streams: the others keep their memo
                   mid={mid}

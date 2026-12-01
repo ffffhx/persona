@@ -5,7 +5,7 @@ import { api, ApiError, errorText, isAbort, READ_TIMEOUT_MS, sessionPath } from 
 import { sessionLoadError } from "../../lib/session-link";
 import { getState, listenSession, markConversationDeleted, send, type ItemsEvent } from "../../lib/store";
 import { afterPull, afterPush, FRESH_TALLY, newestItemAt, notLive as tallyNotLive, RevWatch, shouldPull, type StaleTally } from "../../lib/stale-page";
-import { mergeItems, withoutFolded } from "../../lib/turns";
+import { isInterruptNotice, mergeItems, withoutFolded } from "../../lib/turns";
 import { chosenManager, stampedHeaders } from "../../lib/manager-choice";
 import { discardFeedCache, discardMemoryPage, feedCacheScope, readFeedCache, readMemoryPage, writeFeedCache, writeMemoryPage, type FeedCache } from "../../lib/feed-cache";
 import type { Item, ItemsPage } from "../../lib/types";
@@ -21,6 +21,9 @@ const lastPulls = new Map<string, number>();
 /** After an older page fails, loadEarlier waits this long before asking again (scrolling at the top calls it on every tick), doubling up to the cap. */
 const EARLIER_RETRY_MS = 3000;
 const EARLIER_RETRY_MAX_MS = 30_000;
+/** How long ended stream text stays visible while waiting for its persisted reply item to land,
+ *  avoiding an empty-gap flash when `delta: ""` arrives ahead of `items`. */
+export const LIVE_END_HOLD_MS = 5000;
 
 /** The first page refused because reading it would start the agent: one its engine let go (Paseo's closed and archived
  *  agents), which only a watched chat reads (docs/integrations/paseo.md "Content", #8132). The subscribe that follows
@@ -127,12 +130,42 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
   useEffect(() => {
     let dead = false;
     const ctl = new AbortController();
+    let assistantLive = "";
+    let liveEndTimer: number | undefined;
+    const cancelLiveEnd = () => {
+      if (liveEndTimer !== undefined) {
+        clearTimeout(liveEndTimer);
+        liveEndTimer = undefined;
+      }
+    };
+    const clearLiveText = () => {
+      cancelLiveEnd();
+      assistantLive = "";
+      liveRaw.current = liveShown.current = "";
+      deltas.current.flush("");
+    };
+    const holdUntilLanded = (text: string) => {
+      // Flush the latest streamed text (cancelling any pending throttle frame) and keep it visible
+      // until the persisted reply item lands; a safety timer clears it if no item ever arrives.
+      deltas.current.flush(text);
+      cancelLiveEnd();
+      liveEndTimer = window.setTimeout(() => {
+        liveEndTimer = undefined;
+        if (dead) return;
+        assistantLive = "";
+        liveRaw.current = liveShown.current = "";
+        deltas.current.flush("");
+      }, LIVE_END_HOLD_MS);
+    };
     const offDeleted = onConversationDeleted((machine, session) => {
       if (machine !== mid || session !== sid) return;
       dead = true;
       ctl.abort();
       generation.current++;
       snapshot.current = null;
+      cancelLiveEnd();
+      assistantLive = "";
+      liveRaw.current = liveShown.current = "";
       setItems([]);
       setStreaming("");
       deltas.current.cancel();
@@ -220,20 +253,50 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
 
     // The live text against the newest items, after they changed (`batch`) or a delta came: the assistant's ends at
     // its reply's item; an agent's shows what of its message the latest one does not hold (lib/live-text.ts).
+    // When `delta: ""` arrives before the persisted item lands, hold the latest streamed text until that item arrives
+    // (or a turn-ending notice / safety timeout clears it) so the reply never flashes out and back in.
+    const endsAssistantLive = (i: Item) =>
+      (i.role === "assistant" && i.kind === "text")
+      || (liveEndTimer !== undefined && (Boolean(i.model_refusal) || isInterruptNotice(i)));
     const showLive = (batch?: Item[]) => {
       if (assistant) {
-        if (batch?.some((i) => i.role === "assistant" && i.kind === "text")) deltas.current.flush("");
+        if (batch?.some(endsAssistantLive)) clearLiveText();
         return;
       }
       const want = liveRaw.current && unlandedLive(liveRaw.current, latest);
-      if (!want) liveRaw.current = "";
+      if (!want) {
+        cancelLiveEnd();
+        liveRaw.current = "";
+      }
       if (want === liveShown.current) return;
       liveShown.current = want;
       if (!want || batch) deltas.current.flush(want); // the end, and what items took off, at once
       else deltas.current.push(want);
     };
     const onDelta = (text: string) => {
-      if (assistant) return applyDelta(deltas.current, text);
+      if (assistant) {
+        if (text) {
+          cancelLiveEnd();
+          assistantLive = text;
+          applyDelta(deltas.current, text);
+          return;
+        }
+        if (assistantLive) {
+          holdUntilLanded(assistantLive);
+          return;
+        }
+        applyDelta(deltas.current, "");
+        return;
+      }
+      if (!text && (liveRaw.current || liveShown.current)) {
+        const shown = liveRaw.current && unlandedLive(liveRaw.current, latest);
+        if (shown) {
+          liveShown.current = shown;
+          holdUntilLanded(shown);
+          return;
+        }
+      }
+      cancelLiveEnd();
       liveRaw.current = text;
       showLive();
     };
@@ -405,6 +468,7 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
       offDeleted();
       off();
       clearTimeout(refused);
+      cancelLiveEnd();
       deltas.current.cancel();
       clearTimeout(gapTimer.current);
       gapTimer.current = undefined; // the next session's first gap starts its own

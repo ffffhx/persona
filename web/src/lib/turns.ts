@@ -893,7 +893,7 @@ export function buildBlocks(items: Item[], background = false): Block[] {
 }
 
 /** The transcript's "Interrupted" notice: a line of its own after the exchange it stopped. */
-function isInterruptNotice(it: Item): boolean {
+export function isInterruptNotice(it: Item): boolean {
   return it.kind === "notice" && !it.task && (it.text ?? "").includes("中断"); // i18n-ignore: the transcript's interrupt notice
 }
 
@@ -1014,6 +1014,63 @@ export function chatLines(items: Item[], opts: ChatLinesOptions = {}): ChatLine[
     previous = line.seg.steps.length || line.seg.answer ? undefined : key;
   }
   return lines;
+}
+
+/**
+ * Tracks stable React keys across the live placeholder (`id: "live"`) -> persisted segment transition.
+ * When `chatLines()` emits a placeholder before the exchange's first item lands, its React key is assigned
+ * once; as soon as the persisted segment replaces it in place, that segment inherits the placeholder's key
+ * so React updates the existing DOM node instead of unmounting and remounting `<ChatLineView>`.
+ */
+export interface LiveLineKeyState {
+  scope: string;
+  nextSeq: number;
+  pending: { anchor: string; key: string } | null;
+  aliases: Map<string, string>;
+  known: Set<string>;
+}
+
+export function createLiveLineKeyState(scope = ""): LiveLineKeyState {
+  return { scope, nextSeq: 0, pending: null, aliases: new Map(), known: new Set() };
+}
+
+/**
+ * Resolves a stable React key for each top-level line in `lines`.
+ * Idempotent for repeated calls with the same `lines` (safe under React StrictMode double renders).
+ */
+export function reconcileLiveLineKeys(state: LiveLineKeyState, lines: readonly ChatLine[]): Map<string, string> {
+  const liveIdx = lines.findIndex((l) => l.kind === "segment" && l.id === "live");
+  if (liveIdx >= 0) {
+    const anchor = liveIdx > 0 ? lines[liveIdx - 1].id : "";
+    if (!state.pending || state.pending.anchor !== anchor) {
+      const key = state.nextSeq === 0 ? "live" : `live:${state.nextSeq}`;
+      state.nextSeq++;
+      state.pending = { anchor, key };
+    }
+  } else if (state.pending) {
+    const { anchor, key } = state.pending;
+    const anchorIdx = anchor ? lines.findIndex((l) => l.id === anchor) : -1;
+    if (!anchor || anchorIdx >= 0) {
+      const start = anchor ? anchorIdx + 1 : 0;
+      const candidates = lines
+        .slice(start)
+        .filter((l): l is Extract<ChatLine, { kind: "segment" }> => l.kind === "segment" && !state.known.has(l.id) && !state.aliases.has(l.id));
+      const landed = candidates.find((l) => l.live) ?? candidates.at(-1);
+      if (landed) state.aliases.set(landed.id, key);
+    }
+    state.pending = null;
+  }
+
+  const keys = new Map<string, string>();
+  for (const l of lines) {
+    if (l.kind === "segment" && l.id === "live" && state.pending) {
+      keys.set(l.id, state.pending.key);
+    } else {
+      state.known.add(l.id);
+      keys.set(l.id, state.aliases.get(l.id) ?? l.id);
+    }
+  }
+  return keys;
 }
 
 const KINDS = ["in", "out", "cache_read", "cache_write", "cache_write_1h"] as const;

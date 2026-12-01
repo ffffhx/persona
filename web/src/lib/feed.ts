@@ -955,15 +955,16 @@ function inputTime(line: ChatLine): number | undefined {
   return Date.parse(line.seg.user.ts);
 }
 
-/** When a line happened, for the day lines. */
-function lineTime(l: DisplayLine): number | undefined {
+/** When a line happened, for the day lines. A live segment whose items have not landed yet belongs to `now`,
+ *  so its day divider is already rendered before the first item arrives instead of shifting it down later. */
+function lineTime(l: DisplayLine, now?: number): number | undefined {
   switch (l.kind) {
     case "feed":
       return Date.parse(l.item.at);
     case "chat": {
       const c = l.line;
       if (c.kind === "supervision") return inputTime(c);
-      if (c.kind === "segment") return Date.parse(c.seg.user?.ts ?? c.seg.start ?? "") || undefined;
+      if (c.kind === "segment") return Date.parse(c.seg.user?.ts ?? c.seg.start ?? "") || (c.live ? now : undefined);
       if (c.kind === "notice" || c.kind === "apiError" || c.kind === "compact") return Date.parse(c.item.ts ?? "") || undefined;
       return undefined;
     }
@@ -1041,7 +1042,7 @@ export function withDays(lines: DisplayLine[], now = Date.now()): DisplayLine[] 
   const out: DisplayLine[] = [];
   let last = "";
   for (const l of lines) {
-    const t = lineTime(l);
+    const t = lineTime(l, now);
     // a day line only forward (a line from a clock that was behind is not a day back, nor the same day twice), and none
     // from a line dated after now (a clock ahead would take every day after it with it)
     if (t !== undefined && !Number.isNaN(t) && t <= now + 60_000) {

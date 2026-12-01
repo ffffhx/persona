@@ -775,6 +775,128 @@ try {
     }
   }
 
+  // ═════════════════════════════════════════════════════════════════════════
+  // SCENARIO 5: Live streaming -> persisted items (no key remount, no empty-gap frames)
+  // ═════════════════════════════════════════════════════════════════════════
+  {
+    const MARK = "正在查看今天的安排";
+    const todayTs = new Date().toISOString();
+
+    const runLiveProbe = async (earlyStreamEnd) => {
+      const sid = earlyStreamEnd ? "main-live-gap" : "main-live-key";
+      const state = {
+        main: sid,
+        sessions: new Map([[sid, makeSession(sid)]]),
+        items: new Map([[sid, []]]),
+        feeds: new Map([[sid, []]]),
+        nextMainSid: () => sid,
+      };
+      const h = await createHarness(browser, state);
+      try {
+        await h.page.goto(new URL("/", base).href);
+        await h.page.waitForSelector(`${CHAT} [data-chat-content]`);
+        await h.page.waitForTimeout(450);
+
+        await h.page.evaluate((mark) => {
+          window.__liveProbe = [];
+          window.__liveSeq = 0;
+          window.__liveIds = new WeakMap();
+          const tick = () => {
+            const content = document.querySelector("[data-chat-content]");
+            let y = null;
+            let present = false;
+            let nodeId = null;
+            let lines = [];
+            if (content) {
+              const lineEls = [...content.querySelectorAll("[data-line]")];
+              lines = lineEls.map((e) => e.getAttribute("data-line"));
+              for (const el of lineEls) {
+                if ((el.textContent || "").includes(mark)) {
+                  let box = el;
+                  if (box.getBoundingClientRect().height === 0) {
+                    const kid = [...el.querySelectorAll("*")].find((k) => k.getBoundingClientRect().height > 0);
+                    if (kid) box = kid;
+                  }
+                  const r = box.getBoundingClientRect();
+                  y = Math.round(r.top * 10) / 10;
+                  present = r.height > 0;
+                  if (present) {
+                    if (!window.__liveIds.has(el)) window.__liveIds.set(el, ++window.__liveSeq);
+                    nodeId = window.__liveIds.get(el);
+                  }
+                  break;
+                }
+              }
+            }
+            window.__liveProbe.push({ t: Math.round(performance.now()), y, present, nodeId, lines: lines.join(",") });
+            window.__liveRaf = requestAnimationFrame(tick);
+          };
+          window.__liveRaf = requestAnimationFrame(tick);
+        }, MARK);
+
+        const userItem = { id: "p-u0#0", seq: 1, ts: todayTs, role: "user", kind: "text", text: "帮我看看今天的安排" };
+        if (earlyStreamEnd) {
+          state.items.set(sid, [userItem]);
+          h.sendWs({ type: "items", machine_id: MID, session_id: sid, items: [userItem] });
+          await h.page.waitForTimeout(250);
+          h.sendWs({ type: "delta", machine_id: MID, session_id: sid, text: MARK });
+          await h.page.waitForTimeout(350);
+          // Stream ends BEFORE persisted reply item lands
+          h.sendWs({ type: "delta", machine_id: MID, session_id: sid, text: "" });
+          await h.page.waitForTimeout(400);
+          const reply = { id: "p-a1", seq: 2, ts: todayTs, role: "assistant", kind: "text", text: MARK };
+          state.items.set(sid, [userItem, reply]);
+          h.sendWs({ type: "items", machine_id: MID, session_id: sid, items: [reply] });
+          await h.page.waitForTimeout(450);
+        } else {
+          // Stream arrives while items is still empty ("live" placeholder), then userItem & reply land
+          h.sendWs({ type: "delta", machine_id: MID, session_id: sid, text: MARK });
+          await h.page.waitForTimeout(400);
+          state.items.set(sid, [userItem]);
+          h.sendWs({ type: "items", machine_id: MID, session_id: sid, items: [userItem] });
+          await h.page.waitForTimeout(450);
+          const reply = { id: "p-a1", seq: 2, ts: todayTs, role: "assistant", kind: "text", text: MARK };
+          state.items.set(sid, [userItem, reply]);
+          h.sendWs({ type: "items", machine_id: MID, session_id: sid, items: [reply] });
+          await h.page.waitForTimeout(250);
+          h.sendWs({ type: "delta", machine_id: MID, session_id: sid, text: "" });
+          await h.page.waitForTimeout(350);
+        }
+
+        const res = await h.page.evaluate(() => {
+          cancelAnimationFrame(window.__liveRaf);
+          const frames = window.__liveProbe || [];
+          const firstPresentIdx = frames.findIndex((f) => f.present);
+          const afterAppear = firstPresentIdx >= 0 ? frames.slice(firstPresentIdx) : [];
+          const absentAfterAppearFrames = afterAppear.filter((f) => !f.present).length;
+          const present = afterAppear.filter((f) => f.present);
+          let maxFrameDy = 0;
+          for (let i = 1; i < present.length; i++) {
+            maxFrameDy = Math.max(maxFrameDy, Math.abs(present[i].y - present[i - 1].y));
+          }
+          const distinctNodeIds = [];
+          for (const f of present) if (distinctNodeIds.at(-1) !== f.nodeId) distinctNodeIds.push(f.nodeId);
+          return {
+            presentFrames: present.length,
+            absentAfterAppearFrames,
+            maxFrameDy: Math.round(maxFrameDy * 10) / 10,
+            distinctNodeIds,
+            firstY: present[0]?.y ?? null,
+            lastY: present.at(-1)?.y ?? null,
+          };
+        });
+        return { ...res, errors: h.errors };
+      } finally {
+        await h.ctx.close();
+      }
+    };
+
+    report.scenario5_live_to_persisted = {
+      keyHandoff: await runLiveProbe(false),
+      earlyStreamEnd: await runLiveProbe(true),
+    };
+  }
+
   console.log(JSON.stringify(report, null, 2));
 
   if (!measureOnly) {
@@ -808,6 +930,14 @@ try {
     assert.ok(s4.askUnpinnedTopLineDy <= 2, `S4 ask_user unpinned top line shifted ${s4.askUnpinnedTopLineDy}px`);
     assert.ok(s4.planCardActionsLateShiftDy <= 2, `S4 plan card brief late shift ${s4.planCardActionsLateShiftDy}px`);
     assert.ok(s4.briefRowLateGrowthDh <= 2, `S4 conclusion card late growth ${s4.briefRowLateGrowthDh}px`);
+
+    const s5 = report.scenario5_live_to_persisted;
+    assert.deepEqual(s5.keyHandoff.distinctNodeIds, [1], `S5 live->persisted remounted DOM node: ${JSON.stringify(s5.keyHandoff.distinctNodeIds)}`);
+    assert.ok(s5.keyHandoff.maxFrameDy <= 2, `S5 live->persisted shifted ${s5.keyHandoff.maxFrameDy}px`);
+    assert.equal(s5.keyHandoff.absentAfterAppearFrames, 0, `S5 live->persisted had ${s5.keyHandoff.absentAfterAppearFrames} absent frames`);
+    assert.deepEqual(s5.earlyStreamEnd.distinctNodeIds, [1], `S5 early stream end remounted DOM node: ${JSON.stringify(s5.earlyStreamEnd.distinctNodeIds)}`);
+    assert.equal(s5.earlyStreamEnd.absentAfterAppearFrames, 0, `S5 early stream end had ${s5.earlyStreamEnd.absentAfterAppearFrames} absent frames`);
+    assert.ok(s5.earlyStreamEnd.maxFrameDy <= 2, `S5 early stream end shifted ${s5.earlyStreamEnd.maxFrameDy}px`);
   }
 } finally {
   await browser.close();

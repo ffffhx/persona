@@ -41,7 +41,7 @@ vi.mock("../../lib/store", async (orig) => ({
   },
 }));
 
-const { useTranscript } = await import("./useTranscript");
+const { LIVE_END_HOLD_MS, useTranscript } = await import("./useTranscript");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -150,6 +150,15 @@ describe("an agent's live text", () => {
     await delta("I'll update the names.\n");
     expect(tr.streaming).toBe("I'll update the names.\n");
   });
+
+  it("holds streamed text when delta ends before its reply item lands, clearing only once the item arrives", async () => {
+    await delta("Checking today's schedule");
+    expect(tr.streaming).toBe("Checking today's schedule");
+    await delta("");
+    expect(tr.streaming).toBe("Checking today's schedule");
+    items([said(6, "Checking today's schedule")], 5);
+    expect(tr.streaming).toBe("");
+  });
 });
 
 describe("the assistant's live text", () => {
@@ -170,5 +179,26 @@ describe("the assistant's live text", () => {
     await delta("Writing the reply");
     await act(() => tr.loadEarlier());
     expect(tr.streaming).toBe("Writing the reply");
+  });
+
+  it("holds streamed text across an early empty delta until the persisted reply item lands (no empty-gap flash)", async () => {
+    await delta("正在查看今天的安排");
+    expect(tr.streaming).toBe("正在查看今天的安排");
+    // Stream end arrives before the reply item lands: streaming text must remain visible.
+    await delta("");
+    expect(tr.streaming).toBe("正在查看今天的安排");
+    // Once the persisted reply item lands, streaming clears in the same tick.
+    items([said(6, "正在查看今天的安排")], 5);
+    expect(tr.streaming).toBe("");
+    expect(tr.items.some((i) => i.id === "a6#0" && i.text === "正在查看今天的安排")).toBe(true);
+  });
+
+  it("expires held stream-end text after the safety timeout if no reply item ever lands", async () => {
+    await delta("Aborted partial reply");
+    expect(tr.streaming).toBe("Aborted partial reply");
+    await delta("");
+    expect(tr.streaming).toBe("Aborted partial reply");
+    await act(async () => void vi.advanceTimersByTime(LIVE_END_HOLD_MS));
+    expect(tr.streaming).toBe("");
   });
 });

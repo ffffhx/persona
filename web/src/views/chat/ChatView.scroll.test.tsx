@@ -1525,4 +1525,48 @@ describe("never scrolling while unpinned across non-streaming paths", () => {
     expect(scrollTopWrites).toBe(0);
     expect(scrollTopValue).toBe(1500);
   });
+
+  it("Path 4b: keeps the same DOM node and DayLine across live placeholder -> persisted segment handoff", async () => {
+    const MARK = "正在查看今天的安排";
+    const todayTs = new Date().toISOString();
+    transcript.items = [];
+    transcript.streaming = MARK;
+    upsertSession({
+      machine_id: "m",
+      session_id: "s-live-key",
+      title: "",
+      status: "working",
+      state: "working",
+      assistant: true,
+    } as Session);
+    await act(async () => root.render(<ChatView mid="m" sid="s-live-key" assistant onToggleSidebar={() => {}} />));
+
+    const content = host.querySelector<HTMLElement>("[data-chat-content]")!;
+    const liveLine = content.querySelector<HTMLElement>('[data-line="live"]');
+    expect(liveLine).not.toBeNull();
+    const liveSection = liveLine!.querySelector<HTMLElement>("[data-segment]");
+    expect(liveSection).not.toBeNull();
+    // DayLine must already be rendered before the first item lands so it never shifts the segment down by 40px.
+    const childrenBefore = content.children.length;
+
+    // First user item lands while streaming continues: line id changes "live" -> "seg:p-u0#0",
+    // but the React key must stay identical so the DOM node is updated in place (no remount).
+    const userItem: Item = { id: "p-u0#0", seq: 1, role: "user", kind: "text", text: "帮我看看今天的安排", ts: todayTs };
+    transcript.items = [userItem];
+    await act(async () => root.render(<ChatView mid="m" sid="s-live-key" assistant onToggleSidebar={() => {}} />));
+
+    const landedLine = content.querySelector<HTMLElement>('[data-line="seg:p-u0#0"]');
+    expect(landedLine).toBe(liveLine);
+    expect(landedLine!.querySelector<HTMLElement>("[data-segment]")).toBe(liveSection);
+    expect(content.children.length).toBe(childrenBefore);
+
+    // Persisted assistant reply lands and streaming ends: still the exact same DOM node.
+    const replyItem: Item = { id: "p-a1", seq: 2, role: "assistant", kind: "text", text: MARK, ts: todayTs };
+    transcript.items = [userItem, replyItem];
+    transcript.streaming = "";
+    await act(async () => root.render(<ChatView mid="m" sid="s-live-key" assistant onToggleSidebar={() => {}} />));
+
+    expect(content.querySelector<HTMLElement>('[data-line="seg:p-u0#0"]')).toBe(liveLine);
+    expect(content.textContent).toContain(MARK);
+  });
 });

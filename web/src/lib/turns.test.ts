@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { PERSONA_SERVERS } from "./compatibility";
-import { chatLines, freshWords, humanizeTool, isLoopTick, mcpServerName, mergeItems, withoutFolded, parseUserText, pickSubject, segments, openRecap, personaToolVerb, supervisionTool, supervisionVisible, toolChip, toolDisplayName, toolLabel, formatDuration } from "./turns";
+import { chatLines, createLiveLineKeyState, freshWords, humanizeTool, isLoopTick, mcpServerName, mergeItems, withoutFolded, parseUserText, pickSubject, reconcileLiveLineKeys, segments, openRecap, personaToolVerb, supervisionTool, supervisionVisible, toolChip, toolDisplayName, toolLabel, formatDuration } from "./turns";
 import type { Item } from "./types";
 
 const u = (seq: number, text: string, extra: Partial<Item> = {}): Item => ({ id: `u${seq}#0`, seq, role: "user", kind: "text", text, ...extra });
@@ -569,4 +569,31 @@ it("recognizes Antigravity single-underscore and scoped Persona MCP tool names",
   const call: Item = { id: "c1", seq: 2, role: "assistant", kind: "tool_use", tool_use_id: "call_1", tool_name: "mcp_persona_0c671287_notify_user", tool_input: { message: "Ready" } };
   const ok: Item = { id: "r1", seq: 3, role: "user", kind: "tool_result", tool_use_id: "call_1", text: "Notification sent." };
   expect(supervisionVisible([u(1, "Check"), call, ok], new Map([["call_1", ok]]), false)).toBe(true);
+});
+
+it("keeps a stable React key across live placeholder -> persisted segment and avoids collisions across turns", () => {
+  const state = createLiveLineKeyState("m/s");
+  // Empty chat, live placeholder appears (repeated call simulates React StrictMode double render)
+  const live1 = chatLines([], { live: true });
+  const k1a = reconcileLiveLineKeys(state, live1);
+  const k1b = reconcileLiveLineKeys(state, live1);
+  expect(k1a.get("live")).toBe("live");
+  expect(k1b.get("live")).toBe("live");
+
+  // First user message lands -> inherits the placeholder key "live"
+  const landed1 = chatLines([u(1, "Hello")], { live: true });
+  expect(reconcileLiveLineKeys(state, landed1).get("seg:u1#0")).toBe("live");
+  expect(reconcileLiveLineKeys(state, chatLines([u(1, "Hello"), a(2, "Hi")])).get("seg:u1#0")).toBe("live");
+
+  // After a recap, a second live placeholder gets a distinct key ("live:1") that its landed segment inherits
+  const recap: Item = { id: "rc3#0", seq: 3, role: "system", kind: "recap", text: "Recap" };
+  const live2 = chatLines([u(1, "Hello"), a(2, "Hi"), recap], { live: true });
+  const k2 = reconcileLiveLineKeys(state, live2);
+  expect(k2.get("seg:u1#0")).toBe("live");
+  expect(k2.get("live")).toBe("live:1");
+
+  const landed2 = chatLines([u(1, "Hello"), a(2, "Hi"), recap, u(4, "Next")], { live: true });
+  const k3 = reconcileLiveLineKeys(state, landed2);
+  expect(k3.get("seg:u1#0")).toBe("live");
+  expect(k3.get("seg:u4#0")).toBe("live:1");
 });
