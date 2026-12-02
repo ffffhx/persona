@@ -32,7 +32,7 @@ import { buildTaskIndex, loopCadence, loopNext, stableSubagents, STOP_LOOP_MESSA
 import { runStep, sameStep, turnDone, type RunStep } from "../../lib/run-step";
 import { stabilizeLines, stableValue } from "../../lib/stable-lines";
 import { planProgress, workLineStyle } from "../../lib/work-groups";
-import { echoed, taggedSeen } from "../../lib/echo";
+import { echoed, sameWords, taggedSeen } from "../../lib/echo";
 import { assertDelivered, isKept, keptBubble, showKept, shownUndelivered, type KeptReply } from "../../lib/undelivered";
 import { lazyPage } from "../../lib/lazy-page";
 import { acceptOutgoing, forgetOutgoing, inSendOrder, keepFailed, keepOutgoing, noteWritten, outboxKey, placeFailed, registerOutboxRecheck, relayNotice, restoreOutbox, retryOutbox, SENT_GRACE_MS, settleOutbox, type DeliveryReply } from "../../lib/outbox";
@@ -420,9 +420,10 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
     const out = launch?.outgoing;
     if (!launch || !out || (!out.text && !out.images.length)) return [];
     const id = launch.messageId;
+    const now = Date.now();
     const images: Item[] = out.images.map((image, i) => ({ id: `pending:${id}#${i}`, seq: 0, role: "user", kind: "image", image }));
-    if (images.length) rememberSentImages(mid, sid, id, images);
-    return [{ id, at: Date.now(), msg: { id: `pending:${id}`, ...parseUserText(out.text), images } }];
+    if (images.length) rememberSentImages(mid, sid, id, images, out.text, now);
+    return [{ id, at: now, msg: { id: `pending:${id}`, ...parseUserText(out.text), images } }];
   });
   const [sentImageRev, setSentImageRev] = useState(0);
   const [draftRefusal, setDraftRefusal] = useState<{ id: string; draft: string; clearable?: string } | null>(null);
@@ -701,7 +702,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
     let boundImages = false;
     for (const p of shown) {
       if (!p.msg.images.length) continue;
-      const matched = segs.slice(-4).map((s) => s.user).find((u) => u && !u.injected && (u.client_msg_id === p.id || (!u.client_msg_id && u.text === p.msg.text)));
+      const matched = segs.slice(-4).map((s) => s.user).find((u) => u && !u.injected && (u.client_msg_id === p.id || (!u.client_msg_id && sameWords(u.text, p.msg.text))));
       if (matched && !matched.images.length && !(matched.photos?.length)) {
         if (bindEchoedImages(mid, sid, p.id, matched.id)) boundImages = true;
       }
@@ -1180,7 +1181,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
       const flight = beginMessageSend(mid, sid, id, out.text);
       // a sending bubble shows picked contexts as quote cards, like the transcript will (not the raw tags)
       const p: Pending = { id, at: Date.now(), posting: true, msg: { id: `pending:${id}`, ...parseUserText(out.text), images: out.images.map((image, i) => ({ id: `pending:${id}#${i}`, seq: 0, role: "user", kind: "image", image })) } };
-      if (p.msg.images.length) rememberSentImages(mid, sid, id, p.msg.images);
+      if (p.msg.images.length) rememberSentImages(mid, sid, id, p.msg.images, p.msg.text, p.at);
       // a new try: an earlier failure's card no longer applies (its bubble stays, with Retry)
       setSendFailure(null);
       noteWritten(id, p.at);

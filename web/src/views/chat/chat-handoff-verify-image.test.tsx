@@ -11,7 +11,7 @@ import { assistantEntries } from "../../lib/assistant-entries";
 import { clearDoneTasks, getDoneCleared } from "../../lib/done-cleared";
 import { displayLines, transcriptFeedFrom, type FeedItem, type TaskPlan } from "../../lib/feed";
 import { clearFeedCache, feedCacheScope, readFeedCache, writeFeedCache, type FeedCache } from "../../lib/feed-cache";
-import { bindEchoedImages, clearSentImagesForTests, hydrateSentImages, rememberSentImages } from "../../lib/sent-images";
+import { bindEchoedImages, clearSentImagesForTests, hydrateSentImages, rememberSentImages, resetSentImagesMemoryForTests } from "../../lib/sent-images";
 import { getState, type ItemsEvent, type listenSession } from "../../lib/store";
 import { chatLines, segments } from "../../lib/turns";
 import type { Todo } from "../../lib/todos";
@@ -167,6 +167,87 @@ describe("Issue 1: no historical HandoffCard flash on AGY transient history chan
     // Live item cleanly replaced by exported item with zero duplicates and zero empty frames.
     expect(shown.items.map((i) => i.id)).toEqual(["10@a#0", "11@b#0", "12@exported#0", "13@exported#0"]);
     expect(snapshots.every((s) => s.len > 0 && s.hasMore)).toBe(true);
+  });
+
+  it("keeps older already-loaded turns and hasMore=false when AGY refreshTransient returns only the newest 2-turn tail", async () => {
+    const scope = feedCacheScope()!;
+    const fullHistory: Item[] = [
+      item("1@a#0", 1, "第 1 轮提问", "user", "2026-12-02T11:30:00Z"),
+      item("2@a#0", 2, "第 1 轮回答", "assistant", "2026-12-02T11:30:05Z"),
+      item("3@a#0", 3, "第 2 轮提问", "user", "2026-12-02T11:31:00Z"),
+      item("4@a#0", 4, "第 2 轮回答", "assistant", "2026-12-02T11:31:05Z"),
+      item("5@a#0", 5, "第 3 轮提问", "user", "2026-12-02T11:32:00Z"),
+      item("6@a#0", 6, "第 3 轮回答", "assistant", "2026-12-02T11:32:05Z"),
+      item("7@a#0", 7, "第 4 轮提问", "user", "2026-12-02T11:33:00Z"),
+      item("8@a#0", 8, "第 4 轮回答", "assistant", "2026-12-02T11:33:05Z"),
+    ];
+
+    let shown!: Transcript;
+    const snapshots: { seqs: number[]; hasMore: boolean }[] = [];
+    function Probe() {
+      shown = useTranscript("m", "agy-conv", { cache: { scope, manager: "" } });
+      snapshots.push({ seqs: shown.items.map((i) => i.seq), hasMore: shown.hasMore });
+      return null;
+    }
+
+    act(() => root.render(<Probe />));
+    // Initial load has all 4 turns (seq 1..8) and has_more: false.
+    await act(async () => apiCalls.shift()!.resolve({ items: fullHistory, has_more: false, history: "agy-base-2", to_seq: 8 }));
+    expect(shown.items.map((i) => i.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(shown.hasMore).toBe(false);
+    snapshots.length = 0;
+
+    // User sends turn 5: AGY flips to :live:, refreshTransient requests ?turns=2 and receives ONLY seq 7..9 with has_more: true.
+    act(() => {
+      listener!.items!({
+        machine_id: "m",
+        session_id: "agy-conv",
+        items: [item("9@live#0", 9, "第 5 轮提问", "user", "2026-12-02T11:34:00Z")],
+        from_seq: 8,
+        to_seq: 9,
+        history: "agy-base-2:live:1:0",
+      } as ItemsEvent);
+    });
+    await act(async () => apiCalls.shift()!.resolve({
+      items: [
+        item("7@live#0", 7, "第 4 轮提问", "user", "2026-12-02T11:33:00Z"),
+        item("8@live#0", 8, "第 4 轮回答", "assistant", "2026-12-02T11:33:05Z"),
+        item("9@live#0", 9, "第 5 轮提问", "user", "2026-12-02T11:34:00Z"),
+      ],
+      has_more: true,
+      history: "agy-base-2:live:1:0",
+      to_seq: 9,
+    }));
+    expect(shown.items.map((i) => i.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(shown.hasMore).toBe(false);
+
+    // AGY settles to base history, again returning only the newest 2 turns (seq 7..10) with has_more: true.
+    act(() => {
+      listener!.items!({
+        machine_id: "m",
+        session_id: "agy-conv",
+        items: [],
+        from_seq: 9,
+        to_seq: 10,
+        history: "agy-base-2",
+      } as ItemsEvent);
+    });
+    await act(async () => apiCalls.shift()!.resolve({
+      items: [
+        item("7@settled#0", 7, "第 4 轮提问", "user", "2026-12-02T11:33:00Z"),
+        item("8@settled#0", 8, "第 4 轮回答", "assistant", "2026-12-02T11:33:05Z"),
+        item("9@settled#0", 9, "第 5 轮提问", "user", "2026-12-02T11:34:00Z"),
+        item("10@settled#0", 10, "第 5 轮回答", "assistant", "2026-12-02T11:34:10Z"),
+      ],
+      has_more: true,
+      history: "agy-base-2",
+      to_seq: 10,
+    }));
+    expect(shown.items.map((i) => i.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(shown.hasMore).toBe(false);
+    // At no point after initial load were turns 1..3 evicted or hasMore flipped to true.
+    expect(snapshots.length).toBeGreaterThan(0);
+    expect(snapshots.every((s) => s.seqs.length >= 8 && !s.hasMore)).toBe(true);
   });
 
   it("suppresses historical HandoffCards while loading with empty items, while preserving empty-chat and current-turn cards", () => {
@@ -366,5 +447,30 @@ describe("Issue 3: sent image previews persist across optimistic, echoed and rel
     expect(imgs).toHaveLength(1);
     expect(imgs[0].getAttribute("src")).toContain("/api/v1/machines/m1/file/thumb");
     expect(imgs[0].getAttribute("src")).toContain("abcd1234.png");
+  });
+
+  it("preserves sent inline image across AGY :live: -> :settled: id changes, text-only echoes without client_msg_id, and F5 reload", () => {
+    const sentAt = Date.parse("2026-12-02T11:36:00Z");
+    rememberSentImages("m1", "agy-1", "client-agy-1", [pendingImg], "请用 2 句话确认看到我发的测试图片即可。", sentAt);
+    expect(bindEchoedImages("m1", "agy-1", "client-agy-1", "15@hist:live:15:1#0")).toBe(true);
+
+    // 1) After AGY settles, item id loses :live: suffix and client_msg_id is omitted.
+    const settledItems: Item[] = [
+      { id: "15@hist#0", seq: 15, role: "user", kind: "text", text: "请用 2 句话确认看到我发的测试图片即可。", ts: "2026-12-02T11:36:02Z" },
+    ];
+    expect(hydrateSentImages(segments(settledItems), "m1", "agy-1")[0].user?.images).toHaveLength(1);
+
+    // 2) Simulated F5 reload (in-memory store cleared, sessionStorage retained) with brand-new item id and no client_msg_id.
+    resetSentImagesMemoryForTests();
+    const reloadedItems: Item[] = [
+      { id: "15@reloaded#0", seq: 15, role: "user", kind: "text", text: "请用 2 句话确认看到我发的测试图片即可。", ts: "2026-12-02T11:36:02Z" },
+    ];
+    const afterReload = hydrateSentImages(segments(reloadedItems), "m1", "agy-1");
+    expect(afterReload[0].user?.images).toHaveLength(1);
+
+    act(() => root.render(<UserBubble msg={afterReload[0].user!} mid="m1" sid="agy-1" />));
+    const imgs = [...host.querySelectorAll("img")];
+    expect(imgs).toHaveLength(1);
+    expect(imgs[0].getAttribute("src")).toContain("data:image/png;base64,");
   });
 });

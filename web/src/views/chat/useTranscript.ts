@@ -205,12 +205,12 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
     if (!keptRewrite) {
       setItems(cached?.items ?? []);
       setHasMore(cached?.hasMore ?? false);
+      deltas.current.flush("");
+      liveRaw.current = liveShown.current = "";
     }
     setLoading(!cached);
     setFirstRead(false);
     setError("");
-    deltas.current.flush("");
-    liveRaw.current = liveShown.current = "";
     covered.current = 0;
     history.current = cached?.history ?? "";
     earlierRetryAt.current = 0;
@@ -297,18 +297,17 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
             return;
           }
           const batch = p.items ?? [];
-          const prevFloor = latest.length ? latest[0].seq : Infinity;
           const nextFloor = batch.length ? batch[0].seq : Infinity;
-          const cutoff = Math.min(prevFloor, nextFloor);
           const mergedTail = mergeItems(batch, withoutFolded(transientPending, batch));
+          const hadOlder = Number.isFinite(nextFloor) && itemsRef.current.some((i) => i.seq < nextFloor);
           setItems((have) => {
             if (!batch.length) return [];
-            const older = Number.isFinite(cutoff) ? have.filter((i) => i.seq < cutoff) : [];
+            const older = Number.isFinite(nextFloor) ? withoutFolded(have.filter((i) => i.seq < nextFloor), mergedTail) : [];
             return mergeItems(older, mergedTail);
           });
           latest = mergedTail;
           latestMore = Boolean(p.has_more);
-          setHasMore(latestMore);
+          setHasMore((prev) => (hadOlder ? prev : latestMore));
           if (p.history) history.current = p.history;
           save();
           showLive(batch);
@@ -532,6 +531,8 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
         if (keptRewrite) {
           setItems([]);
           setHasMore(false);
+          deltas.current.flush("");
+          liveRaw.current = liveShown.current = "";
         }
         if (e instanceof ApiError && e.code === "conversation_deleted") { markConversationDeleted(mid, sid); return; }
         // a session that is still starting has no transcript yet
