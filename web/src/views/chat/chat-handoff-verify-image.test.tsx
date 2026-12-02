@@ -11,7 +11,7 @@ import { assistantEntries } from "../../lib/assistant-entries";
 import { clearDoneTasks, getDoneCleared } from "../../lib/done-cleared";
 import { displayLines, transcriptFeedFrom, type FeedItem, type TaskPlan } from "../../lib/feed";
 import { clearFeedCache, feedCacheScope, readFeedCache, writeFeedCache, type FeedCache } from "../../lib/feed-cache";
-import { bindEchoedImages, clearSentImagesForTests, hydrateSentImages, rememberSentImages, resetSentImagesMemoryForTests } from "../../lib/sent-images";
+import { bindEchoedImages, clearSentImagesForTests, hydrateSentImageLines, hydrateSentImages, rememberSentImages, resetSentImagesMemoryForTests } from "../../lib/sent-images";
 import { getState, type ItemsEvent, type listenSession } from "../../lib/store";
 import { chatLines, segments } from "../../lib/turns";
 import type { Todo } from "../../lib/todos";
@@ -468,7 +468,13 @@ describe("Issue 3: sent image previews persist across optimistic, echoed and rel
     const afterReload = hydrateSentImages(segments(reloadedItems), "m1", "agy-1");
     expect(afterReload[0].user?.images).toHaveLength(1);
 
-    act(() => root.render(<UserBubble msg={afterReload[0].user!} mid="m1" sid="agy-1" />));
+    // 3) ChatLine hydration (actual render path of ChatView -> ChatLineView -> SegmentView) also preserves the image.
+    const hydratedLines = hydrateSentImageLines(chatLines(reloadedItems, { live: false }), "m1", "agy-1");
+    expect(hydratedLines[0]?.kind).toBe("segment");
+    const segUser = hydratedLines[0]?.kind === "segment" ? hydratedLines[0].seg.user : undefined;
+    expect(segUser?.images).toHaveLength(1);
+
+    act(() => root.render(<UserBubble msg={segUser!} mid="m1" sid="agy-1" />));
     const imgs = [...host.querySelectorAll("img")];
     expect(imgs).toHaveLength(1);
     expect(imgs[0].getAttribute("src")).toContain("data:image/png;base64,");

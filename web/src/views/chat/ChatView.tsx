@@ -140,7 +140,7 @@ import { FALLBACK_UNAVAILABLE, recoveryExhausted } from "../../lib/model-fallbac
 import { BASE } from "../../lib/base";
 import { usageLimitLabel } from "../../lib/usage-limit";
 import { displayLines, getFeedState, loadFeed, loadToday, sendRouted, startOfDay, transcriptFeedFrom, useFeed, type FeedItem } from "../../lib/feed";
-import { bindEchoedImages, hydrateSentImages, rememberSentImages } from "../../lib/sent-images";
+import { bindEchoedImages, hydrateSentImageLines, hydrateSentImages, rememberSentImages } from "../../lib/sent-images";
 import { CardConversation } from "../../ui/AssistantCard";
 import { SessionMark, sessionMarkName } from "../../ui/AgentMark";
 import { sessionAgentName } from "../../lib/agent-kind";
@@ -1458,8 +1458,8 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
   const foldBackground = useStore((s) =>
     foldsBackgroundRounds(sid, s.assistant ?? (mainCache ? { main: mainCache.scope } : undefined)));
   const lines = useMemo(
-    () => stabilizeLines(lastLines.current, chatLines(earlier.liveItems, { live: lastLive && !outgoing, background: foldBackground })),
-    [earlier.liveItems, lastLive, outgoing, foldBackground],
+    () => stabilizeLines(lastLines.current, hydrateSentImageLines(chatLines(earlier.liveItems, { live: lastLive && !outgoing, background: foldBackground }), mid, sid)),
+    [earlier.liveItems, lastLive, outgoing, foldBackground, mid, sid, sentImageRev],
   );
   lastLines.current = lines;
   // Keep a stable React key across the live placeholder ("live") -> persisted segment ("seg:...") handoff so the DOM
