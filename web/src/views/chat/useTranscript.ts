@@ -37,10 +37,11 @@ export function resetStalePullsForTests() {
 }
 
 const TRANSIENT_HISTORY_RE = /:(?:live:\d+:\d+|settled:\d+)$/;
+const REVISION_HISTORY_RE = /:revision:[0-9a-f]+(?=:|$)/;
 
-/** Underlying transcript history id without Antigravity's transient `:live:<seq>:<rev>` / `:settled:<seq>` suffix. */
+/** Underlying transcript history id without Antigravity's transient `:live:` / `:settled:` / `:revision:` suffixes. */
 export function historyBase(h?: string): string {
-  return h ? h.replace(TRANSIENT_HISTORY_RE, "") : "";
+  return h ? h.replace(TRANSIENT_HISTORY_RE, "").replace(REVISION_HISTORY_RE, "") : "";
 }
 
 /** Whether two history ids belong to the same underlying transcript (differing only by a transient live/settled overlay). */
@@ -143,6 +144,7 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
 
   const apply = useCallback((batch: Item[]) => {
     if (!batch.length) return;
+    itemsRef.current = mergeItems(itemsRef.current, batch);
     setItems((have) => mergeItems(have, batch));
   }, []);
 
@@ -208,7 +210,7 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
       deltas.current.flush("");
       liveRaw.current = liveShown.current = "";
     }
-    setLoading(!cached);
+    setLoading(!cached && !keptRewrite);
     setFirstRead(false);
     setError("");
     covered.current = 0;
@@ -300,17 +302,19 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
           const nextFloor = batch.length ? batch[0].seq : Infinity;
           const mergedTail = mergeItems(batch, withoutFolded(transientPending, batch));
           const hadOlder = Number.isFinite(nextFloor) && itemsRef.current.some((i) => i.seq < nextFloor);
-          setItems((have) => {
+          const mergeNext = (have: Item[]) => {
             if (!batch.length) return [];
             const older = Number.isFinite(nextFloor) ? withoutFolded(have.filter((i) => i.seq < nextFloor), mergedTail) : [];
             return mergeItems(older, mergedTail);
-          });
+          };
+          itemsRef.current = mergeNext(itemsRef.current);
+          setItems(mergeNext);
           latest = mergedTail;
           latestMore = Boolean(p.has_more);
           setHasMore((prev) => (hadOlder ? prev : latestMore));
           if (p.history) history.current = p.history;
           save();
-          showLive(batch);
+          showLive(tailTurn(mergedTail));
           covered.current = p.to_seq ?? Math.max(0, ...batch.map((i) => i.seq));
           lastArrival = Date.now();
         } catch {
@@ -330,8 +334,12 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
     // its reply's item; an agent's shows what of its message the latest one does not hold (lib/live-text.ts).
     // When `delta: ""` arrives before the persisted item lands, hold the latest streamed text until that item arrives
     // (or a turn-ending notice / safety timeout clears it) so the reply never flashes out and back in.
+    const tailTurn = (list: Item[]) => {
+      const u = list.findLastIndex((i) => i.role === "user");
+      return u >= 0 ? list.slice(u + 1) : list;
+    };
     const endsAssistantLive = (i: Item) =>
-      (i.role === "assistant" && i.kind === "text")
+      (i.role === "assistant" && i.kind === "text" && Boolean(i.text?.trim()))
       || (liveEndTimer !== undefined && (Boolean(i.model_refusal) || isInterruptNotice(i)));
     const showLive = (batch?: Item[]) => {
       if (assistant) {
@@ -451,19 +459,24 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
       if (!ready && e.history) pendingHistory = e.history;
       if (refused) endRefused(); // the watch brings the chat its first read could not
       if (e.has_more !== undefined) {
-        // The replay of a subscribe without since_seq (the first read failed or was refused) stands in for that read.
+        // The replay of a subscribe without since_seq (the first read failed/refused, or a send reconcile) stands in for
+        // that page without wiping already-loaded contiguous older turns.
         latestMore = e.has_more;
-        setHasMore(latestMore);
         setError("");
         const fresh = e.items ?? [];
-        const skips = skipsCached(fresh);
+        const nextFloor = fresh.length ? fresh[0].seq : Infinity;
+        const cur = ready ? itemsRef.current : (cached?.items ?? []);
+        const skips = fresh.length > 0 && fresh[0].seq > (cur.at(-1)?.seq ?? Infinity);
+        const hadOlder = !skips && Number.isFinite(nextFloor) && cur.some((i) => i.seq < nextFloor);
         if (skips) disownReads();
+        setHasMore((prev) => (hadOlder ? prev : latestMore));
         latest = skips ? [] : withoutFolded(latest, fresh);
+        itemsRef.current = skips ? [] : withoutFolded(itemsRef.current, fresh);
         setItems((have) => (skips ? [] : withoutFolded(have, fresh)));
       }
       const gap = e.from_seq !== undefined && covered.current > 0 && e.from_seq > covered.current;
       remember(e.items ?? [], gap);
-      showLive(e.items ?? []);
+      showLive(e.has_more !== undefined ? tailTurn(e.items ?? []) : (e.items ?? []));
       lastArrival = Date.now();
       if (e.items?.length && tally !== FRESH_TALLY) {
         tally = afterPush(tally); // the stream works
@@ -512,16 +525,17 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
           return;
         }
         const batch = p.items ?? [];
-        const replace = Boolean(keptRewrite) || !batch.length || skipsCached(batch) || Boolean(p.history && history.current && p.history !== history.current);
+        const replace = Boolean(keptRewrite) || !batch.length || skipsCached(batch) || Boolean(p.history && history.current && !sameHistoryFamily(p.history, history.current));
         if (replace) disownReads();
         const refreshed = (have: Item[]) => mergeItems(mergeItems(replace ? [] : withoutFolded(have, batch), batch), withoutFolded(pendingItems, batch));
+        itemsRef.current = refreshed(itemsRef.current);
         setItems(refreshed);
         latest = refreshed(latest);
         latestMore = Boolean(p.has_more);
         setHasMore(latestMore);
         if (p.history) history.current = p.history;
         save();
-        showLive(batch);
+        showLive(tailTurn(batch));
         covered.current = Math.max(covered.current, p.to_seq ?? Math.max(0, ...batch.map((i) => i.seq)));
         if (pendingHistory && p.history && pendingHistory !== p.history && sameHistoryFamily(pendingHistory, p.history)) {
           refreshTransient(pendingHistory);

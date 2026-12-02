@@ -479,7 +479,18 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
     if (!idleSends.length) return;
     if (tr.streaming || (queued.length === 0 && pending.length === 0)) setIdleSends([]);
   }, [idleSends.length, tr.streaming, queued.length, pending.length]);
-  const shownPending = showQueue ? pending.filter((p) => !queued.some((q) => sameMessage(q, p.msg.text))) : pending;
+  // a sent message stays as a "sending" bubble until the transcript has it (lib/echo.ts): an item the hub tied to it
+  // (any kind, a notice too), or else a latest user message with its words; one that answered one answers no other
+  const claimed = useRef(new Set<string>());
+  const echoUsers = useMemo(
+    () => [...segs.slice(-4).flatMap((seg) => (seg.user && !seg.user.injected ? [seg.user] : [])), ...taggedSeen(tr.items)],
+    [segs, tr.items],
+  );
+  const echoedPending = useMemo(
+    () => (pending.length ? echoed(pending, echoUsers, (p) => ({ id: p.id, text: p.msg.text, images: p.msg.images, at: p.at }), new Set(claimed.current)) : null),
+    [pending, echoUsers],
+  );
+  const shownPending = pending.filter((p) => !echoedPending?.has(p) && (!showQueue || !queued.some((q) => sameMessage(q, p.msg.text))));
   // the owner's messages the assistant keeps after they could not go in, from the row: on every device (#10194)
   // (not one this page still draws as sending: the row can come before the send's answer)
   const keptUndelivered = shownUndelivered(session, tr.items, pending.map((p) => p.id));
@@ -685,19 +696,15 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
     skills: { manager: skillManager, session: sid, launcher: assistant ? skillLauncher : undefined, environment: skillEnvironment, agent: !assistant },
   }), [session?.cwd, skillManager, draftKey, assistant, sid, skillLauncher, skillEnvironment]);
 
-  // a sent message stays as a "sending" bubble until the transcript has it (lib/echo.ts): an item the hub tied to it
-  // (any kind, a notice too), or else a latest user message with its words; one that answered one answers no other
-  const claimed = useRef(new Set<string>());
   useEffect(() => {
     // what a reload interrupted, once the hub's first page can tell what went in (a cached page cannot),
     // and not before this chat is known: a restored bubble's Retry posts without passing through deliver
     if (tr.firstRead && !refusedNoRow) restoreOutbox(mid, sid, pending.map((p) => p.id));
     observeMessageItems(mid, sid, tr.items);
-    const users = [...segs.slice(-4).flatMap((seg) => (seg.user && !seg.user.injected ? [seg.user] : [])), ...taggedSeen(tr.items)];
-    users.forEach((user) => acknowledgeLaunch(mid, sid, user));
-    settleOutbox(mid, sid, users);
+    echoUsers.forEach((user) => acknowledgeLaunch(mid, sid, user));
+    settleOutbox(mid, sid, echoUsers);
     if (!pending.length) return;
-    const shown = echoed(pending, users, (p) => ({ id: p.id, text: p.msg.text, images: p.msg.images, at: p.at }), claimed.current);
+    const shown = echoed(pending, echoUsers, (p) => ({ id: p.id, text: p.msg.text, images: p.msg.images, at: p.at }), claimed.current);
     const drop = new Set([...shown].map((p) => p.id));
     let boundImages = false;
     for (const p of shown) {
@@ -722,7 +729,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
       return ps.filter((p) => !drop.has(p.id) && (p.waits || p.posting || state === "working" || now - (p.acceptedAt ?? p.at) < SENT_GRACE_MS));
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [segs, tr.firstRead, refusedNoRow]);
+  }, [echoUsers, tr.firstRead, refusedNoRow]);
 
   // A quiet transcript must not leave accepted bubbles forever. Reloads use the same stored deadline; local
   // composer bubbles retain their existing grace while the agent works. Never expire a POST still in flight.

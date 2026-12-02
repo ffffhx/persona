@@ -214,7 +214,7 @@ function BubbleText({ text: full, blocks, ts, mid, sid, own, pending }: { text: 
     </div>
   );
   return (
-    <div className="flex max-w-full flex-col items-end gap-1" data-from-card={fromCard ? fromCard.view : undefined}>
+    <div className="flex max-w-full flex-col items-end gap-1" data-disclosure-anchor data-from-card={fromCard ? fromCard.view : undefined}>
       {fromCard && (
         <span className="flex items-center gap-1 text-[11px] font-medium whitespace-nowrap text-accent">
           <Icon name="check" size={11} />

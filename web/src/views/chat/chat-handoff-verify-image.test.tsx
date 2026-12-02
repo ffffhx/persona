@@ -74,13 +74,17 @@ describe("Issue 1: no historical HandoffCard flash on AGY transient history chan
   const item = (id: string, seq: number, text: string, role: Item["role"] = "assistant", ts = "2026-12-01T12:00:00Z"): Item =>
     ({ id, seq, role, kind: "text", text, ts });
 
-  it("recognizes AGY :live: and :settled: suffixes as the same history family", () => {
+  it("recognizes AGY :live:, :settled: and :revision: suffixes as the same history family while keeping :branch: and :cut: distinct", () => {
     expect(historyBase("abc123:live:4:2")).toBe("abc123");
     expect(historyBase("abc123:settled:4")).toBe("abc123");
-    expect(historyBase("abc123:revision:2:live:1:0")).toBe("abc123:revision:2");
+    expect(historyBase("abc123:revision:0123456789abcdef0123:live:1:0")).toBe("abc123");
+    expect(historyBase("abc123:branch:aaaa:revision:bbbb:cut:4:settled:2")).toBe("abc123:branch:aaaa:cut:4");
     expect(sameHistoryFamily("abc123", "abc123:live:1:0")).toBe(true);
     expect(sameHistoryFamily("abc123:live:1:0", "abc123:settled:1")).toBe(true);
-    expect(sameHistoryFamily("abc123:settled:1", "abc123")).toBe(true);
+    expect(sameHistoryFamily("abc123:settled:1", "abc123:revision:0123456789abcdef0123")).toBe(true);
+    expect(sameHistoryFamily("abc123:revision:aaaa", "abc123:revision:bbbb")).toBe(true);
+    expect(sameHistoryFamily("abc123:branch:aaaa", "abc123:branch:bbbb")).toBe(false);
+    expect(sameHistoryFamily("abc123", "abc123:cut:4")).toBe(false);
     expect(sameHistoryFamily("abc123", "xyz789")).toBe(false);
   });
 
@@ -248,6 +252,101 @@ describe("Issue 1: no historical HandoffCard flash on AGY transient history chan
     // At no point after initial load were turns 1..3 evicted or hasMore flipped to true.
     expect(snapshots.length).toBeGreaterThan(0);
     expect(snapshots.every((s) => s.seqs.length >= 8 && !s.hasMore)).toBe(true);
+  });
+
+  it("preserves streaming text, loaded turns and hasMore=false across AGY :revision: switches and send-reconcile subscribe replays", async () => {
+    const scope = feedCacheScope()!;
+    const fullHistory: Item[] = [
+      item("1@a#0", 1, "第 1 轮提问", "user", "2026-12-02T11:30:00Z"),
+      item("2@a#0", 2, "第 1 轮回答", "assistant", "2026-12-02T11:30:05Z"),
+      item("3@a#0", 3, "第 2 轮提问", "user", "2026-12-02T11:31:00Z"),
+      item("4@a#0", 4, "第 2 轮回答", "assistant", "2026-12-02T11:31:05Z"),
+      item("5@a#0", 5, "第 3 轮提问", "user", "2026-12-02T11:32:00Z"),
+      item("6@a#0", 6, "第 3 轮回答", "assistant", "2026-12-02T11:32:05Z"),
+    ];
+
+    let shown!: Transcript;
+    function Probe() {
+      shown = useTranscript("m", "agy-rev", { cache: { scope, manager: "" }, assistant: true });
+      return null;
+    }
+
+    act(() => root.render(<Probe />));
+    await act(async () => apiCalls.shift()!.resolve({ items: fullHistory, has_more: false, history: "agy:rev:revision:aaaa1111", to_seq: 6 }));
+    expect(shown.items.map((i) => i.seq)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(shown.hasMore).toBe(false);
+
+    // Turn 4 starts streaming live text.
+    act(() => {
+      listener!.delta!("第 4 轮正在流式输出…");
+    });
+    expect(shown.streaming).toBe("第 4 轮正在流式输出…");
+
+    // 1) A send-reconcile subscribe replay without since_seq delivers only the newest 2 turns with has_more=true.
+    act(() => {
+      listener!.items!({
+        machine_id: "m",
+        session_id: "agy-rev",
+        items: [
+          item("5@a#0", 5, "第 3 轮提问", "user", "2026-12-02T11:32:00Z"),
+          item("6@a#0", 6, "第 3 轮回答", "assistant", "2026-12-02T11:32:05Z"),
+          item("7@live#0", 7, "第 4 轮提问", "user", "2026-12-02T11:33:00Z"),
+        ],
+        has_more: true,
+        from_seq: 5,
+        to_seq: 7,
+        history: "agy:rev:revision:aaaa1111",
+      } as ItemsEvent);
+    });
+    expect(shown.items.map((i) => i.seq)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(shown.hasMore).toBe(false);
+    // Older turn's assistant text (seq 6) MUST NOT kill turn 4's live streaming text.
+    expect(shown.streaming).toBe("第 4 轮正在流式输出…");
+
+    // 2) AGY planner step updates in place, changing :revision:aaaa1111 -> :revision:bbbb2222.
+    act(() => {
+      listener!.items!({
+        machine_id: "m",
+        session_id: "agy-rev",
+        items: [],
+        from_seq: 7,
+        to_seq: 7,
+        history: "agy:rev:revision:bbbb2222",
+      } as ItemsEvent);
+    });
+    // Must stay loading=false and keep streaming intact while refreshTransient is in flight.
+    expect(shown.loading).toBe(false);
+    expect(shown.streaming).toBe("第 4 轮正在流式输出…");
+
+    // refreshTransient returns turns 3 & 4 (user only so far) with has_more=true: older turns 1..2 & streaming survive.
+    await act(async () => apiCalls.shift()!.resolve({
+      items: [
+        item("5@a#0", 5, "第 3 轮提问", "user", "2026-12-02T11:32:00Z"),
+        item("6@a#0", 6, "第 3 轮回答", "assistant", "2026-12-02T11:32:05Z"),
+        item("7@exp#0", 7, "第 4 轮提问", "user", "2026-12-02T11:33:00Z"),
+      ],
+      has_more: true,
+      history: "agy:rev:revision:bbbb2222",
+      to_seq: 7,
+    }));
+    expect(shown.items.map((i) => i.seq)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(shown.hasMore).toBe(false);
+    expect(shown.streaming).toBe("第 4 轮正在流式输出…");
+
+    // 3) Turn 4 assistant answer finally lands -> clears streaming cleanly while preserving turns 1..4.
+    act(() => {
+      listener!.items!({
+        machine_id: "m",
+        session_id: "agy-rev",
+        items: [item("8@exp#0", 8, "第 4 轮最终回复", "assistant", "2026-12-02T11:33:05Z")],
+        from_seq: 7,
+        to_seq: 8,
+        history: "agy:rev:revision:bbbb2222",
+      } as ItemsEvent);
+    });
+    expect(shown.items.map((i) => i.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(shown.hasMore).toBe(false);
+    expect(shown.streaming).toBe("");
   });
 
   it("suppresses historical HandoffCards while loading with empty items, while preserving empty-chat and current-turn cards", () => {
