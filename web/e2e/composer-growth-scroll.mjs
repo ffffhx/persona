@@ -111,10 +111,11 @@ try {
     }
     // Native cursor navigation and typing must still reveal the caret after manual scrolling.
     await input.focus();
-    await page.keyboard.press("Control+End");
+    const mac = await page.evaluate(() => /Mac/.test(navigator.platform));
+    await page.keyboard.press(mac ? "Meta+ArrowDown" : "Control+End");
     await page.keyboard.insertText(" Typed after reading.");
     run.typing = await measure();
-    await page.keyboard.press("Control+Home");
+    await page.keyboard.press(mac ? "Meta+ArrowUp" : "Control+Home");
     run.caretAtStart = await measure();
     if (phase === "after") {
       const growth = run.growth;
@@ -149,7 +150,7 @@ try {
         const b = button.getBoundingClientRect(), f = field.getBoundingClientRect();
         return { color: getComputedStyle(button).color, buttonBottom: b.bottom, textTop: f.top, overlaps: f.top < b.bottom, hasHideKeyboard: Array.from(el.querySelectorAll("button")).some((b) => /keyboard/i.test(b.getAttribute("aria-label") || "")) };
       });
-      await page.keyboard.press("Control+Home");
+      await page.keyboard.press(mac ? "Meta+ArrowUp" : "Control+Home");
       await page.screenshot({ path: `${output}/${name}-expanded-${phase}.png` });
     } else run.expanded = { available: await page.getByTestId("composer-expand").count() > 0 };
     assert.deepEqual(errors, [], `${name}: browser errors`);

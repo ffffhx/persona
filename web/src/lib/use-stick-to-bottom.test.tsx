@@ -107,6 +107,39 @@ const mount = async (opts: Partial<StickToBottomOptions> = {}) => {
 };
 
 describe("useStickToBottom shared state machine", () => {
+  it("ignores up to one CSS pixel after clamping, including repeated resize and explicit writes", async () => {
+    const sc = await mount();
+    for (const gap of [0.125, 0.25, 1]) {
+      scrollTopValue = 2000 - gap;
+      act(() => { for (const cb of resizeCallbacks) cb([]); api.setScroll(sc, sc.scrollHeight); });
+      await flushRaf();
+      expect(scrollTopWrites).toBe(0);
+    }
+    scrollTopValue = 1998.875;
+    act(() => api.followLater());
+    await flushRaf();
+    expect(scrollTopWrites).toBe(1);
+  });
+
+  it("gives a prepend exclusive ownership until completion or a newer reader intent", async () => {
+    await mount();
+    const first = api.beginEarlier();
+    const second = api.beginEarlier();
+    first();
+    scrollHeightValue += 100;
+    act(() => api.followLater());
+    await flushRaf();
+    expect(scrollTopWrites).toBe(0);
+    second();
+    expect(api.atEnd.current).toBe(true);
+    const stale = api.beginEarlier();
+    act(() => api.follow(false));
+    stale();
+    expect(api.atEnd.current).toBe(false);
+    act(() => api.toEnd());
+    expect(api.atEnd.current).toBe(true);
+  });
+
   it("unpins immediately on upward scroll (< 80 px), cancels pending followLater rAF, and never auto-repins on downward scroll", async () => {
     const sc = await mount();
 

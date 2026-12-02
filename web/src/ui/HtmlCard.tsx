@@ -11,8 +11,8 @@ import { postHtmlAction } from "../lib/html-actions";
 import type { UIItem } from "../lib/extension-ui";
 import { uuid } from "../lib/format";
 import { claimSlot, releaseSlot, runCard, type RunningCard } from "../lib/html-runtime/host";
-import { cardHeight, FRAME_MIN, frameHeight } from "../lib/html-runtime/height";
-import { HIDDEN_GRACE_MS } from "../lib/html-runtime/limits";
+import { cardHeight, HTML_TOOLBAR_HEIGHT, FRAME_MIN, frameHeight } from "../lib/card-height";
+import { useCardViewport } from "../lib/html-runtime/card-viewport";
 import { FRAME_SANDBOX } from "../lib/html-runtime/sanitize";
 import type { StopReason } from "../lib/html-runtime/protocol";
 import { useLinkManager } from "../lib/manager-choice";
@@ -49,10 +49,11 @@ export default function HtmlCard({ item, conversation, cardKey, version, page, f
   const box = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
-  const [visible, setVisible] = useState(false);
   const [failed, setFailed] = useState(false);
   // how tall what the running card draws is (frame.js), null until it says
   const [content, setContent] = useState<number | null>(null);
+  const measured = phase.kind === "running" && content !== null;
+  const visible = useCardViewport(box, measured);
   const [asking, setAsking] = useState<Asking | null>(null);
   // the question on screen, set as it is asked (onBridge) and cleared as it is answered
   const askingRef = useRef<Asking | null>(null);
@@ -91,17 +92,7 @@ export default function HtmlCard({ item, conversation, cardKey, version, page, f
 
   useEffect(() => {
     alive.current = true;
-    const el = box.current;
-    let hide: ReturnType<typeof setTimeout> | undefined;
-    const io = new IntersectionObserver(([e]) => {
-      clearTimeout(hide);
-      if (e.isIntersecting) setVisible(true);
-      else hide = setTimeout(() => setVisible(false), HIDDEN_GRACE_MS);
-    });
-    if (el) io.observe(el);
     return () => {
-      io.disconnect();
-      clearTimeout(hide);
       alive.current = false;
       halt({ kind: "idle" });
     };
@@ -180,8 +171,8 @@ export default function HtmlCard({ item, conversation, cardKey, version, page, f
   const label = item.title ? t("ui-htmlcard.frame_titled", { title: item.title }) : t("ui-htmlcard.frame");
   const note = phase.kind === "stopped" ? t(REASON[phase.reason]) : phase.kind === "queued" ? t("ui-htmlcard.queued") : phase.kind === "loading" ? t("ui-htmlcard.loading") : "";
   return (
-    <div ref={box} className="card-ui overflow-hidden rounded-card bg-surface shadow-card" data-assistant-card="html" data-html-state={phase.kind} data-html-reason={phase.kind === "stopped" ? phase.reason : undefined}>
-      <div className="flex min-w-0 items-center gap-2 border-b border-line py-1 pr-1.5 pl-4 text-[11.5px] text-ink-3">
+    <div ref={box} style={{ height: measured ? undefined : `var(--card-measured-height, ${most + HTML_TOOLBAR_HEIGHT}px)` }} className="card-ui overflow-hidden rounded-card bg-surface shadow-card" data-assistant-card="html" data-html-state={phase.kind} data-html-reason={phase.kind === "stopped" ? phase.reason : undefined}>
+      <div style={{ height: HTML_TOOLBAR_HEIGHT }} className="flex min-w-0 items-center gap-2 border-b border-line py-1 pr-1.5 pl-4 text-[11.5px] text-ink-3">
         <Icon name="read" size={12} className="shrink-0" />
         <span className="min-w-0 flex-1 truncate">{label}</span>
         {note && <span className="min-w-0 shrink truncate" role="status">{note}</span>}
@@ -205,7 +196,7 @@ export default function HtmlCard({ item, conversation, cardKey, version, page, f
         </div>
       ) : (
         // stopped, waiting or not run: the card's words, as tall as they are, up to the same most
-        <p className="overflow-auto px-4 py-3 text-[13px] leading-relaxed whitespace-pre-wrap break-words text-ink-2 select-text" style={{ maxHeight: most }}>
+        <p className="overflow-auto px-4 py-3 text-[13px] leading-relaxed whitespace-pre-wrap break-words text-ink-2 select-text" style={{ maxHeight: `calc(100% - ${HTML_TOOLBAR_HEIGHT}px)` }}>
           {fallback}
         </p>
       )}

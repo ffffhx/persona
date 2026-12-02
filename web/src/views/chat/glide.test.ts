@@ -13,7 +13,7 @@ it("ends where the row is when it gets there, not where it was when it set off",
   const el = { scrollTop: 50_000 } as HTMLElement;
   let target = 2_000;
   let done = 0;
-  glide(el, () => target, () => done++);
+  glide(el.scrollTop, () => target, () => done++, (top) => { el.scrollTop = top; });
   vi.advanceTimersByTime(300);
   expect(el.scrollTop).toBeLessThan(50_000);
   expect(el.scrollTop).toBeGreaterThan(target);

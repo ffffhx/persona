@@ -6,12 +6,14 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const io = vi.hoisted(() => ({ instances: [] as Array<{ cb: (entries: { isIntersecting: boolean }[]) => void }> }));
+const io = vi.hoisted(() => ({ instances: [] as Array<{ margin: string; cb: (entries: { isIntersecting: boolean }[]) => void }> }));
 vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   globalThis.IntersectionObserver = class {
     cb: (entries: { isIntersecting: boolean }[]) => void;
-    constructor(cb: (entries: { isIntersecting: boolean }[]) => void) {
+    margin: string;
+    constructor(cb: (entries: { isIntersecting: boolean }[]) => void, options: IntersectionObserverInit) {
+      this.margin = options.rootMargin ?? "";
       this.cb = cb;
       io.instances.push(this as unknown as (typeof io.instances)[number]);
     }
@@ -60,6 +62,8 @@ import { visualizationHTML } from "../../lib/api";
 import { FRAME_SANDBOX } from "../../lib/html-runtime/sanitize";
 import type { Item } from "../../lib/types";
 import VisualizationCard from "./VisualizationCard";
+import HtmlCard from "../../ui/HtmlCard";
+import type { UIItem } from "../../lib/extension-ui";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -93,7 +97,7 @@ afterEach(() => {
 });
 
 const lastIO = () => io.instances[io.instances.length - 1];
-const show = () => act(async () => lastIO().cb([{ isIntersecting: true }]));
+const show = () => act(async () => io.instances[0].cb([{ isIntersecting: true }]));
 const renderCard = (it: Item) => act(() => root.render(<VisualizationCard item={it} mid="m" sid="s" />));
 const card = () => el.querySelector("[data-visualization]") as HTMLElement;
 const flush = () => act(async () => {});
@@ -132,6 +136,42 @@ describe("VisualizationCard", () => {
     expect(card().dataset.visualization).toBe("wide");
     expect(card().style.maxWidth).toBe("1024px");
     expect(el.textContent).toContain("可视化");
+  });
+
+  it("holds the entire fractional HTML shell through the 200/400px hysteresis band, teardown and remount", async () => {
+    vi.useFakeTimers();
+    try {
+      const item = { type: "html", key: "chart", html: "<p>chart</p>", height: 640 } as UIItem;
+      act(() => root.render(<HtmlCard item={item} conversation="c" cardKey="v" version={1} page="" fallback="chart" />));
+      const shell = el.querySelector<HTMLElement>("[data-html-state]")!;
+      expect(shell.style.height).toContain("681px");
+      vi.spyOn(shell, "getBoundingClientRect").mockReturnValue({ height: 466.375 } as DOMRect);
+      const [near, far] = io.instances;
+      expect([near.margin, far.margin]).toEqual(["200px 0px", "400px 0px"]);
+      await show();
+      act(() => { host.options[0].onState?.({ kind: "running" }); host.options[0].onHeight?.(425); });
+      expect(shell.style.getPropertyValue("--card-measured-height")).toBe("466.375px");
+      act(() => near.cb([{ isIntersecting: false }]));
+      act(() => vi.advanceTimersByTime(1500));
+      expect(shell.querySelector("iframe")).toBeTruthy();
+      act(() => far.cb([{ isIntersecting: false }]));
+      act(() => vi.advanceTimersByTime(900));
+      act(() => far.cb([{ isIntersecting: true }]));
+      act(() => vi.advanceTimersByTime(200));
+      expect(host.stopped).toBe(0);
+      act(() => far.cb([{ isIntersecting: false }]));
+      act(() => vi.advanceTimersByTime(1000));
+      expect(shell.querySelector("iframe")).toBeNull();
+      expect(shell.style.height).toContain("--card-measured-height");
+      act(() => far.cb([{ isIntersecting: true }]));
+      expect(shell.querySelector("iframe")).toBeNull();
+      await show();
+      expect(shell.querySelector("iframe")).toBeTruthy();
+      expect(shell.style.height).toContain("--card-measured-height");
+      expect(shell.style.getPropertyValue("--card-measured-height")).toBe("466.375px");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("waits for a runtime slot, then starts", async () => {

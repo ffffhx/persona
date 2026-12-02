@@ -9,6 +9,7 @@
 // An html component runs only where the web's runtime may (lib/assistant-html.ts, ui/HtmlCard.tsx, #4215): otherwise
 // the card shows its plain-text fallback.
 import { createContext, lazy, Suspense, useContext, useMemo, useState } from "react";
+import { cardHeight, HTML_TOOLBAR_HEIGHT } from "../lib/card-height";
 import { assistantView, cardText } from "../lib/assistant-view";
 import { blockKey, blockOf, cardKnown, checkCard, openTarget, type OpenTarget } from "../lib/assistant-blocks";
 import { hasHtml, HTML_BRIDGE_FEATURE, WEB_HTML_RUNTIME_VERIFIED } from "../lib/assistant-html";
@@ -117,10 +118,11 @@ function HtmlFallback({ text, title }: { text: string; title?: string }) {
   );
 }
 
-/** One html component of a card that runs them: nothing while the card's code loads (the first card only), its words for
+/** Reserve the frame and toolbar while the runtime chunk loads. Show the words for
  *  a component without a key (no bridge). */
 function HtmlItem(p: { item: UIItem; conversation: string; cardKey: string; version: number; page: string; fallback: string }) {
-  return p.item.key ? <Suspense fallback={null}><HtmlCard {...p} /></Suspense> : <HtmlFallback text={p.fallback} title={p.item.title} />;
+  const reserved = cardHeight((p.item as { height?: unknown }).height) + HTML_TOOLBAR_HEIGHT;
+  return p.item.key ? <Suspense fallback={<div aria-hidden style={{ height: reserved }} />}><HtmlCard {...p} /></Suspense> : <HtmlFallback text={p.fallback} title={p.item.title} />;
 }
 
 // ── the card ──

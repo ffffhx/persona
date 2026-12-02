@@ -35,10 +35,11 @@ export function syncNavClearance(scroller: HTMLElement | null, fine: boolean) {
   }
 }
 
-export function NavRail({ ticks, total, scroller, onJump, reset }: {
+export function NavRail({ ticks, total, scroller, onWheelScroll, onJump, reset }: {
   ticks: NavRailTick[];
   total?: number;
   scroller: HTMLDivElement | null;
+  onWheelScroll?: (dy: number) => void;
   onJump: (id: string) => void | Promise<void>;
   reset: string;
 }) {
@@ -331,7 +332,7 @@ export function NavRail({ ticks, total, scroller, onJump, reset }: {
           pick(ticks[i].id);
         } else if (scroller) {
           const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? scroller.clientHeight : 1;
-          scroller.scrollBy({ top: e.deltaY * unit, left: e.deltaX * unit });
+          onWheelScroll?.(e.deltaY * unit);
         }
       }}
     >

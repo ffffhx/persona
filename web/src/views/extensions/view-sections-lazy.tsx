@@ -3,6 +3,7 @@
 // cold first screen, though it only draws for a reply with such a card (#3614). This small first-screen module keeps
 // the renderer a chunk of its own: fetched once the browser is idle after start, or by the first card drawn before then,
 // which shows its sections' boxes meanwhile so the card's frame doesn't collapse. Types only come from ViewBody here.
+import { cardHeight, HTML_TOOLBAR_HEIGHT } from "../../lib/card-height";
 import { Suspense } from "react";
 import type { UIView } from "../../lib/extension-ui";
 import { lazyPage } from "../../lib/lazy-page";
@@ -36,7 +37,9 @@ function SectionBoxes({ view, embedded, compact }: SectionsProps) {
       {view.sections.map((s, i) => (
         <section key={s.key ?? i} aria-busy="true">
           {s.title && <h3 className={cx("font-medium text-ink-3", compact ? "px-4 pt-1 text-[11.5px]" : embedded ? "mb-1.5 px-1 text-[11.5px]" : "mb-1.5 px-1 text-[12px]")}>{s.title}</h3>}
-          <div className={cx("min-h-12", compact ? "" : embedded ? "rounded-control bg-inset shadow-hairline" : "rounded-card bg-surface shadow-card")} />
+          <div className={cx("min-h-12", compact ? "" : embedded ? "rounded-control bg-inset shadow-hairline" : "rounded-card bg-surface shadow-card")}>
+            {s.items.map((item, index) => item.type === "html" && <div key={item.key ?? index} style={{ height: cardHeight((item as { height?: unknown }).height) + HTML_TOOLBAR_HEIGHT }} />)}
+          </div>
         </section>
       ))}
     </>

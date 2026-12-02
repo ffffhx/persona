@@ -1,5 +1,6 @@
 // The pieces of a trace other than tool calls (those are ActionRow.tsx): notices (a background task reporting back,
 // a wake, a plain line), the compaction divider, pictures and their viewer.
+import { ATTACHMENT_SIDE } from "./AttachedPhotos";
 import { useState } from "react";
 import { imageURL } from "../../lib/api";
 import { compactionLabel } from "../../lib/compaction";
@@ -236,12 +237,13 @@ export function imageSrc(item: Item, mid: string, sid: string) {
   return imageURL(mid, sid, item.id);
 }
 
-export function Thumb({ item, mid, sid, size = 132 }: { item: Item; mid: string; sid: string; size?: number }) {
+export function Thumb({ item, mid, sid, attachment = false }: { item: Item; mid: string; sid: string; attachment?: boolean }) {
   const [open, setOpen] = useState(false);
   const src = imageSrc(item, mid, sid);
   const w = item.image?.width,
     h = item.image?.height;
-  const ratio = w && h ? w / h : 1;
+  const size = attachment ? ATTACHMENT_SIDE : 132;
+  const ratio = !attachment && w && h ? w / h : 1;
   return (
     <>
       <button

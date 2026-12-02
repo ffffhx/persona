@@ -3,7 +3,7 @@
 // for chat-reading-place storage.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setPairedToken, setToken } from "./api";
-import { clearReadingPlace, clearReadingPlaces, readReadingPlace, saveReadingPlace } from "./chat-reading-place";
+import { clearReadingPlace, clearReadingPlaces, readReadingPlace, readingWindow, saveReadingPlace } from "./chat-reading-place";
 import { rememberConversationDeleted, clearConversationDeletions } from "./conversation-deleted";
 import { CREDENTIAL_EPOCH_KEY, renewCredentialEpoch } from "./credential-epoch";
 
@@ -39,6 +39,20 @@ describe("chat-reading-place credential scoping and gap=0 persistence", () => {
 
     // Old account's sessionStorage key must have been purged rather than left behind.
     expect(sessionStorage.getItem(keysA[0])).toBeNull();
+  });
+
+  it("keeps one reading window in tab memory and fences it by manager and sign-in", () => {
+    setToken("tok-a");
+    const page = { machineID: "m", sessionID: "s", manager: "first", hasMore: true, items: [
+      { seq: 1, id: "u", role: "user" as const, kind: "text" as const, text: "reading window contents" },
+    ] };
+    const place = { line: "seg:u", offset: -1.25, gap: 300 };
+    saveReadingPlace("m/s", place, undefined, page);
+    expect(readingWindow("m", "s", "first")).toBe(page);
+    expect(readingWindow("m", "s", "second")).toBeUndefined();
+    expect(JSON.stringify(sessionStorage)).not.toContain("reading window contents");
+    setToken("tok-b");
+    expect(readingWindow("m", "s", "first")).toBeUndefined();
   });
 
   it("isolates reading places when re-pairing renews credentialEpoch even with the same token", () => {

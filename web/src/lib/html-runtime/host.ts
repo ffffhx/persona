@@ -9,7 +9,7 @@
 import wasmUrl from "@jitl/quickjs-wasmfile-release-sync/wasm?url";
 import { BATCHES_PER_SECOND_MOST, FRAME_EVENTS_PER_SECOND_MOST, FRAME_MESSAGE_BYTES_MOST, PING_MS, RUNNING_NARROW, RUNNING_WIDE, STALL_MS } from "./limits";
 import FRAME_SCRIPT from "./frame.js?raw";
-import { CONTENT_MOST } from "./height";
+import { CONTENT_MOST } from "../card-height";
 import type { CardInfo, FromWorker, GuestEvent, StopReason, ToWorker } from "./protocol";
 import { FRAME_SANDBOX, frameNonce, frameShell, LimitError, Sanitizer, type Clean } from "./sanitize";
 

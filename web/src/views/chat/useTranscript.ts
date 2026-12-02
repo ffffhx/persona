@@ -7,6 +7,7 @@ import { getState, listenSession, markConversationDeleted, send, type ItemsEvent
 import { afterPull, afterPush, FRESH_TALLY, newestItemAt, notLive as tallyNotLive, RevWatch, shouldPull, type StaleTally } from "../../lib/stale-page";
 import { isInterruptNotice, mergeItems, withoutFolded } from "../../lib/turns";
 import { chosenManager, stampedHeaders } from "../../lib/manager-choice";
+import { readingWindow } from "../../lib/chat-reading-place";
 import { discardFeedCache, discardMemoryPage, feedCacheScope, readFeedCache, readMemoryPage, writeFeedCache, writeMemoryPage, type FeedCache } from "../../lib/feed-cache";
 import type { Item, ItemsPage } from "../../lib/types";
 import { createTextThrottle, type TextThrottle } from "../../ui/stream/throttle";
@@ -79,7 +80,9 @@ export interface TranscriptCache {
 }
 
 /** Without `cache` (any chat but the main conversation) the page comes from this tab's memory. */
-function cachedPage(mid: string, sid: string, cache?: TranscriptCache): FeedCache | null {
+function cachedPage(mid: string, sid: string, cache?: TranscriptCache, manager?: string): FeedCache | null {
+  const reading = readingWindow(mid, sid, manager ?? cache?.manager);
+  if (reading) return reading;
   if (!cache) return readMemoryPage(feedCacheScope(), mid, sid);
   const page = readFeedCache(cache.scope);
   return page?.machineID === mid && page.sessionID === sid && (page.manager ?? "") === (cache.manager ?? "") ? page : null;
@@ -90,7 +93,7 @@ function cachedPage(mid: string, sid: string, cache?: TranscriptCache): FeedCach
  *  `assistant`: a Persona conversation, whose live text is the headless assistant's whole reply so far (any reply item
  *  ends it); otherwise it is an agent's message as Claude shows it, which the transcript replaces by its start. */
 export function useTranscript(mid: string, sid: string, opts: { manager?: string; starting?: boolean; updatedAt?: string; rev?: number; cache?: TranscriptCache; assistant?: boolean } = {}): Transcript {
-  const [initial] = useState(() => cachedPage(mid, sid, opts.cache));
+  const [initial] = useState(() => cachedPage(mid, sid, opts.cache, opts.manager));
   const [items, setItems] = useState<Item[]>(initial?.items ?? []);
   const [loading, setLoading] = useState(!initial);
   const [firstRead, setFirstRead] = useState(false);
@@ -198,7 +201,7 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
     rewriteKeep.current = null;
     const kept = snapshot.current;
     const cached = keptRewrite ? null : (cacheScope && kept?.scope === cacheScope && kept.page.machineID === mid && kept.page.sessionID === sid && (kept.page.manager ?? "") === cacheManager
-      ? kept.page : cachedPage(mid, sid, opts.cache));
+      ? kept.page : cachedPage(mid, sid, opts.cache, opts.manager));
     if (!keptRewrite) {
       setItems(cached?.items ?? []);
       setHasMore(cached?.hasMore ?? false);

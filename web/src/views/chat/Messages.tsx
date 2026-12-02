@@ -27,7 +27,7 @@ export function MergedBubble({ msg, mid, sid }: { msg: UserMessage; mid: string;
       {msg.images.length > 0 && (
         <div className="flex flex-wrap justify-end gap-1.5">
           {msg.images.map((im) => (
-            <Thumb key={im.id} item={im} mid={mid} sid={sid} size={96} />
+            <Thumb key={im.id} item={im} mid={mid} sid={sid} attachment />
           ))}
         </div>
       )}

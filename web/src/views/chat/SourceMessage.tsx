@@ -57,7 +57,7 @@ function RelayedSourceMessage({ msg, mid, sid }: SourceProps) {
         {t(open ? "chat-segmentview.collapse" : "chat-segmentview.expand")}
       </button>}
       {contexts.length > 0 && <ContextGroup contexts={contexts} />}
-      {msg.images.length > 0 && <div className="flex flex-wrap gap-1.5">{msg.images.map((image) => <Thumb key={image.id} item={image} mid={mid} sid={sid} />)}</div>}
+      {msg.images.length > 0 && <div className="flex flex-wrap gap-1.5">{msg.images.map((image) => <Thumb key={image.id} item={image} mid={mid} sid={sid} attachment />)}</div>}
       {msg.photos && <AttachedPhotos paths={msg.photos} mid={mid} sid={sid} />}
       {msg.files && <FileCards files={msg.files} mid={mid} />}
       {!msg.injected && full.more}

@@ -3,7 +3,7 @@
 // re-pairing never reads a previous identity's keys, lines, or positions.
 // Cleared whenever the reader returns to the bottom (JumpPill / own send / retry), deletes the conversation, or signs out.
 import { onConversationDeleted } from "./conversation-deleted";
-import { feedCacheScope, scopedKey } from "./feed-cache";
+import { FEED_CACHE_MAX_ITEMS, feedCacheScope, scopedKey, type FeedCache } from "./feed-cache";
 
 export interface SavedReadingPlace {
   /** First visible [data-line] id, when measurable in the DOM. */
@@ -17,6 +17,15 @@ export interface SavedReadingPlace {
 const STORAGE_KEY = "persona.chatReadingPlaces.v1";
 const MAX_ENTRIES = 50;
 const memory = new Map<string, SavedReadingPlace>();
+// Keep the most recently read window in this tab only. The normal two-turn cache
+// cannot paint an older anchor on the first frame of an SPA return.
+let lastWindow: FeedCache | undefined;
+
+export function readingWindow(mid: string, sid: string, manager?: string): FeedCache | undefined {
+  syncScope();
+  if (lastWindow?.machineID === mid && lastWindow.sessionID === sid && (lastWindow.manager ?? "") === (manager ?? "")) return lastWindow;
+}
+
 let activeScope: string | null | undefined;
 let owner: string | null = null;
 
@@ -56,6 +65,7 @@ function syncScope() {
   if (activeScope === scope) return;
   // A generation change in this tab also retires a sign-in that reused the same credentials.
   if (activeScope !== undefined) discardStoredPlaces();
+  lastWindow = undefined;
   activeScope = scope;
   owner = scopedKey(scope, "reading-places");
   memory.clear();
@@ -82,11 +92,12 @@ export function readReadingPlace(key: string): SavedReadingPlace | undefined {
   return memory.get(key);
 }
 
-export function saveReadingPlace(key: string, place: SavedReadingPlace, viewScope?: string | null): void {
+export function saveReadingPlace(key: string, place: SavedReadingPlace, viewScope?: string | null, page?: FeedCache): void {
   if (!key || !Number.isFinite(place.gap) || place.gap < 0) return;
   syncScope();
   // A tab can still display the previous account while another tab replaces its credentials.
   if (viewScope !== undefined && viewScope !== activeScope) return;
+  if (page) lastWindow = activeScope && place.line && page.items.length <= FEED_CACHE_MAX_ITEMS ? page : undefined;
   memory.delete(key);
   memory.set(key, { ...(place.line ? { line: place.line } : {}), offset: Number.isFinite(place.offset) ? place.offset : 0, gap: place.gap });
   while (memory.size > MAX_ENTRIES) {
@@ -101,12 +112,14 @@ export function clearReadingPlace(key: string, viewScope?: string | null): void 
   if (!key) return;
   syncScope();
   if (viewScope !== undefined && viewScope !== activeScope) return;
+  if (lastWindow && key === `${lastWindow.machineID}/${lastWindow.sessionID}`) lastWindow = undefined;
   if (!memory.delete(key)) return;
   flush();
 }
 
 export function clearReadingPlaces(): void {
   memory.clear();
+  lastWindow = undefined;
   activeScope = undefined;
   owner = null;
   discardStoredPlaces();

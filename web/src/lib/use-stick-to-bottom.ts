@@ -23,6 +23,10 @@ import {
 import { glide } from "../views/chat/glide";
 import { scrollBehavior } from "../ui/stream/motion";
 
+const WRITE_DEAD_ZONE = 1;
+type RestingMode = "pinned" | "reading";
+type ScrollMode = RestingMode | { kind: "loading-earlier"; resume: RestingMode };
+
 export interface StickToBottomOptions {
   /** Resets pin state and cancels pending rAF/glide whenever the active conversation changes. */
   resetKey: string;
@@ -67,7 +71,8 @@ export function useStickToBottom(opts: StickToBottomOptions) {
     return typeof v === "function" ? v() : v;
   };
 
-  const atEnd = useRef(typeof initialPinned === "function" ? initialPinned() : initialPinned);
+  const mode = useRef<ScrollMode>((typeof initialPinned === "function" ? initialPinned() : initialPinned) ? "pinned" : "reading");
+  const [atEnd] = useState(() => ({ get current() { return mode.current === "pinned"; } }));
   const [away, setAway] = useState(() => !atEnd.current);
   const [newSince, setNewSince] = useState(false);
 
@@ -107,7 +112,8 @@ export function useStickToBottom(opts: StickToBottomOptions) {
   }, [stopFollow, stopGlide]);
 
   const setScroll = useCallback((el: HTMLDivElement, top: number) => {
-    el.scrollTop = top;
+    const target = Math.max(0, Math.min(top, el.scrollHeight - el.clientHeight));
+    if (Math.abs(target - el.scrollTop) > WRITE_DEAD_ZONE) el.scrollTop = target;
     recordPosition(el);
     progTop.current = el.scrollTop;
     clampedTop.current = null;
@@ -125,22 +131,22 @@ export function useStickToBottom(opts: StickToBottomOptions) {
     const sc = scroller.current;
     stopGlide();
     if (!sc) return;
-    const syncProg = () => {
-      if (scroller.current) {
-        recordPosition(scroller.current);
-        progTop.current = scroller.current.scrollTop;
-        clampedTop.current = null;
-      }
-    };
     if (scrollBehavior() === "auto") setScroll(sc, aim());
-    else gliding.current = glide(sc, aim, () => {
-      gliding.current = null;
-      syncProg();
-    }, syncProg);
-  }, [stopGlide, setScroll, recordPosition]);
+    else gliding.current = glide(sc.scrollTop, aim, () => { gliding.current = null; }, (top) => setScroll(sc, top));
+  }, [stopGlide, setScroll]);
+
+  const beginEarlier = useCallback(() => {
+    stopFollow();
+    stopGlide();
+    const page = { kind: "loading-earlier" as const, resume: typeof mode.current === "string" ? mode.current : mode.current.resume };
+    mode.current = page;
+    return () => {
+      if (mode.current === page) mode.current = page.resume;
+    };
+  }, [stopFollow, stopGlide]);
 
   const follow = useCallback((on: boolean) => {
-    atEnd.current = on;
+    mode.current = on ? "pinned" : "reading";
     setAway(!on);
     if (on) {
       setNewSince(false);
@@ -150,6 +156,17 @@ export function useStickToBottom(opts: StickToBottomOptions) {
     }
     optsRef.current.onFollowChange?.(on);
   }, [stopFollow, recordPosition]);
+
+  const scrollByUser = useCallback((delta: number) => {
+    const el = scroller.current;
+    if (!el || !delta || (delta > 0 && atEnd.current)) return;
+    stopGlide();
+    userScrollSeq.current++;
+    optsRef.current.onUserScroll?.();
+    follow(false);
+    setScroll(el, el.scrollTop + delta);
+    optsRef.current.onAfterScroll?.(el, { top: el.scrollTop, atEnd: false });
+  }, [atEnd, follow, setScroll, stopGlide]);
 
   const markNew = useCallback(() => {
     if (!atEnd.current) setNewSince(true);
@@ -199,7 +216,7 @@ export function useStickToBottom(opts: StickToBottomOptions) {
       const el = scroller.current;
       if (!el || !atEnd.current || gliding.current || optsRef.current.suspendFollow?.()) return;
       if (readerAlreadyLeft(el)) return;
-      if (el.scrollHeight - el.scrollTop - el.clientHeight > 0.5) {
+      if (el.scrollHeight - el.scrollTop - el.clientHeight > WRITE_DEAD_ZONE) {
         setScroll(el, el.scrollHeight);
       } else {
         recordPosition(el);
@@ -247,7 +264,7 @@ export function useStickToBottom(opts: StickToBottomOptions) {
     });
     ro.observe(scrollEl);
     const inner = scrollEl.firstElementChild;
-    if (inner) ro.observe(inner);
+    if (inner) ro.observe(inner, { box: "border-box" });
     return () => ro.disconnect();
   }, [observeResize, scrollEl, followLater, setScroll, syncShrinkClamp]);
 
@@ -259,7 +276,7 @@ export function useStickToBottom(opts: StickToBottomOptions) {
       userScrollSeq.current++;
       optsRef.current.onUserScroll?.();
       stopGlide();
-      if (atEnd.current) follow(false);
+      if (mode.current !== "reading") follow(false);
     };
     // Avoid reading scrollHeight/clientHeight on every wheel/touchmove while already unpinned (prevents forced layout).
     const wheel = (e: WheelEvent) => {
@@ -333,7 +350,7 @@ export function useStickToBottom(opts: StickToBottomOptions) {
     progTop.current = null;
     if (clampedTop.current !== null && Math.abs(top - clampedTop.current) <= 1.5 && Math.abs(delta) <= 1.5) {
       clampedTop.current = null;
-      if (atEnd.current && gap > 0.5 && !gliding.current && !optsRef.current.suspendFollow?.()) followLater();
+      if (atEnd.current && gap > WRITE_DEAD_ZONE && !gliding.current && !optsRef.current.suspendFollow?.()) followLater();
       return;
     }
     clampedTop.current = null;
@@ -342,7 +359,7 @@ export function useStickToBottom(opts: StickToBottomOptions) {
       || (prevGap <= SCROLLBAR_DEAD_ZONE && delta < -SCROLLBAR_DEAD_ZONE)
     );
     if (atEnd.current && clampedByShrink) {
-      if (gap > 0.5 && !gliding.current && !optsRef.current.suspendFollow?.()) followLater();
+      if (gap > WRITE_DEAD_ZONE && !gliding.current && !optsRef.current.suspendFollow?.()) followLater();
       return;
     }
     // Native overflow-anchor compensation increases scrollTop by up to heightDelta (even when simultaneous
@@ -367,12 +384,14 @@ export function useStickToBottom(opts: StickToBottomOptions) {
     scroller,
     scrollEl,
     scrollRef,
+    scrollByUser,
     atEnd,
     away,
     newSince,
     gliding,
     userScrollSeq,
     follow,
+    beginEarlier,
     markNew,
     setScroll,
     syncPosition,

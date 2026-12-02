@@ -10,7 +10,7 @@ import { ImageViewer } from "./LazyImageViewer";
 import { t } from "../../i18n";
 
 /** The side of a thumbnail: the same as an image item's in the bubble (Thumb size 96). */
-const SIDE = 96;
+export const ATTACHMENT_SIDE = 96;
 
 export function AttachedPhotos({ paths, mid, sid }: { paths: string[]; mid: string; sid: string }) {
   const [open, setOpen] = useState<number | null>(null);
@@ -28,7 +28,7 @@ export function AttachedPhotos({ paths, mid, sid }: { paths: string[]; mid: stri
           title={path}
           aria-label={t("chat-attachedphotos.photo", { n: i + 1 })}
           className="block shrink-0 overflow-hidden rounded-[10px] bg-field shadow-hairline outline-none transition-transform duration-150 focus-visible:ring-2 focus-visible:ring-accent active:scale-[0.98] motion-reduce:transition-none"
-          style={{ width: SIDE, height: SIDE }}
+          style={{ width: ATTACHMENT_SIDE, height: ATTACHMENT_SIDE }}
         >
           {(failed[path] ?? 0) >= 2 ? (
             // the file is gone (or not a picture): a quiet glyph

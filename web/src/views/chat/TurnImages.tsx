@@ -56,6 +56,8 @@ export function TurnImages({ images, mid, sid, cwd }: { images: TurnImage[]; mid
  * larger thumbnail. No words: names and sizes are on hover and in the gallery. */
 function Strip({ images, mid, sid, cwd, onOpen }: { images: TurnImage[]; mid: string; sid: string; cwd?: string; onOpen: (i: number) => void }) {
   const row = useRef<HTMLDivElement>(null);
+  // A second image arriving in the same turn must not shrink the first tile or its strip.
+  const [tileHeight] = useState(() => images.length === 1 ? ONE_H : TILE_H);
   const { edges, measure } = useEdgeFade(row, [images.length]);
   const mask = edgeMask(edges);
   return (
@@ -64,10 +66,10 @@ function Strip({ images, mid, sid, cwd, onOpen }: { images: TurnImage[]; mid: st
         ref={row}
         onScroll={measure}
         className="flex gap-2 overflow-x-auto overscroll-x-contain pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-        style={{ height: (images.length === 1 ? ONE_H : TILE_H) + 2, maskImage: mask, WebkitMaskImage: mask }}
+        style={{ height: tileHeight + 2, maskImage: mask, WebkitMaskImage: mask }}
       >
         {images.map((img, i) => (
-          <Tile key={img.key} img={img} mid={mid} sid={sid} cwd={cwd} h={images.length === 1 ? ONE_H : TILE_H} onOpen={() => onOpen(i)} />
+          <Tile key={img.key} img={img} mid={mid} sid={sid} cwd={cwd} h={tileHeight} onOpen={() => onOpen(i)} />
         ))}
       </div>
     </>

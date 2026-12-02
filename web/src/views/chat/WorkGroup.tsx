@@ -233,7 +233,7 @@ export const StepView = memo(function StepView({ step, p, live, fade }: { step: 
       if (workflowCard(step, p)) return <WorkflowCallCard step={step} mid={p.mid} sid={p.sid} scope={p.scope} />;
       return <ActionRow step={step} running={live && !step.result} mid={p.mid} sid={p.sid} />;
     case "thinking":
-      return <Suspense fallback={null}><ThinkingRow item={step.item} scope={p.scope} /></Suspense>;
+      return <Suspense fallback={<div aria-hidden className="h-[calc(var(--chat-secondary)*1.5+6px)] [@media(pointer:coarse)]:min-h-10" />}><ThinkingRow item={step.item} scope={p.scope} /></Suspense>;
     case "text":
       return fade ? <FreshAnswer item={step.item} mid={p.mid} sid={p.sid} /> : <Answer item={step.item} mid={p.mid} sid={p.sid} />;
     case "notice":
@@ -247,7 +247,7 @@ export const StepView = memo(function StepView({ step, p, live, fade }: { step: 
     case "visualization":
       return (
         <div className="py-1">
-          <Suspense fallback={null}><VisualizationCard item={step.item} mid={p.mid} sid={p.sid} /></Suspense>
+          <Suspense fallback={<div aria-hidden style={{ height: 88 }} />}><VisualizationCard item={step.item} mid={p.mid} sid={p.sid} /></Suspense>
         </div>
       );
     case "fold":

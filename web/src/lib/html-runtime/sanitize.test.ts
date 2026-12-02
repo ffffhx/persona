@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { frameMessageFits, guestEvent } from "./host";
-import { cardHeight, FRAME_MIN, frameHeight, HEIGHT_DEFAULT, HEIGHT_MAX } from "./height";
+import { cardHeight, FRAME_MIN, frameHeight, HEIGHT_DEFAULT, HEIGHT_MAX } from "../card-height";
 import { CSS_BYTES_MOST, NODES_MOST } from "./limits";
 import { BODY_ID, HEAD_ID } from "./protocol";
 import { drawnAttr, FRAME_SANDBOX, frameCsp, frameNonce, frameShell, LimitError, safeCss, Sanitizer } from "./sanitize";

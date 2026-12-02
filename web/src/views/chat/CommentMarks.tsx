@@ -11,7 +11,6 @@ import { addQuote, editNote, useQuotes } from "../../lib/drafts";
 import { focusKind } from "../../lib/shortcuts";
 import { cx, EASE } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
-import { scrollBehavior } from "../../ui/stream/motion";
 import { NumberDot } from "./CommentCard";
 import { useChatActions } from "./chat-actions";
 import { t } from "../../i18n";
@@ -28,7 +27,7 @@ const FLASH_MS = 1400;
 
 /** `jump`: brings words into view `topOffset` px from the top and keeps them there while the exchanges around them are
  *  drawn (ChatView landRow); without it, the scroller's own smooth scroll. */
-export function CommentMarks({ scroller, jump, onBeforeScroll }: { scroller: RefObject<HTMLDivElement | null>; jump?: (words: Range, topOffset: number) => void; onBeforeScroll?: () => void }) {
+export function CommentMarks({ scroller, jump, jumpToOffset }: { scroller: RefObject<HTMLDivElement | null>; jump?: (words: Range, topOffset: number) => void; jumpToOffset: (top: number) => void }) {
   const chat = useChatActions();
   const key = chat?.draftKey ?? "";
   const can = Boolean(chat?.canCompose);
@@ -190,14 +189,13 @@ export function CommentMarks({ scroller, jump, onBeforeScroll }: { scroller: Ref
         const words = jump && anchor ? rangeFor(el, anchor) : null;
         if (words && jump) jump(words, -el.clientHeight / 3);
         else {
-          onBeforeScroll?.();
-          el.scrollTo({ top: Math.max(0, box.rects[0].y - el.clientHeight / 3), behavior: scrollBehavior() });
+          jumpToOffset(Math.max(0, box.rects[0].y - el.clientHeight / 3));
         }
         setFlash(id);
         window.setTimeout(() => setFlash((f) => (f === id ? null : f)), FLASH_MS);
         return true;
       }),
-    [scroller, jump, onBeforeScroll],
+    [scroller, jump, jumpToOffset],
   );
 
   return (

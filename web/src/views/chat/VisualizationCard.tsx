@@ -8,8 +8,8 @@ import { currentLanguage, t } from "../../i18n";
 import { visualizationHTML } from "../../lib/api";
 import { baseName } from "../../lib/format";
 import { claimSlot, releaseSlot, runCard, type RunningCard } from "../../lib/html-runtime/host";
-import { FRAME_MIN, frameHeight, HEIGHT_MAX } from "../../lib/html-runtime/height";
-import { HIDDEN_GRACE_MS } from "../../lib/html-runtime/limits";
+import { FRAME_MIN, frameHeight, HEIGHT_MAX } from "../../lib/card-height";
+import { useCardViewport } from "../../lib/html-runtime/card-viewport";
 import { FRAME_SANDBOX } from "../../lib/html-runtime/sanitize";
 import type { Item } from "../../lib/types";
 import { Button, cx, Spinner } from "../../ui/atoms";
@@ -28,12 +28,13 @@ export default function VisualizationCard({ item, mid, sid }: { item: Item; mid:
 
   const box = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
-  const [visible, setVisible] = useState(false);
   const [html, setHtml] = useState<string | null>(null);
   const [fetchFailed, setFetchFailed] = useState(false);
   const [phase, setPhase] = useState<Phase>("idle");
   // how tall what the running fragment draws is, null until it says
   const [content, setContent] = useState<number | null>(null);
+  const measured = phase === "running" && content !== null;
+  const visible = useCardViewport(box, measured);
   const slot = useRef<ReturnType<typeof claimSlot>>(null);
   const run = useRef<RunningCard | null>(null);
   // a fetch started by a run that hide/show interrupted is still the one fetch: never start a second
@@ -53,17 +54,7 @@ export default function VisualizationCard({ item, mid, sid }: { item: Item; mid:
   // on-screen state; leaving tears the runtime down, the fetched bytes stay cached
   useEffect(() => {
     alive.current = true;
-    const el = box.current;
-    let hide: ReturnType<typeof setTimeout> | undefined;
-    const io = new IntersectionObserver(([e]) => {
-      clearTimeout(hide);
-      if (e.isIntersecting) setVisible(true);
-      else hide = setTimeout(() => setVisible(false), HIDDEN_GRACE_MS);
-    });
-    if (el) io.observe(el);
     return () => {
-      io.disconnect();
-      clearTimeout(hide);
       alive.current = false;
       halt();
     };
@@ -140,7 +131,7 @@ export default function VisualizationCard({ item, mid, sid }: { item: Item; mid:
   const failed = fetchFailed || phase === "crashed";
   const dark = typeof document !== "undefined" && document.documentElement.classList.contains("dark");
   return (
-    <div ref={box} className="card-ui w-full overflow-hidden rounded-card bg-surface shadow-card" data-visualization={wide ? "wide" : "regular"} data-visualization-state={failed ? "failed" : phase} style={{ maxWidth: wide ? WIDE_MAX : REGULAR_MAX }}>
+    <div ref={box} className="card-ui w-full overflow-hidden rounded-card bg-surface shadow-card" data-visualization={wide ? "wide" : "regular"} data-visualization-state={failed ? "failed" : phase} style={{ height: measured || failed ? undefined : "var(--card-measured-height, 88px)", maxWidth: wide ? WIDE_MAX : REGULAR_MAX }}>
       <div className="flex min-w-0 items-center gap-2 border-b border-line py-1 pr-1.5 pl-4 text-submeta text-ink-3">
         <Icon name="chart" size={12} className="shrink-0" />
         <span className="min-w-0 flex-1 truncate">{label}</span>

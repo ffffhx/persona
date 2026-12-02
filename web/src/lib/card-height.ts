@@ -13,3 +13,6 @@ export const FRAME_MIN = 44;
 export const frameHeight = (content: number, most: number) => Math.min(most, Math.max(FRAME_MIN, Math.ceil(content)));
 /** What the frame may say its content measures: more is not believed. */
 export const CONTENT_MOST = 100_000;
+
+// 32px button, 4px vertical padding on each side and the bottom border.
+export const HTML_TOOLBAR_HEIGHT = 41;
