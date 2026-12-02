@@ -352,6 +352,51 @@ describe("Issue 1: no historical HandoffCard flash on AGY transient history chan
     expect(shown.streaming).toBe("");
   });
 
+  it("requests enough turns to preserve all loaded turns when a genuine :branch: rewrite fires", async () => {
+    const scope = feedCacheScope()!;
+    const fourTurns: Item[] = [
+      item("1@a#0", 1, "T1", "user"), item("2@a#0", 2, "A1", "assistant"),
+      item("3@a#0", 3, "T2", "user"), item("4@a#0", 4, "A2", "assistant"),
+      item("5@a#0", 5, "T3", "user"), item("6@a#0", 6, "A3", "assistant"),
+      item("7@a#0", 7, "T4", "user"), item("8@a#0", 8, "A4", "assistant"),
+    ];
+
+    let shown!: Transcript;
+    function Probe() {
+      shown = useTranscript("m", "agy-branch", { cache: { scope, manager: "" }, assistant: true });
+      return null;
+    }
+
+    act(() => root.render(<Probe />));
+    await act(async () => apiCalls.shift()!.resolve({ items: fourTurns, has_more: false, history: "agy:b:branch:1111", to_seq: 8 }));
+    expect(shown.items).toHaveLength(8);
+
+    // Genuine :branch: change triggers rewritten(): must keep loading=false and request turns=5 (4 loaded + 1).
+    act(() => {
+      listener!.items!({
+        machine_id: "m",
+        session_id: "agy-branch",
+        items: [],
+        from_seq: 0,
+        to_seq: 9,
+        history: "agy:b:branch:2222",
+      } as ItemsEvent);
+    });
+    expect(shown.loading).toBe(false);
+    expect(shown.items).toHaveLength(8);
+    expect(apiCalls).toHaveLength(1);
+    expect(apiCalls[0].path).toContain("turns=5&fold_work=1&lazy_images=1");
+
+    await act(async () => apiCalls.shift()!.resolve({
+      items: [...fourTurns, item("9@b#0", 9, "T5", "user")],
+      has_more: false,
+      history: "agy:b:branch:2222",
+      to_seq: 9,
+    }));
+    expect(shown.items.map((i) => i.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(shown.hasMore).toBe(false);
+  });
+
   it("suppresses historical HandoffCards while loading with empty items, while preserving empty-chat and current-turn cards", () => {
     const oldFeed: FeedItem[] = [
       { id: "h-old-1", conversation: "main", at: "2026-11-20T08:00:00Z", kind: "task", ref: "todo-old-1", body: { title: "旧任务1" } },

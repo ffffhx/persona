@@ -14,7 +14,8 @@ import { createTextThrottle, type TextThrottle } from "../../ui/stream/throttle"
 import { unlandedLive } from "../../lib/live-text";
 import { clearLive } from "../../lib/live";
 
-const PAGE = "turns=2&fold_work=1&lazy_images=1";
+const PAGE_TAIL = "fold_work=1&lazy_images=1";
+const PAGE = `turns=2&${PAGE_TAIL}`;
 /** How often a page checks whether it is behind (a pure comparison; nothing is asked unless it is, lib/stale-page.ts). */
 const STALE_TICK_MS = 2000;
 /** When each session was last asked for what its stream may have lost: kept across remounts, so reopening a page does not ask again at once. */
@@ -517,7 +518,8 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
 
     (async () => {
       try {
-        const p = await api<ItemsPage>(`${sessionPath(mid, sid)}/items?${PAGE}`, { signal: ctl.signal, headers: stampedHeaders(manager) });
+        const turns = keptRewrite ? Math.min(20, Math.max(2, keptRewrite.items.filter((i) => i.role === "user").length + 1)) : 2;
+        const p = await api<ItemsPage>(`${sessionPath(mid, sid)}/items?${turns > 2 ? `turns=${turns}&${PAGE_TAIL}` : PAGE}`, { signal: ctl.signal, headers: stampedHeaders(manager) });
         if (dead) return;
         if (pendingHistory && p.history && pendingHistory !== p.history && !sameHistoryFamily(pendingHistory, p.history)) {
           rewritten(); // a push already belongs to a newer transcript than this response
