@@ -74,17 +74,20 @@ describe("Issue 1: no historical HandoffCard flash on AGY transient history chan
   const item = (id: string, seq: number, text: string, role: Item["role"] = "assistant", ts = "2026-12-01T12:00:00Z"): Item =>
     ({ id, seq, role, kind: "text", text, ts });
 
-  it("recognizes AGY :live:, :settled: and :revision: suffixes as the same history family while keeping :branch: and :cut: distinct", () => {
+  it("recognizes AGY :live:, :settled:, :revision: and :cut: overlays as the same history family while keeping :branch: distinct", () => {
     expect(historyBase("abc123:live:4:2")).toBe("abc123");
     expect(historyBase("abc123:settled:4")).toBe("abc123");
     expect(historyBase("abc123:revision:0123456789abcdef0123:live:1:0")).toBe("abc123");
-    expect(historyBase("abc123:branch:aaaa:revision:bbbb:cut:4:settled:2")).toBe("abc123:branch:aaaa:cut:4");
+    expect(historyBase("abc123:cut:6:live:72:0")).toBe("abc123");
+    expect(historyBase("abc123:cut:6:settled:72")).toBe("abc123");
+    expect(historyBase("abc123:branch:aaaa:revision:bbbb:cut:4:settled:2")).toBe("abc123:branch:aaaa");
     expect(sameHistoryFamily("abc123", "abc123:live:1:0")).toBe(true);
     expect(sameHistoryFamily("abc123:live:1:0", "abc123:settled:1")).toBe(true);
     expect(sameHistoryFamily("abc123:settled:1", "abc123:revision:0123456789abcdef0123")).toBe(true);
     expect(sameHistoryFamily("abc123:revision:aaaa", "abc123:revision:bbbb")).toBe(true);
+    expect(sameHistoryFamily("abc123", "abc123:cut:6:live:72:0")).toBe(true);
+    expect(sameHistoryFamily("abc123:cut:6:settled:72", "abc123")).toBe(true);
     expect(sameHistoryFamily("abc123:branch:aaaa", "abc123:branch:bbbb")).toBe(false);
-    expect(sameHistoryFamily("abc123", "abc123:cut:4")).toBe(false);
     expect(sameHistoryFamily("abc123", "xyz789")).toBe(false);
   });
 

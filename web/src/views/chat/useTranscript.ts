@@ -36,12 +36,11 @@ export function resetStalePullsForTests() {
   lastPulls.clear();
 }
 
-const TRANSIENT_HISTORY_RE = /:(?:live:\d+:\d+|settled:\d+)$/;
-const REVISION_HISTORY_RE = /:revision:[0-9a-f]+(?=:|$)/;
+const TRANSIENT_HISTORY_RE = /:(?:live:\d+:\d+|settled:\d+|revision:[0-9a-f]+|cut:\d+)(?=:|$)/g;
 
-/** Underlying transcript history id without Antigravity's transient `:live:` / `:settled:` / `:revision:` suffixes. */
+/** Underlying transcript history id without Antigravity's transient `:live:` / `:settled:` / `:revision:` / `:cut:` overlays. */
 export function historyBase(h?: string): string {
-  return h ? h.replace(TRANSIENT_HISTORY_RE, "").replace(REVISION_HISTORY_RE, "") : "";
+  return h ? h.replace(TRANSIENT_HISTORY_RE, "") : "";
 }
 
 /** Whether two history ids belong to the same underlying transcript (differing only by a transient live/settled overlay). */
