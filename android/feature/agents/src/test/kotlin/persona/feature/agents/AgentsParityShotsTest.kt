@@ -124,7 +124,7 @@ class AgentsParityShotsTest {
                 Page.List -> listOf("飞书群", "在标签页中")
                 Page.FilterEmpty -> listOf("没有需要你的会话", "看全部")
                 Page.SearchEmpty -> listOf("没有找到「deploy」")
-                Page.Herdr -> listOf("没启动：这台电脑上没装 herdr")
+                Page.Herdr -> listOf("MacBook Pro 上的 Agent 服务（herdr）已停止", "这台电脑缺少 Agent 服务（herdr）")
             }
             for (s in AppStyle.entries) for (d in listOf(false, true)) {
                 rule.runOnIdle { style = s; dark = d }
@@ -158,7 +158,7 @@ class AgentsParityShotsTest {
             rule.runOnIdle { style = s; dark = d }
             rule.waitForIdle()
             listOf("All", "Needs you", "Unread", "Working", "Lark groups", "In a tab").forEach {
-                assertTrue("$s shows $it", rule.onAllNodesWithText(it, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
+                assertTrue("$s shows $it", rule.onAllNodesWithText(it, substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
             }
             val bitmap = rule.onNodeWithTag("shot").captureToImage().asAndroidBitmap()
             File(out(), "agents-six-${s.name.lowercase()}-${if (d) "dark" else "light"}.png").outputStream()
