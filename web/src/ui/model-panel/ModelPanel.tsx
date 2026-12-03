@@ -1,5 +1,5 @@
 // Shared launcher-first model column (#10249). Selection and setup controls stay in Row and Flyout.
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import "./ModelPanel.css";
 import { t } from "../../i18n";
@@ -317,7 +317,8 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, currentLa
   const hot = useRef<HTMLElement | null>(null);
   const glideTo = (row: HTMLElement | null) => {
     const g = glide.current;
-    if (!g) return;
+    const scroller = list.current;
+    if (!g || !scroller) return;
     if (hot.current && hot.current !== row) delete hot.current.dataset.glide;
     hot.current = row;
     if (!row) {
@@ -328,9 +329,14 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, currentLa
     const appearing = g.style.opacity !== "1";
     // it appears where it is wanted and glides only between rows
     if (appearing) g.style.transition = "none";
-    g.style.transform = `translate(${row.offsetLeft}px, ${row.offsetTop}px)`;
-    g.style.width = `${row.offsetWidth}px`;
-    g.style.height = `${row.offsetHeight}px`;
+    // Nested launcher bodies and quick picks have their own offset parent. The glide belongs to the scroller.
+    const target = row.getBoundingClientRect();
+    const viewport = scroller.getBoundingClientRect();
+    const x = target.left - viewport.left - scroller.clientLeft + scroller.scrollLeft;
+    const y = target.top - viewport.top - scroller.clientTop + scroller.scrollTop;
+    g.style.transform = `translate(${x}px, ${y}px)`;
+    g.style.width = `${target.width}px`;
+    g.style.height = `${target.height}px`;
     g.style.opacity = "1";
     if (appearing) {
       void g.offsetHeight;
@@ -341,6 +347,12 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, currentLa
     if (fly?.el.isConnected) return fly.el;
     const a = document.activeElement;
     return a instanceof HTMLElement && a.matches("[data-panel-row]:focus-visible") ? a : null;
+  };
+  // Pointer boundaries also change when the list scrolls beneath a stationary mouse.
+  const pointerRow = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const row = (e.target as Element).closest<HTMLElement>("[data-panel-row]");
+    const target = row && !row.hasAttribute("aria-disabled") ? row : restingRow();
+    if (target !== hot.current) glideTo(target);
   };
   // rows drawn again (a list read, a star) keep their glide where it was
   useLayoutEffect(() => {
@@ -658,12 +670,8 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, currentLa
                 aria-label={t("ui-modelpanel.list")}
                 aria-busy={picking || undefined}
                 onKeyDown={listKey}
-                onPointerMove={(e) => {
-                  const row = (e.target as Element).closest?.<HTMLElement>("[data-panel-row]");
-                  if (row && row === hot.current) return;
-                  if (row && !row.getAttribute("aria-disabled")) glideTo(row);
-                  else if (!row) glideTo(restingRow());
-                }}
+                onPointerOver={pointerRow}
+                onPointerMove={pointerRow}
                 onPointerLeave={() => glideTo(restingRow())}
                 onFocus={(e) => {
                   const row = e.target as HTMLElement;

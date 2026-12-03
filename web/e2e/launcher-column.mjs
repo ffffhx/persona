@@ -33,7 +33,7 @@ window.fixture.render = (o={}) => {
  Object.assign(window.fixture,o);
  const f=window.fixture;
  const providers=Array.from({length:f.count},(_,i)=>({id:'account-'+i,name:'Account '+i,engine:i===5?'codex':'claude',models,typable:true,defaultModel:'Opus 5.5',isDefault:i===0,unavailable:i===6?'Signed out: sign in on this computer':undefined}));
- root.render(React.createElement(ModelPanel,{key:f.key||'panel',anchor,providers,state:{current:f.current===null?null:{provider:'account-'+f.current,model:'opus'},recommended:[]},scope:'agent',
+ root.render(React.createElement(ModelPanel,{key:f.key||'panel',anchor,providers,state:{current:f.current===null?null:{provider:'account-'+f.current,model:'opus'},recommended:[]},scope:f.scope || 'agent',
  follow:{active:false,label:'Follow model configuration',detail:'Account 0 · Opus 5.5',onFollow:async()=>true},
  quotas:{'account-2':{quota:{gateway:'example',budget:[{label:'Weekly',used_ratio:0.4}]}}},
  onPick:async(c)=>{f.picks.push(c); if(f.pending) await new Promise(r=>f.resolve=r); return !f.failed;},onClose:()=>{f.closed++},onApplyCurrent:async()=>true}));
@@ -99,6 +99,19 @@ try {
   assert(scroll.scroll>scroll.height && scroll.scrollWidth<=scroll.width+1,`${tag}: twelve-launcher scroll`);
   await panel.locator('[data-panel-launcher="account-11"]').scrollIntoViewIfNeeded();
   if(shots)await page.screenshot({animations:"disabled",path:resolve(shots,`many-${tag}.png`)});
+  if (width === 1280) {
+   // Assistant launcher bodies establish their own containing block inside the scrolling list.
+   await page.evaluate(() => window.fixture.render({scope:'assistant', current:2, key:'assistant'}));
+   const models = panel.locator('[data-panel-section][aria-label="Account 2"] [data-panel-row]');
+   await models.first().hover();
+   await assertGlideBounds(models.first());
+   const first = await models.first().boundingBox();
+   const second = await models.nth(1).boundingBox();
+   await page.mouse.wheel(0, Math.round(second.y + second.height / 2 - first.y - first.height / 2));
+   await assertGlideBounds(models.nth(1));
+   await models.last().hover();
+   await assertGlideBounds(models.last());
+  }
   assert.deepEqual(errors,[],`${tag}: browser errors`);
   results.push({tag,dimensions,feedback,scroll}); console.log(`PASS ${tag}`);
   await context.close();
@@ -106,3 +119,21 @@ try {
  if(shots)writeFileSync(resolve(shots,'results.json'),JSON.stringify(results,null,2));
  console.log(JSON.stringify(results,null,2));
 } finally {await browser?.close();await server.close();}
+
+async function assertGlideBounds(row) {
+ await row.and(row.page().locator('[data-glide]')).waitFor({timeout:3000});
+ const bounds = await row.evaluate(async el => {
+  const list = el.closest('[id][role="group"]');
+  const glide = list.querySelector(':scope > [aria-hidden="true"]');
+  await Promise.all(glide.getAnimations().map(animation => animation.finished));
+  const box = node => {
+   const { x, y, width, height } = node.getBoundingClientRect();
+   return [x, y, width, height];
+  };
+  return { row: box(el), glide: box(glide), opacity: getComputedStyle(glide).opacity };
+ });
+ assert.equal(bounds.opacity, '1');
+ for (const [i, value] of bounds.row.entries()) {
+  assert(Math.abs(value - bounds.glide[i]) < 1, `hover highlight misses model row: ${JSON.stringify(bounds)}`);
+ }
+}
