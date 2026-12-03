@@ -79,6 +79,8 @@ export interface AssistantPanel {
 }
 
 export interface AssistantPanelOptions {
+  /** Personally funded launchers declared by the owner of this computer, for catalogs without a reported source. */
+  personalLaunchers?: readonly string[];
   /** The hub takes a model ID typed by hand for a Persona chat (`typed_models`). */
   typed?: boolean;
   /** The engine the chat runs, for a launcher the list doesn't have. */
@@ -150,7 +152,7 @@ export function assistantPanel(setup: AssistantSetup, info: AssistantLaunchers |
     if (provider.engine === "agy" && provider.models) {
       provider.models = groupAgyEfforts(provider.models, provider.defaultModel ?? defaultModel(catalog?.models ?? [])?.id);
     }
-    const source = catalog?.quota_source;
+    const source = catalog?.quota_source ?? (o.personalLaunchers?.includes(provider.id) ? "personal" : undefined);
     provider.quotaSourceLabel = source === "company_first" ? t("chat-modelpanel.quota_company_first")
       : source === "company" ? t("chat-modelpanel.quota_company")
       : source === "personal" ? t("chat-modelpanel.quota_personal")
