@@ -448,8 +448,7 @@ sys.exit(2)
         self.assertFalse((self.remote / '.persona').exists())
 
     def test_a_build_that_cannot_run_there_fails_the_deploy_before_installed(self):
-        # The #3103 symptom: the wrong platform's build was copied in and the deploy printed "installed" anyway. A
-        # binary that cannot exec here stands in for it; the `version` check has to catch it before the hub restarts.
+        # A binary for the wrong platform must fail the staged upgrade check before deploy replaces the installed pair.
         executable(self.commands / 'go', '#!' + sys.executable + '\n' + r'''
 import pathlib, sys
 if sys.argv[1] == 'generate': sys.exit(0)
@@ -458,10 +457,17 @@ if sys.argv[1] == 'build':
     p.write_bytes(b'\x7fELF built for another platform'); p.chmod(0o755); sys.exit(0)
 sys.exit(2)
 ''')
+        binary = self.state / 'bin/personad'
+        previous = binary.with_suffix('.prev')
+        binary.parent.mkdir()
+        binary.write_bytes(b'installed binary')
+        previous.write_bytes(b'rollback binary')
         result = subprocess.run(['bash', str(self.repo / 'scripts/deploy/deploy.sh'), '--admin-access', 'lan', 'hub-fixture'],
                                 env=self.env, capture_output=True, text=True, timeout=DEPLOY_TIMEOUT)
-        self.assertNotEqual(result.returncode, 0, result.stdout + '\n' + result.stderr)
-        self.assertIn('does not run there', result.stderr)
+        self.assertEqual(result.returncode, 126, result.stdout + '\n' + result.stderr)
+        self.assertRegex(result.stderr, r'hub-fixture: the linux-(?:amd64|arm64) build does not run there')
+        self.assertEqual(binary.read_bytes(), b'installed binary')
+        self.assertEqual(previous.read_bytes(), b'rollback binary')
         self.assertNotIn('hub restarted', result.stdout)
 
     def test_failed_staged_check_preserves_the_installed_binary_direct_and_nested(self):

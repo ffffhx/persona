@@ -136,7 +136,7 @@ $command"
 }
 # Run the candidate on the Hub machine before the database or rollback files can change.
 check_hub_upgrade() {
-  local prefix
+  local id=$1 bin=$2 prefix result=0
   prefix=$(python3 ../scripts/persona_identity.py --service hub --prefix -) || return 1
   ssh -o ConnectTimeout=10 "$PERSONA_HUB_SSH" "$prefix
 set -e
@@ -144,7 +144,11 @@ staging=\$(mktemp -d)
 trap 'rm -rf \"\$staging\"' EXIT
 cat > \"\$staging/personad\"
 chmod 700 \"\$staging/personad\"
-\"\$staging/personad\" upgrade check" < "$1"
+\"\$staging/personad\" upgrade check" < "$bin" || result=$?
+  case "$result" in
+    126|127) echo "$id: the ${bin##*/personad-} build does not run there" >&2 ;;
+  esac
+  return "$result"
 }
 if [ -L bin ]; then
   echo "deploy: refusing to use symlink build output directory: bin" >&2
@@ -468,7 +472,7 @@ for t in "${TARGETS[@]}"; do
   case "$t" in
     "$HUB")
       hub_plat=$(machine_platform "$t") || exit 2
-      check_hub_upgrade "bin/personad-$hub_plat"
+      check_hub_upgrade "$t" "bin/personad-$hub_plat"
       python3 ../scripts/persona_identity.py --service hub --prepare --prefix ../scripts/deploy/db.sh | ssh "$PERSONA_HUB_SSH" 'bash -s'
       install_bin "$t" "bin/personad-$hub_plat"
       for p in persona-hub persona-manager; do install_program "$t" "$hub_plat" "$p"; done
