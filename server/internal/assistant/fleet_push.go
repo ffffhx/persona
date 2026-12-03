@@ -398,10 +398,12 @@ func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings,
 			text += strings.Join(missing, "\n")
 		}
 	}
-	s.deliver(Notification{Kind: assistantwire.NotifyDone, DeviceID: machine, Subtitle: place, SessionID: id, Title: head,
+	notifID := "ntf_" + randomHex(8)
+	s.deliver(Notification{ID: notifID, Kind: assistantwire.NotifyDone, DeviceID: machine, Subtitle: place, SessionID: id, Title: head,
 		Body: text, TookMS: took.Milliseconds(), LongMS: long.Milliseconds()})
 	if s.taskSessionRep(machine, id) {
 		entry := notificationEntry{
+			id:        notifID,
 			kind:      assistantwire.NotificationKindRoutinePush,
 			source:    "routine_done",
 			title:     head,

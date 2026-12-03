@@ -255,7 +255,7 @@ func (h *Hub) deliverNotify(in notifyRequest, machine, extID, manager string) (m
 	if in.ID != "" { // the caller's own id, apart from every other manager's and extension's same id
 		policy.relatedKey = "notify:" + manager + "/" + extID + "/" + in.ID
 	}
-	pushSelected, pushReachable, heldReason := h.push.sendFromPolicy(manager, policy, build, collapse, wants, quietNone, nil, nil)
+	pushSelected, pushReachable, heldReason, tracker := h.push.sendFromPolicyTracked(manager, policy, build, collapse, wants, quietNone, nil, nil, true, h.pushZeroAccepted)
 	if heldReason != "" {
 		return map[string]any{"sent": false, "held": true, "reason": heldReason}, nil
 	}
@@ -267,6 +267,7 @@ func (h *Hub) deliverNotify(in notifyRequest, machine, extID, manager string) (m
 		ws = func(i18n.Lang) map[string]any { return withID }
 	}
 	wsr := h.notifyWSFrom(manager, kindAlert, ws, wants, quietNone)
+	tracker.setLiveDelivered(wsr.liveDelivered)
 	if reason := (pushOutcome{devices: pushSelected + wsr.selected, reachable: pushReachable + wsr.reachable}).reason(); reason != "" {
 		return map[string]any{"sent": false, "reason": reason}, nil
 	}

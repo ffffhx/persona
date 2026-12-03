@@ -79,6 +79,25 @@ func (s *gradingStore) addRowsLocked(entries []db.PushSent) int {
 	return added
 }
 
+func (s *gradingStore) UpdatePushSentOutcome(_ context.Context, out db.PushSentOutcome) error {
+	if out.PushID == "" {
+		return errors.New("push sent outcome has no push id")
+	}
+	s.sentMu.Lock()
+	defer s.sentMu.Unlock()
+	for i := range s.sentRows {
+		if s.sentRows[i].ID == out.PushID {
+			s.sentRows[i].Outcome = out.Outcome
+			s.sentRows[i].AcceptedCount = out.AcceptedCount
+			s.sentRows[i].RefusedCount = out.RefusedCount
+			s.sentRows[i].UnknownCount = out.UnknownCount
+			s.sentRows[i].LastErrorSummary = out.LastErrorSummary
+			break
+		}
+	}
+	return nil
+}
+
 func (s *gradingStore) PushSentAfter(_ context.Context, after time.Time, limit int) ([]db.PushSent, error) {
 	s.sentMu.Lock()
 	defer s.sentMu.Unlock()
@@ -135,6 +154,9 @@ func (s *gradingStore) ReconcilePushDevices(context.Context, time.Time, time.Dur
 }
 func (s *gradingStore) Devices(context.Context) ([]db.Device, error)  { return nil, nil }
 func (s *gradingStore) UpsertDevice(context.Context, db.Device) error { return nil }
+func (s *gradingStore) DeleteDeviceIfCurrent(context.Context, db.Device) (bool, error) {
+	return true, nil
+}
 func (s *gradingStore) SetDevicePrefs(context.Context, string, string, json.RawMessage) error {
 	return nil
 }

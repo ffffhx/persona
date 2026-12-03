@@ -208,6 +208,11 @@ const (
 	// EventConversationSent (ConversationSent): how an app's message to one of the assistant's conversations went, as
 	// the hub sent it (the north star's availability, docs/assistant/north-star.md). An older manager ignores it.
 	EventConversationSent = "session.assistant_sent"
+
+	// EventPushDeliveryFailed (PushDeliveryFailed): an alert push targeted at least one APNs/relay device, finished
+	// with zero devices accepting (every device refused or unknown), and no live WebSocket or Web Push delivery took it.
+	// An older manager ignores it.
+	EventPushDeliveryFailed = "push.delivery_failed"
 )
 
 // DispatchGuardTools are the assistant tools an opt-in dispatch guard may hide and refuse for an explicitly named

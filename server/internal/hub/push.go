@@ -73,6 +73,9 @@ type Pusher struct {
 	// revoked reports whether a device credential has been revoked (Hub.isDeviceRevoked).
 	// Must acquire only leaf locks (h.devtok.mu) because callers may hold saveMu or mu.
 	revoked func(credential string) bool
+	// onZeroAccepted runs asynchronously when an alert push targeted at least one APNs/relay device, finished with
+	// zero devices accepting, and no live WebSocket or Web Push delivery took it.
+	onZeroAccepted func(manager string, ev assistantwire.PushDeliveryFailed)
 
 	// sends counts the APNs and relay posts still on their way (sendBuiltWith, sendLiveActivity): each runs in its own
 	// goroutine and logs when it ends, so whoever closes what they post to (a test's fake APNs) waits for them first.
@@ -115,10 +118,12 @@ type Pusher struct {
 	intercepts        []heldPushRecord
 	sent              []pushSent
 	heldDirty         bool // the held-push list changed since the last save
-	// sentPending are the delivered pushes not yet appended to the store's record (pushSentStore); sentPrunedAt is
-	// when its last sweep ran.
-	sentPending  []pushSent
-	sentPrunedAt time.Time
+	// sentPending are the delivered pushes not yet appended to the store's record (pushSentStore); sentOutcomePending
+	// are aggregated transport delivery outcomes queued to update existing hub_push_sent rows; sentPrunedAt is when
+	// its last sweep ran.
+	sentPending        []pushSent
+	sentOutcomePending []db.PushSentOutcome
+	sentPrunedAt       time.Time
 	// The hub.push_sent setting a build from before the table reads (mirrorSent): sentMirrorable once this hub read
 	// both at start, sentMirrorDue while it holds pushes the setting lacks, sentMirroredAt its last write.
 	sentMirrorable bool

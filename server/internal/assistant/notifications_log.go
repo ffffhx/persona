@@ -32,9 +32,19 @@ const (
 	// runNotificationDedupAfter spans runWatchTimeout (30m) plus doneDelay/jitter so notifications
 	// emitted late in a long routine turn still correlate to their ScheduleRun.
 	runNotificationDedupAfter = runWatchTimeout + 5*time.Minute
+	// pendingDeliveryFailureMaxAge bounds how long an early push.delivery_failed event waits in memory for its
+	// corresponding recordNotification call before being swept.
+	pendingDeliveryFailureMaxAge = 10 * time.Minute
 )
 
 var errNotificationsUnavailable = errors.New("assistant notifications unavailable")
+
+type pendingDeliveryFailure struct {
+	pushID  assistantwire.PushID
+	outcome assistantwire.PushDeliveryOutcome
+	reason  string
+	at      time.Time
+}
 
 type persistedNotifications struct {
 	Items     []assistantwire.NotificationRecord `json:"items"`
@@ -42,14 +52,16 @@ type persistedNotifications struct {
 }
 
 type notificationBook struct {
-	mu        sync.Mutex
-	loaded    bool
-	items     []assistantwire.NotificationRecord
-	ackedRuns map[string]time.Time
+	mu              sync.Mutex
+	loaded          bool
+	items           []assistantwire.NotificationRecord
+	ackedRuns       map[string]time.Time
+	pendingFailures map[string]pendingDeliveryFailure
 }
 
 type notificationEntry struct {
 	id                string
+	pushID            assistantwire.PushID
 	kind              assistantwire.NotificationKind
 	source            string
 	title             string
@@ -279,6 +291,7 @@ func (s *Service) recordNotification(ctx context.Context, in notificationEntry) 
 		Space:             in.space,
 		Held:              in.held,
 		HeldReason:        in.heldReason,
+		PushID:            in.pushID,
 		Ack:               assistantwire.UnhandledNotificationAck(),
 	}
 
@@ -288,9 +301,26 @@ func (s *Service) recordNotification(ctx context.Context, in notificationEntry) 
 		s.logf("assistant: load notifications: %v", err)
 		return
 	}
+	if pending, ok := s.takePendingFailureLocked(rec.ID, rec.PushID, rec.At); ok {
+		if pending.pushID != "" {
+			rec.PushID = pending.pushID
+		}
+		rec.DeliveryFailed = true
+		rec.DeliveryOutcome = pending.outcome
+		rec.DeliveryReason = pending.reason
+	}
 	if idx := slices.IndexFunc(s.notifs.items, func(x assistantwire.NotificationRecord) bool { return x.ID == rec.ID }); idx >= 0 {
-		if !rec.Ack.Handled() && s.notifs.items[idx].Ack.Handled() {
-			rec.Ack = s.notifs.items[idx].Ack
+		existing := s.notifs.items[idx]
+		if !rec.Ack.Handled() && existing.Ack.Handled() {
+			rec.Ack = existing.Ack
+		}
+		if !rec.DeliveryFailed && existing.DeliveryFailed {
+			rec.DeliveryFailed = existing.DeliveryFailed
+			rec.DeliveryOutcome = existing.DeliveryOutcome
+			rec.DeliveryReason = existing.DeliveryReason
+		}
+		if rec.PushID == "" && existing.PushID != "" {
+			rec.PushID = existing.PushID
 		}
 		s.notifs.items[idx] = rec
 	} else {
@@ -301,6 +331,122 @@ func (s *Service) recordNotification(ctx context.Context, in notificationEntry) 
 	}
 	s.notifs.mu.Unlock()
 	s.broadcastEvent(ctx, assistantwire.NotificationsChangedEvent{Type: assistantwire.EventNotificationsChanged})
+}
+
+func pendingFailureKey(prefix, value string) string { return prefix + ":" + value }
+
+func (s *Service) prunePendingFailuresLocked(now time.Time) {
+	if len(s.notifs.pendingFailures) == 0 {
+		return
+	}
+	cutoff := now.Add(-pendingDeliveryFailureMaxAge)
+	for k, v := range s.notifs.pendingFailures {
+		if v.at.Before(cutoff) {
+			delete(s.notifs.pendingFailures, k)
+		}
+	}
+	if len(s.notifs.pendingFailures) > maxNotificationRecords*2 {
+		// Drop the oldest entries if a flood of unmatched failures arrives.
+		for len(s.notifs.pendingFailures) > maxNotificationRecords {
+			var oldestKey string
+			var oldestAt time.Time
+			for k, v := range s.notifs.pendingFailures {
+				if oldestKey == "" || v.at.Before(oldestAt) {
+					oldestKey, oldestAt = k, v.at
+				}
+			}
+			delete(s.notifs.pendingFailures, oldestKey)
+		}
+	}
+}
+
+func (s *Service) takePendingFailureLocked(id assistantwire.NotificationID, pushID assistantwire.PushID, now time.Time) (pendingDeliveryFailure, bool) {
+	s.prunePendingFailuresLocked(now)
+	if len(s.notifs.pendingFailures) == 0 {
+		return pendingDeliveryFailure{}, false
+	}
+	if id != "" {
+		k := pendingFailureKey("ntf", string(id))
+		if f, ok := s.notifs.pendingFailures[k]; ok {
+			delete(s.notifs.pendingFailures, k)
+			if f.pushID != "" {
+				delete(s.notifs.pendingFailures, pendingFailureKey("push", string(f.pushID)))
+			}
+			return f, true
+		}
+	}
+	if pushID != "" {
+		k := pendingFailureKey("push", string(pushID))
+		if f, ok := s.notifs.pendingFailures[k]; ok {
+			delete(s.notifs.pendingFailures, k)
+			return f, true
+		}
+	}
+	return pendingDeliveryFailure{}, false
+}
+
+// PushDeliveryFailed handles the hub's asynchronous push.delivery_failed event: it logs the failure and marks any
+// matching durable notification record as delivery failed without triggering retries or chat channel fallbacks.
+func (s *Service) PushDeliveryFailed(ctx context.Context, ev PushDeliveryFailed) {
+	reason := clip(strings.TrimSpace(ev.Reason), maxNotificationBodyRunes)
+	outcome := ev.Outcome
+	if !outcome.Valid() {
+		outcome = assistantwire.PushDeliveryOutcomeUnknown
+	}
+	s.logf("assistant: push delivery failed (push_id=%s notification_id=%s related_key=%s outcome=%s refused=%d unknown=%d reason=%s)",
+		ev.PushID, ev.NotificationID, ev.RelatedKey, outcome, ev.RefusedCount, ev.UnknownCount, reason)
+
+	if ev.NotificationID == "" && ev.PushID == "" {
+		return
+	}
+	wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	now := time.Now().UTC()
+
+	s.notifs.mu.Lock()
+	if err := s.loadNotificationsLocked(wctx); err != nil {
+		s.notifs.mu.Unlock()
+		s.logf("assistant: load notifications for delivery failure: %v", err)
+		return
+	}
+	idx := -1
+	if ev.NotificationID != "" {
+		idx = slices.IndexFunc(s.notifs.items, func(x assistantwire.NotificationRecord) bool { return x.ID == ev.NotificationID })
+	}
+	if idx < 0 && ev.PushID != "" {
+		idx = slices.IndexFunc(s.notifs.items, func(x assistantwire.NotificationRecord) bool { return x.PushID == ev.PushID })
+	}
+	if idx < 0 {
+		if s.notifs.pendingFailures == nil {
+			s.notifs.pendingFailures = map[string]pendingDeliveryFailure{}
+		}
+		entry := pendingDeliveryFailure{
+			pushID:  ev.PushID,
+			outcome: outcome,
+			reason:  reason,
+			at:      now,
+		}
+		if ev.NotificationID != "" {
+			s.notifs.pendingFailures[pendingFailureKey("ntf", string(ev.NotificationID))] = entry
+		}
+		if ev.PushID != "" {
+			s.notifs.pendingFailures[pendingFailureKey("push", string(ev.PushID))] = entry
+		}
+		s.prunePendingFailuresLocked(now)
+		s.notifs.mu.Unlock()
+		return
+	}
+	if ev.PushID != "" {
+		s.notifs.items[idx].PushID = ev.PushID
+	}
+	s.notifs.items[idx].DeliveryFailed = true
+	s.notifs.items[idx].DeliveryOutcome = outcome
+	s.notifs.items[idx].DeliveryReason = reason
+	if err := s.saveNotificationsLocked(wctx, now); err != nil {
+		s.logf("assistant: save notifications after delivery failure: %v", err)
+	}
+	s.notifs.mu.Unlock()
+	s.broadcastEvent(wctx, assistantwire.NotificationsChangedEvent{Type: assistantwire.EventNotificationsChanged})
 }
 
 func sessionRunBounds(runs []ScheduleRun, target ScheduleRun) (prevAt, nextAt time.Time) {

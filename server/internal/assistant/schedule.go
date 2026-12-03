@@ -2839,9 +2839,12 @@ func (s *Service) deliverScheduleFailure(ctx context.Context, t Task, run Schedu
 	default:
 		n.Title = title
 	}
+	notifID := "ntf_" + randomHex(8)
+	n.ID = notifID
 	res, err := s.pushResult(withCard(ctx, src), n)
 	if err == nil {
 		s.recordNotification(ctx, notificationEntry{
+			id:         notifID,
 			kind:       assistantwire.NotificationKindRoutinePush,
 			source:     src,
 			title:      n.Title,
@@ -2950,9 +2953,11 @@ func (s *Service) tellWaitingSkip(ctx context.Context, t Task, m Device) {
 	}
 	skipTitle := i18n.T(l, "assistant-schedule.waiting_skipped", i18n.Args{"name": name})
 	skipBody := i18n.T(l, "assistant-schedule.waiting_skipped_body")
-	s.push(withCard(ctx, cardScheduleSkipped), Notification{Subtitle: m.Name, DeviceID: m.ID, SessionID: t.RunSessionID,
+	notifID := "ntf_" + randomHex(8)
+	s.push(withCard(ctx, cardScheduleSkipped), Notification{ID: notifID, Subtitle: m.Name, DeviceID: m.ID, SessionID: t.RunSessionID,
 		Title: skipTitle, Body: skipBody})
 	s.recordNotification(ctx, notificationEntry{
+		id:        notifID,
 		kind:      assistantwire.NotificationKindRoutinePush,
 		source:    cardScheduleSkipped,
 		title:     skipTitle,

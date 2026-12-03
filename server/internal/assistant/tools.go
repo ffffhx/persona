@@ -327,7 +327,8 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		}
 		// Asked for explicitly: every device, the Feishu bot too, and no separate push when this turn ends. pushResult holds
 		// it to its track's push_cap (track_attention.go), and the track tells immersive mode where it is from.
-		res, err := s.pushResult(withCard(ctx, cardNotifyUser), Notification{Subtitle: "Persona", DeviceID: machine, SessionID: self, Title: a.Title, Body: a.Body,
+		notifID := "ntf_" + randomHex(8)
+		res, err := s.pushResult(withCard(ctx, cardNotifyUser), Notification{ID: notifID, Subtitle: "Persona", DeviceID: machine, SessionID: self, Title: a.Title, Body: a.Body,
 			Asked: true, Level: a.PushLevel, RelatedKey: clip(strings.TrimSpace(a.RelatedKey), 200), Track: space})
 		if err != nil {
 			return "", err
@@ -344,6 +345,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		}
 		s.recordNotify(ctx, machine, self, notifyMissed(res)) // an interruption when a device took it (north_star.go)
 		s.recordNotification(ctx, notificationEntry{
+			id:         notifID,
 			kind:       assistantwire.NotificationKindNotifyUser,
 			source:     cardNotifyUser,
 			title:      a.Title,

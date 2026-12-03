@@ -75,6 +75,7 @@ type (
 	DeviceSessions      = assistantwire.DeviceSessions
 	StartEnded          = assistantwire.StartEnded
 	ConversationSent    = assistantwire.ConversationSent
+	PushDeliveryFailed  = assistantwire.PushDeliveryFailed
 	HTTPRequest         = assistantwire.HTTPRequest
 	HTTPResponse        = assistantwire.HTTPResponse
 	Profile             = assistantwire.Profile
@@ -223,6 +224,7 @@ const (
 	EventUpdated             = assistantwire.EventUpdated
 	EventResync              = assistantwire.EventResync
 	EventStartEnded          = assistantwire.EventStartEnded
+	EventPushDeliveryFailed  = assistantwire.EventPushDeliveryFailed
 	CodeNoDevice             = assistantwire.CodeNoDevice
 	CodeMachineOffline       = assistantwire.CodeMachineOffline
 	CodeNodeClosed           = assistantwire.CodeNodeClosed

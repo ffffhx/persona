@@ -1238,6 +1238,12 @@ func (b *BusHub) event(ctx context.Context, ev busEvent) error {
 			return err
 		}
 		go s.ConversationSent(ev.ctx(context.WithoutCancel(ctx)), p) // with the connection it came on (direction_notes.go)
+	case assistantwire.EventPushDeliveryFailed:
+		var p PushDeliveryFailed
+		if err := decode(&p); err != nil {
+			return err
+		}
+		s.PushDeliveryFailed(ctx, p)
 	case assistantwire.EventInteractionResolved:
 		var p InteractionResolved
 		if err := decode(&p); err != nil {

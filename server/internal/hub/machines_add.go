@@ -484,16 +484,16 @@ func (h *Hub) notifyComputerCode(by principal, machine string) {
 		h.logf("device %q (%s) made a pairing code for computer %q (push unavailable)", by.Name, by.ID, machine)
 		return
 	}
-	// This receipt goes through sendBuilt on purpose (no preference or push grading), so the daily counts record it
-	// explicitly: the hub's own pairing alerts are P0 and manager "".
-	h.push.recordSent(pushPolicy{level: assistantwire.LevelP0}, assistantwire.LevelP0, h.push.now())
-	h.push.sendBuilt(func(l i18n.Lang) map[string]any {
+	// This receipt goes through sendBuiltWithTracked on purpose (no preference or push grading), so the daily counts
+	// record it explicitly: the hub's own pairing alerts are P0 and manager "".
+	pushID := h.push.recordSent(pushPolicy{level: assistantwire.LevelP0}, assistantwire.LevelP0, h.push.now())
+	h.push.sendBuiltWithTracked(pushTrackMeta{pushID: pushID}, func(l i18n.Lang) map[string]any {
 		device := by.Name
 		if device == "" { // never the credential id: ids only go in `pair`
 			device = i18n.T(l, "hub-pairing.some_device")
 		}
 		return computerCodePayload(l, device, name, by.ID, machine)
-	}, "", "alert", "10", func(d Device) bool { return d.Credential != by.ID && d.CredentialID != by.ID })
+	}, "", "alert", "10", func(d Device) bool { return d.Credential != by.ID && d.CredentialID != by.ID }, nil)
 }
 
 // Pairing receipts (docs/protocol/protocol.md "Computer pairing codes"): aps.category picks the notification's buttons

@@ -133,8 +133,11 @@ func (s *Service) pushStreak(t Task, count int, last ScheduleRun) bool {
 			n.Subtitle = m.Name
 		}
 	}
+	notifID := "ntf_" + randomHex(8)
+	n.ID = notifID
 	s.push(withCard(ctx, cardScheduleStreak), n)
 	s.recordNotification(ctx, notificationEntry{
+		id:        notifID,
 		kind:      assistantwire.NotificationKindRoutinePush,
 		source:    cardScheduleStreak,
 		title:     n.Title,

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -86,8 +87,13 @@ func newWithdrawals() withdrawals {
 // registered for one). It returns the push devices it was handed to and the ones that could take it before their
 // settings decided (sendFromTo), or the grading reason it was held (both counts 0).
 func (p *Pusher) sendCard(manager string, policy pushPolicy, build localized, id string, wants func(NotifyPrefs) bool, rule quietRule, only func(Device) bool) (selected, reachable int, heldReason string) {
+	selected, reachable, heldReason, _ = p.sendCardTracked(manager, policy, build, id, wants, rule, only, false, nil)
+	return selected, reachable, heldReason
+}
+
+func (p *Pusher) sendCardTracked(manager string, policy pushPolicy, build localized, id string, wants func(NotifyPrefs) bool, rule quietRule, only func(Device) bool, waitLive bool, onZero func(string, assistantwire.PushDeliveryFailed)) (selected, reachable int, heldReason string, tracker *pushDeliveryTracker) {
 	if p == nil {
-		return 0, 0, ""
+		return 0, 0, "", nil
 	}
 	policy.manager = manager
 	if policy.level != assistantwire.LevelP0 || p.filteringFor(manager) {
@@ -95,16 +101,25 @@ func (p *Pusher) sendCard(manager string, policy pushPolicy, build localized, id
 		// An immersive block, owner base config, or extension grading layer may inspect the session in focus, which it knows by the source.
 		policy = pushPolicyWithSource(policy, build(i18n.Default))
 	}
-	if allow, reason := p.applyPushGrading(policy); !allow {
-		return 0, 0, reason
+	allow, reason, pushID := p.applyPushGradingID(policy)
+	if !allow {
+		return 0, 0, reason, nil
 	}
 	rule = p.hushRule(rule) // quiet mode: without a sound on every device (push_attention.go)
-	selected, reachable = p.sendFromTo(manager, build, cardCollapseID(manager, id), wants, rule, only, func(d Device) {
+	meta := pushTrackMeta{
+		pushID:         pushID,
+		notificationID: policy.notificationID,
+		manager:        manager,
+		relatedKey:     strings.TrimSpace(policy.relatedKey),
+		waitLive:       waitLive,
+		onZeroAccepted: onZero,
+	}
+	selected, reachable, tracker = p.sendFromToTracked(manager, meta, build, cardCollapseID(manager, id), wants, rule, only, func(d Device) {
 		if hasFeature(d, featureWithdraw) {
 			p.cardPushedTo(id, d.DeviceID)
 		}
 	})
-	return selected, reachable, ""
+	return selected, reachable, "", tracker
 }
 
 // cardCollapseID is the apns-collapse-id of manager's card id: the card id for the assistant the hub starts (and a card

@@ -104,11 +104,16 @@ type heldPushRecord struct {
 type pushSent struct {
 	// ID names this push in the store (hub_push_sent.push_id), set once when it is recorded and kept when a failed
 	// write is retried, so a write that landed but reported an error is not added again.
-	ID         string    `json:"-"`
-	At         time.Time `json:"at"`
-	Level      string    `json:"level"`
-	RelatedKey string    `json:"related_key,omitempty"`
-	Manager    string    `json:"manager"`
+	ID               string    `json:"-"`
+	At               time.Time `json:"at"`
+	Level            string    `json:"level"`
+	RelatedKey       string    `json:"related_key,omitempty"`
+	Manager          string    `json:"manager"`
+	Outcome          string    `json:"-"`
+	AcceptedCount    int       `json:"-"`
+	RefusedCount     int       `json:"-"`
+	UnknownCount     int       `json:"-"`
+	LastErrorSummary string    `json:"-"`
 }
 
 // pushSentStore is where delivered pushes are appended (internal/db/push_sent.go, migration 0522). Optional like
@@ -116,6 +121,7 @@ type pushSent struct {
 // it.
 type pushSentStore interface {
 	AddPushSent(ctx context.Context, entries []db.PushSent) error
+	UpdatePushSentOutcome(ctx context.Context, out db.PushSentOutcome) error
 	PushSentAfter(ctx context.Context, after time.Time, limit int) ([]db.PushSent, error)
 	PrunePushSent(ctx context.Context, before time.Time, keep int) (int64, error)
 	AdoptPushSentSetting(ctx context.Context, key string, after time.Time, keep int) (added int, behind bool, err error)
@@ -133,23 +139,35 @@ func (p *Pusher) sentLog() pushSentStore {
 func sentRows(in []pushSent) []db.PushSent {
 	out := make([]db.PushSent, len(in))
 	for i, e := range in {
-		out[i] = db.PushSent{ID: e.ID, At: e.At, Level: e.Level, RelatedKey: e.RelatedKey, Manager: e.Manager}
+		out[i] = db.PushSent{
+			ID:               e.ID,
+			At:               e.At,
+			Level:            e.Level,
+			RelatedKey:       e.RelatedKey,
+			Manager:          e.Manager,
+			Outcome:          e.Outcome,
+			AcceptedCount:    e.AcceptedCount,
+			RefusedCount:     e.RefusedCount,
+			UnknownCount:     e.UnknownCount,
+			LastErrorSummary: e.LastErrorSummary,
+		}
 	}
 	return out
 }
 
 // pushPolicy says how urgent one alert push is and what it belongs to. The zero value is P1 with no related key.
 type pushPolicy struct {
-	kind       string
-	level      string
-	relatedKey string
-	todoID     string
-	machineID  string
-	sessionID  string
-	title      string
-	body       string
-	manager    string
-	extension  string
+	kind           string
+	level          string
+	relatedKey     string
+	notificationID string
+	todoID         string
+	machineID      string
+	sessionID      string
+	title          string
+	body           string
+	manager        string
+	extension      string
 	// What an attention mode reads (push_attention.go): how long the owner needs for it (assistantwire.DepthDeep),
 	// the track it comes from, whether it is a finished turn, and whether it is the hub's own alert.
 	depth  string
@@ -385,6 +403,11 @@ func (p *Pusher) effectiveGradingFor(ctx context.Context, manager string) (cfg, 
 // it. The dedup check and recording of an allowed push happen under one hold of
 // gradingMu, so concurrent pushes with the same key remain atomic.
 func (p *Pusher) applyPushGrading(policy pushPolicy) (allow bool, reason string) {
+	allow, reason, _ = p.applyPushGradingID(policy)
+	return allow, reason
+}
+
+func (p *Pusher) applyPushGradingID(policy pushPolicy) (allow bool, reason, pushID string) {
 	level := policy.level
 	if level == "" {
 		level = assistantwire.LevelP1
@@ -406,25 +429,25 @@ func (p *Pusher) applyPushGrading(policy pushPolicy) (allow bool, reason string)
 	if !attn.Active() && !cfg.Enabled {
 		// Grading is off for this manager and no attention mode is in force:
 		// every push goes out as before, and the delivery counts still remember it.
-		p.addSentLocked(pushSent{At: now.UTC(), Level: level, RelatedKey: key, Manager: policy.manager})
+		pushID = p.addSentLocked(pushSent{At: now.UTC(), Level: level, RelatedKey: key, Manager: policy.manager})
 		p.gradingMu.Unlock()
-		return true, ""
+		return true, "", pushID
 	}
 	eval := evaluatePushGradingDecision(now, cfg, baseCfg, attn, p.gradingLastAlert[mgr], policy)
 	if eval.Allow {
 		if key != "" && (eval.EffectiveLevel == assistantwire.LevelP0 || attn.Active() || cfg.Enabled) {
 			p.noteKeyPushedLocked(mgr, key, now)
 		}
-		p.addSentLocked(pushSent{At: now.UTC(), Level: eval.EffectiveLevel, RelatedKey: key, Manager: policy.manager})
+		pushID = p.addSentLocked(pushSent{At: now.UTC(), Level: eval.EffectiveLevel, RelatedKey: key, Manager: policy.manager})
 		p.gradingMu.Unlock()
-		return true, ""
+		return true, "", pushID
 	}
 	in.Level = eval.EffectiveLevel
 	in.Reason = eval.LiveReason
 	merge := cfg.MergeHeld && !eval.AttentionHeld && eval.LiveReason == interceptReasonP1 && eval.EffectiveLevel == assistantwire.LevelP1
 	p.addInterceptLocked(in, merge)
 	p.gradingMu.Unlock()
-	return false, eval.LiveReason
+	return false, eval.LiveReason, ""
 }
 
 // noteKeyPushedLocked remembers that key alerted on manager at now, and forgets keys older than
@@ -523,9 +546,12 @@ func (p *Pusher) recordIntercept(in heldPushRecord) {
 
 // addSentLocked remembers one delivered push for the daily counts, dropping entries past the age and count limits, and
 // queues it for the writer, which appends only the new rows to the store (never the whole list). gradingMu is held.
-func (p *Pusher) addSentLocked(in pushSent) {
+func (p *Pusher) addSentLocked(in pushSent) string {
 	if in.ID == "" {
 		in.ID = rand.Text()
+	}
+	if in.Outcome == "" {
+		in.Outcome = db.PushOutcomePending
 	}
 	cutoff := p.now().Add(-heldPushMaxAge)
 	kept := p.sent[:0]
@@ -542,7 +568,7 @@ func (p *Pusher) addSentLocked(in pushSent) {
 		p.sent = p.sent[:n]
 	}
 	if p.sentLog() == nil { // a pusher without the table keeps the counts in memory only
-		return
+		return in.ID
 	}
 	p.sentMirrorDue = true
 	p.sentPending = append(p.sentPending, in)
@@ -553,17 +579,69 @@ func (p *Pusher) addSentLocked(in pushSent) {
 		p.gradingWriting = true
 		go p.saveIntercepts()
 	}
+	return in.ID
 }
 
-// recordSent remembers one delivered push for the daily counts. It is the entry for paths where applyPushGrading does not run
-// (the switch is off in sendFromPolicy); applyPushGrading's own paths call addSentLocked under its lock.
-func (p *Pusher) recordSent(policy pushPolicy, level string, now time.Time) {
+// recordSent remembers one delivered push for the daily counts and returns its logical push_id. It is the entry for
+// paths where applyPushGrading does not run (the switch is off in sendFromPolicy); applyPushGrading's own paths call
+// addSentLocked under its lock.
+func (p *Pusher) recordSent(policy pushPolicy, level string, now time.Time) string {
 	if p == nil {
+		return ""
+	}
+	p.gradingMu.Lock()
+	defer p.gradingMu.Unlock()
+	return p.addSentLocked(pushSent{At: now.UTC(), Level: level, RelatedKey: strings.TrimSpace(policy.relatedKey), Manager: policy.manager})
+}
+
+// recordPushOutcome records the aggregated asynchronous APNs/relay delivery result for out.PushID in memory and queues
+// the writeback to hub_push_sent through the serialized writer goroutine so it never overtakes the row's initial INSERT.
+func (p *Pusher) recordPushOutcome(out db.PushSentOutcome) {
+	if p == nil || out.PushID == "" {
 		return
 	}
 	p.gradingMu.Lock()
 	defer p.gradingMu.Unlock()
-	p.addSentLocked(pushSent{At: now.UTC(), Level: level, RelatedKey: strings.TrimSpace(policy.relatedKey), Manager: policy.manager})
+	for i := len(p.sent) - 1; i >= 0; i-- {
+		if p.sent[i].ID == out.PushID {
+			p.sent[i].Outcome = out.Outcome
+			p.sent[i].AcceptedCount = out.AcceptedCount
+			p.sent[i].RefusedCount = out.RefusedCount
+			p.sent[i].UnknownCount = out.UnknownCount
+			p.sent[i].LastErrorSummary = out.LastErrorSummary
+			break
+		}
+	}
+	if p.sentLog() == nil {
+		return
+	}
+	// If the row has not left sentPending yet, stamp the outcome directly onto that pending INSERT entry.
+	for i := len(p.sentPending) - 1; i >= 0; i-- {
+		if p.sentPending[i].ID == out.PushID {
+			p.sentPending[i].Outcome = out.Outcome
+			p.sentPending[i].AcceptedCount = out.AcceptedCount
+			p.sentPending[i].RefusedCount = out.RefusedCount
+			p.sentPending[i].UnknownCount = out.UnknownCount
+			p.sentPending[i].LastErrorSummary = out.LastErrorSummary
+			if !p.gradingWriting {
+				p.gradingWriting = true
+				go p.saveIntercepts()
+			}
+			return
+		}
+	}
+	if idx := slices.IndexFunc(p.sentOutcomePending, func(x db.PushSentOutcome) bool { return x.PushID == out.PushID }); idx >= 0 {
+		p.sentOutcomePending[idx] = out
+	} else {
+		p.sentOutcomePending = append(p.sentOutcomePending, out)
+		if len(p.sentOutcomePending) > pushSentMax {
+			p.sentOutcomePending = slices.Clone(p.sentOutcomePending[len(p.sentOutcomePending)-pushSentMax:])
+		}
+	}
+	if !p.gradingWriting {
+		p.gradingWriting = true
+		go p.saveIntercepts()
+	}
 }
 
 // scheduleSaveLocked marks the list changed and starts the one writer if it is not running. The writer saves the
@@ -583,7 +661,7 @@ func (p *Pusher) scheduleSaveLocked() {
 func (p *Pusher) saveIntercepts() {
 	for {
 		p.gradingMu.Lock()
-		if !p.heldDirty && len(p.sentPending) == 0 {
+		if !p.heldDirty && len(p.sentPending) == 0 && len(p.sentOutcomePending) == 0 {
 			p.gradingWriting = false
 			p.gradingMu.Unlock()
 			return
@@ -597,6 +675,8 @@ func (p *Pusher) saveIntercepts() {
 		// The delivered pushes since the last save: appended as rows, a burst in one statement.
 		sent := p.sentPending
 		p.sentPending = nil
+		outcomes := p.sentOutcomePending
+		p.sentOutcomePending = nil
 		log := p.sentLog()
 		now := p.now()
 		prune := len(sent) > 0 && now.Sub(p.sentPrunedAt) >= pushSentPruneEvery
@@ -615,6 +695,12 @@ func (p *Pusher) saveIntercepts() {
 					p.sentPending = slices.Clone(p.sentPending[len(p.sentPending)-pushSentMax:])
 				}
 			}
+			if len(outcomes) > 0 {
+				p.sentOutcomePending = append(outcomes, p.sentOutcomePending...)
+				if len(p.sentOutcomePending) > pushSentMax {
+					p.sentOutcomePending = slices.Clone(p.sentOutcomePending[len(p.sentOutcomePending)-pushSentMax:])
+				}
+			}
 			p.gradingWriting = false
 			p.gradingMu.Unlock()
 		}) {
@@ -622,6 +708,7 @@ func (p *Pusher) saveIntercepts() {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), p.storeTimeout)
 		failedIntercepts, failedSent := false, false
+		var failedOutcomes []db.PushSentOutcome
 		if saveIntercepts {
 			if err := p.store.PutSetting(ctx, heldPushesSettingKey, list); err != nil {
 				p.logf("push grading: save held pushes: %v", err)
@@ -638,9 +725,23 @@ func (p *Pusher) saveIntercepts() {
 				}
 			}
 		}
+		if len(outcomes) > 0 && log != nil {
+			if failedSent {
+				// Keep outcome updates queued until the pending inserts succeed so an update cannot miss a row.
+				failedOutcomes = outcomes
+			} else {
+				for i, o := range outcomes {
+					if err := log.UpdatePushSentOutcome(ctx, o); err != nil {
+						p.logf("push grading: save push delivery outcome: %v", err)
+						failedOutcomes = append(failedOutcomes, outcomes[i:]...)
+						break
+					}
+				}
+			}
+		}
 		cancel()
 		p.quiesce.end()
-		if !failedIntercepts && !failedSent {
+		if !failedIntercepts && !failedSent && len(failedOutcomes) == 0 {
 			continue
 		}
 		// A failed write marks only its own part pending again and the writer retries after a backoff instead of
@@ -656,6 +757,12 @@ func (p *Pusher) saveIntercepts() {
 				p.sentPending = slices.Clone(p.sentPending[len(p.sentPending)-pushSentMax:])
 			}
 		}
+		if len(failedOutcomes) > 0 {
+			p.sentOutcomePending = append(failedOutcomes, p.sentOutcomePending...)
+			if len(p.sentOutcomePending) > pushSentMax {
+				p.sentOutcomePending = slices.Clone(p.sentOutcomePending[len(p.sentOutcomePending)-pushSentMax:])
+			}
+		}
 		p.gradingMu.Unlock()
 		time.Sleep(pushSaveRetryBackoff)
 	}
@@ -666,7 +773,7 @@ func (p *Pusher) waitInterceptsSaved(d time.Duration) bool {
 	deadline := time.Now().Add(d)
 	for {
 		p.gradingMu.Lock()
-		idle := !p.gradingWriting && !p.heldDirty && len(p.sentPending) == 0
+		idle := !p.gradingWriting && !p.heldDirty && len(p.sentPending) == 0 && len(p.sentOutcomePending) == 0
 		p.gradingMu.Unlock()
 		if idle {
 			return true
@@ -782,7 +889,18 @@ func (p *Pusher) loadSent() {
 	p.sentPrunedAt = now
 	p.sent = p.sent[:0]
 	for _, e := range rows {
-		p.sent = append(p.sent, pushSent{ID: e.ID, At: e.At, Level: e.Level, RelatedKey: e.RelatedKey, Manager: e.Manager})
+		p.sent = append(p.sent, pushSent{
+			ID:               e.ID,
+			At:               e.At,
+			Level:            e.Level,
+			RelatedKey:       e.RelatedKey,
+			Manager:          e.Manager,
+			Outcome:          e.Outcome,
+			AcceptedCount:    e.AcceptedCount,
+			RefusedCount:     e.RefusedCount,
+			UnknownCount:     e.UnknownCount,
+			LastErrorSummary: e.LastErrorSummary,
+		})
 	}
 	p.sentMirrorable = adopted
 	p.sentMirrorDue = p.sentMirrorDue || behind

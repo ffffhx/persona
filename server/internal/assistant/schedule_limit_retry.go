@@ -191,9 +191,11 @@ func (s *Service) recoverScheduledLimitRetry(ctx context.Context, w delayedWait)
 			name, _ = s.redactedNotice(ctx, s.lang(ctx), space)
 		}
 		retryTitle := i18n.T(s.lang(ctx), "assistant-schedule.run_failed", i18n.Args{"name": name})
-		s.push(withCard(ctx, cardScheduleLimitRetry), Notification{Subtitle: retry.MachineName, DeviceID: run.MachineID, SessionID: run.SessionID,
+		notifID := "ntf_" + randomHex(8)
+		s.push(withCard(ctx, cardScheduleLimitRetry), Notification{ID: notifID, Subtitle: retry.MachineName, DeviceID: run.MachineID, SessionID: run.SessionID,
 			Title: retryTitle, Body: body})
 		s.recordNotification(ctx, notificationEntry{
+			id:        notifID,
 			kind:      assistantwire.NotificationKindRoutinePush,
 			source:    cardScheduleLimitRetry,
 			title:     retryTitle,

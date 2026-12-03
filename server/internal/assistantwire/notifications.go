@@ -29,6 +29,43 @@ type NotificationsChangedEvent struct {
 // NotificationID identifies one notification record in the unified assistant notification log.
 type NotificationID string
 
+// PushID identifies one logical alert push row in hub_push_sent.
+type PushID string
+
+// PushDeliveryOutcome classifies an asynchronous APNs/relay push delivery outcome reported by the hub.
+// Unknown values from newer peers keep their raw string and report Valid() == false.
+type PushDeliveryOutcome string
+
+const (
+	PushDeliveryOutcomePending  PushDeliveryOutcome = "pending"
+	PushDeliveryOutcomeAccepted PushDeliveryOutcome = "accepted"
+	PushDeliveryOutcomeRefused  PushDeliveryOutcome = "refused"
+	PushDeliveryOutcomeUnknown  PushDeliveryOutcome = "unknown"
+)
+
+// Valid reports whether o is a known push delivery outcome.
+func (o PushDeliveryOutcome) Valid() bool {
+	switch o {
+	case PushDeliveryOutcomePending, PushDeliveryOutcomeAccepted, PushDeliveryOutcomeRefused, PushDeliveryOutcomeUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// PushDeliveryFailed is push.delivery_failed's params: sent asynchronously by the hub to the originating manager when
+// every targeted APNs/relay device for an alert push finished refused or unknown and no live WebSocket or Web Push
+// delivery took it.
+type PushDeliveryFailed struct {
+	PushID         PushID              `json:"push_id"`
+	NotificationID NotificationID      `json:"notification_id,omitempty"`
+	RelatedKey     string              `json:"related_key,omitempty"`
+	Outcome        PushDeliveryOutcome `json:"outcome"`
+	Reason         string              `json:"reason,omitempty"`
+	RefusedCount   int                 `json:"refused_count,omitempty"`
+	UnknownCount   int                 `json:"unknown_count,omitempty"`
+}
+
 // ScheduledTaskID identifies a scheduled routine or one-off task.
 type ScheduledTaskID string
 
@@ -134,6 +171,10 @@ type NotificationRecord struct {
 	Space             string                `json:"space,omitempty"`
 	Held              bool                  `json:"held,omitempty"`
 	HeldReason        string                `json:"held_reason,omitempty"`
+	PushID            PushID                `json:"push_id,omitempty"`
+	DeliveryFailed    bool                  `json:"delivery_failed,omitempty"`
+	DeliveryOutcome   PushDeliveryOutcome   `json:"delivery_outcome,omitempty"`
+	DeliveryReason    string                `json:"delivery_reason,omitempty"`
 	Ack               NotificationAck       `json:"ack"`
 }
 
