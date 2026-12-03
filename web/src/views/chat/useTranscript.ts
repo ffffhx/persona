@@ -93,7 +93,7 @@ function cachedPage(mid: string, sid: string, cache?: TranscriptCache, manager?:
  *  it has no rev), what the stale-page check compares; the hub's `revs` event moves the rev too.
  *  `assistant`: a Persona conversation, whose live text is the headless assistant's whole reply so far (any reply item
  *  ends it); otherwise it is an agent's message as Claude shows it, which the transcript replaces by its start. */
-export function useTranscript(mid: string, sid: string, opts: { manager?: string; starting?: boolean; updatedAt?: string; rev?: number; cache?: TranscriptCache; assistant?: boolean } = {}): Transcript {
+export function useTranscript(mid: string, sid: string, opts: { manager?: string; starting?: boolean; updatedAt?: string; rev?: number; cache?: TranscriptCache; assistant?: boolean; working?: boolean } = {}): Transcript {
   const [initial] = useState(() => cachedPage(mid, sid, opts.cache, opts.manager));
   const [items, setItems] = useState<Item[]>(initial?.items ?? []);
   const [loading, setLoading] = useState(!initial);
@@ -113,6 +113,8 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
   updatedAt.current = opts.updatedAt;
   const rev = useRef(opts.rev);
   rev.current = opts.rev;
+  const workingRef = useRef(Boolean(opts.working));
+  workingRef.current = Boolean(opts.working);
   const revWatch = useRef<RevWatch | null>(null); // the shown conversation's, for the list's rev as it changes
   const covered = useRef(0); // the last transcript line we have without a gap
   const history = useRef("");
@@ -152,6 +154,7 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
     let dead = false;
     const ctl = new AbortController();
     let assistantLive = "";
+    let liveFloorSeq = 0;
     let liveEndTimer: number | undefined;
     const cancelLiveEnd = () => {
       if (liveEndTimer !== undefined) {
@@ -162,20 +165,19 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
     const clearLiveText = () => {
       cancelLiveEnd();
       assistantLive = "";
+      liveFloorSeq = 0;
       liveRaw.current = liveShown.current = "";
       deltas.current.flush("");
     };
-    const holdUntilLanded = (text: string) => {
-      // Flush the latest streamed text (cancelling any pending throttle frame) and keep it visible
-      // until the persisted reply item lands; a safety timer clears it if no item ever arrives.
+    const holdUntilLanded = (text: string, until = Date.now() + LIVE_END_HOLD_MS * 6) => {
+      // Keep streamed text visible until the persisted reply lands; extend while working up to 6x LIVE_END_HOLD_MS.
       deltas.current.flush(text);
       cancelLiveEnd();
       liveEndTimer = window.setTimeout(() => {
         liveEndTimer = undefined;
         if (dead) return;
-        assistantLive = "";
-        liveRaw.current = liveShown.current = "";
-        deltas.current.flush("");
+        if (workingRef.current && Date.now() < until) holdUntilLanded(text, until);
+        else clearLiveText();
       }, LIVE_END_HOLD_MS);
     };
     const offDeleted = onConversationDeleted((machine, session) => {
@@ -314,7 +316,7 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
           setHasMore((prev) => (hadOlder ? prev : latestMore));
           if (p.history) history.current = p.history;
           save();
-          showLive(tailTurn(mergedTail));
+          showLive(mergedTail);
           covered.current = p.to_seq ?? Math.max(0, ...batch.map((i) => i.seq));
           lastArrival = Date.now();
         } catch {
@@ -334,13 +336,10 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
     // its reply's item; an agent's shows what of its message the latest one does not hold (lib/live-text.ts).
     // When `delta: ""` arrives before the persisted item lands, hold the latest streamed text until that item arrives
     // (or a turn-ending notice / safety timeout clears it) so the reply never flashes out and back in.
-    const tailTurn = (list: Item[]) => {
-      const u = list.findLastIndex((i) => i.role === "user");
-      return u >= 0 ? list.slice(u + 1) : list;
-    };
     const endsAssistantLive = (i: Item) =>
-      (i.role === "assistant" && i.kind === "text" && Boolean(i.text?.trim()))
-      || (liveEndTimer !== undefined && (Boolean(i.model_refusal) || isInterruptNotice(i)));
+      i.seq > liveFloorSeq
+      && ((i.role === "assistant" && i.kind === "text" && Boolean(i.text?.trim()))
+        || (liveEndTimer !== undefined && (Boolean(i.model_refusal) || isInterruptNotice(i))));
     const showLive = (batch?: Item[]) => {
       if (assistant) {
         if (batch?.some(endsAssistantLive)) clearLiveText();
@@ -359,6 +358,7 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
     const onDelta = (text: string) => {
       if (assistant) {
         if (text) {
+          if (!assistantLive) liveFloorSeq = Math.max(covered.current, itemsRef.current.at(-1)?.seq ?? 0);
           cancelLiveEnd();
           assistantLive = text;
           applyDelta(deltas.current, text);
@@ -476,7 +476,7 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
       }
       const gap = e.from_seq !== undefined && covered.current > 0 && e.from_seq > covered.current;
       remember(e.items ?? [], gap);
-      showLive(e.has_more !== undefined ? tailTurn(e.items ?? []) : (e.items ?? []));
+      showLive(e.items ?? []);
       lastArrival = Date.now();
       if (e.items?.length && tally !== FRESH_TALLY) {
         tally = afterPush(tally); // the stream works
@@ -536,7 +536,7 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
         setHasMore(latestMore);
         if (p.history) history.current = p.history;
         save();
-        showLive(tailTurn(batch));
+        showLive(batch);
         covered.current = Math.max(covered.current, p.to_seq ?? Math.max(0, ...batch.map((i) => i.seq)));
         if (pendingHistory && p.history && pendingHistory !== p.history && sameHistoryFamily(pendingHistory, p.history)) {
           refreshTransient(pendingHistory);

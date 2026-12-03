@@ -228,6 +228,7 @@ interface Pending {
   /** Its POST has not been answered yet (it may be behind earlier ones): the bubble does not time out. */
   posting?: boolean;
 }
+const describePending = (p: Pending) => ({ id: p.id, text: p.msg.text, images: p.msg.images, at: p.at });
 
 /** How many times a message held back for an ultracode change goes again before it is taken as not sent. */
 const ULTRACODE_SEND_TRIES = 4;
@@ -384,8 +385,9 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
   const interactions = useStore((s) => s.interactions.filter(ownCard));
   const answered = useStore((s) => Object.values(s.answered).filter((a) => ownCard(a.ix)));
   const delegated = useStore((s) => Object.values(s.delegated).filter((d) => ownCard(d.ix)));
+  const state = session ? stateOf(session) : "unknown";
   // the list as pushed: its updated_at and rev are what tell the page it fell behind (useTranscript)
-  const tr = useTranscript(mid, sid, { manager, starting: Boolean(launching), updatedAt: session?.updated_at, rev: session?.rev, cache: mainCache, assistant });
+  const tr = useTranscript(mid, sid, { manager, starting: Boolean(launching), updatedAt: session?.updated_at, rev: session?.rev, cache: mainCache, assistant, working: state === "working" });
   const transcriptOwner = useRef<object>({});
   useEffect(() => {
     if (!embedded) publishTranscript(transcriptOwner.current, mid, sid, tr);
@@ -431,7 +433,6 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
   const outbox = useStore((s) => s.outbox[outboxKey(mid, sid)] ?? []);
   const online = useStore((s) => s.conn === "online");
   const sendFeedback = useMessageFeedback(mid, sid);
-  const state = session ? stateOf(session) : "unknown";
   // the message is in, the hub has not said working yet (#3654): the live row and busy-queue detection cover that wait too
   const segs = useMemo(() => hydrateSentImages(segments(tr.items), mid, sid), [tr.items, mid, sid, sentImageRev]);
   const lastSeg = segs[segs.length - 1];
@@ -487,7 +488,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
     [segs, tr.items],
   );
   const echoedPending = useMemo(
-    () => (pending.length ? echoed(pending, echoUsers, (p) => ({ id: p.id, text: p.msg.text, images: p.msg.images, at: p.at }), new Set(claimed.current)) : null),
+    () => (pending.length ? echoed(pending, echoUsers, describePending, new Set(claimed.current)) : null),
     [pending, echoUsers],
   );
   const shownPending = pending.filter((p) => !echoedPending?.has(p) && (!showQueue || !queued.some((q) => sameMessage(q, p.msg.text))));
@@ -704,7 +705,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
     echoUsers.forEach((user) => acknowledgeLaunch(mid, sid, user));
     settleOutbox(mid, sid, echoUsers);
     if (!pending.length) return;
-    const shown = echoed(pending, echoUsers, (p) => ({ id: p.id, text: p.msg.text, images: p.msg.images, at: p.at }), claimed.current);
+    const shown = echoed(pending, echoUsers, describePending, claimed.current);
     const drop = new Set([...shown].map((p) => p.id));
     let boundImages = false;
     for (const p of shown) {

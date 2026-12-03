@@ -292,7 +292,9 @@ export function useStickToBottom(opts: StickToBottomOptions) {
     const touchStart = (e: TouchEvent) => (startY = e.touches[0]?.clientY ?? null);
     const touchMove = (e: TouchEvent) => {
       const y = e.touches[0]?.clientY;
-      if (startY === null || y === undefined || y - startY <= TOUCH_INTENT) return;
+      if (startY === null || y === undefined) return;
+      if (y < startY) startY = y;
+      if (y - startY <= TOUCH_INTENT) return;
       if (optsRef.current.ignoreGesture?.(e.target, sc, startY - y)) return;
       if (!atEnd.current) {
         leave();

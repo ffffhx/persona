@@ -47,8 +47,9 @@ const { LIVE_END_HOLD_MS, useTranscript } = await import("./useTranscript");
 
 let tr: Transcript;
 let assistant = false;
+let working = false;
 function Probe() {
-  tr = useTranscript("macbook", "a1f3c2d4-0000-4000-8000-000000000001", { assistant });
+  tr = useTranscript("macbook", "a1f3c2d4-0000-4000-8000-000000000001", { assistant, working });
   return null;
 }
 
@@ -61,6 +62,7 @@ const mount = async () => {
 beforeEach(() => {
   vi.useFakeTimers();
   assistant = false;
+  working = false;
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -199,6 +201,19 @@ describe("the assistant's live text", () => {
     await delta("");
     expect(tr.streaming).toBe("Aborted partial reply");
     await act(async () => void vi.advanceTimersByTime(LIVE_END_HOLD_MS));
+    expect(tr.streaming).toBe("");
+  });
+
+  it("extends held stream-end text past LIVE_END_HOLD_MS while working and clears cleanly when reply + queued user arrive together", async () => {
+    working = true;
+    act(() => root.render(<Probe />));
+    await delta("Queued turn 4A answer waiting for export");
+    await delta("");
+    // Still held past 1x LIVE_END_HOLD_MS while the session is still working on a queued turn.
+    await act(async () => void vi.advanceTimersByTime(LIVE_END_HOLD_MS + 1500));
+    expect(tr.streaming).toBe("Queued turn 4A answer waiting for export");
+    // Persisted 4A reply arrives in the same batch as queued 4B user message: must clear cleanly without leaking.
+    items([said(6, "Queued turn 4A answer waiting for export"), { ...prompt, id: "u7#0", seq: 7, text: "Queued turn 4B" }], 5);
     expect(tr.streaming).toBe("");
   });
 });

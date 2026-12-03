@@ -9,7 +9,7 @@ import { visualizationHTML } from "../../lib/api";
 import { baseName } from "../../lib/format";
 import { claimSlot, releaseSlot, runCard, type RunningCard } from "../../lib/html-runtime/host";
 import { FRAME_MIN, frameHeight, HEIGHT_MAX } from "../../lib/card-height";
-import { useCardViewport } from "../../lib/html-runtime/card-viewport";
+import { rememberedCardHeight, useCardViewport } from "../../lib/html-runtime/card-viewport";
 import { FRAME_SANDBOX } from "../../lib/html-runtime/sanitize";
 import type { Item } from "../../lib/types";
 import { Button, cx, Spinner } from "../../ui/atoms";
@@ -34,7 +34,8 @@ export default function VisualizationCard({ item, mid, sid }: { item: Item; mid:
   // how tall what the running fragment draws is, null until it says
   const [content, setContent] = useState<number | null>(null);
   const measured = phase === "running" && content !== null;
-  const visible = useCardViewport(box, measured);
+  const cacheKey = `${mid}/${sid}/${item.id}`;
+  const visible = useCardViewport(box, measured, cacheKey);
   const slot = useRef<ReturnType<typeof claimSlot>>(null);
   const run = useRef<RunningCard | null>(null);
   // a fetch started by a run that hide/show interrupted is still the one fetch: never start a second
@@ -130,8 +131,9 @@ export default function VisualizationCard({ item, mid, sid }: { item: Item; mid:
 
   const failed = fetchFailed || phase === "crashed";
   const dark = typeof document !== "undefined" && document.documentElement.classList.contains("dark");
+  const fallbackHeight = rememberedCardHeight(cacheKey) ?? 88;
   return (
-    <div ref={box} className="card-ui w-full overflow-hidden rounded-card bg-surface shadow-card" data-visualization={wide ? "wide" : "regular"} data-visualization-state={failed ? "failed" : phase} style={{ height: measured || failed ? undefined : "var(--card-measured-height, 88px)", maxWidth: wide ? WIDE_MAX : REGULAR_MAX }}>
+    <div ref={box} className="card-ui w-full overflow-hidden rounded-card bg-surface shadow-card" data-visualization={wide ? "wide" : "regular"} data-visualization-state={failed ? "failed" : phase} style={{ height: measured || failed ? undefined : `var(--card-measured-height, ${fallbackHeight}px)`, maxWidth: wide ? WIDE_MAX : REGULAR_MAX }}>
       <div className="flex min-w-0 items-center gap-2 border-b border-line py-1 pr-1.5 pl-4 text-submeta text-ink-3">
         <Icon name="chart" size={12} className="shrink-0" />
         <span className="min-w-0 flex-1 truncate">{label}</span>

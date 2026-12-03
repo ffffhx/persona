@@ -2,8 +2,22 @@
 import { useEffect, useLayoutEffect, useState, type RefObject } from "react";
 import { HIDDEN_GRACE_MS } from "./limits";
 
-export function useCardViewport(box: RefObject<HTMLDivElement | null>, measured: boolean) {
+const MAX_CACHED_HEIGHTS = 64;
+const measuredHeights = new Map<string, number>();
+
+export function rememberedCardHeight(cacheKey?: string): number | undefined {
+  return cacheKey ? measuredHeights.get(cacheKey) : undefined;
+}
+
+export function useCardViewport(box: RefObject<HTMLDivElement | null>, measured: boolean, cacheKey?: string) {
   const [visible, setVisible] = useState(false);
+  useLayoutEffect(() => {
+    const el = box.current;
+    const saved = cacheKey ? measuredHeights.get(cacheKey) : undefined;
+    if (el && saved && !el.style.getPropertyValue("--card-measured-height")) {
+      el.style.setProperty("--card-measured-height", `${saved}px`);
+    }
+  }, [box, cacheKey]);
   useEffect(() => {
     const el = box.current;
     if (!el) return;
@@ -35,12 +49,19 @@ export function useCardViewport(box: RefObject<HTMLDivElement | null>, measured:
     if (!measured || !el) return;
     const remember = () => {
       const h = el.getBoundingClientRect().height;
-      if (h > 0) el.style.setProperty("--card-measured-height", `${h}px`);
+      if (h > 0) {
+        el.style.setProperty("--card-measured-height", `${h}px`);
+        if (cacheKey) {
+          if (measuredHeights.has(cacheKey)) measuredHeights.delete(cacheKey);
+          else if (measuredHeights.size >= MAX_CACHED_HEIGHTS) measuredHeights.delete(measuredHeights.keys().next().value!);
+          measuredHeights.set(cacheKey, h);
+        }
+      }
     };
     remember();
     const observer = new ResizeObserver(remember);
     observer.observe(el, { box: "border-box" });
     return () => observer.disconnect();
-  }, [box, measured]);
+  }, [box, measured, cacheKey]);
   return visible;
 }

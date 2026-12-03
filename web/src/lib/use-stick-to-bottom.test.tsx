@@ -478,4 +478,20 @@ describe("useStickToBottom shared state machine", () => {
     expect(api.away).toBe(false);
     expect(scrollTopValue).toBe(2250);
   });
+
+  it("unpins immediately when a single continuous touch reverses from downward scroll to upward history drag", async () => {
+    const sc = await mount();
+    const touchEv = (type: string, y: number) => {
+      const ev = new Event(type, { bubbles: true }) as TouchEvent;
+      Object.defineProperty(ev, "touches", { value: type === "touchend" ? [] : [{ clientY: y }] });
+      return ev;
+    };
+    await act(async () => {
+      sc.dispatchEvent(touchEv("touchstart", 400));
+      sc.dispatchEvent(touchEv("touchmove", 260)); // dragged finger up (scrolling down)
+      sc.dispatchEvent(touchEv("touchmove", 320)); // reversed +60px downward without lifting finger
+    });
+    expect(api.atEnd.current).toBe(false);
+    expect(api.away).toBe(true);
+  });
 });

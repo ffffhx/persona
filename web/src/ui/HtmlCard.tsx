@@ -12,7 +12,7 @@ import type { UIItem } from "../lib/extension-ui";
 import { uuid } from "../lib/format";
 import { claimSlot, releaseSlot, runCard, type RunningCard } from "../lib/html-runtime/host";
 import { cardHeight, HTML_TOOLBAR_HEIGHT, FRAME_MIN, frameHeight } from "../lib/card-height";
-import { useCardViewport } from "../lib/html-runtime/card-viewport";
+import { rememberedCardHeight, useCardViewport } from "../lib/html-runtime/card-viewport";
 import { FRAME_SANDBOX } from "../lib/html-runtime/sanitize";
 import type { StopReason } from "../lib/html-runtime/protocol";
 import { useLinkManager } from "../lib/manager-choice";
@@ -53,7 +53,8 @@ export default function HtmlCard({ item, conversation, cardKey, version, page, f
   // how tall what the running card draws is (frame.js), null until it says
   const [content, setContent] = useState<number | null>(null);
   const measured = phase.kind === "running" && content !== null;
-  const visible = useCardViewport(box, measured);
+  const cacheKey = `${conversation}:${cardKey}:${componentKey}:${version}`;
+  const visible = useCardViewport(box, measured, cacheKey);
   const [asking, setAsking] = useState<Asking | null>(null);
   // the question on screen, set as it is asked (onBridge) and cleared as it is answered
   const askingRef = useRef<Asking | null>(null);
@@ -170,8 +171,9 @@ export default function HtmlCard({ item, conversation, cardKey, version, page, f
   const dark = typeof document !== "undefined" && document.documentElement.classList.contains("dark");
   const label = item.title ? t("ui-htmlcard.frame_titled", { title: item.title }) : t("ui-htmlcard.frame");
   const note = phase.kind === "stopped" ? t(REASON[phase.reason]) : phase.kind === "queued" ? t("ui-htmlcard.queued") : phase.kind === "loading" ? t("ui-htmlcard.loading") : "";
+  const fallbackHeight = rememberedCardHeight(cacheKey) ?? (most + HTML_TOOLBAR_HEIGHT);
   return (
-    <div ref={box} style={{ height: measured ? undefined : `var(--card-measured-height, ${most + HTML_TOOLBAR_HEIGHT}px)` }} className="card-ui overflow-hidden rounded-card bg-surface shadow-card" data-assistant-card="html" data-html-state={phase.kind} data-html-reason={phase.kind === "stopped" ? phase.reason : undefined}>
+    <div ref={box} style={{ height: measured ? undefined : `var(--card-measured-height, ${fallbackHeight}px)` }} className="card-ui overflow-hidden rounded-card bg-surface shadow-card" data-assistant-card="html" data-html-state={phase.kind} data-html-reason={phase.kind === "stopped" ? phase.reason : undefined}>
       <div style={{ height: HTML_TOOLBAR_HEIGHT }} className="flex min-w-0 items-center gap-2 border-b border-line py-1 pr-1.5 pl-4 text-[11.5px] text-ink-3">
         <Icon name="read" size={12} className="shrink-0" />
         <span className="min-w-0 flex-1 truncate">{label}</span>
