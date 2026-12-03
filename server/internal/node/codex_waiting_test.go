@@ -362,7 +362,7 @@ func TestCodexWaitingRowAfterARestart(t *testing.T) {
 	f.reply("session.snapshot", snapshot(nil, nil, []any{agentOf("codex", "", proto.StatusDone, "w1:p2", "w1:t2", "w1", cwd, "")}, nil))
 	n.codices.checked = nil
 	n.codices.scan = func() []codexProcess { return nil }
-	n.openCodexWait(context.Background(), "w1:p2", cwd, "codex", "", modelExecution{}, time.Now())
+	n.openCodexWait(context.Background(), "w1:p2", cwd, "codex", "", modelExecution{Model: "gpt-6.2-astra", Effort: "high"}, time.Now())
 	id := n.codexWaitOf("w1:p2").id
 	n.mu.Lock()
 	n.codexWaiting = nil // what a new process has: the binding and the record only
@@ -372,6 +372,9 @@ func TestCodexWaitingRowAfterARestart(t *testing.T) {
 	for _, x := range list {
 		if x.PaneID == "w1:p2" {
 			found = x.SessionID == id && x.AwaitingFirstMessage && x.Status == proto.StatusIdle
+			if x.Model != "gpt-6.2-astra" || x.Effort != "high" {
+				t.Fatalf("restored row has model %q, effort %q", x.Model, x.Effort)
+			}
 		}
 	}
 	if !found || n.codexWaitByID(id) == nil {

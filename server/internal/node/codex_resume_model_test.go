@@ -46,6 +46,9 @@ func TestCodexWaitingRowRecordsModelAndEffort(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := decodeSessions(t, []any{res["session"]})[0]
+	if s.Model != "gpt-6" || s.Effort != "max" {
+		t.Fatalf("start returned model %q, effort %q", s.Model, s.Effort)
+	}
 	if st, _ := n.state.get(s.SessionID); st.Model != "gpt-6" || st.ModelEffort != "max" {
 		t.Fatalf("row's state = %+v", st)
 	}

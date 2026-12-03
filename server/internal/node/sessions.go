@@ -83,7 +83,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 		}
 		if a.Agent == "codex" && isCodexWaitID(id) { // opened with no first message: no thread, no transcript yet (codex_waiting.go)
 			n.placeIn(&s, a)
-			codexWaitRow(&s, a)
+			n.codexWaitRow(&s, a)
 			if w := n.codexWaitByID(id); w != nil {
 				s.UpdatedAt = w.began.UTC()
 			}

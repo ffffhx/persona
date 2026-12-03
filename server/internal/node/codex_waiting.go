@@ -182,7 +182,7 @@ func (n *Node) openCodexWait(ctx context.Context, pane, cwd, launcher, mode stri
 		a = host.Agent{Agent: "codex", PaneID: pane, Cwd: cwd, AgentStatus: proto.StatusIdle}
 	}
 	s := n.sessionFor(w.id, a)
-	codexWaitRow(s, a)
+	n.codexWaitRow(s, a)
 	s.UpdatedAt = began.UTC()
 	return s
 }
@@ -260,9 +260,13 @@ const codexAttachedFor = time.Hour
 
 // codexWaitRow makes a listed row the waiting row it is: Codex is open but no turn has run, whatever herdr says of
 // the pane (Codex starting its MCP servers reads as working, then done), unless a dialog holds it.
-func codexWaitRow(s *proto.Session, a host.Agent) {
+func (n *Node) codexWaitRow(s *proto.Session, a host.Agent) {
 	s.AwaitingFirstMessage = true
 	s.Agent = "codex"
+	// Before the first turn there is no rollout to report the model picked at launch.
+	if st, ok := n.state.get(s.SessionID); ok {
+		s.Model, s.Effort = st.Model, st.ModelEffort
+	}
 	s.Title = "" // not the terminal's ("codex", then the directory Codex shows): the directory, as for any untitled row
 	if s.Cwd != "" {
 		s.Title = filepath.Base(s.Cwd)
