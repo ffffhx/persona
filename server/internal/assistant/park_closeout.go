@@ -151,6 +151,12 @@ func closeoutPark(reply string, previous *TaskReview, now time.Time, loc *time.L
 			input.Evidence = &ParkEvidence{Kind: "external_event", Target: c.Waiting, URL: source, Wake: c.Waiting,
 				NextActor: nextActorExternal}
 		}
+		if input.Evidence != nil && input.Until == "" && input.Evidence.Kind != parkDate {
+			// Synthesized closeout waits carry no until field in plain closeout text; apply the documented
+			// bounded automatic-closeout fallback deadline while keeping readPark's explicit-until rule
+			// for manual task_review(parked) and explicit park: lines (#9914, #21277).
+			input.Until = parkDefault.String()
+		}
 	}
 	p, err := readPark(c.Waiting, input.Until, input.WaitingOn, input.Evidence, now)
 	if err != nil {

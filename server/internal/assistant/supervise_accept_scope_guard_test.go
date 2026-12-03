@@ -63,7 +63,8 @@ func TestAcceptScopeGuardPromptAndToolGuidance(t *testing.T) {
 		t.Fatalf("supervision_instructions.md should state uncovered brief scope card-or-follow-up rule")
 	}
 	desc := prompts.Tool("task_review", "en").Description
-	if !strings.Contains(desc, "uncovered scope") || !strings.Contains(desc, "needs_user") || !strings.Contains(desc, "linked follow_up_todo_id") {
+	if !strings.Contains(strings.ToLower(desc), "uncovered scope") || !strings.Contains(desc, "needs_user") ||
+		!strings.Contains(desc, "deferred_scope") || !strings.Contains(desc, "follow_up_todo_id") {
 		t.Fatalf("task_review.md should state uncovered scope card-or-follow-up rule:\n%s", desc)
 	}
 }

@@ -459,6 +459,8 @@ var Routes = []string{
 	"POST /api/v1/todos/{id}/done-check",
 	"POST /api/v1/todos/{id}/retry",
 	"POST /api/v1/todos/{id}/start/answer", // the startup question a task's start stopped on, answered (start_answer.go, #10365)
+	"POST /api/v1/todos/{id}/watch/check",  // check or stop a parked task's command watch (park_watch_routes.go, #20473)
+	"POST /api/v1/todos/{id}/watch/stop",
 	"POST /api/v1/todos/retitle",
 	"POST /api/v1/todos/import/reminders",
 	// Its settings and its main conversation (profile.go, start.go).

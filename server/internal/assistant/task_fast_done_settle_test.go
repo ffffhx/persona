@@ -615,6 +615,7 @@ func TestFastDoneReportGuardsBlockPrematureSettle(t *testing.T) {
 							"waiting_on":  "external",
 							"wait_target": map[string]any{"kind": "pr", "ref": "https://github.com/o/r/pull/42"},
 							"reason":      "waiting for remote review",
+							"until":       time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
 						},
 					})
 					if res := fx.s.agentTool(ctx, "box", fx.sid, "report_to_supervisor", args); res.IsError {

@@ -330,7 +330,6 @@ func TestExternalEventParkRefusesOwnWorkerURL(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			before := todoNow(s, todo.ID).Supervision
 			a := parkEvidenceArgs("external_event")
-			delete(a, "until")
 			a["evidence"].(map[string]any)["url"] = "https://example.org" + tc.path
 			if _, err := reviewErr(s, todo.ID, a); err == nil || !strings.Contains(err.Error(), "own Agent conversation") {
 				t.Fatalf("expected the park to refuse its own Agent conversation, got %v", err)

@@ -403,8 +403,13 @@ func TestOwnerResultDeliveryPersistsWithReview(t *testing.T) {
 	})); err != nil {
 		t.Fatal(err)
 	}
-	// The V2 projection shows the unseen delivery. It requires no Pass or attention count.
-	assertOwnerResultClosed(t, s, todo.ID, assistantwire.TodoPhaseNeedsYou)
+	// The V2 projection files the unseen delivery under Just finished (phase done) with no Pass or attention count (#21481).
+	assertOwnerResultClosed(t, s, todo.ID, assistantwire.TodoPhaseDone)
+	if projection, err := s.todoViewsOf(t.Context(), map[string]bool{todo.ID: true}, time.Now()); err != nil {
+		t.Fatal(err)
+	} else if view := projection.byID()[todo.ID]; view.Section != assistantwire.TodoListSectionJustFinished || view.Reason != assistantwire.TodoReasonClosedUnseen || view.Seen {
+		t.Fatalf("expected unseen delivery in just_finished/closed_unseen: view=%+v", view)
+	}
 	assertOwnerResultNotice(t, s, todo, at)
 	if row, err := database.GetTodo(t.Context(), todo.ID); err != nil || row.DoneAt == nil || row.DoneBy != db.DoneByReview {
 		t.Fatalf("review closure was not persisted: %+v, %v", row, err)
