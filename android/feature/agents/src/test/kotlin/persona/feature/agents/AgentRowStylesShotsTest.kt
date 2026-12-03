@@ -43,6 +43,9 @@ import persona.core.domain.sort.AgentListDisplay
 import persona.core.navigation.AppTab
 import persona.core.navigation.Navigator
 import java.io.File
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
 
 /**
  * The Agents list's row styles on Glass (#4338 A9, iOS `AgentRowStyles.swift`): Avatar, Two Lines, State Cards and
@@ -56,6 +59,7 @@ import java.io.File
 class AgentRowStylesShotsTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 
+    private val clock = Clock.fixed(Instant.parse("2026-01-01T00:08:00Z"), ZoneOffset.UTC)
     private val sessions = listOf(
         """"machine_id":"mac","session_id":"needs","title":"Approve the migration","state":"needs_you","cwd":"/code/app","pane_id":"w1:p1",
            "space_id":"s1","space_name":"app","slot_id":"t1","slot_index":1,"model":"claude-opus-4-6","last_text":"Run the database migration on staging?"""",
@@ -130,7 +134,8 @@ class AgentRowStylesShotsTest {
         rule.waitForIdle()
         val needs = said("Approve the migration")
         assertTrue(needs.toString(), "Needs you  Run the database migration on staging?" in needs)
-        assertTrue(needs.toString(), "Terminal" in needs)
+        assertTrue(needs.toString(), "In a tab" in needs)
+        assertTrue(needs.toString(), "8 min ago" in needs)
         // Two Lines has no line for the model.
         assertTrue(said("Fix the login bug").none { "Sonnet" in it })
     }
@@ -162,7 +167,7 @@ class AgentRowStylesShotsTest {
         rule.setContent {
             PersonaTheme(darkTheme = dark, reduceMotion = true, style = style) {
                 CompositionLocalProvider(LocalHomeChrome provides agentsHomeChrome) {
-                    AgentsScreen(model, Nowhere, AgentsMetadata())
+                    AgentsScreen(model, Nowhere, AgentsMetadata(), clock = clock)
                 }
             }
         }

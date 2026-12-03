@@ -57,6 +57,7 @@ import persona.feature.chat.CodexTakeoverDialogs
 import persona.feature.chat.codexTakeoverMenuActions
 import persona.feature.chat.rememberCodexTakeoverCoordinator
 import kotlinx.coroutines.delay
+import java.time.Clock
 import java.time.Instant
 
 private const val AGENTS_PREFETCH_ROWS = 6
@@ -136,6 +137,7 @@ internal fun AgentsScreen(
     cardRequests: CardOpenRequests = AgentsCardOpen,
     sidebar: AgentsSidebarLayout? = null,
     providedListState: androidx.compose.foundation.lazy.LazyListState? = null,
+    clock: Clock = Clock.systemUTC(),
 ) {
     val latestPage by model.page.collectAsStateWithLifecycle()
     val listState = providedListState ?: rememberLazyListState()
@@ -242,11 +244,11 @@ internal fun AgentsScreen(
     val requestsInMenu = PersonaTheme.style == AppStyle.Glass
     val requestDetailState = remember(model) { mutableStateOf<Interaction?>(null) }
     var requestDetail by requestDetailState
-    val nowState = remember { mutableStateOf(Instant.now()) }
+    val nowState = remember(clock) { mutableStateOf(clock.instant()) }
     val now by nowState
     AgentsScreenEffects(model, navigator, creationModel, creation, newAgentState, historyMachineState, historySessionState,
         cardRequests, everyRequest, allRequestsState, requestDetailState, nowState, page.machines, connection, feedback, toast,
-        archives, archiveState, showArchives, notice)
+        archives, archiveState, showArchives, notice, clock)
     val nameWithGroup = stringResource(R.string.agents_machine_with_group)
     val names = AgentMachineNames(page, groups, nameWithGroup)
     val requests = remember(pending, page.sessions, page.preferences, page.settings, operations.sessions) {

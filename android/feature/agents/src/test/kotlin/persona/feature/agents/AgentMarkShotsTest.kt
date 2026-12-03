@@ -41,8 +41,8 @@ import java.io.File
 import java.time.Instant
 
 /**
- * Each agent's mark before its state on its row (#6390): Claude, Codex and TRAE by their own marks, an agent with none by
- * its letter, the command line's with a </> badge; in every style and appearance, the detailed and the compact list.
+ * Each agent's mark before its state on its row (#6390), with hosting engine badges on Glass avatars; in every style
+ * and appearance, the detailed and the compact list.
  * Written as PNGs to `build/agent-mark-shots/` (or `-Dpersona.shots=<dir>`).
  */
 @RunWith(AndroidJUnit4::class)
@@ -133,7 +133,11 @@ class AgentMarkShotsTest {
                 val list = rule.onNodeWithTag("shot").captureToImage().asAndroidBitmap()
                 val name = "marks-${if (compact) "compact" else "list"}-${s.name.lowercase()}-${if (d) "dark" else "light"}.png"
                 File(out(), name).outputStream().use { assertTrue(list.compress(Bitmap.CompressFormat.PNG, 100, it)) }
-                for (said in listOf("Claude Code（命令行版）", "Codex（桌面版）", "TRAE CLI（命令行版）", "amp", "Grok", "Antigravity CLI", "OpenCode")) {
+                val hosted = listOf("Claude Code（命令行版）", "Codex（桌面版）", "TRAE CLI（命令行版）", "amp")
+                val unhosted = listOf("Grok", "Antigravity CLI", "OpenCode")
+                val expected = if (s == AppStyle.Glass && !compact) hosted.map { "$it · herdr" } + unhosted
+                    else hosted + unhosted
+                for (said in expected) {
                     assertEquals("$said in $s ${if (d) "dark" else "light"} ${if (compact) "compact" else "list"}", 1,
                         rule.onAllNodesWithContentDescription(said, useUnmergedTree = true).fetchSemanticsNodes().size)
                 }
