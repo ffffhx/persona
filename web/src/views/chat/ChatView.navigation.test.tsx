@@ -26,6 +26,7 @@ vi.mock("./NavRail", () => ({ NavRail: (props: NonNullable<typeof rail.props>) =
 vi.mock("../../ui/atoms", async (importOriginal) => ({ ...await importOriginal<typeof import("../../ui/atoms")>(), toast: rail.toast }));
 const transcript = vi.hoisted(() => ({
   items: [] as Item[], loading: false, hasMore: false, streaming: "", error: "",
+  firstRead: true, loadingEarlier: false,
   history: "" as string, replaceEpoch: 0,
   loadEarlier: vi.fn<() => Promise<symbol | undefined>>(),
   reload: vi.fn(),
@@ -64,7 +65,7 @@ beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(5000);
   Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scrolled });
   applyCompleteSessions(["one", "two"].map((sid) => ({ machine_id: "m", session_id: sid, title: sid, state: "idle", status: "idle" }) as Session));
-  Object.assign(transcript, { items: [question, fold, latest], loading: false, hasMore: false, history: "", replaceEpoch: 0 });
+  Object.assign(transcript, { items: [question, fold, latest], loading: false, hasMore: false, firstRead: true, loadingEarlier: false, history: "", replaceEpoch: 0 });
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
 });
@@ -115,6 +116,15 @@ it("keeps transcript history and in-chat search in the standalone read-only view
   await act(async () => search.click());
   await imports();
   expect(document.querySelector("[data-chat-search] input")).not.toBeNull();
+});
+
+it("lands a read-only archive link (?at=) on its message, still without a composer", async () => {
+  await act(async () => root.render(<ReadOnlyChatView mid="m" sid="one" landAt={question.id} onToggleSidebar={() => {}} />));
+  await imports();
+  await advance(800);
+  expect(scrolled).toHaveBeenCalledTimes(1);
+  expect(host.querySelector("[data-chat-readonly]")).not.toBeNull();
+  expect(host.querySelector("[data-composer-input]")).toBeNull();
 });
 
 it.each(["wheel", "touch", "scrollbar", "End key", "another chat", "another target"])(

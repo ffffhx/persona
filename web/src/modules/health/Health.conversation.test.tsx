@@ -22,7 +22,7 @@ vi.mock("./reports", async (orig) => ({
   startHealthConversation: () => (hub.started++, new Promise(() => {})),
 }));
 vi.mock("../../views/chat/ChatView", () => ({
-  ChatView: ({ mid, sid, headerActions, placeholder }: { mid: string; sid: string; headerActions?: React.ReactNode; placeholder?: string }) => <div><p data-chat data-placeholder={placeholder}>{`${mid}/${sid}`}</p>{headerActions}</div>,
+  ChatView: ({ mid, sid, headerActions, placeholder, landAt }: { mid: string; sid: string; headerActions?: React.ReactNode; placeholder?: string; landAt?: string }) => <div><p data-chat data-placeholder={placeholder} data-at={landAt}>{`${mid}/${sid}`}</p>{headerActions}</div>,
 }));
 
 import { registerModule } from "../../core/module-host";
@@ -122,6 +122,15 @@ describe("a health conversation", () => {
     act(() => root.render(<Health sid="h1" onToggleSidebar={() => {}} />));
     await flush();
     expect(host.querySelector("[data-chat]")?.getAttribute("data-placeholder")).toBe(t("health.ask_placeholder"));
+  });
+
+  it("passes the address' message target to the conversation", async () => {
+    history.replaceState(null, "", "/health/h1?at=u1%230");
+    hub.answers.push(listed);
+    act(() => root.render(<HealthPage path={["h1"]} onToggleSidebar={() => {}} />));
+    await flush();
+    expect(host.querySelector("[data-chat]")?.textContent).toBe("mac/h1");
+    expect(host.querySelector("[data-chat]")?.getAttribute("data-at")).toBe("u1#0");
   });
 
   it("reads the list again on the next hello", async () => {

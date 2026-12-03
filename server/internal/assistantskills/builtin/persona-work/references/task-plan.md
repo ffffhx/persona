@@ -1,13 +1,11 @@
 # `task_plan` fields and edge cases
 
-The `task_plan` tool description keeps the call contract; this page holds the detailed field rules that used to be
-loaded with every request. Read it before using placement, leads, overlap, continuation or workspace fields.
+`task_plan(tasks, supervisor?, wait_seconds?)` takes `title`, `prompt`, `role`, `readonly`, `user_requested` and `why` per task. Writable tasks need `done_when` and read-only tasks need `goal`.
 
 ## Before planning
 
-- Check `machines_list`, the knowledge base, `agents_list` and the owner's preferences. Reuse a live Agent with `agent_send`. Reminders and calendar events are not tasks.
-- Main or lead plans, read-only, `user_requested` and preapproved tasks start now. Others, and any task with `owner_step`, wait for the owner's 开始 (Start). A queued receipt means dispatched, not started.
-- Repository tools are for when they are needed. An explicit repository URL or path takes precedence. Set `machine` and `cwd` separately from repository bindings. A task without a repository needs no repository lookup; it is not a mandatory dispatch preflight.
+- Check machines, existing Agents and the owner's preferences. Use the owner's repository URL or path when given, and resolve `machine` and `cwd` separately from bindings.
+- Main or lead plans, read-only, explicitly requested and preapproved tasks can start immediately. Plans with `owner_step` need Start. Confirm actual start from the task record.
 
 ## Placement
 
@@ -50,16 +48,16 @@ loaded with every request. Read it before using placement, leads, overlap, conti
 - `distinct_from` (new tasks only) explains each conflicting open to-do (`todo_id` plus a nonblank `reason`, kept in the brief). It needs separate scope or independent validation; "not deployed yet" or new requirements do not count.
 - `continues` takes the original to-do id and needs `continues_why` (one-line replacement reason). It reuses the to-do and brief, stops prior Agents and reopens a closed to-do. After a scope change pass the exact `task_scope` `scope_revision`. Use `task_retry` for failed starts.
 - `todo_id` is the caller's open or failed-start to-do with no live Agent (use it for unassigned tasks); it must equal `continues` when both are set. Pass `todo_id` with a saved backend or container `operation_id`.
-- `part_of` names the request to-do this is a piece of; `after` lists prerequisite pieces.
+- `part_of` names the parent request. `after` lists prerequisite pieces of that request.
 - `inbox_item`: an Inbox id, or `none` to skip. Omitted, a strong match is inferred outside continuations. It never files or replies.
 
 ## Workspaces
 
 - `new` isolates the work and can name a branch (`{"new": {"branch": ...}}`, default `task/<todo id>`).
-- `existing` (`{"existing": "<path or id>", "queue": bool}`) needs a clean, unused checkout. `queue` waits FIFO when requested or when the owner waits.
+- `existing` (`{"existing": "<path or id>", "queue": bool}`) uses a clean checkout. Enable `queue` to wait FIFO for an occupied branch.
 - `scratch` uses a managed isolated directory (omit `cwd`). `none` creates nothing.
-- `backend` (`operation_id`, optional `host`) and `container` (`selected_repo_ids`, `operation_id`, `host`): repositories for a new container must be ready.
-- Omitted: none for read-only work; for writable work the default (new if the checkout is busy).
+- `backend` uses `operation_id` and optional `host`. For cross-repository integration, use `container` with `selected_repo_ids` (or a saved `operation_id`) and optional `host`. Repositories for a new container must be ready.
+- Omit `workspace` to use the defaults. Read-only work uses no workspace. Writable work defaults to a new workspace if the checkout is busy. Saved sources with `task_workflow: "shared_branch"` use the shared branch or container and queue when occupied.
 - An engine setup failure stops dispatch. Acceptance keeps workspaces. Only the owner can close terminals on acceptance.
 
-`wait_seconds` is described in the tool itself.
+`wait_seconds` observes one immediately dispatchable task for up to 50 seconds.

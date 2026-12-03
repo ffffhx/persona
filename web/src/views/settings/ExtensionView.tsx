@@ -539,7 +539,9 @@ export function LegacyExtensionUI({
     const expectedId = top.id;
     const expectedVisit = visitRef.current;
     const expectedTarget = targetKey;
-    const drawManager = manager ?? (defaultKnown() ? defaultManager() : undefined);
+    // The reserved Health intake is the health space's own page (`?space=health`): it never takes the roster's
+    // default manager, whose header the hub would refuse (lib/extension-ui.ts leaves the request unstamped too).
+    const drawManager = extension === HEALTH_INTAKE_UI ? undefined : manager ?? (defaultKnown() ? defaultManager() : undefined);
     inFlightRef.current = true;
     setLoading(true);
     renderUI(extension, top.ui, context, stateRef.current, drawManager, client)

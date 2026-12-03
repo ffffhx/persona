@@ -1,13 +1,11 @@
 # `task_review` fields and edge cases
 
-The `task_review` tool description keeps the call contract; this page holds the detailed rules per verdict that used to
-be loaded with every request. Read the section for the verdict you are about to record.
+`task_review(todo_id, verdict, …)` takes verdict-specific fields below. Use the task ID from the supervision message or snapshot.
 
 ## Who may review
 
 - A non-main reviewer of another supervisor's task may only accept or cancel; send gaps to the Agent with `agent_send`. A leader's `needs_user` also reaches main.
 - Cancel duplicates and unwanted tasks. Having only viewed a task permits cancelling it untouched.
-- `todo_id` is the task to-do id (`todo_…`) from the 督办 message or the context snapshot.
 
 ## `accepted`
 

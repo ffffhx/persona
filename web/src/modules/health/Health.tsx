@@ -76,15 +76,17 @@ export function healthRoute({ sid, fresh }: { sid?: string; fresh?: boolean } = 
   return { name: "module", module: "health", base: "health", path: sid ? [sid] : fresh ? ["new"] : [] };
 }
 
-/** The module's page (module.ts): its address' segments after /health, as the router used to read them. */
+/** The module's page (module.ts): its address' segments after /health, as the router used to read them. A message
+ *  link's `at` is read from the current address so the conversation opens at that message. */
 export function HealthPage({ path, onToggleSidebar }: ModulePageProps) {
+  const at = new URLSearchParams(location.search).get("at") ?? undefined;
   const fresh = path[0] === "new" && !path[1];
   const sid = fresh ? undefined : path[0] || undefined;
-  return <Health key={sid ?? (fresh ? "new" : "")} sid={sid} fresh={fresh} onToggleSidebar={onToggleSidebar ?? (() => {})} />;
+  return <Health key={sid ?? (fresh ? "new" : "")} sid={sid} fresh={fresh} at={at} onToggleSidebar={onToggleSidebar ?? (() => {})} />;
 }
 
-export function Health({ sid, onToggleSidebar }: { sid?: string; fresh?: boolean; onToggleSidebar: () => void }) {
-  if (sid) return <HealthConversation sid={sid} onToggleSidebar={onToggleSidebar} />;
+export function Health({ sid, at, onToggleSidebar }: { sid?: string; fresh?: boolean; at?: string; onToggleSidebar: () => void }) {
+  if (sid) return <HealthConversation sid={sid} at={at} onToggleSidebar={onToggleSidebar} />;
   return <HealthHome onToggleSidebar={onToggleSidebar} />;
 }
 
@@ -109,7 +111,7 @@ function HealthChatActions({ sid, list }: { sid: string; list: Session[] | null 
 
 /** One of the space's conversations, on the space's machine (its list says which); a list that could not be read
  *  says why, with Retry. */
-function HealthConversation({ sid, onToggleSidebar }: { sid: string; onToggleSidebar: () => void }) {
+function HealthConversation({ sid, at, onToggleSidebar }: { sid: string; at?: string; onToggleSidebar: () => void }) {
   const { list, mid, error, reload } = useHealthConversations();
   const [retrying, setRetrying] = useState(false);
   if (!mid && error) {
@@ -130,7 +132,7 @@ function HealthConversation({ sid, onToggleSidebar }: { sid: string; onToggleSid
     );
   }
   if (!mid) return <div className="flex h-full items-center justify-center"><Loading /></div>;
-  return <ChatView key={sid} mid={mid} sid={sid} assistant placeholder={t("health.ask_placeholder")} onToggleSidebar={onToggleSidebar} headerActions={<HealthChatActions sid={sid} list={list} />} />;
+  return <ChatView key={sid} mid={mid} sid={sid} assistant placeholder={t("health.ask_placeholder")} onToggleSidebar={onToggleSidebar} headerActions={<HealthChatActions sid={sid} list={list} />} landAt={at} />;
 }
 
 function HealthHome({ onToggleSidebar }: { onToggleSidebar: () => void }) {

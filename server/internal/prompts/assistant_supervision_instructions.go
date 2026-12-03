@@ -8,6 +8,7 @@ type SupervisionParts struct {
 	Background       bool
 	StartRemedies    bool
 	ModelLed         bool
+	TasksKernel      bool
 	LeaderAcceptance string
 }
 
@@ -16,6 +17,7 @@ type supervisionInstructionData struct {
 	Leader           bool
 	Background       bool
 	StartRemedies    bool
+	TasksKernel      bool
 	LeaderAcceptance string
 }
 
@@ -36,6 +38,7 @@ func RenderSupervisionInstructionsFor(p SupervisionParts) string {
 		Leader:           p.Leader,
 		Background:       p.Background,
 		StartRemedies:    p.StartRemedies,
+		TasksKernel:      p.TasksKernel,
 		LeaderAcceptance: p.LeaderAcceptance,
 	})
 }

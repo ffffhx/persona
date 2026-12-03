@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -312,9 +313,10 @@ func (n *Node) runtimeAssistantChat(h *runtimeConn, session string) bool {
 }
 
 type assistantPrepareState struct {
-	connectors []string
-	workGuide  bool
-	clis       map[string]string // command name → connector id
+	connectors        []string
+	workGuide         bool
+	workGuideFeatures nodeproto.WorkGuideFeatures
+	clis              map[string]string // command name → connector id
 	// trackKind is the kind of the directory's track as the manager last said it (assistant.prepare track_kind):
 	// its processes' PERSONA_TRACK_KIND; "" from a manager that does not say it.
 	trackKind string
@@ -891,7 +893,7 @@ func (n *Node) skillSelection(cwd string) assistantskills.Selection {
 		// Only Persona's own installation stamp can carry the guide across it.
 		state.workGuide = assistantskills.WorkGuideInstalled(filepath.Join(cwd, ".claude", "skills"))
 	}
-	return assistantskills.Selection{Connectors: slices.Clone(state.connectors), WorkGuide: state.workGuide}
+	return assistantskills.Selection{Connectors: slices.Clone(state.connectors), WorkGuide: state.workGuide, WorkGuideFeatures: state.workGuideFeatures}
 }
 
 // syncRuntimeSkillDir refreshes one runtime's native skills when an Assistant starts.

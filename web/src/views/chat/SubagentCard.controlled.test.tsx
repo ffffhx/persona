@@ -20,7 +20,7 @@ const mocks = vi.hoisted(() => {
 
 vi.mock("./chat-context", () => ({ useChatContext: mocks.useChatContext }));
 vi.mock("./expanded", () => ({ useExpanded: mocks.useExpanded }));
-vi.mock("../../lib/panel", () => ({ openPanel: mocks.openPanel }));
+vi.mock("../../lib/panel", () => ({ openPanel: mocks.openPanel, useReadOnlyFile: () => false }));
 vi.mock("./FullText", () => ({ useFullText: mocks.useFullText }));
 
 const { SubagentCard } = await import("./SubagentCard");

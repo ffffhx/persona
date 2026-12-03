@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/nodeproto"
 )
 
 // The predicates read one table: only the opt-in guides give way to an extension's skill; persona-office keeps its
@@ -142,7 +144,7 @@ func TestNoAskScriptsOnlyForTheNodesCopy(t *testing.T) {
 	at := filepath.Join(dir, officeSkillName)
 	script := filepath.Join(at, "scripts", "office.sh")
 	elsewhere := filepath.Join(parent, "elsewhere")
-	if err := copyBuiltin(officeSkillName, elsewhere); err != nil { // the very same bytes, not where the node wrote them
+	if err := copyBuiltin(officeSkillName, elsewhere, nodeproto.WorkGuideFeatures{}); err != nil { // the very same bytes, not where the node wrote them
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {

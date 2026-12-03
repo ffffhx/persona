@@ -21,6 +21,23 @@ func TestGoldenSupervisionInstructions(t *testing.T) {
 	golden(t, "supervision_instructions", prompts.RenderSupervisionInstructions())
 }
 
+func TestSupervisionPolicyGatesUserCheckOnTasksKernel(t *testing.T) {
+	const legacyRule = "Pass deployed work yourself; use `user_check` for visual checks or active-work close confirmation."
+	const kernelRule = "Close independently verified, merged engineering PRs (including Web/UI) directly with `task_review(verdict=\"accepted\")`. " +
+		"Use `user_check: true` only for deliverables the owner must directly consume or confirm (for example, research or analysis reports, design evaluations, and explicit owner-requested review) or for active-work close confirmation."
+	role := supervisionrole.RoleMain()
+	disabled := Settings{TasksKernel: tasksKernelSetting{state: tasksKernelDisabled}}
+	legacy := disabled.supervisionPolicyFor(role)
+	if legacy != supervisionPolicy(role) || !strings.Contains(legacy, legacyRule) {
+		t.Fatal("explicit opt-out must preserve the default supervision policy and its user_check rule")
+	}
+
+	enabled := Settings{TasksKernel: tasksKernelSetting{state: tasksKernelEnabled}}
+	if got, want := enabled.supervisionPolicyFor(role), strings.Replace(legacy, legacyRule, kernelRule, 1); got != want {
+		t.Error("Task Kernel must replace only the legacy user_check rule with the tightened rule")
+	}
+}
+
 // A bullet must start on its own line. A dropped newline ("...rule.- `next`: ...") renders two rules as one bullet,
 // and the size ratchet/golden do not catch it because they are regenerated from the glued text (#12648 review).
 func TestSupervisionInstructionsBulletsAreSeparateLines(t *testing.T) {

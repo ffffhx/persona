@@ -8,18 +8,22 @@ package assistantskills
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"text/template"
 
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 )
 
 //go:embed all:builtin
@@ -48,9 +52,10 @@ var Requires = map[string]string{}
 
 // Selection is the manager's provisioning state for one Assistant directory.
 type Selection struct {
-	Connectors []string
-	WorkGuide  bool
-	MachineOps bool
+	Connectors        []string
+	WorkGuide         bool
+	WorkGuideFeatures nodeproto.WorkGuideFeatures
+	MachineOps        bool
 }
 
 // builtinRule is how one built-in skill shares its name with an extension's skill and the user's (#16265). A built-in
@@ -467,7 +472,13 @@ func installBuiltins(dir string, mine []string, selection Selection) error {
 	// Older binaries remove names in this shared stamp that their own inventory does not know. Keep the always-on
 	// views guide out of it so a downgrade cannot delete the skill a compact resumed prompt still references.
 	stampNames := slices.DeleteFunc(slices.Clone(names), func(n string) bool { return n == viewsGuideName })
-	want := builtinVersion() + " " + strings.Join(stampNames, ",")
+	version := builtinVersion()
+	if guideLink == "" && slices.Contains(names, workGuideName) {
+		// The canonical guide changes with availability. Codex reads it through its existing link.
+		features := selection.WorkGuideFeatures
+		version += fmt.Sprintf("/%t,%t,%t", features.TasksKernel, features.PersonalTodos, features.TaskWorkspace)
+	}
+	want := version + " " + strings.Join(stampNames, ",")
 	if strings.TrimSpace(string(old)) == want {
 		workOK := !slices.Contains(names, workGuideName)
 		if !workOK {
@@ -510,7 +521,7 @@ func installBuiltins(dir string, mine []string, selection Selection) error {
 			if err := os.Symlink(guideLink, tmp); err != nil {
 				return err
 			}
-		} else if err := copyBuiltin(name, tmp); err != nil {
+		} else if err := copyBuiltin(name, tmp, selection.WorkGuideFeatures); err != nil {
 			return err
 		}
 		if name == viewsGuideName {
@@ -560,8 +571,8 @@ func installBuiltins(dir string, mine []string, selection Selection) error {
 	return writeFileAtomic(stamp, []byte(want+"\n"), 0o644) // replaces a link there instead of writing through it
 }
 
-// copyBuiltin writes the built-in skill name into dir, its scripts (*.sh) runnable.
-func copyBuiltin(name, dir string) error {
+// copyBuiltin writes the built-in skill into dir, with the work guide tailored to the manager's tools.
+func copyBuiltin(name, dir string, features nodeproto.WorkGuideFeatures) error {
 	return fs.WalkDir(builtin, name, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -573,6 +584,17 @@ func copyBuiltin(name, dir string) error {
 		b, err := fs.ReadFile(builtin, p)
 		if err != nil {
 			return err
+		}
+		if name == workGuideName && strings.HasSuffix(p, ".md") {
+			t, err := template.New(p).Parse(string(b))
+			if err != nil {
+				return err
+			}
+			var rendered bytes.Buffer
+			if err := t.Execute(&rendered, features); err != nil {
+				return err
+			}
+			b = rendered.Bytes()
 		}
 		mode := os.FileMode(0o644)
 		if strings.HasSuffix(p, ".sh") {
@@ -681,7 +703,7 @@ func InstallMachineOps(baseDir string) (MachineOpsSkillStatus, error) {
 	}
 	tmp := filepath.Join(dir, "."+MachineOpsSkillName+".new")
 	_ = os.RemoveAll(tmp)
-	if err := copyBuiltin(MachineOpsSkillName, tmp); err != nil {
+	if err := copyBuiltin(MachineOpsSkillName, tmp, nodeproto.WorkGuideFeatures{}); err != nil {
 		_ = os.RemoveAll(tmp)
 		return status, err
 	}

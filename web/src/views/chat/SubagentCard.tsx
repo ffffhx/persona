@@ -10,7 +10,7 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "reac
 import { t } from "../../i18n";
 import { bytes } from "../../lib/format";
 import { agentSummary, isLaunchReceipt, modelChipLabel, subagentCardKey, subagentEnded, subagentFor, subagentTitle, type TaskIndex } from "../../lib/tasks";
-import { openPanel, type Panel } from "../../lib/panel";
+import { openPanel, useReadOnlyFile, type Panel } from "../../lib/panel";
 import { formatTokens } from "../../lib/tokens";
 import { withoutCutMark } from "../../lib/tool-detail";
 import type { Item, Subagent, TaskNote } from "../../lib/types";
@@ -192,6 +192,8 @@ function SubagentCardView({
   loadFullText,
 }: SubagentCardViewProps) {
   const { use, result } = step;
+  // The read-only archive has no panel to open a subagent's writer chat in: its "View full" stays hidden there.
+  const readOnly = useReadOnlyFile();
   const call = use.tool_use_id ?? use.id;
   const inp = (use.tool_input ?? {}) as Record<string, unknown>;
   const meta = subagent !== undefined ? (subagent ?? undefined) : subagentFor(resolvedSubagents ?? [], use);
@@ -253,7 +255,7 @@ function SubagentCardView({
           />
           {meta?.last_tool?.name && <p className="text-[12px] leading-4 text-ink-3" data-subagent-last-tool>{t("chat-subagentcard.last_tool", { tool: meta.last_tool.name })}</p>}
           {output && <p className="text-[12px] leading-4 break-all text-ink-3" data-subagent-output>{t("chat-subagentcard.output_file", { path: output })}</p>}
-          {fullSid && onOpenFull !== null && (
+          {fullSid && onOpenFull !== null && !readOnly && (
             <div className="mt-1.5">
               <button
                 type="button"

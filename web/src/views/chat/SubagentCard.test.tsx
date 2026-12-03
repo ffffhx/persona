@@ -9,7 +9,7 @@ vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
 });
 import { emptyTaskIndex } from "../../lib/tasks";
-import { closePanel, getPanel } from "../../lib/panel";
+import { closePanel, getPanel, ReadOnlyFileContext } from "../../lib/panel";
 import type { Item, Subagent, TaskNote } from "../../lib/types";
 import type { AgentStatus, ToolStep } from "../../lib/work-groups";
 import { ChatContext, type ChatContextValue } from "./chat-context";
@@ -159,5 +159,19 @@ describe("SubagentCard: opened in place", () => {
     act(() => btn!.click());
     expect(getPanel()).toEqual({ kind: "subagent", mid: "m", sid: "s@sa1", parentMid: "m", parentSid: "s", call: "c-a1", from: "card" });
     closePanel();
+  });
+
+  it("hides View full in the read-only archive, where no writer chat panel exists", () => {
+    act(() =>
+      root.render(
+        <ReadOnlyFileContext.Provider value={true}>
+          <ChatContext.Provider value={ctx()}>
+            <SubagentCard step={call(input)} status="running" mid="m" sid="s" scope="t:" />
+          </ChatContext.Provider>
+        </ReadOnlyFileContext.Provider>,
+      ),
+    );
+    act(() => head().click());
+    expect(host.querySelector("[data-subagent-view-full]")).toBeNull();
   });
 });

@@ -357,13 +357,14 @@ Go side: `prompts.go` (parsing, template functions), `assistant.go`, `inbox.go`,
 
 ## MCP tools
 
-When adding, renaming, removing or changing a work-management tool, check the affected workflow in the built-in
-`persona-work` skill (`server/internal/assistantskills/builtin/persona-work/`) in the same PR. Put operation-specific
-changes in the relevant reference. Check that the catalog and startup hint still route a natural request to it. Keep the
-catalog description short and retain the contracts that task Agents use. A scheduled round with a start grant gets
+When changing a work-management tool, check its workflow in the built-in `persona-work` skill
+(`server/internal/assistantskills/builtin/persona-work/`). The static instructions carry the hard guardrails and route
+read-only status checks straight to the snapshot and read tools. Keep the skill catalog focused on writes and orchestration.
+Put compact signatures for deferred operations in the relevant reference. A scheduled round with a start grant gets
 its planning steps inline and keeps `task_plan` available on its first call when the guide is enabled.
-Keep the exact built-in names taught by the skill in `server/internal/assistant/tool_loading.go`. With the Lab on,
-the MCP server exposes the original tools in a stable order. The runtime's own tool search handles deferred definitions.
+The manager's prepare request reports which optional task tool families are available. The node renders the managed
+references and refreshes their digest for that selection. Deferred definitions use the runtime's tool search or `persona_call`
+where supported.
 `work_tools_search` remains a read-only index for existing chats. Each operation uses its original MCP tool and caller authorization. A granted scheduled round can use its existing safe preflight reads and then call `task_plan` directly.
 Reading a skill or other outside content still requires the ordinary Start approval.
 

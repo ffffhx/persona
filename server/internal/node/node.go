@@ -3373,10 +3373,11 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		return map[string]any{"skills": assistantskills.List(assistantskills.UserDir(), n.skillSelection(cwd))}, nil
 	case "assistant.prepare":
 		var a struct {
-			Dir          string `json:"dir"`
-			ClaudeMD     string `json:"claude_md"`
-			WorkGuideMD  string `json:"work_guide_md"`
-			ViewsGuideMD string `json:"views_guide_md"`
+			Dir               string                      `json:"dir"`
+			ClaudeMD          string                      `json:"claude_md"`
+			WorkGuideMD       string                      `json:"work_guide_md"`
+			WorkGuideFeatures nodeproto.WorkGuideFeatures `json:"work_guide_features"`
+			ViewsGuideMD      string                      `json:"views_guide_md"`
 			// Connectors are the hub's signed in: the built-in skills that need one go in the directory (Requires).
 			Connectors []string `json:"connectors"`
 			// CLIs are their command lines (name → connector id), on the assistant's PATH (node/clicall.go).
@@ -3425,7 +3426,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if n.assistantPrepared == nil {
 			n.assistantPrepared = map[string]assistantPrepareState{}
 		}
-		n.assistantPrepared[key] = assistantPrepareState{connectors: a.Connectors, clis: a.CLIs, workGuide: a.WorkGuideMD != "",
+		n.assistantPrepared[key] = assistantPrepareState{connectors: a.Connectors, clis: a.CLIs, workGuide: a.WorkGuideMD != "", workGuideFeatures: a.WorkGuideFeatures,
 			trackKind: trackKindValue(a.TrackKind), categories: prepCats, categoriesKnown: prepCatsKnown}
 		n.mu.Unlock()
 		var need []string

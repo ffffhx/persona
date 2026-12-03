@@ -1,13 +1,18 @@
 # To-dos and reminders
 
-When the person's personal checklist is available, use `personal_todo_create` to save an item. Use `personal_todo_list` to find it, `personal_todo_update` to edit it and `personal_todo_complete` to mark it done. Read the existing item before editing or completing it.
+Find the existing item before editing it. Keep titles short and in the owner's language. A request to remember an action ends with the saved item. Use an external task service only when the owner names it.
 
-For the legacy list or a direction's work, use `todo_create`. Write a short title in the person's language, put details in notes and set a due date or reminder from their request. A request to remember an action ends with the saved item. Use an external task service only when the person names it.
+{{if .PersonalTodos}}For the personal checklist, find items with `personal_todo_list()`.
 
-For one standalone task, use `task_create` and `task_update` when offered. Keep using `todo_create` with `part_of` for pieces of an existing request.
+- `personal_todo_create(title, notes?, due_date?, due_at?, remind_at?, priority?)` — use `due_date` (YYYY-MM-DD) or `due_at` (RFC 3339).
+- `personal_todo_update(id, title?, notes?, due_date?, due_at?, remind_at?, priority?, done?)` — set one form of due date or use an empty string to clear scheduling fields.
+- `personal_todo_complete(id)` — mark the personal item done.
 
-If they refer to an existing item, find it with `todo_list` and inspect it with `todo_get`. Update that item. Use the existing long-term knowledge-base project when clear, leaving the project unset when unknown. In a direction, record each piece under that direction so the owner can see its progress.
+{{end}}{{if .TasksKernel}}For a standalone task, use `task_create(title, notes?)` or `task_update(id, title?, notes?, quiet?)` with at least one change. Use `todo_create` with `part_of` for pieces of a parent request.
 
-When the owner asks main to keep track of a question and report back, create a concern with the question as its title. Find open concerns with `todo_list`. Once there is an answer, tell the owner what happened and record that same answer with `concern_report`.
+{{end}}For the legacy list or a direction's work, find items with `todo_list` and inspect them with `todo_get(id)`. Use an existing knowledge-base `project` when clear. To track a question in main, use it as the title with `kind: "concern"`.
 
-For a requested link or binding change, see [Repositories and links](repositories.md).
+- `todo_create(title, notes?, due?, remind?, kind?, project?, direction_id?, part_of?, after?, waiting_kind?, waiting_on?, repository_bindings?)` — `after` names siblings under `part_of`. `waiting_on` needs `waiting_kind`. `repository_bindings` takes `catalog_revision` and `repositories` (see [binding inputs](repositories.md)).
+- `todo_update(id, title?, notes?, due?, remind?, priority?, project?, direction_id?, part_of?, after?, waiting_kind?, waiting_on?)` — `after: []` clears prerequisites. Changing `part_of` resets prerequisites unless supplied.
+- `todo_complete(id)` — close at the owner's request. Persona may confirm closure when Agents are linked.
+- `concern_report(id, report)` — close a concern in main by recording the outcome in the same turn you tell the owner.

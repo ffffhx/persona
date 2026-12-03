@@ -73,12 +73,46 @@ func TestWorkGuideFreshChatSettings(t *testing.T) {
 			if !strings.Contains(short, `"title":"选择方案"`) || !strings.Contains(short, "persona-work") {
 				t.Error("work and views fallbacks are not independently selectable")
 			}
+			if len(short) >= len(full) {
+				t.Fatalf("work guide instructions are %d bytes, want fewer than the full %d", len(short), len(full))
+			}
 			t.Logf("Shared instructions in UTF-8 bytes: full %d, on demand %d, migrated %d", len(full), len(short), len(full)-len(short))
 		}
 		after, ok := todoByTitle(s, "Release checklist")
 		if !ok || after.ID != item.ID || after.DoneAt != nil || len(after.Agents) != 0 {
 			t.Fatal("setting change touched the saved checklist")
 		}
+	}
+}
+
+func TestWorkGuidePrepareTracksToolAvailability(t *testing.T) {
+	for _, off := range [][]string{{"personal-todos"}, {"task-workspace"}, {"personal-todos", "task-workspace"}} {
+		t.Run(strings.Join(off, "+")+"-off", func(t *testing.T) {
+			f, st := newFakeHub().withMachine(), &memStore{}
+			s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t), ModulesOff: off}))
+			ctx := t.Context()
+			for _, state := range []uint8{tasksKernelDisabled, tasksKernelEnabled, tasksKernelDisabled} {
+				setSettings(t, s, func(v *Settings) { v.TasksKernel = tasksKernelSetting{state: state} })
+				if _, wrote, err := s.prepareSpaceIf(ctx, "server", "", true); err != nil || !wrote {
+					t.Fatalf("prepare after tool availability changed: wrote %t, %v", wrote, err)
+				}
+				available := map[string]bool{}
+				for _, tool := range s.Tools(ctx) {
+					available[tool.Name] = true
+				}
+				want := map[string]any{
+					"tasks_kernel":   available["task_get"],
+					"personal_todos": available["personal_todo_delegate"],
+					"task_workspace": available["workspace_hierarchy_get"],
+				}
+				if got := f.prepared[len(f.prepared)-1]["work_guide_features"]; !reflect.DeepEqual(got, want) {
+					t.Errorf("prepared work guide features = %v, want %v", got, want)
+				}
+				if _, wrote, err := s.prepareSpaceIf(ctx, "server", "", true); err != nil || wrote {
+					t.Fatalf("prepare without change: wrote %t, %v", wrote, err)
+				}
+			}
+		})
 	}
 }
 

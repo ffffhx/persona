@@ -17,6 +17,7 @@ import { PhoneDefaultPermissionSection } from './PhoneDefaultPermissionSection';
 import { phoneSettingsRows,phoneSettingsSearchCatalog,phoneHubUpdateMessage } from '../core/PhoneSettingsNavigation';
 import { Haptics } from '../platform/Haptics';
 import { toastCenter } from '../models/ToastCenter';
+import { SavedPromptsSheet } from './SavedPromptsSheet';
 
 const AGENT_OPTIONS:string[] = ['phone_agent_folders','phone_claude_config','phone_codex_config','phone_agy_config','triage'];
 const LOCAL_SEARCH_ROUTES:string[] = ['phone_agent_folders','launchers','engine','schedules','privacy','memory','ssh','node_update','ledger','diagnostics'];
@@ -37,6 +38,7 @@ function settingIcon(id:string):Resource {
     case 'assistant': return Symbols.persona;
     case 'standing_authorizations': return $r('sys.symbol.checkmark_shield');
     case 'owner_approval': return $r('sys.symbol.checkmark_shield');
+    case 'saved_prompts': return $r('sys.symbol.doc_plaintext');
     case 'push_intercepts': return $r('sys.symbol.bell_slash');
     case 'channels': return $r('sys.symbol.ellipsis_bubble');
     case 'connectors': return $r('sys.symbol.link');
@@ -97,6 +99,7 @@ function settingTint(id:string):ResourceColor {
     case 'assistant':
     case 'standing_authorizations':
     case 'owner_approval':
+    case 'saved_prompts':
     case 'privacy':
     case 'phone_xiaoyi':
       return Colors.ai;
@@ -148,6 +151,7 @@ function settingLabel(id:string, label:(page:string)=>string):string {
   if (id === 'assistant') return tr('phone_settings_profile');
   if (id === 'standing_authorizations') return tr('standing_auth_title');
   if (id === 'owner_approval') return tr('owner_approval_title');
+  if (id === 'saved_prompts') return tr('saved_prompts_title');
   if (id === 'push_intercepts') return tr('push_intercepts_title');
   if (id === 'appearance') return tr('phone_settings_display');
   if (id === 'phone_meeting_options') return tr('meetings');
@@ -217,6 +221,7 @@ export struct SettingsDirectory {
   private mounted: boolean = false;
   private statusRevision:number=0;
   @Local hubUpdate:Record<string,Object>={};
+  @Local private savedPromptsOpen: boolean = false;
 
   aboutToAppear(): void { this.mounted=true; this.query=this.initialQuery; this.meeting.open(this.model); this.readHubStatus(); }
   aboutToDisappear():void { this.mounted=false; this.statusRevision++; this.meeting.close(); }
@@ -297,6 +302,11 @@ export struct SettingsDirectory {
   }
   private openEntry(id:string):void {
     this.field.stopEditing();
+    if (id === 'saved_prompts') {
+      Haptics.selection();
+      this.savedPromptsOpen = true;
+      return;
+    }
     this.onOpen(id);
   }
   @Builder managerMenu(scope:string) {
@@ -306,6 +316,21 @@ export struct SettingsDirectory {
           .onClick(() => this.model.selectListedManager(m.id,scope))
       },(m:ResourceRow) => m.id)
     }
+  }
+  @Builder savedPromptsSheetBuilder() {
+    SavedPromptsSheet({
+      model: this.model,
+      leadingMark: 'navigationClose',
+      canInsertToChat: this.model.isChat(),
+      onInsertPrompt: () => {
+        if (this.model.isChat()) {
+          this.savedPromptsOpen = false;
+        }
+      },
+      onClose: () => {
+        this.savedPromptsOpen = false;
+      }
+    })
   }
   @Builder identity() {
     Button({type:ButtonType.Normal}) { Row({space:this.environment.fontScale >= 1.3 ? 10 : 12}) {
@@ -454,6 +479,12 @@ export struct SettingsDirectory {
       }
     }.width('100%').height('100%').padding({left:PhoneStyle.page,right:PhoneStyle.page,top:this.advanced ? 12 : this.showDismissSearch && this.query.trim() ? 16 : 0,bottom:24})
       .backgroundColor(Colors.listGroup(this.elevated)).id(this.advanced ? 'settings.advanced.list' : 'settings.directory')
+      .bindSheet($$this.savedPromptsOpen, this.savedPromptsSheetBuilder(), {
+        height: SheetSize.LARGE,
+        showClose: false,
+        dragBar: true,
+        backgroundColor: Colors.sheetBackground
+      })
   }
 }
 

@@ -9,6 +9,7 @@ const hub = vi.hoisted(() => ({
   calls: [] as { path: string; method: string }[],
   composer: 0,
   chatReadOnly: undefined as boolean | undefined,
+  chatAt: undefined as string | undefined,
   tracksSupported: true,
 }));
 
@@ -38,12 +39,14 @@ vi.mock("../../lib/api", async (orig) => {
     },
   };
 });
-vi.mock("../chat/ChatView", () => ({ ChatView: ({ readOnly, headerActions }: { readOnly?: boolean; headerActions?: React.ReactNode }) => {
+vi.mock("../chat/ChatView", () => ({ ChatView: ({ readOnly, headerActions, landAt }: { readOnly?: boolean; headerActions?: React.ReactNode; landAt?: string }) => {
   hub.chatReadOnly = readOnly;
+  hub.chatAt = landAt;
   return <><div data-testid="archive-chat" data-readonly={readOnly}>Stored transcript</div>{headerActions}</>;
 } }));
-vi.mock("../chat/ReadOnlyChatView", () => ({ ReadOnlyChatView: ({ headerActions }: { headerActions?: React.ReactNode }) => {
+vi.mock("../chat/ReadOnlyChatView", () => ({ ReadOnlyChatView: ({ headerActions, landAt }: { headerActions?: React.ReactNode; landAt?: string }) => {
   hub.chatReadOnly = true;
+  hub.chatAt = landAt;
   return <><div data-testid="archive-chat" data-readonly>Stored transcript</div>{headerActions}</>;
 } }));
 vi.mock("../chat/Composer", () => ({ Composer: () => {
@@ -71,6 +74,7 @@ beforeEach(() => {
   hub.calls.length = 0;
   hub.composer = 0;
   hub.chatReadOnly = undefined;
+  hub.chatAt = undefined;
   hub.tracksSupported = true;
   resetModulesForTest();
   resetTracksForTest();
@@ -119,9 +123,10 @@ describe("Health's default-panel archive", () => {
   });
 
   it("opens a stored conversation in read-only mode and keeps history navigation but not New or category writes", async () => {
-    act(() => root.render(<Space slug="health" sid="c1" onToggleSidebar={() => {}} />));
+    act(() => root.render(<Space slug="health" sid="c1" at="item-1" onToggleSidebar={() => {}} />));
     await flush();
     expect(hub.chatReadOnly).toBe(true);
+    expect(hub.chatAt).toBe("item-1");
     expect(host.querySelector('[data-testid="archive-chat"]')?.textContent).toBe("Stored transcript");
     expect(host.querySelector(`button[aria-label="${t("spaces.history")}"]`)).not.toBeNull();
     expect(host.querySelector(`button[aria-label="${t("spaces.new_chat")}"]`)).toBeNull();

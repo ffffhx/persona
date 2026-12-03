@@ -27,7 +27,8 @@ import { conversationTitle } from "../assistant/conversations";
 import { Empty, SectionTitle, Tag } from "../assistant/parts";
 import { spaceEntry } from "./entry";
 import { useSpaceConversations } from "./conversations";
-import { HEALTH_TRACK, healthArchiveTrack, healthReadOnly } from "../../lib/health-archive";
+import { HEALTH_TRACK, healthReadOnly } from "../../lib/health-archive";
+import { healthArchiveTrack } from "../../lib/health-archive-track";
 import { HealthReadOnlyData } from "./HealthReadOnlyData";
 import { ConversationCategories } from "./ConversationCategories";
 import { categoryLabel } from "./labels";
@@ -36,7 +37,7 @@ import { t } from "../../i18n";
 
 const trackIcon = (track?: Track): IconName => track?.slug === HEALTH_TRACK ? "heart" : spaceIcon(track);
 
-export function Space({ slug, sid, fresh, onToggleSidebar }: { slug: string; sid?: string; fresh?: boolean; onToggleSidebar: () => void }) {
+export function Space({ slug, sid, fresh, at, onToggleSidebar }: { slug: string; sid?: string; fresh?: boolean; at?: string; onToggleSidebar: () => void }) {
   const readOnly = healthReadOnly(slug);
   const { tracks, supported } = useTracks();
   const track = readOnly ? tracks?.find((x) => x.slug === slug) ?? healthArchiveTrack() : tracks?.find((x) => x.slug === slug);
@@ -44,7 +45,7 @@ export function Space({ slug, sid, fresh, onToggleSidebar }: { slug: string; sid
   // optional API and keeps its built-in archive metadata instead.
   if (!readOnly && tracks && (!track || track.archived) && !sid) return <SpaceGone slug={slug} archived={track?.archived === true} onToggleSidebar={onToggleSidebar} />;
   if (!readOnly && supported === false) return <SpaceGone slug={slug} archived={false} onToggleSidebar={onToggleSidebar} />;
-  if (sid) return <SpaceConversation slug={slug} sid={sid} track={track} readOnly={readOnly} onToggleSidebar={onToggleSidebar} />;
+  if (sid) return <SpaceConversation slug={slug} sid={sid} track={track} readOnly={readOnly} at={at} onToggleSidebar={onToggleSidebar} />;
   if (fresh) return track ? <SpaceHome track={track} readOnly={readOnly} onToggleSidebar={onToggleSidebar} /> : <Centered />;
   return <SpaceResume slug={slug} />;
 }
@@ -112,8 +113,8 @@ function SpaceChatActions({ slug, sid, list, readOnly }: { slug: string; sid: st
   );
 }
 
-/** One of the space's conversations, on the space's computer (its list says which). */
-function SpaceConversation({ slug, sid, track, readOnly, onToggleSidebar }: { slug: string; sid: string; track?: Track; readOnly: boolean; onToggleSidebar: () => void }) {
+/** One of the space's conversations, on the space's computer (its list says which). `at` lands on one message. */
+function SpaceConversation({ slug, sid, track, readOnly, at, onToggleSidebar }: { slug: string; sid: string; track?: Track; readOnly: boolean; at?: string; onToggleSidebar: () => void }) {
   const { list, mid, error, reload } = useSpaceConversations(slug);
   const [retrying, setRetrying] = useState(false);
   if (!mid && error) {
@@ -133,8 +134,8 @@ function SpaceConversation({ slug, sid, track, readOnly, onToggleSidebar }: { sl
   }
   if (!mid) return <Centered />;
   const history = <SpaceChatActions slug={slug} sid={sid} list={list} readOnly={readOnly} />;
-  if (readOnly) return <ReadOnlyChatView key={sid} mid={mid} sid={sid} onToggleSidebar={onToggleSidebar} headerActions={history} />;
-  return <ChatView key={sid} mid={mid} sid={sid} assistant placeholder={t("spaces.ask_placeholder", { name: track?.title || slug })} onToggleSidebar={onToggleSidebar} headerActions={history} />;
+  if (readOnly) return <ReadOnlyChatView key={sid} mid={mid} sid={sid} landAt={at} onToggleSidebar={onToggleSidebar} headerActions={history} />;
+  return <ChatView key={sid} mid={mid} sid={sid} assistant placeholder={t("spaces.ask_placeholder", { name: track?.title || slug })} landAt={at} onToggleSidebar={onToggleSidebar} headerActions={history} />;
 }
 
 function SpaceHome({ track, readOnly, onToggleSidebar }: { track: Track; readOnly: boolean; onToggleSidebar: () => void }) {

@@ -513,7 +513,9 @@ export const uiPath = (extension: string, ui: string) =>
 /** Draws the view (no action). A view that does not read at all is an error; unknown items are left out. */
 function requestUI<T>(path: string, json: unknown, manager?: string, client?: ScopedAssistantClient) {
   const mutation = { method: "POST", json } as const;
-  return client ? client.request<T>(path, mutation) : api<T>(path, { ...mutation, headers: stampedHeaders(manager) });
+  // A space-scoped page (the Health intake's `?space=health`) is that space's own, whichever assistant is shown:
+  // stamping a manager makes the hub refuse it (lib/manager-choice.ts `managerHeaderFor` leaves such requests bare too).
+  return client ? client.request<T>(path, mutation) : api<T>(path, { ...mutation, headers: stampedHeaders(/[?&]space=/.test(path) ? undefined : manager) });
 }
 
 export const renderUI = (extension: string, ui: string, context?: UIContext, state?: string, manager?: string, client?: ScopedAssistantClient) =>
