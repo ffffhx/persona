@@ -2,24 +2,13 @@ package node
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/json"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
 )
-
-// Keep at most two decoded exports between reads, with a size limit per entry.
-const agyFullCacheFileLimit = 128 << 20
-
-type agyFullExport struct {
-	file  os.FileInfo
-	hash  [32]byte
-	steps []agyStep
-}
 
 var (
 	agyTruncation     = lazyre.New(`\n<truncated (\d+) bytes>\n`)
@@ -151,43 +140,6 @@ func agyMatchingFullToolCalls(compact, full []*agyToolCall) bool {
 		}
 	}
 	return true
-}
-
-func (n *Node) agyFullSteps(root *os.Root, key, conversation string, file os.FileInfo, unsettled bool) ([]agyStep, error) {
-	var cached agyFullExport
-	n.mu.Lock()
-	if n.agyFullCache != nil {
-		cached, _ = n.agyFullCache.get(key)
-	}
-	n.mu.Unlock()
-	sameSnapshot := sameAgyFile(file, cached.file)
-	if sameSnapshot && !unsettled {
-		return cached.steps, nil
-	}
-	raw, err := agyReadFile(root, agyFullTranscriptPath)
-	if err != nil {
-		return nil, err
-	}
-	// Rapid same-size rewrites can share a timestamp. Check recent bytes before
-	// reusing a parse, and ignore incomplete records at the writer's tail.
-	fileSize := len(raw)
-	raw = raw[:bytes.LastIndexByte(raw, '\n')+1]
-	if sameSnapshot && sha256.Sum256(raw) == cached.hash {
-		return cached.steps, nil
-	}
-	steps, rev := parseAgySteps(raw, conversation)
-	if fileSize <= agyFullCacheFileLimit {
-		latest, err := root.Lstat(agyFullTranscriptPath)
-		if err == nil && sameAgyFile(file, latest) {
-			n.mu.Lock()
-			if n.agyFullCache == nil {
-				n.agyFullCache = newLRU[string, agyFullExport](2)
-			}
-			n.agyFullCache.put(key, agyFullExport{file: latest, hash: rev.hash, steps: steps})
-			n.mu.Unlock()
-		}
-	}
-	return steps, nil
 }
 
 // The compact export owns the sequence, identities, and branch. The full export

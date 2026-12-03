@@ -85,6 +85,12 @@ test('AGY session.items exposes committed_to_seq during active synthetic turns a
   assert.equal(liveAfter.committed_to_seq, undefined)
   assert.equal(liveAfter.to_seq, liveTail.to_seq)
 
+  // Assistant uses an empty older page to verify the same source generation.
+  const generation = await node.peer.call('session.items', { session_id: SESSION, before_seq: 1, limit: 1, lazy_images: true })
+  assert.equal(generation.history, liveAfter.history)
+  assert.deepEqual(generation.items, [])
+  assert.ok(Buffer.byteLength(JSON.stringify(generation)) <= 4096)
+
   // Queue an incoming channel message while Turn 2 is active.
   const queuedRes = await node.peer.call('session.send', { session_id: SESSION, text: 'queued channel question', client_msg_id: 'feishu-queued-1' })
   assert.equal(queuedRes.queued, true)

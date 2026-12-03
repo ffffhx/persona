@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -599,6 +598,7 @@ func (n *Node) agyRecordWatchBaseline(id, history string, hashes map[int][32]byt
 type agyPaneFiles struct {
 	source                  string
 	primary, full, receipts os.FileInfo
+	unverifiedAppend        bool
 }
 
 func sameAgyFile(a, b os.FileInfo) bool {
@@ -616,142 +616,6 @@ func (n *Node) agyReadLock(conversation string) *sync.Mutex {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(conversation))
 	return &n.agyReadLocks[h.Sum32()%uint32(len(n.agyReadLocks))]
-}
-
-// agyRead projects the compact export when present, filling in verified text
-// from the full export. A full-only export has its own cursor and revision cache.
-func (n *Node) agyRead(root *os.Root, key, conversation string, previous *agyPaneFiles) (agyHistory, *agyPaneFiles, error) {
-	mu := n.agyReadLock(conversation)
-	mu.Lock()
-	defer mu.Unlock()
-	empty := agyStepsHistory(conversation)
-	source := agyTranscriptPath
-	info, err := root.Stat(source)
-	fullFile, fullErr := root.Lstat(agyFullTranscriptPath)
-	if errors.Is(err, os.ErrNotExist) {
-		source = agyFullTranscriptPath
-		info, err = fullFile, fullErr
-		fullFile = nil
-		empty.token += ":full-export"
-		key = filepath.Join(key, source)
-	}
-	if err != nil {
-		return empty, nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return empty, nil, fmt.Errorf("%s is not a regular file", filepath.Base(source))
-	}
-	receiptsFile, _ := root.Lstat(agyWakeReceipts)
-	if receiptsFile != nil && !receiptsFile.Mode().IsRegular() {
-		receiptsFile = nil
-	}
-	if fullFile != nil && !fullFile.Mode().IsRegular() {
-		fullFile = nil
-	}
-	fullUnsettled := fullFile != nil && time.Since(fullFile.ModTime()) <= time.Second
-	files := &agyPaneFiles{source: source, primary: info, full: fullFile, receipts: receiptsFile}
-	if previous != nil && previous.source == source && sameAgyFile(info, previous.primary) && sameAgyFile(fullFile, previous.full) &&
-		sameAgyFile(receiptsFile, previous.receipts) && time.Since(info.ModTime()) > time.Second && !fullUnsettled {
-		return agyHistory{}, files, nil
-	}
-	raw, err := root.ReadFile(source)
-	if err != nil {
-		return empty, nil, err
-	}
-	raw = raw[:bytes.LastIndexByte(raw, '\n')+1]
-	steps, rev := n.agyParse(key, conversation, info, raw)
-	if !slices.ContainsFunc(steps, func(step agyStep) bool { return step.Type != "" }) && len(bytes.TrimSpace(raw)) != 0 {
-		return empty, nil, errors.New("unrecognized Antigravity transcript format")
-	}
-	if fullFile != nil && slices.ContainsFunc(steps, agyNeedsFullText) {
-		full, err := n.agyFullSteps(root, key, conversation, fullFile, fullUnsettled)
-		if err != nil {
-			files.full = nil // Retry the optional source on the next poll.
-		} else if restoreAgyFullText(steps, full, rev.steps) {
-			rev.full = fullFile
-		}
-	}
-	n.mu.Lock()
-	if n.agyRevisions == nil {
-		n.agyRevisions = newLRU[string, agyRevision](256)
-	}
-	if old, ok := n.agyRevisions.get(key); ok && old.branch == rev.branch {
-		rev.rewrite = old.rewrite
-		compactChanged := len(raw) < old.length || sha256.Sum256(raw[:old.length]) != old.hash
-		fullChanged := !sameAgyFile(old.full, rev.full) || (rev.full != nil && fullUnsettled)
-		if (compactChanged || fullChanged) && agyStepsRewritten(old.steps, rev.steps) {
-			rev.rewrite = agyDigest(fmt.Sprintf("%s:%x", old.rewrite, rev.hash))
-		}
-	}
-	n.agyRevisions.put(key, rev)
-	n.mu.Unlock()
-
-	var receipts map[string]bool
-	if receiptsFile != nil {
-		if data, err := root.ReadFile(agyWakeReceipts); err == nil {
-			receipts = make(map[string]bool)
-			for row := range strings.SplitSeq(string(data), "\n") {
-				row = strings.TrimRight(row, "\r")
-				if row != "" {
-					receipts[row] = true
-				}
-			}
-		}
-	}
-	h := mapAgySteps(steps, info.ModTime(), receipts)
-	h.token = empty.token
-	if rev.branch != "" || rev.native != "" || rev.rewrite != "" {
-		h.token += ":" + rev.branch + ":" + rev.native + ":" + rev.rewrite
-	}
-	if h.observedWakeRevision != "" {
-		h.token += ":wake:" + h.observedWakeRevision
-	}
-	return h, files, nil
-}
-
-// agyParsesKept is how many conversations' parses agyParse keeps to go on from: the panes being watched.
-const agyParsesKept = 8
-
-// agyParsed is how far agyParse read a conversation's transcript: the file, the length and SHA-256 of the complete
-// lines it parsed, and the fold after them.
-type agyParsed struct {
-	file   os.FileInfo
-	length int
-	hash   [32]byte
-	fold   agyFold
-}
-
-// agyParse is parseAgySteps(raw, conversation) for transcript file info at key. When the file is the one it parsed last
-// time, only grew, and the bytes parsed then hash the same, only the lines after them are parsed, going on from that
-// fold: a watched pane re-parsed the whole transcript four times a second while agy wrote to it (#13470). A truncated,
-// rewritten or replaced file is parsed whole, as before.
-func (n *Node) agyParse(key, conversation string, info os.FileInfo, raw []byte) ([]agyStep, agyRevision) {
-	n.mu.Lock()
-	if n.agyParses == nil {
-		n.agyParses = newLRU[string, *agyParsed](agyParsesKept)
-	}
-	last, _ := n.agyParses.get(key)
-	n.agyParses.put(key, nil) // taken: a reader meanwhile parses on its own
-	n.mu.Unlock()
-
-	h := sha256.New()
-	fold, from := agyFold{conversation: conversation}, 0
-	if last != nil && last.fold.conversation == conversation && os.SameFile(info, last.file) && len(raw) >= last.length {
-		h.Write(raw[:last.length])
-		if [32]byte(h.Sum(nil)) == last.hash {
-			fold, from = last.fold, last.length
-		} else {
-			h.Reset()
-		}
-	}
-	fold.add(raw[from:])
-	h.Write(raw[from:])
-	sum := [32]byte(h.Sum(nil))
-
-	n.mu.Lock()
-	n.agyParses.put(key, &agyParsed{file: info, length: len(raw), hash: sum, fold: fold})
-	n.mu.Unlock()
-	return agyOwnSteps(fold.steps), fold.revision(len(raw), sum)
 }
 
 // agyOwnSteps copies a fold's steps for the caller to keep and change: the fold stays the transcript's parse, for the

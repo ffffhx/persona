@@ -15,5 +15,12 @@ func fileInfoSys(info os.FileInfo, _ string) fileOwner {
 		return fileOwner{}
 	}
 	return fileOwner{uid: int(st.Uid), gid: int(st.Gid), ok: true,
-		ctime: time.Unix(st.Ctimespec.Unix()), birth: time.Unix(st.Birthtimespec.Unix()), birthKnown: true}
+		ctime: fileChangeTime(info), birth: time.Unix(st.Birthtimespec.Unix()), birthKnown: true}
+}
+
+func fileChangeTime(info os.FileInfo) time.Time {
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		return time.Unix(st.Ctimespec.Unix())
+	}
+	return time.Time{}
 }

@@ -400,3 +400,17 @@ test('page(turns) skips context-resource-wrapped and nested-context automated su
     assert.equal(paged.has_more, true)
   }
 })
+
+test('an empty older page reports the generation without changing incremental paging', (t) => {
+  const all = Array.from({ length: 502 }, (_, i) => ({ id: String(i + 1), seq: i + 1, kind: 'text', text: 'x'.repeat(17340) }))
+  const source = { history: 'current-generation', toSeq: 502 }
+  const after = page(all, { after_seq: 1, limit: 1 }, source)
+  assert.equal(after.items.length, 500)
+  assert.equal(after.to_seq, 501)
+  assert.equal(after.more_after, true)
+  assert.equal(page(all, { after_seq: after.to_seq }, source).items[0].seq, 502)
+  const probe = page(all, { before_seq: 1, limit: 1 }, source)
+  assert.deepEqual(probe, { items: [], has_more: false, history: after.history, to_seq: 0 })
+  t.diagnostic('incremental page: ' + jsonBytes(after) + ' bytes, empty older page: ' + jsonBytes(probe) + ' bytes')
+  assert.ok(jsonBytes(probe) <= 4096)
+})
