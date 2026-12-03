@@ -177,6 +177,36 @@ describe("assistant launcher groups", () => {
   const launchers = () => [...document.querySelectorAll<HTMLElement>("[data-panel-launcher]")];
   const openAssistant = (o: Opts = {}) => open({ scope: "assistant", providers, ...o });
 
+  it("shows one row per AGY model, preserves old saved variants and selects a native ID from search", async () => {
+    const provider = "agy-ultra";
+    const catalog = ["Neon", "Carbon"].flatMap(name => (name === "Neon" ? ["High", "XHigh", "Low"] : ["Low", "Medium"]).map(level => ({
+      id: `gemini-4-${name.toLowerCase()}-${level.toLowerCase()}`, name: `Gemini 4 ${name} (${level})`,
+    })));
+    catalog.push({ id: "orchestrator-neon", name: "Orchestrator (Neon)" }, { id: "orchestrator-carbon", name: "Orchestrator (Carbon)" });
+    const saved = { provider, model: "gemini-4-neon-low" };
+    localStorage.setItem(panelStoreKey("assistant", "favorites"), JSON.stringify([{ ...saved, uid: "old-low" }]));
+    localStorage.setItem(panelStoreKey("assistant", "recent"), JSON.stringify([saved]));
+    const { providers, state } = assistantPanel(
+      {provider, model: "gemini-4-neon-xhigh", effort: "high", source: "own"},
+      {launchers: [{name: provider, agent: "agy", source: "builtin"}], unavailable: []},
+      () => ({list: {agent: "agy", models: catalog}}),
+    );
+    const { onPick } = await openAssistant({ providers, state });
+    const group = launcher(provider).closest("[data-panel-section]")!;
+    expect(group.querySelectorAll("[data-panel-row]")).toHaveLength(4);
+    const current = group.querySelector<HTMLElement>("[data-current][data-panel-row]")!;
+    expect(current.textContent).toContain("Gemini 4 Neon");
+    expect(current.querySelector("[data-row-setup]")?.textContent).toBe(effortTitle("xhigh"));
+    act(() => document.querySelector<HTMLElement>("[data-panel-quick] [data-panel-row]")!.click());
+    await flush();
+    expect(onPick).toHaveBeenLastCalledWith({...saved, effort: "low"});
+    type(search(), "gemini-4-carbon-medium");
+    const match = group.querySelector<HTMLElement>("[data-panel-row]")!;
+    act(() => match.click());
+    await flush();
+    expect(onPick).toHaveBeenLastCalledWith({provider, model: "gemini-4-carbon-medium", effort: "medium"});
+  });
+
   it("pins the active launcher above recent launchers and groups AGY under one heading", async () => {
     localStorage.setItem(panelStoreKey("assistant", "recent"), JSON.stringify([{ provider: "codex", model: "gpt-5.5" }]));
     await openAssistant();

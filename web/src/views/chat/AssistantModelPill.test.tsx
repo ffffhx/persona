@@ -67,6 +67,7 @@ let defaultSetup: { provider: string; model: string; effort: string };
 let superviseSetup: { provider: string; model: string; effort: string };
 let sharedPicker = false;
 let includeAgyLaunchers = false;
+let ultraCatalog = agyUltraList;
 
 const mid = () => `persona-${machine}`;
 const chat = (x: Partial<Session> = {}): Session =>
@@ -82,12 +83,13 @@ beforeEach(() => {
   superviseSetup = defaultSetup; // the supervisor's own purpose follows Main chat until it is set apart
   sharedPicker = false;
   includeAgyLaunchers = false;
+  ultraCatalog = agyUltraList;
   Object.assign(getState(), { features: ["assistant_model_pick", "assistant_start_service_tier", "typed_models"], sessions: {}, assistant: { machine_id: mid(), launcher: "claude", main: "c1", conversations: [] } });
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     calls.push({ method: init?.method ?? "GET", url, body });
-    if (url.includes("/agy-ultra/models")) return json(agyUltraList);
+    if (url.includes("/agy-ultra/models")) return json(ultraCatalog);
     if (url.includes("/agy-pro/models")) return json(agyProList);
     if (url.includes("/codex/models")) return json(codexList);
     if (sharedPicker && url.includes("/runtime/models")) return json({ agent: "claude", models: [] });
@@ -155,6 +157,29 @@ describe("a Persona chat's pill on a hub that keeps picks", () => {
     expect(strip()!.getAttribute("data-pick-strip")).toBe("default");
     expect(strip()!.textContent).toBe(t("chat-modelpill.header_default", { setup: "claude · Opus 5.5" }));
     expect(document.querySelector("[data-switch-launcher-hint]")?.getAttribute("data-switch-launcher-hint")).toBe("bound");
+  });
+
+  it("groups AGY effort variants and sends the exact native ID for a live effort edit", async () => {
+    includeAgyLaunchers = true;
+    const levels = ["high", "xhigh", "medium", "low"];
+    const models = levels.map(level => ({
+      id: `gemini-4-neon-${level}`, name: `Gemini 4 Neon (${level})`,
+      default: level === "high", efforts: level === "xhigh" ? [] : ["low", "medium", "high"],
+    }));
+    ultraCatalog = { agent: "agy", models };
+    defaultSetup = { provider: "agy-ultra", model: models[0].id, effort: "high" };
+    await show(chat({ agent: "agy", launcher: "agy-ultra", model: models[0].id }));
+    await open();
+    expect(panel.props!.providers[0].models).toHaveLength(1);
+    expect(panel.props!.providers[0].models![0]).toMatchObject({ name: "Gemini 4 Neon", efforts: ["low", "medium", "high", "xhigh"] });
+    for (const effort of ["xhigh", "low"]) {
+      expect(await act(() => panel.props!.onApplyCurrent!({ effort }))).toBe(true);
+      const model = `gemini-4-neon-${effort}`;
+      expect(sent("PUT").at(-1)).toEqual({ launcher: "agy-ultra", model, ...(effort === "low" && {effort}), machine_id: mid() });
+      act(() => root.render(<AssistantModelPill session={getSession(mid(), "c1")!} />));
+      await flush();
+      expect(panel.props!.state.current).toMatchObject({model, effort});
+    }
   });
 
   it("shows only agy-ultra models for an existing agy-ultra main chat and keeps agy-pro honest when default switches to agy-ultra", async () => {

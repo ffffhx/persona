@@ -8,6 +8,7 @@
 // Agent's panel; the new-conversation page runs nothing yet and offers every kind. Every pickable provider switches the
 // same way, from the next message, so "Recommended" is the provider the chat runs on now and the others keep their own
 // groups. Loaded with the panel, not with the composer.
+import { CODEX_EFFORTS } from "./session-actions";
 import { t } from "../i18n";
 import { agentId, providerAgent } from "./agent-kind";
 import { explicitLauncherModel } from "./compatibility";
@@ -32,6 +33,44 @@ function panelModel(m: AgentModel, engine: string, catalogFast: boolean, default
   if (catalogFast && modelSupportsFast(m)) out.fast = true;
   if (m.custom) out.custom = true;
   return out;
+}
+
+// AGY lists each reasoning level as a selectable model ID. Require both the ID and the
+// display name to identify that level, so distinct models such as Orchestrator (Neon) stay separate.
+function agyEffortVariant(model: { id: string; name: string; custom?: boolean }) {
+  const match = /^(.+) \((minimal|low|medium|high|xhigh|max|ultra)\)$/i.exec(model.name);
+  const effort = match?.[2].toLowerCase();
+  if (!match || !effort || model.custom || !model.id.endsWith(`-${effort}`)) return;
+  return { base: model.id.slice(0, -effort.length - 1), name: match[1], effort };
+}
+
+function groupAgyEfforts(models: PanelModel[], preferred?: string): PanelModel[] {
+  const groups = new Map<string, PanelModel[]>();
+  for (const model of models) {
+    const variant = agyEffortVariant(model);
+    if (!variant) continue;
+    const key = variant.base + "\n" + variant.name;
+    const group = groups.get(key) ?? [];
+    group.push(model);
+    groups.set(key, group);
+  }
+  const merged = new Map<PanelModel, PanelModel>();
+  const hidden = new Set<PanelModel>();
+  for (const members of groups.values()) {
+    if (members.length < 2) continue;
+    const [first, ...others] = members;
+    const { name, base } = agyEffortVariant(first)!;
+    const variants = members.map(m => [agyEffortVariant(m)!.effort, m.id] as const);
+    const effortIds = Object.fromEntries(variants);
+    const preferredId = members.find(m => m.id === preferred || m.name === preferred)?.id ?? first.id;
+    merged.set(first, {
+      ...first, name, effortIds, efforts: CODEX_EFFORTS.map(level => level.id).filter(level => effortIds[level]),
+      defaultEffort: preferredId.slice(base.length + 1),
+      aliases: members.flatMap(m => [m.id, ...(m.aliases ?? [])]),
+    });
+    for (const other of others) hidden.add(other);
+  }
+  return models.filter(m => !hidden.has(m)).map(m => merged.get(m) ?? m);
 }
 
 export interface AssistantPanel {
@@ -107,7 +146,11 @@ export function assistantPanel(setup: AssistantSetup, info: AssistantLaunchers |
   }
 
   for (const provider of providers) {
-    const source = listOf(provider.id).list?.quota_source;
+    const catalog = listOf(provider.id).list;
+    if (provider.engine === "agy" && provider.models) {
+      provider.models = groupAgyEfforts(provider.models, provider.defaultModel ?? defaultModel(catalog?.models ?? [])?.id);
+    }
+    const source = catalog?.quota_source;
     provider.quotaSourceLabel = source === "company_first" ? t("chat-modelpanel.quota_company_first")
       : source === "company" ? t("chat-modelpanel.quota_company")
       : source === "personal" ? t("chat-modelpanel.quota_personal")
@@ -115,13 +158,14 @@ export function assistantPanel(setup: AssistantSetup, info: AssistantLaunchers |
   }
 
   const own = providers.find((p) => p.id === activeProvider);
-  const row = own?.models ? currentModelRow(listOf(activeProvider).list?.models ?? [], setup.model) : undefined;
+  const catalog = listOf(activeProvider).list?.models ?? [];
+  const row = currentModelRow(catalog, setup.model) ?? (own?.engine === "agy" ? catalog.find(m => m.name === setup.model) : undefined);
   const model = row?.id ?? setup.model ?? explicitLauncherModel(launchers.find((l) => l.name === activeProvider)?.model);
   if (o.fast && model && own?.models) own.models = own.models.map((m) => (m.id === model ? { ...m, fast: true } : m));
   const currentRow = own?.models?.find((m) => m.id === model);
   const canFast = Boolean(currentRow?.fast || o.fast);
   const state: PanelState = {
-    current: model ? cleanSetup({ provider: activeProvider, model, effort: setup.effort, fast: canFast && Boolean(setup.fast || o.fastOn) }) : null,
+    current: model ? cleanSetup({ provider: activeProvider, model, effort: (own?.engine === "agy" && row ? agyEffortVariant(row)?.effort : undefined) ?? setup.effort, fast: canFast && Boolean(setup.fast || o.fastOn) }) : null,
     recommended: own && !own.unavailable ? [activeProvider] : [],
   };
   return { providers, state };
@@ -134,6 +178,12 @@ export function assistantPickOf(config: PanelConfig, list: LauncherModels | null
   if (!row && !validModelId(config.model)) return null;
   if (current && current.provider === config.provider && current.model === config.model && (current.effort || "") === (config.effort || "")) return null;
   const pick: ModelPick = { launcher: config.provider };
+  // A native variant ID selects the effort even on runtimes without an independent thought_level for it.
+  if (list?.agent === "agy" && !list.locked && row && agyEffortVariant(row)) {
+    pick.model = row.id;
+    if (config.effort && row.efforts?.includes(config.effort)) pick.effort = config.effort;
+    return pick;
+  }
   if (!row?.default) pick.model = config.model;
   if (config.effort) pick.effort = config.effort;
   return pick;

@@ -12,12 +12,13 @@ import { assistantPickKey, assistantSetup, ASSISTANT_START_SERVICE_TIER_FEATURE,
 import { assistantPanel, assistantPickOf } from "../../lib/assistant-panel";
 import { pickEffort, pickFast, pickLauncher, pickModel } from "../../lib/assistant-chat";
 import { conversationModelPath, dropConversationPick } from "../../lib/assistant-pick";
-import { modelSupportsFast } from "../../lib/launcher-models";
+import { listedModel, modelSupportsFast } from "../../lib/launcher-models";
 import { useChosenManager } from "../../lib/manager-choice";
 import type { PanelConfig } from "../../lib/model-panel";
 import { usePanelQuotas } from "../../lib/panel-quotas";
 import { TYPED_MODELS_FEATURE } from "../../lib/model-id";
 import { providerTitle } from "../../lib/provider-names";
+import { effortTitle } from "../../lib/session-actions";
 import { speedStep } from "../../lib/session-panel";
 import { assistantLaunchers, forgetModel, modelList, readModels, useModelLists } from "../../lib/session-models";
 import { getSession, hubHas, upsertSession, useStore } from "../../lib/store";
@@ -187,7 +188,9 @@ export function AssistantModelPanel({ chat, mid, anchor, onClose }: { chat: Assi
       }
     }
     if (patch.effort === undefined || effortApplied) return true;
-    const pick = assistantPickOf({ ...now, effort: patch.effort }, modelList(mid, now.provider, "assistant").list, null);
+    const model = listedModel(providers.find(p => p.id === now.provider)?.models ?? [], now.model);
+    const variantId = model?.effortIds?.[patch.effort];
+    const pick = assistantPickOf({ ...now, model: variantId ?? now.model, effort: patch.effort }, modelList(mid, now.provider, "assistant").list, null);
     return pick ? apply(pick) : false;
   };
   const back = () => {
@@ -204,8 +207,8 @@ export function AssistantModelPanel({ chat, mid, anchor, onClose }: { chat: Assi
     void forgetModel(mid, provider, model, "assistant").then((error) => error && toast(error, "error"));
   };
   const launcher = info?.launchers.find((l) => l.name === setup.provider);
-  const row = providers.find((p) => p.id === setup.provider)?.models?.find((m) => m.id === state.current?.model);
-  const named = [launcher ? providerTitle(launcher) : setup.provider, row?.name].filter(Boolean).join(" · ");
+  const row = listedModel(providers.find((p) => p.id === setup.provider)?.models ?? [], state.current?.model ?? "");
+  const named = [launcher ? providerTitle(launcher) : setup.provider, row?.name, row?.effortIds && effortTitle(state.current?.effort)].filter(Boolean).join(" · ");
   const mismatchLauncher = defaultMismatch
     ? info?.launchers.find((l) => l.name === defaultMismatch.configuredLauncher)
     : undefined;

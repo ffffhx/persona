@@ -1,5 +1,6 @@
 // A launcher summary stays visible when its model rows are folded (#10249).
 import { t } from "../../i18n";
+import { listedModel } from "../../lib/launcher-models";
 import { agyVariant } from "../../lib/launcher-column";
 import { agentName } from "../../lib/agent-kind";
 import type { PanelProvider, PanelState } from "../../lib/model-panel";
@@ -35,7 +36,7 @@ export function LauncherRow({
   const current = (activeLauncher ?? state.current?.provider) === p.id;
   const variant = assistant ? agyVariant(p) : undefined;
   const model = (assistant && current && state.current?.model) || "";
-  const modelName = p.models?.find((m) => m.id === model)?.name || model || p.defaultModel;
+  const modelName = listedModel(p.models ?? [], model)?.name || model || p.defaultModel;
   const placeholder = assistant && !p.models && (p.error || p.loading);
   const why = p.unavailable || p.locked;
   const status = p.status && p.status !== why ? p.status : undefined;

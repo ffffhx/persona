@@ -98,7 +98,8 @@ export function Row({ row, second, describes, keepSecond, asButton, blocked, cus
   }, [name]);
   // a typed ID's row is its ID already; a preset's second line describes it; a Default row shows its resolved model & full description instead of "provider · default"
   const hasId = row.kind !== "typed" && row.kind !== "preset" && !isDefaultRow;
-  const idLine = hasId && cut ? "always" : hasId && !describes && model.id !== name ? "touch" : null;
+  const displayId = model.effortIds ? row.setup.model : model.id;
+  const idLine = hasId && cut ? "always" : hasId && !describes && displayId !== name ? "touch" : null;
   const idContext = describes ? provider.name : second || provider.name;
   const key = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.target !== e.currentTarget || e.nativeEvent.isComposing) return;
@@ -179,7 +180,7 @@ export function Row({ row, second, describes, keepSecond, asButton, blocked, cus
               const el = (e.currentTarget as HTMLElement).closest<HTMLElement>("[data-panel-row]");
               if (el) onCustomize(el, true);
             }}
-            className={flyoutOpen ? "text-ink-2" : cx("text-ink-3 hover:text-ink-2", REVEAL)}
+            className={flyoutOpen ? "text-ink-2" : cx("text-ink-3 hover:text-ink-2", !model.effortIds && REVEAL)}
           />
         )}
         {model.custom && row.kind === "model" && onForget && (
@@ -206,8 +207,8 @@ export function Row({ row, second, describes, keepSecond, asButton, blocked, cus
       )}
       {!saved && idLine && (
         <div data-row-id={idLine} className={cx("min-w-0 pt-px pl-[26px]", idLine === "touch" && "hidden [@media(hover:none)]:block")}>
-          <div title={`${idContext} · ${model.id}`} className="line-clamp-2 font-mono text-xs leading-[1.4] break-all text-ink-2">
-            {idContext} · {model.id}
+          <div title={`${idContext} · ${displayId}`} className="line-clamp-2 font-mono text-xs leading-[1.4] break-all text-ink-2">
+            {idContext} · {displayId}
           </div>
         </div>
       )}

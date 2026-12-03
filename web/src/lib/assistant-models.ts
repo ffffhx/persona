@@ -173,7 +173,8 @@ export function assistantPillView(c: AssistantChat, setup: AssistantSetup, info:
   };
   const model = row ? modelName(row, id) : id ? modelLabel(id) : undefined;
   if (model) out.model = model;
-  if (setup.effort) out.effort = setup.effort;
+  // Native AGY labels already include the selected effort.
+  if (setup.effort && !(out.engine === "agy" && /\((?:minimal|low|medium|high|xhigh|max|ultra)\)$/i.test(model ?? ""))) out.effort = setup.effort;
   if (setup.fast && (c.session || modelSupportsFast(row))) out.fast = true;
   return out;
 }

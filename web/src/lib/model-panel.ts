@@ -31,6 +31,8 @@ export interface PanelModel {
   aliases?: string[];
   /** Thinking efforts it takes, weakest first (lib/session-actions.ts EFFORTS / CODEX_EFFORTS ids); empty: no effort control. */
   efforts: string[];
+  /** AGY advertises each effort as its own native model ID. */
+  effortIds?: Record<string, string>;
   /** The running session cannot change effort here; keep its actual value visible and explain why. */
   effortUnavailable?: string;
   effortNote?: string;
@@ -216,6 +218,11 @@ const takes = (model: Pick<PanelModel, "efforts">, effort: string | undefined) =
 export function rowSetup(provider: Pick<PanelProvider, "id" | "models">, model: PanelModel, state: Pick<PanelState, "current" | "starting">, override?: PanelOverride): PanelConfig {
   const current = state.current;
   const now = runsNow(provider, model, current);
+  if (model.effortIds) {
+    const native = model.efforts.find(level => model.effortIds![level] === current?.model);
+    const effort = (now ? native : takes(model, override?.effort)) ?? model.defaultEffort!;
+    return { provider: provider.id, model: model.effortIds[effort], effort };
+  }
   const effort = now ? (state.starting ? takes(model, current?.effort) : current?.effort) : (takes(model, override?.effort) ?? takes(model, current?.effort));
   // what runs is what runs: an unset Fast on the running model is Standard, not "unknown, take the override"
   const fast = model.fast ? (now ? current?.fast : override?.fast) : undefined;
@@ -226,6 +233,11 @@ export function rowSetup(provider: Pick<PanelProvider, "id" | "models">, model: 
  *  Fast it lacks are left out. A model whose list is not read yet keeps the copy as it is. */
 export function copySetup(copy: PanelConfig, model: PanelModel, listed: boolean): PanelConfig {
   if (!listed) return cleanSetup(copy);
+  if (model.effortIds) {
+    const native = model.efforts.find(level => model.effortIds![level] === copy.model);
+    const effort = takes(model, copy.effort) ?? native ?? model.defaultEffort!;
+    return { provider: copy.provider, model: model.effortIds[effort], effort };
+  }
   return cleanSetup({ provider: copy.provider, model: model.id, effort: takes(model, copy.effort), fast: model.fast ? copy.fast : undefined });
 }
 
@@ -410,7 +422,14 @@ export function panelSections({ providers, state, view: chosen, query, favorites
     if (p.models === null) continue;
     groups.set(p.id, p.models.filter((m) => matchesQuery(p, m, q)).map((m) => {
       const override = overrides[overrideKey(p.id, m.id)];
-      return { key: `model:${p.id}\n${m.id}`, kind: "model" as const, provider: p, model: m, setup: rowSetup(p, m, state, override), current: runsNow(p, m, state.current), customized: Boolean(override) };
+      const setup = rowSetup(p, m, state, override);
+      // Searching for an exact native variant should still pick that specific level.
+      const searchedEffort = q && m.efforts.find(level => m.effortIds?.[level]?.toLowerCase() === q.toLowerCase());
+      if (searchedEffort && m.effortIds) {
+        setup.model = m.effortIds[searchedEffort];
+        setup.effort = searchedEffort;
+      }
+      return { key: `model:${p.id}\n${m.id}`, kind: "model" as const, provider: p, model: m, setup, current: runsNow(p, m, state.current), customized: Boolean(override) };
     }));
   }
 
