@@ -251,3 +251,122 @@ func TestScheduleRoutineToolTakesTier(t *testing.T) {
 		t.Fatalf("own launcher did not replace the tier: %+v", got)
 	}
 }
+
+func TestScheduleTierRequiresAssistantLauncher(t *testing.T) {
+	s, f := routineTierFixture(t)
+	f.launcherList = append(f.launcherList,
+		proto.Launcher{Name: "pi", Agent: "pi", Source: "zshrc"},
+		proto.Launcher{Name: "editor", Agent: "cursor", Source: "zshrc"},
+		proto.Launcher{Name: "traex", Agent: "traex", Source: "zshrc", Assistant: true})
+	putTierProfiles(t, s, "economy", map[string]ModelTier{
+		"terminal": {Launcher: "pi", Candidates: []TierCandidate{{Launcher: "pi"}, {Launcher: "editor"}, {Launcher: proto.ExternalLauncherName("fixture", "target")}}},
+		"mixed":    {Launcher: "pi", CandidatePolicy: "ordered", Candidates: []TierCandidate{{Launcher: "pi"}, {Launcher: "traex", Model: "m-fast", Effort: "high"}}},
+	}, nil)
+	ctx := t.Context()
+	setTasks(s, Task{ID: "report", Title: "Report", Prompt: "Review changes", Enabled: true, Repeat: repeatInterval, EveryMinutes: 30})
+	for _, tool := range []string{"schedule_routine", "schedule_followup"} {
+		raw := json.RawMessage(`{"at":"30m","time":"09:00","title":"Check","prompt":"Review changes","new_conversation":true,"tier":"terminal"}`)
+		if _, err := s.runTool(ctx, "server", "main", tool, raw); err == nil || !strings.Contains(err.Error(), "terminal") || !strings.Contains(err.Error(), "pi") {
+			t.Errorf("%s accepted or obscured an incompatible tier: %v", tool, err)
+		}
+	}
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch} {
+		path := "/api/v1/assistant/tasks"
+		if method != http.MethodPost {
+			path += "/report"
+		}
+		r := request(s, method, path, `{"title":"Check","prompt":"Review changes","repeat":"interval","every_minutes":30,"tier":"terminal"}`)
+		if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "terminal") {
+			t.Errorf("%s refusal: %d %s", method, r.Code, r.Body.String())
+		}
+	}
+	if tasks := s.tasksView(ctx, nil); len(tasks) != 1 || tasks[0].Title != "Report" || tasks[0].Tier != "" {
+		t.Errorf("refusals changed the schedule: %+v", tasks)
+	}
+	b, err := s.taskTierBinding(ctx, "mixed", "server")
+	if err != nil || b.Provider != "launcher.traex" || b.Effort != "high" {
+		t.Fatalf("mixed tier: %+v, %v", b, err)
+	}
+	if _, err := s.runTool(ctx, "server", "main", "schedule_followup", json.RawMessage(`{"at":"30m","title":"Follow up","prompt":"Review changes later","new_conversation":true,"tier":"mixed"}`)); err != nil {
+		t.Fatal(err)
+	}
+	for _, task := range s.tasksView(ctx, nil) {
+		if task.Title == "Follow up" && task.Tier == "mixed" && task.Execution != nil && task.Execution.Launcher == "traex" {
+			if code, body := putTask(t, s, task.ID, map[string]any{"permission_mode": "plan"}); code != http.StatusOK {
+				t.Fatalf("set the task permission mode: %d %s", code, body)
+			}
+			if _, err := runNow(t, s, task.ID); err != nil {
+				t.Fatal(err)
+			}
+			send := f.lastSend(t)
+			for k, want := range map[string]any{"launcher": "traex", "model": "m-fast", "effort": "high", "permission_mode": "plan", "origin": OriginTask, "origin_known": true} {
+				if send[k] != want {
+					t.Errorf("scheduled assistant.send %s = %v, want %v", k, send[k], want)
+				}
+			}
+			return
+		}
+	}
+	t.Fatal("follow-up did not keep and resolve its tier")
+}
+
+func TestScheduleTierWithUnreadableLauncherCatalog(t *testing.T) {
+	s, f := routineTierFixture(t)
+	f.answerNode(DeviceLaunchersList, func(string, json.RawMessage) (any, error) {
+		return map[string]any{}, nil
+	})
+	ctx := withLauncherRefresh(t.Context())
+	if _, err := s.resolveTaskTier(ctx, "core", "server", true); err == nil || !strings.Contains(err.Error(), "core") {
+		t.Fatalf("binding a new tier without a launcher catalog: %v", err)
+	}
+	if got, err := s.taskTierBinding(ctx, "core", "server"); err != nil || got.Provider != "launcher.alpha" {
+		t.Fatalf("running the saved tier with temporarily unavailable discovery: %+v, %v", got, err)
+	}
+}
+
+func TestFollowupReschedulesWithTier(t *testing.T) {
+	s, _ := routineTierFixture(t)
+	ctx := t.Context()
+	task := Task{ID: "follow", Title: "Review", Prompt: "Review changes", Repeat: repeatOnce, MachineID: "server"}
+	setTasks(s, task)
+	sc := s.loadSchedule(ctx)
+	sc.mu.Lock()
+	sc.runs = append(sc.runs, ScheduleRun{RefID: task.ID, SessionID: "previous", Status: runOK})
+	sc.mu.Unlock()
+	update := func(tier string) error {
+		raw, _ := json.Marshal(map[string]string{"at": "30m", "title": task.Title, "prompt": task.Prompt, "tier": tier})
+		_, err := s.runTool(ctx, "server", "previous", "schedule_followup", raw)
+		return err
+	}
+	if err := update("missing"); err == nil {
+		t.Fatal("rescheduled onto a missing tier")
+	}
+	if got, _ := taskByID(s, task.ID); got.Enabled || got.Tier != "" {
+		t.Fatalf("refused reschedule changed the task: %+v", got)
+	}
+	for _, tier := range []string{"core", ""} {
+		if err := update(tier); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := taskByID(s, task.ID); got.Tier != tier || !got.Enabled {
+			t.Fatalf("rescheduled follow-up: %+v", got)
+		}
+	}
+}
+
+func TestTraexAssistantLauncherScope(t *testing.T) {
+	s, _ := routineTierFixture(t)
+	for _, tc := range []struct {
+		id            string
+		capable, want bool
+	}{
+		{"assistant", true, true}, {"schedule", true, true}, {"task.report", true, true},
+		{"assistant", false, false}, {purposeAgent, false, true}, {purposeMeetingRoom, true, false}, {purposeLarkAgent, true, false},
+	} {
+		p := ModelPurpose{ID: tc.id, Kind: "launcher", MachineID: "server"}
+		l := ConfiguredLauncher{Launcher: proto.Launcher{Name: "traex", Agent: "traex", Source: "zshrc", Assistant: tc.capable}}
+		if got := s.modelLauncherCompatible(p, l, nil); got != tc.want {
+			t.Errorf("%s capable=%v: got %v", tc.id, tc.capable, got)
+		}
+	}
+}

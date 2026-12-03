@@ -79,7 +79,19 @@ func TestControlledTopologyRecognizesLegacyAndMissingDumpInInstallation(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan, why := h.upd.breakingTopology(t.Context(), policy); plan.Empty() || why != "upgrade_split_database" {
+	active, err := db.Attach(t.Context(), hubURL, db.HubSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer active.Close()
+	inspect := func() (installupgrade.CutoverPlan, string) {
+		databases, err := inspectHubDatabases(t.Context(), h.cfg, active, policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return databases.plan, h.upd.breakingTopology(t.Context(), databases.plan, databases.split)
+	}
+	if plan, why := inspect(); plan.Empty() || why != "upgrade_split_database" {
 		t.Fatalf("legacy installation: matched=%t reason=%q", !plan.Empty(), why)
 	}
 	parsed, err := url.Parse(managerURL)
@@ -100,7 +112,7 @@ func TestControlledTopologyRecognizesLegacyAndMissingDumpInInstallation(t *testi
 	}
 	d.Close()
 	t.Setenv("PATH", t.TempDir())
-	if plan, why := h.upd.breakingTopology(t.Context(), policy); plan.Empty() || why != "upgrade_install_pg_dump" {
+	if plan, why := inspect(); plan.Empty() || why != "upgrade_install_pg_dump" {
 		t.Fatalf("missing dump tool: matched=%t reason=%q", !plan.Empty(), why)
 	}
 }

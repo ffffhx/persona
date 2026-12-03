@@ -12,12 +12,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/managerconf"
 	"github.com/nwverse/persona/server/internal/operations/backup"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/update"
@@ -114,25 +112,40 @@ func (u *updater) preflightCandidate(ctx context.Context, r *update.Published, b
 	ctx, cancel := context.WithTimeout(ctx, updateRequestLimit)
 	defer cancel()
 	snapshot := policy.NewSnapshot(m.Build, m.Protocol)
-	if activeHub != nil {
-		hub, manager, err := u.activeDatabaseGenerations(ctx, activeHub)
-		if err != nil {
-			u.h.logf("update: cannot read active database generations: %v", err)
+	hubFrom, managerFrom := policy.MigrationGenerations()
+	if activeHub == nil && (hubFrom != 0 || managerFrom != 0) {
+		if u.h.cfg == nil {
 			return []proto.HubUpgradeCheck{topologyFinding("upgrade_database")}, "upgrade_database", plan
 		}
-		if snapshot.RequireDatabaseWrites(hub, manager) {
-			if !policy.Declared() {
-				return snapshot.BaselineDatabaseWriteChecks(), "upgrade_database", plan
+		activeHub, err = db.Attach(ctx, u.h.cfg.DatabaseURL, db.HubSet)
+		if err != nil {
+			return []proto.HubUpgradeCheck{topologyFinding("upgrade_database")}, "upgrade_database", plan
+		}
+		defer activeHub.Close()
+	}
+	if activeHub != nil {
+		databases, err := inspectHubDatabases(ctx, u.h.cfg, activeHub, policy)
+		if err != nil {
+			u.h.logf("update: cannot select active databases: %v", err)
+			return []proto.HubUpgradeCheck{topologyFinding("upgrade_database")}, "upgrade_database", plan
+		}
+		plan = databases.plan
+		if reason := u.breakingTopology(ctx, plan, databases.split); reason != "" {
+			return []proto.HubUpgradeCheck{topologyFinding(reason)}, reason, plan
+		}
+		snapshot.RequireDatabaseWrites(databases.startupGenerations())
+		// Undeclared releases retain the baseline contract. A candidate declaring preflight must attest
+		// to its write windows even on a generation-one installation.
+		if !policy.Declared() {
+			if checks := snapshot.BaselineDatabaseWriteChecks(); len(checks) != 0 {
+				return checks, "upgrade_database", plan
 			}
+		} else {
 			candidateCommand = true
 		}
 	}
 	if policy.Empty() && !candidateCommand {
 		return nil, "", plan
-	}
-	plan, reason := u.breakingTopology(ctx, policy)
-	if reason != "" {
-		return []proto.HubUpgradeCheck{topologyFinding(reason)}, reason, plan
 	}
 	if policy.ReadsClients() {
 		if err := u.collectUpgradeClients(ctx, &snapshot); err != nil {
@@ -168,56 +181,12 @@ func (u *updater) preflightCandidate(ctx context.Context, r *update.Published, b
 	} else {
 		// A release may raise a client floor without opting in to the command. Development
 		// preview can only evaluate known requirements until the pinned programs are built.
-		checks, err = policy.Evaluate(ctx, snapshot)
+		checks = policy.Evaluate(snapshot)
 	}
 	if err != nil {
 		return unavailable(err)
 	}
 	return checks, "", plan
-}
-
-func (u *updater) activeDatabaseGenerations(ctx context.Context, hub *db.DB) (hubGen, managerGen int64, err error) {
-	cfg := u.h.cfg
-	ledger, err := db.ReadMigrationLedger(ctx, hub)
-	if err != nil {
-		return 0, 0, err
-	}
-	hubGen = ledger.Generation(db.HubMigrationTrack())
-	if !cfg.Assistant.StartsBuiltin() && !cfg.Assistant.ServiceBound() {
-		return hubGen, 0, nil
-	}
-	raw, err := managerconf.ReadFile(managerconf.DefaultFile(cfg.dir))
-	if err != nil {
-		return 0, 0, err
-	}
-	var own struct {
-		managerconf.OwnDatabase
-		Move struct {
-			At time.Time `json:"at"`
-		} `json:"moved_to_own_database"`
-	}
-	if raw != nil {
-		if err := json.Unmarshal(raw, &own); err != nil {
-			return 0, 0, err
-		}
-	}
-	if own.Move.At.IsZero() {
-		return hubGen, ledger.Generation(db.ManagerMigrationTrack()), nil
-	}
-	url, err := ownManagerDatabaseURL(cfg.DatabaseURL, own.OwnDatabase)
-	if err != nil {
-		return 0, 0, err
-	}
-	manager, err := db.Attach(ctx, url, db.ManagerSet)
-	if err != nil {
-		return 0, 0, err
-	}
-	defer manager.Close()
-	ledger, err = db.ReadMigrationLedger(ctx, manager)
-	if err != nil {
-		return 0, 0, err
-	}
-	return hubGen, ledger.Generation(db.ManagerMigrationTrack()), nil
 }
 
 func (u *updater) preflightUnavailable(err error) ([]proto.HubUpgradeCheck, string) {

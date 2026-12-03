@@ -41,7 +41,11 @@ func newFailedBatchService(t *testing.T, st Store) (*Service, *fakeHub, map[stri
 			t.Fatal(err)
 		}
 		s.superviseTodo(context.Background(), todo.ID, item.supervisor, nil, 0)
-		todos[item.id] = todo
+		// Batch signals represent terminal failed starts, rather than still-open tasks.
+		if err := s.failTodo(context.Background(), todo.ID, "workspace was not created"); err != nil {
+			t.Fatal(err)
+		}
+		todos[item.id] = todoNow(s, todo.ID)
 	}
 	return s, f, todos
 }
@@ -118,8 +122,8 @@ func TestMainFailedStartKeepsItsExistingRoute(t *testing.T) {
 
 func TestFailedStartBatchesShareOneRoundAndRecoverAfterRestart(t *testing.T) {
 	st := &memStore{}
-	now := time.Now().UTC()
 	s, f, todos := newFailedBatchService(t, st)
+	now := time.Now().UTC()
 	ctx := context.Background()
 	first := failedBatchSignal(s, todos["todo_a"], now)
 	if !s.deliverDigest(ctx, s.settings(ctx), "lead1", []superviseSignal{first}, "", now, time.Time{}) {
@@ -169,8 +173,8 @@ func TestFailedStartBatchesShareOneRoundAndRecoverAfterRestart(t *testing.T) {
 
 func TestFailedStartBatchesKeepDifferentKeysAndRetriesImmediate(t *testing.T) {
 	st := &memStore{}
-	now := time.Now().UTC()
 	s, f, todos := newFailedBatchService(t, st)
+	now := time.Now().UTC()
 	ctx := context.Background()
 	if !s.deliverDigest(ctx, s.settings(ctx), "lead1", []superviseSignal{failedBatchSignal(s, todos["todo_a"], now)}, "", now, time.Time{}) {
 		t.Fatal("first delivery failed")
@@ -683,6 +687,11 @@ func TestFailedStartBatchRecoveryAtServiceStartup(t *testing.T) {
 	s, f, todos := newFailedBatchService(t, st)
 	ctx, cancel := context.WithCancel(context.Background())
 	now := time.Now().UTC()
+	// The notification is old; its failure predates it and has not been retried.
+	failedAt := now.Add(-superviseDedupWindow - time.Minute)
+	s.todos.mu.Lock()
+	s.todos.todos["todo_b"].DoneAt = &failedAt
+	s.todos.mu.Unlock()
 	deferred := failedBatchSignal(s, todos["todo_b"], now.Add(-superviseDedupWindow))
 	deferred.Recipient = "lead1"
 	deferred.NotBefore = now.Add(-time.Second)
@@ -694,9 +703,6 @@ func TestFailedStartBatchRecoveryAtServiceStartup(t *testing.T) {
 		key: {Recipient: "lead1", Machine: deferred.Machine, Launcher: deferred.Launcher, Reason: deferred.Detail,
 			NotifiedAt: now.Add(-superviseDedupWindow), Due: now.Add(-time.Second), Deferred: map[string]superviseSignal{"todo_b": deferred}},
 	}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.failTodo(ctx, "todo_b", deferred.Detail); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})

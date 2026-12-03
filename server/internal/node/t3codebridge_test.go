@@ -53,6 +53,10 @@ type fakeT3Code struct {
 	defaults    map[string]any   // project id -> its defaultModelSelection (proj-2's codex/gpt-5-mini when nil)
 	startModels []string         // "<project> <instance>/<model>" of each `t3 thread start` and t3_thread_launch
 	noCaps      bool             // orchestrator_capabilities is an unknown tool (an older server)
+	// Efforts and modes (t3codebridge_modes.go): how each start came and what it ran with, "<how> <instance>/<model>
+	// <options> <runtime mode>/<interaction mode>", how being cli (`t3 thread start`), mcp (t3_thread_launch with the
+	// bridge's session) or full (with a full-access session); options "id=value,…" or "-".
+	launches []string
 
 	// Pictures (t3codebridge_pictures.go): the sign-in for MCP clients, the uploads and the tools that send them.
 	clients    map[string]string    // client id -> its name (POST /oauth/mcp/register)
@@ -85,7 +89,7 @@ func t3codeFakeProviders() []map[string]any {
 	models := func(ids ...string) []map[string]any {
 		out := []map[string]any{}
 		for _, id := range ids {
-			out = append(out, map[string]any{"id": id})
+			out = append(out, t3codeFakeModel(id))
 		}
 		return out
 	}
@@ -94,7 +98,7 @@ func t3codeFakeProviders() []map[string]any {
 		{"providerInstanceId": "claudeAgent", "driverKind": "claudeAgent", "displayName": "Claude",
 			"models": models("claude-sonnet", "claude-opus"), "omittedModels": 1, "constraints": []string{}},
 		{"providerInstanceId": "claude-relay", "driverKind": "claudeAgent", "displayName": "Claude · Relay", "models": models("claude-opus"),
-			"constraints": []string{}},
+			"constraints": []string{}, "runtimeModes": []string{"approval-required", "full-access"}},
 		{"providerInstanceId": "antigravity", "driverKind": "antigravity", "displayName": "Antigravity", "models": models("gemini-pro"),
 			"constraints": []string{"Provider instance is disabled."}},
 	}
@@ -102,6 +106,26 @@ func t3codeFakeProviders() []map[string]any {
 
 // t3codeFakeOmitted are the models orchestrator_capabilities leaves out of its short list, found by search.
 var t3codeFakeOmitted = map[string][]string{"claudeAgent": {"claude-haiku"}}
+
+// t3codeFakeModel is model id as orchestrator_capabilities lists it, with the thinking option T3 Code gives it (as T3
+// Code 0.1.11 lists its models: Claude's effort, Codex's reasoningEffort; a model with no thinking option has none).
+func t3codeFakeModel(id string) map[string]any {
+	opts := map[string][]any{
+		"claude-sonnet": {map[string]any{"id": "effort", "values": []any{"low", "medium", "high", "xhigh", "max", "ultrathink"}, "default": "medium"},
+			map[string]any{"id": "fastMode", "values": []any{false, true}}},
+		"claude-opus":  {map[string]any{"id": "effort", "values": []any{"default", "low", "medium", "high"}, "default": "default"}},
+		"claude-haiku": {map[string]any{"id": "effort", "values": []any{"low", "medium", "high"}, "default": "medium"}},
+		"gpt-5": {map[string]any{"id": "reasoningEffort", "values": []any{"low", "medium", "high", "xhigh", "max", "ultra"}, "default": "low"},
+			map[string]any{"id": "serviceTier", "values": []any{"default", "priority"}, "default": "default"}},
+	}[id]
+	if opts == nil {
+		return map[string]any{"id": id}
+	}
+	return map[string]any{"id": id, "options": opts}
+}
+
+// t3codeModeRank is how much a T3 Code runtime mode allows, narrowest first; -1 for none.
+func t3codeModeRank(mode string) int { return slices.Index(t3codeRuntimeModes, mode) }
 
 // capabilities answers orchestrator_capabilities: the short list, or with search the models matching it.
 func (f *fakeT3Code) capabilities(w http.ResponseWriter, id json.RawMessage, args map[string]any) {
@@ -126,7 +150,7 @@ func (f *fakeT3Code) capabilities(w http.ResponseWriter, id json.RawMessage, arg
 			}
 			for _, mid := range ids {
 				if strings.Contains(mid, search) {
-					found = append(found, map[string]any{"id": mid})
+					found = append(found, t3codeFakeModel(mid))
 				}
 			}
 			q["models"], q["omittedModels"] = found, 0
@@ -178,6 +202,21 @@ func (f *fakeT3Code) startModel(project, instance, model string) (string, error)
 	}
 	f.startModels = append(f.startModels, project+" "+instance+"/"+model)
 	return instance + "/" + model, nil
+}
+
+// runtimeModesOf are the runtime modes provider instance runs (none listed: all). f.mu held.
+func (f *fakeT3Code) runtimeModesOf(instance string) []string {
+	providers := f.providers
+	if providers == nil {
+		providers = t3codeFakeProviders()
+	}
+	for _, p := range providers {
+		if p["providerInstanceId"] == instance {
+			modes, _ := p["runtimeModes"].([]string)
+			return modes
+		}
+	}
+	return nil
 }
 
 // t3codeFakeThreads are the threads a fake T3 Code lists unless a test gives its own.
@@ -422,9 +461,23 @@ func (f *fakeT3Code) pictureTool(w http.ResponseWriter, id json.RawMessage, tool
 			writeT3Tool(w, id, map[string]any{"threadId": tid, "messageId": "msg-1", "runId": "run-3", "status": "starting"})
 		}
 	case "t3_thread_launch":
-		pics, ok := attached()
-		if !fullAccess || !ok {
-			writeT3Failure(w, id, "invalid_request", "not launched")
+		// As T3 Code: a thread starts in the mode asked, else the project's default (full access) held to the caller's
+		// ceiling; a mode above that ceiling is refused, as is one the provider does not run.
+		var pics []string
+		if _, any := args["attachments"]; any {
+			var ok bool
+			if pics, ok = attached(); !ok {
+				writeT3Failure(w, id, "invalid_request", "Attachments must be pending uploads.")
+				return
+			}
+		}
+		ceiling, how := "approval-required", "mcp"
+		if fullAccess {
+			ceiling, how = "full-access", "full"
+		}
+		mode, _ := args["runtimeMode"].(string)
+		if mode != "" && t3codeModeRank(mode) > t3codeModeRank(ceiling) {
+			writeT3Failure(w, id, "runtime_mode_escalation_denied", "Child runtime mode "+mode+" is broader than parent mode "+ceiling+".")
 			return
 		}
 		sel, _ := args["modelSelection"].(map[string]any)
@@ -432,10 +485,28 @@ func (f *fakeT3Code) pictureTool(w http.ResponseWriter, id json.RawMessage, tool
 		if sel != nil {
 			instance, model = fmt.Sprint(sel["instanceId"]), fmt.Sprint(sel["model"])
 		}
-		if _, err := f.startModel(fmt.Sprint(args["projectId"]), instance, model); err != nil {
+		ran, err := f.startModel(fmt.Sprint(args["projectId"]), instance, model)
+		if err != nil {
 			writeT3Failure(w, id, "invalid_request", err.Error())
 			return
 		}
+		if mode == "" {
+			mode = ceiling
+		} else if runs := f.runtimeModesOf(strings.Split(ran, "/")[0]); len(runs) > 0 && !slices.Contains(runs, mode) {
+			writeT3Failure(w, id, "invalid_request", "Provider does not offer runtime mode "+mode+".")
+			return
+		}
+		interaction, _ := args["interactionMode"].(string)
+		interaction = cmp.Or(interaction, "default")
+		var opts []string
+		if sel != nil {
+			list, _ := sel["options"].([]any)
+			for _, raw := range list {
+				o, _ := raw.(map[string]any)
+				opts = append(opts, fmt.Sprintf("%v=%v", o["id"], o["value"]))
+			}
+		}
+		f.launches = append(f.launches, how+" "+ran+" "+cmp.Or(strings.Join(opts, ","), "-")+" "+mode+"/"+interaction)
 		msg, _ := args["message"].(string)
 		f.launched = append(f.launched, strings.Join(append([]string{fmt.Sprint(args["projectId"]), fmt.Sprint(args["title"]), msg}, pics...), " "))
 		writeT3Tool(w, id, map[string]any{"threadId": t3codeFakeLaunched, "projectId": args["projectId"], "runId": "run-10", "status": "starting",
@@ -577,18 +648,27 @@ func (f *fakeT3Code) cli(_ context.Context, stdin string, args ...string) ([]byt
 		f.sends = append(f.sends, args[3]+" "+stdin)
 		return json.Marshal(map[string]any{"threadId": args[3], "delivery": "queued"})
 	case strings.HasPrefix(joined, "thread start --json "):
-		// t3 thread start --json [--provider <instance> --model <model>] <project> -
-		rest, flags := args[3:], map[string]string{}
+		// t3 thread start --json [--provider <instance> --model <model> [--option <id>=<value>]...] <project> -
+		rest, flags, opts := args[3:], map[string]string{}, []string{}
 		for len(rest) > 2 && strings.HasPrefix(rest[0], "--") {
-			flags[rest[0]], rest = rest[1], rest[2:]
+			if rest[0] == "--option" {
+				opts = append(opts, rest[1])
+			} else {
+				flags[rest[0]] = rest[1]
+			}
+			rest = rest[2:]
 		}
-		if len(rest) != 2 || rest[1] != "-" || (flags["--provider"] == "") != (flags["--model"] == "") || len(flags) > 2 {
+		if len(rest) != 2 || rest[1] != "-" || (flags["--provider"] == "") != (flags["--model"] == "") || len(flags) > 2 ||
+			(len(opts) > 0 && flags["--provider"] == "") {
 			return nil, errors.New("t3 thread: unexpected arguments " + joined)
 		}
 		project := rest[0]
-		if _, err := f.startModel(project, flags["--provider"], flags["--model"]); err != nil {
+		ran, err := f.startModel(project, flags["--provider"], flags["--model"])
+		if err != nil {
 			return nil, errors.New("t3 thread: " + err.Error())
 		}
+		// The command line signs in at full access and passes no mode: the project's default, full access.
+		f.launches = append(f.launches, "cli "+ran+" "+cmp.Or(strings.Join(opts, ","), "-")+" full-access/default")
 		f.starts = append(f.starts, project+" "+stdin)
 		return json.Marshal(map[string]any{"threadId": cmp.Or(f.startID, "thr-new"), "projectId": project, "runId": "run-9"})
 	}

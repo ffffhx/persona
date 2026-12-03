@@ -71,7 +71,7 @@ type nodePackage struct {
 	// Fallback: not of the hub's version (the newest release this manager drives).
 	Fallback   bool
 	goos, arch string
-	// edition is the edition a fetched release build must be (the manager's own); "" for a local or development build.
+	// edition is the expected edition of a fetched release or Manager build.
 	edition nodeproto.Edition
 	path    string // a file on this machine; "" until fetched
 	// A fetched one: <base>/<dir>/<file.Name>, of release build; dir also names its cache directory.
@@ -961,17 +961,18 @@ func (d *Devices) downloadPackage(ctx context.Context, p nodePackage, bin, entry
 		return err
 	}
 	client = idleHTTPClient(client, packageDownloadIdle)
+	manifest := &update.Manifest{Version: p.Version, Build: p.build, Edition: p.edition.Marker()}
 	var got string
 	if p.flat && update.ReleaseBase(p.base, p.Version) != "" {
 		// GitHub's moving base would redirect the legacy <version>/<file> path to a duplicate-version URL.
 		// Go straight to the release's own tag, retaining DownloadRelease's missing-tag fallback.
-		got, err = update.DownloadRelease(ctx, client, p.base, &update.Manifest{Version: p.Version, Build: p.build}, p.file, stage)
+		got, err = update.DownloadRelease(ctx, client, p.base, manifest, p.file, stage)
 	} else {
 		got, err = update.Download(ctx, client, p.base+"/"+url.PathEscape(p.dir), p.file, stage) // size, sha256, binary_sha256
 		if p.flat && update.IsNotFound(err) {
 			// No dl/<version>/ there: the file beside latest.json, checked against the same manifest; a release
 			// published since the lookup is said as such (#9263).
-			got, err = update.DownloadRelease(ctx, client, p.base, &update.Manifest{Version: p.Version, Build: p.build}, p.file, stage)
+			got, err = update.DownloadRelease(ctx, client, p.base, manifest, p.file, stage)
 		}
 	}
 	if err != nil {
@@ -1051,8 +1052,6 @@ func checkPackageBuild(ctx context.Context, path string, p nodePackage) error {
 	if err := checkPackagePlatform(path, p.goos, p.arch, p.Program); err != nil {
 		return err
 	}
-	// A fetched release build is of this manager's edition (lookupPackage fetches for no other node). A development
-	// build names none: the hub built it for the commit it confirmed.
 	if p.edition != "" {
 		if err := checkPackageEdition(path, p.edition); err != nil {
 			return err

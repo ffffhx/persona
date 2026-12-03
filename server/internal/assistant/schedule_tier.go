@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -21,12 +22,45 @@ import (
 // taskTierBinding is what tier runs on now when a task's own conversation starts on machine: the picked candidate's
 // launcher, model, effort and permission mode. Unknown tiers fail with the profile's tier list (err_tier_not_found).
 func (s *Service) taskTierBinding(ctx context.Context, tier, machine string) (ModelBinding, error) {
-	pick, err := s.pickTierCandidate(ctx, tier, tierFacts{Machine: machine})
+	return s.resolveTaskTier(ctx, tier, machine, false)
+}
+
+func (s *Service) resolveTaskTier(ctx context.Context, tier, machine string, requireCatalog bool) (ModelBinding, error) {
+	ctx = withSettingsMemo(withLauncherPurpose(ctx, "assistant"))
+	pick, err := s.pickTierCandidate(ctx, tier, tierFacts{Machine: machine, scheduledChat: true, requireTaskCatalog: requireCatalog})
 	if err != nil {
 		return ModelBinding{}, err
 	}
 	c := pick.Tier.first()
 	return ModelBinding{Provider: launcherProvider(c.Launcher), Model: c.Model, Effort: c.Effort, PermissionMode: c.PermissionMode}, nil
+}
+
+// Use the direct task launcher's machine check before ranking. Otherwise the picker can
+// prefer a healthy terminal launcher to an assistant-compatible fallback in the same tier.
+func (s *Service) taskTierCandidates(ctx context.Context, tier, machine string, candidates []TierCandidate, requireCatalog bool) ([]TierCandidate, error) {
+	names := make([]string, 0, len(candidates))
+	for _, c := range candidates {
+		names = append(names, c.Launcher)
+	}
+	_, fits, known := s.taskLauncherCatalog(ctx, machine, names...)
+	if !known && requireCatalog {
+		return nil, i18n.Err("assistant-schedule.execution_launcher_unverified", i18n.Args{"tier": tier, "machine": machine})
+	}
+	var eligible []TierCandidate
+	for _, c := range candidates {
+		// External adapters only serve explicit main-chat picks. An unreadable catalog at
+		// dispatch cannot establish that a previously saved launcher disappeared (#19241).
+		if externalProvider(launcherProvider(c.Launcher)) {
+			continue
+		}
+		if !known || slices.ContainsFunc(fits, func(l ConfiguredLauncher) bool { return l.Name == c.Launcher }) {
+			eligible = append(eligible, c)
+		}
+	}
+	if len(eligible) == 0 {
+		return nil, i18n.Err("assistant-schedule.tier_no_assistant", i18n.Args{"tier": tier, "machine": machine, "launchers": strings.Join(names, ", ")})
+	}
+	return eligible, nil
 }
 
 // taskBinding is what t's own conversation runs on: its tier's pick when it names one, else its model record over
@@ -36,6 +70,38 @@ func (s *Service) taskBinding(ctx context.Context, t Task, machine string) (Mode
 		return s.taskTierBinding(ctx, t.Tier, machine)
 	}
 	return s.resolveModel(ctx, "task."+t.ID)
+}
+
+// scheduleToolTier returns the requested replacement. Omitting all fields preserves the existing tier.
+func scheduleToolTier(tier, launcher, model, effort *string) (*string, error) {
+	pins := nonEmpty(launcher) || nonEmpty(model) || nonEmpty(effort)
+	if tier == nil && !pins {
+		return nil, nil
+	}
+	name := ""
+	if tier != nil {
+		name = strings.TrimSpace(*tier)
+	}
+	if name != "" && pins {
+		return nil, i18n.Err("assistant-schedule.tier_with_model")
+	}
+	return &name, nil
+}
+
+// saveToolTier validates and commits a tier and the cleared model record together. The caller
+// has released the schedule lock; the commit rechecks the task and binding against this snapshot.
+func (s *Service) saveToolTier(ctx context.Context, before *Task, task Task) error {
+	raw := map[string]json.RawMessage{"tier": jsonStringOrNull(&task.Tier)}
+	var old Task
+	if before != nil {
+		old = *before
+	}
+	task.Tier = old.Tier
+	edit, err := s.prepareTaskExecutionEdit(ctx, old, &task, raw)
+	if err != nil {
+		return err
+	}
+	return s.commitTaskExecutionEdit(ctx, before, task, edit)
 }
 
 // patchTaskTier applies a task body's tier to t and says whether it changed: "tier" sets it ("" clears it) and may

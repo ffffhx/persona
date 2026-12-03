@@ -174,6 +174,7 @@ class AssistantOverviewTest {
         val noteOnlyTask = Todo(
             id = "t-note",
             title = "Draft architecture doc",
+            origin = "main",
             notes = "Outline caching strategy\nMore details",
             createdAt = recent,
             updatedAt = recent,
@@ -205,7 +206,7 @@ class AssistantOverviewTest {
 
         val parkedItem = overview.externalItems.first { it.id == "t-parked" }
         assertTrue(parkedItem.passiveExternal)
-        assertEquals(OverviewSummary.ExternalWait("Waiting on partner sign-off"), parkedItem.summary)
+        assertEquals(OverviewSummary.ExternalWait("Waiting on partner sign-off", parkedTask.wait), parkedItem.summary)
 
         assertEquals(1, overview.standaloneAgents.size)
         assertEquals("manual-1", overview.standaloneAgents.single().session.sessionId)
@@ -422,10 +423,11 @@ class AssistantOverviewTest {
         assertEquals(listOf("t-parked"), overview.externalItems.map { it.id })
 
         assertEquals(
-            setOf("t-active", "t-bg-wait", "t-undispatched", "t-needs-start-view", "t-needs-start-plan", "t-orphaned"),
+            setOf("t-active", "t-bg-wait", "t-needs-start-view", "t-needs-start-plan", "t-orphaned"),
             overview.activeItems.map { it.id }.toSet(),
         )
-        assertEquals(TriageStatus.NotStarted, overview.activeItems.first { it.id == "t-undispatched" }.steps.single().status)
+        assertEquals(listOf("t-undispatched"), overview.notStarted.map { it.todo.id })
+        assertEquals(TriageStatus.NotStarted, overview.notStarted.single().status)
 
         val details = partitionRunningDetails(
             running = running,
@@ -439,12 +441,13 @@ class AssistantOverviewTest {
             setOf("t-queued-after", "t-queued-view"),
             details.queued.map { it.entry.todo.id }.toSet(),
         )
-        assertEquals(TriageStatus.NotStarted, details.active.filterIsInstance<RunningEntry.Task>().first { it.todo.id == "t-undispatched" }.status)
+        assertEquals(listOf("t-undispatched"), details.notStarted.map { it.todo.id })
+        assertEquals(TriageStatus.NotStarted, details.notStarted.single().status)
         assertEquals(
             listOf("Build core package"),
             details.queued.first { it.entry.todo.id == "t-queued-after" }.waitingOnTitles,
         )
-        assertEquals(running.size, details.active.size + details.queued.size)
+        assertEquals(running.size, details.active.size + details.queued.size + details.notStarted.size)
     }
 
     @Test
@@ -807,6 +810,9 @@ class AssistantOverviewTest {
         )
 
         val lookup = { key: SessionKey -> if (key == worker.key) worker else null }
+        assertEquals(listOf("task:t-dep-open"), entries.running.map { it.key })
+        assertEquals(listOf("task:t-explicit-park"), entries.parked.map { it.key })
+
         val overview = buildRunningOverview(entries.running, todos, lookup, now = now)
         val details = partitionRunningDetails(entries.running, todos, lookup, now = now)
 
@@ -814,12 +820,19 @@ class AssistantOverviewTest {
         assertEquals(listOf("t-dep-open"), overview.activeItems.map { it.id })
         assertEquals(0, overview.queuedCount)
         assertTrue(overview.queuedItems.isEmpty())
-        assertEquals(1, overview.externalCount)
-        assertEquals(listOf("t-explicit-park"), overview.externalItems.map { it.id })
-        assertTrue(overview.externalItems.single().passiveExternal)
-        assertFalse(overview.externalItems.single().queued)
-
+        assertEquals(0, overview.externalCount)
         assertTrue(details.queued.isEmpty())
-        assertTrue(details.active.any { it is RunningEntry.Task && it.todo.id == "t-explicit-park" })
+
+        // Direct buildRunningOverview call still classifies explicit generic park as passiveExternal, never queued
+        val directOverview = buildRunningOverview(
+            entries.running + entries.parked,
+            todos,
+            lookup,
+            now = now,
+        )
+        assertEquals(0, directOverview.queuedCount)
+        assertEquals(listOf("t-explicit-park"), directOverview.externalItems.map { it.id })
+        assertTrue(directOverview.externalItems.single().passiveExternal)
+        assertFalse(directOverview.externalItems.single().queued)
     }
 }

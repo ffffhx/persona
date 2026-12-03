@@ -268,6 +268,7 @@ var builtinTools = map[string]toolrisk.Class{
 	"task_gates":        localWrite,
 	"task_get":          readOnly,
 	"task_links":        localWrite,
+	"task_list":         readOnly,
 	"task_reopen":       localWrite,
 	"task_update":       localWrite,
 

@@ -85,13 +85,13 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		Note                  string        `json:"note"`
 		// The conclusion card's (conclusion.go): accepted's outcome (done, or cannot be done), its one sentence of why and
 		// its one link; needs_user's concise first-screen headline, optional collapsible evidence_detail, and recommended option.
-		Outcome        string `json:"outcome"`
-		Headline       string `json:"headline"`
-		Reason         string `json:"reason"`
+		Outcome        string          `json:"outcome"`
+		Headline       string          `json:"headline"`
+		Reason         string          `json:"reason"`
 		EvidenceDetail string          `json:"evidence_detail"`
 		VisualEvidence *visualEvidence `json:"visual_evidence"`
 		Link           string          `json:"link"`
-		Recommend      string `json:"recommend"`
+		Recommend      string          `json:"recommend"`
 		// needs_user's deadline and whether its recommendation can be undone (#3127, decision_deadline.go).
 		Deadline   string `json:"deadline"`
 		Reversible *bool  `json:"reversible"`

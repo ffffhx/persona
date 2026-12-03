@@ -211,5 +211,6 @@
   "orca_unsupported": "This Orca chat can’t do that, so nothing was changed.",
   "launcher_incompatible": "This launcher can’t run this kind of conversation. Choose a compatible launcher in Settings › Model configuration.",
   "inbox_launcher_unsupported": "Inbox AI twin runs require a compatible built-in launcher (Claude Code, Codex, TRAE CLI, or a verified built-in companion). Choose one in Settings › Model configuration › AI twin runs.",
+  "traex_assistant_origin": "TRAE CLI needs a confirmed assistant, scheduled task or Inbox conversation.",
   "traex_inbox_only": "TRAE CLI headless execution is only supported for Inbox AI twin runs. Choose another launcher for this conversation."
 }

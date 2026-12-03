@@ -7,10 +7,20 @@
   "verify_snapshot": "Verify the SHA-256 of every listed file and check that the previous programs match the recorded version.",
   "park_and_restore": "On the original PostgreSQL cluster, run each database’s park_command, then restore_command. Keep the renamed databases for diagnosis. If a restore fails, keep the services stopped and inspect the PostgreSQL error before retrying.",
   "restore_programs": "Restore the files under runtime to the same locations in the installation home. Put back the previous programs. Verify that every database is at its recorded predecessor generation.",
-  "retire_attempt": "After verifying the restore, move attempt.json, recovery.json and any pending.json or pending.json.watch out of their live locations together. Preserve them with the recovery evidence. Start the previous programs and check that they serve the restored data.",
-  "manager_blocked": "See the local Manager recovery checklist at {path}.",
+  "retire_attempt": "After verifying the restore, move attempt.json, any legacy recovery.json, and any pending.json or pending.json.watch out of their live locations together. Preserve them with the recovery evidence. Start the previous programs and check that they serve the restored data.",
+  "manager_blocked": "See the local Manager upgrade record at {path}.",
   "manager_compatibility": "The Manager cannot write to this database. See {path}.",
   "manager_compatibility_next_step": "Start a Manager that supports the recorded database generation, or restore a compatible database before starting this Manager.",
   "stop_standalone_writers": "Stop this Manager and its supervisors. Preserve the install journal, current programs, and this manifest before changing the installation.",
-  "retire_standalone_attempt": "After verifying the restore, move attempt.json, recovery.json and the Manager's .manager-update-active.json, if present, out of their live locations. Preserve them with the recovery evidence. Start the restored Manager and check that it serves the restored data."
+  "retire_standalone_attempt": "After verifying the restore, move attempt.json, any legacy recovery.json, and the Manager's .manager-update-active.json, if present, out of their live locations. Preserve them with the recovery evidence. Start the restored Manager and check that it serves the restored data.",
+  "check_journal": "A controlled upgrade needs attention. Check the local record at {path}.",
+  "check_config": "The Hub configuration could not be read.",
+  "check_database_address": "The Hub configuration has no database address.",
+  "check_declaration": "The candidate's database compatibility declaration could not be checked.",
+  "check_hub_database": "The Hub database or its migration history could not be read.",
+  "check_manager_database": "The built-in Manager database, configuration, or migration history could not be read.",
+  "check_predecessor": "A database has not reached the generation this update requires.",
+  "check_write_window": "This build does not support reading and writing the {track} database at generation {generation}.",
+  "check_controlled": "This build requires a database cutover. Install it through the Hub's controlled update.",
+  "check_candidate": "The candidate could not report a startup verdict. Run upgrade check using a build that supports it."
 }

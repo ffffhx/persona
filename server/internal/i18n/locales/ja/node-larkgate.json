@@ -9,6 +9,7 @@
   "original": "元のメッセージ：{text}",
   "mentions": "メンション：{mentions}",
   "outgoing": "本文：\n{text}",
+  "download_local": "Lark の添付ファイルをこのコンピュータにダウンロードします。",
   "script_write": "このスクリプトには書き込み操作が含まれます。",
   "script_unknown": "このスクリプトには承認が必要なツールが含まれます。Persona は書き込みが行われるか判断できません。",
   "command_unknown": "このコマンドが書き込みを行うか、Persona は判断できません。",

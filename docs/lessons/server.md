@@ -2572,8 +2572,8 @@ A repeatable-read transaction can take its snapshot while waiting in `pg_advisor
 
 A watchdog can read a pre-commit attempt just as the candidate is about to commit. The two paths take the same
 install journal lock and persist either the rollback claim or `may_commit` before acting. A subsequent process
-can resume the winning transition by attempt ID. Keep the local recovery checklist beside the journal so the
-operator still has the backup and program locations if the journal cannot be read.
+can resume the winning transition by attempt ID. Record the local recovery instructions in the same atomic write
+as the rollback fence. Inspection can then report the last durable phase without touching the journal.
 
 ## Notification choices must bind to complete, current options (#5113)
 

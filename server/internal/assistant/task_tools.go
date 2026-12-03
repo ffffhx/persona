@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"strconv"
 	"strings"
 
+	taskview "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 )
@@ -15,7 +18,7 @@ import (
 // The Task Kernel tools join the ordinary assistant catalog while the experiment is on.
 // Existing planning, review and legacy to-do tools are registered independently.
 var taskKernelToolNames = []string{
-	"task_get", "task_create", "task_update", "task_complete", "task_reopen", "task_delete",
+	"task_list", "task_get", "task_create", "task_update", "task_complete", "task_reopen", "task_delete",
 	"task_gates", "task_links", "task_decisions", "task_external_run",
 }
 
@@ -25,6 +28,8 @@ type taskToolTarget struct {
 
 func (s *Service) toolKernelTask(ctx context.Context, machine, self, name string, args json.RawMessage) (string, error) {
 	switch name {
+	case "task_list":
+		return s.toolTaskList(ctx, args)
 	case "task_get":
 		return s.toolTaskGet(ctx, args)
 	case "task_create":
@@ -46,6 +51,63 @@ func (s *Service) toolKernelTask(ctx context.Context, machine, self, name string
 	default:
 		return "", fmt.Errorf("unknown tool %s", name)
 	}
+}
+
+func (s *Service) toolTaskList(ctx context.Context, args json.RawMessage) (string, error) {
+	var in struct {
+		Filter assistantwire.TaskListFilter  `json:"filter"`
+		Query  string                        `json:"query"`
+		Limit  *int                          `json:"limit"`
+		Cursor *assistantwire.TaskPageCursor `json:"cursor"`
+	}
+	if err := decodeTaskToolArgs(args, &in); err != nil {
+		return "", err
+	}
+	filter := in.Filter
+	switch filter {
+	case "":
+		filter = assistantwire.TaskListFilterActive
+	case "all":
+		filter = assistantwire.TaskListFilterAll
+	}
+	q := url.Values{"filter": {string(filter)}}
+	if in.Limit != nil {
+		q.Set("limit", strconv.Itoa(*in.Limit))
+	}
+	if in.Cursor != nil {
+		q.Set("cursor", in.Cursor.String())
+	}
+	page, err := assistantwire.ReadTaskPage(q)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", assistantwire.TaskPageErrorCode(err), err)
+	}
+
+	cfg, _ := s.settingsLastGood(ctx)
+	rows, err := s.collectTodoReadRows(ctx, false, false, nil, zoneOf(cfg.Timezone))
+	if err != nil {
+		return "", err
+	}
+	p := s.projectTodoReads(ctx, rows, s.todoViewNow(), nil, cfg, false, false)
+	if p.err != nil {
+		return "", p.err
+	}
+	applyTodoProjection(rows, p)
+
+	result := assistantwire.TaskList{Tasks: make([]assistantwire.TaskSummary, 0, len(rows))}
+	query := strings.ToLower(strings.TrimSpace(in.Query))
+	for _, row := range rows {
+		summary := s.taskSummary(row)
+		taskview.Count(&result.Counts, summary.Phase)
+		if !page.Matches(summary.Phase) {
+			continue
+		}
+		if query != "" && !strings.Contains(strings.ToLower(row.Title), query) && !strings.Contains(strings.ToLower(row.Notes), query) {
+			continue
+		}
+		result.Tasks = append(result.Tasks, summary)
+	}
+	result.Tasks, result.NextCursor = page.Slice(result.Tasks, false)
+	return taskToolJSON(result, nil)
 }
 
 func (s *Service) toolTaskGet(ctx context.Context, args json.RawMessage) (string, error) {

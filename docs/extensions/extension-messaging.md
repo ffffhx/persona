@@ -81,7 +81,7 @@ Every other route is capability-gated: clients do not call optional endpoints or
 }
 ```
 
-For Go extensions, `sdk/go/ext` provides `ext.MessagingProvider` (the three minimal methods) plus optional interfaces (`ext.MessagingSender`, `ext.MessagingReadReporter`, `ext.MessagingPinnedProvider`, `ext.MessagingAccountsProvider`, `ext.MessagingIdentityProvider`, `ext.MessagingMediaProvider`), `ext.MessagingCapabilities`, `ext.MessagingHandler`, and `ext.MountMessaging`. Unimplemented optional routes return HTTP `501` with `{"code": "unsupported"}`.
+For Go extensions, `sdk/go/ext` provides `ext.MessagingProvider` (the three minimal methods) plus optional interfaces (`ext.MessagingSender`, `ext.MessagingReadReporter`, `ext.MessagingPinnedProvider`, `ext.MessagingAccountsProvider`, `ext.MessagingIdentityProvider`, `ext.MessagingMediaProvider`, `ext.MessagingMembersProvider`, `ext.MessagingProfileProvider`, `ext.MessagingChatOpener`), `ext.MessagingCapabilities`, `ext.MessagingHandler`, and `ext.MountMessaging`. Unimplemented optional routes return HTTP `501` with `{"code": "unsupported"}`.
 
 | Capability | Enables |
 | --- | --- |

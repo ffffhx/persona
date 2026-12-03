@@ -465,7 +465,7 @@ struct Index {
       PhoneSessionHeading({ model: this.detailModel, space: this.phoneSessionSpace, heading: this.phonePageName(), slim: true,
         expand: () => this.agentReadingHeader.reveal(this.readingHeaderOwner) }).layoutWeight(1)
       this.sessionMoreButton(true)
-    }.width('100%').constraintSize({ minHeight: AgentReadingHeader.slimHeight }).padding({ left: Tokens.spaceM, right: Tokens.spaceM, top: 2, bottom: 2 }).alignItems(VerticalAlign.Center)
+    }.width('100%').constraintSize({ minHeight: AgentReadingHeader.slimHeight }).padding({ left: Tokens.spaceM, right: Tokens.spaceM, top: 2, bottom: 2 }).alignItems(VerticalAlign.Center).backgroundColor(Colors.canvas)
   }
   @Computed get floatingDraftHeader(): boolean {
     return this.fullHeightPhone() && this.phoneTop === 'session' && !!this.longDraftIdentity &&
@@ -818,7 +818,9 @@ struct Index {
   }
   @Builder phoneHeader() {
     if (this.readingHeaderOwner) AgentReadingBar({state:this.agentReadingHeader,owner:this.readingHeaderOwner,
-      covered:():boolean=>this.readingHeaderCovered(),full:():void=>this.themedPhonePlaces(),slim:():void=>this.slimSessionHeader()})
+      covered:():boolean=>this.readingHeaderCovered(),
+      onHeightChange: (h: number) => { if (h > 0 && Math.abs(h - this.phoneHeaderHeight) > 0.5) this.phoneHeaderHeight = h; },
+      full:():void=>this.themedPhonePlaces(),slim:():void=>this.slimSessionHeader()})
     else this.themedPhonePlaces()
   }
   @Builder themedPhonePlaces() {
@@ -2024,6 +2026,9 @@ struct Index {
     if (!this.wide() && (this.collapsed || this.foldInspectorCollapsedRail)) {
       this.collapsed = false;
       this.foldInspectorCollapsedRail = false;
+    }
+    if (oldWide && !this.wide()) {
+      this.phoneHeaderHeight = 0;
     }
     if (oldWide !== this.wide() && this.wide() && this.model.section === 1 && this.stack.size() === 0 && this.model.sessions.length)
       this.openRow(this.model.sessions.find((row: ResourceRow) => row.key() === this.model.selected.key()) || this.model.sessions[0]);

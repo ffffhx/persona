@@ -21,9 +21,10 @@ const (
 )
 
 type dispatchSimilarityCandidate struct {
-	Todo Todo   `json:"-"`
-	Text string `json:"text"`
-	rank float64
+	Todo    Todo   `json:"-"`
+	Text    string `json:"text"`
+	subject string
+	rank    float64
 }
 
 func (s *Service) similarDispatch(ctx context.Context, task PlanTask, request *BriefRequest, todos []Todo) (Todo, bool) {
@@ -78,7 +79,7 @@ func (s *Service) dispatchSimilarityInput(task PlanTask, request *BriefRequest, 
 			}
 		}
 		if len(shared) >= 2 {
-			candidates = append(candidates, dispatchSimilarityCandidate{Todo: todo, Text: subject + "\n" + background})
+			candidates = append(candidates, dispatchSimilarityCandidate{Todo: todo, Text: subject + "\n" + background, subject: subject})
 			sharedGrams = append(sharedGrams, shared)
 			textSizes = append(textSizes, len(seen))
 		}
@@ -121,7 +122,12 @@ func judgeDispatchSimilarity(ctx context.Context, model jsonModel, proposed stri
 		return Todo{}, false, nil
 	}
 	candidate := candidates[result.Candidate-1]
-	for _, pair := range [][2]string{{proposed, result.ProposedEvidence}, {candidate.Text, result.ExistingEvidence}} {
+	// Notes can explain a task, but a checklist reference does not establish its scope.
+	subject := candidate.subject
+	if subject == "" {
+		subject = candidate.Text
+	}
+	for _, pair := range [][2]string{{proposed, result.ProposedEvidence}, {subject, result.ExistingEvidence}} {
 		quote := strings.TrimSpace(pair[1])
 		if utf8.RuneCountInString(quote) < 4 || !strings.Contains(pair[0], quote) {
 			return Todo{}, false, nil

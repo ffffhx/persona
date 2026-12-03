@@ -61,9 +61,10 @@ For approved recurring work advancing a supervised to-do, pass its explicit `tod
       "type": ["string", "null"],
       "description": "end time (RFC 3339 or 30m/2h/1d); after it the task turns off and records a skipped run. null clears, omit keeps; a one-off ignores it"
     },
+    "tier": { "type": "string", "description": "own chat's profile tier; replaces launcher/model/effort" },
     "launcher": {
       "type": "string",
-      "description": "own launcher instead of Main chat's (a name on the computer runs start on); needs new_conversation: true. Empty follows Main chat again; omit keeps"
+      "description": "own chat's launcher; empty follows Main chat, omit keeps"
     },
     "model": {
       "type": "string",
@@ -72,7 +73,7 @@ For approved recurring work advancing a supervised to-do, pass its explicit `tod
     "effort": {
       "type": "string",
       "enum": ["low", "medium", "high", "xhigh", "max"],
-      "description": "Claude thinking effort (without a launcher, pins the current one); empty clears; omit keeps"
+      "description": "thinking effort; empty clears, omit keeps"
     }
   }
 }

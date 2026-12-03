@@ -815,11 +815,12 @@ func (s *Service) allOwnSettings() []ownSetting {
 			About: "the lines an execution Agent's start is checked against on every computer: enabled, load_per_core, min_memory_bytes, " +
 				"max_claude_procs, max_swap_percent (and the hub machine's own hub_* lines, per-machine overrides), and the per-direction cap. " +
 				"direction_cap_by_direction keys are a supervisor conversation id or a direction's displayed name and win over " +
-				"direction_cap_by_project, which wins over direction_cap and the code default. launcher_groups (none by default) caps " +
+				"direction_cap_by_project, which wins over direction_cap. The global direction_cap defaults to 0 (unlimited); " +
+				"only a positive value limits one direction. launcher_groups (none by default) caps " +
 				"running tasks across launchers that share one budget, on every computer: each {name, launchers (exact launcher names), " +
 				"cap}, a launcher in one group at most; a task held by a full group stays queued until it has room. " +
 				"Get first and send the whole object",
-			Value: "the full AdmissionSettings JSON object from get; a nil pointer keeps the code default, every set line must be positive"},
+			Value: "the full AdmissionSettings JSON object from get; a nil pointer keeps the code default, direction_cap accepts 0 (unlimited) or a positive cap, every other set line must be positive"},
 			get: s.getAdmission,
 			set: s.setAdmission},
 		// Dashboards (#15017, pages_tool.go): read only. The owner turns it on in Settings › Assistant; a change from

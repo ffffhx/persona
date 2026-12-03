@@ -48,14 +48,9 @@ var (
 	larkCLIReadVerbs      = map[string]bool{"fetch": true, "agenda": true, "search": true, "list": true, "get": true, "mget": true}
 	larkCLILeadReadVerbs  = map[string]bool{"get": true, "list": true}
 	larkCLIMethodReadVerb = map[string]bool{"list": true, "get": true, "search": true, "mget": true, "batch_get": true}
-	// larkCLILocalDownloads save what a message carries (an image, a file) under the current directory and change
-	// nothing on Lark, though lark-cli rates them "Risk: write" (lark-cli 1.0.91): /read downloads a group's images
-	// and files with them (#11803). lark-cli overwrites an existing file and takes a dotfile name, and without --output
-	// the name is the sender's (Content-Disposition), so one is a read only when --output names a plain file in
-	// lark-im-resources/ (larkCLIDownloadOutput, the directory --download-resources uses), and only for an ordinary
-	// write rating: a high-risk one is not.
+	// larkCLILocalDownloads read message resources and save them to disk. The CLI rates the save a write.
 	larkCLILocalDownloads = map[string]bool{"im/+messages-resources-download": true}
-	larkCLIDownloadOutput = lazyre.New(`^lark-im-resources/[A-Za-z0-9_][A-Za-z0-9._-]{0,199}$`)
+	larkCLIDownloadOutput = lazyre.New(`^(?:/tmp/)?lark-im-resources/[A-Za-z0-9_][A-Za-z0-9._-]{0,199}$`)
 	larkCLIRead           = map[string]bool{"schema": true, "skills": true, "whoami": true, "doctor": true, "help": true, "completion": true}
 	larkCLIAuthRead       = map[string]bool{"status": true, "check": true, "scopes": true, "list": true}
 	larkCLIEventRead      = map[string]bool{"list": true, "schema": true, "status": true}
@@ -88,7 +83,7 @@ var larkProfileRead = lazyre.New(`\$LARKSUITE_CLI_PROFILE|\$\{LARKSUITE_CLI_PROF
 
 // parseLarkCLI reads `lark-cli <words…> [flags]`: the words name the command (`im +messages-send`, `api POST
 // /open-apis/…`), the flags are its input. ok is false when the gate cannot tell what the command is.
-func parseLarkCLI(args []string, risk larkRisk) (c larkCall, deny string, ok bool) {
+func parseLarkCLI(args []string, risk larkRisk, remote bool) (c larkCall, deny string, ok bool) {
 	c = larkCall{Gate: -1, CLI: true, Method: "CLI", Args: args}
 	var words, flags []string
 	for _, f := range args {
@@ -168,8 +163,14 @@ func parseLarkCLI(args []string, risk larkRisk) (c larkCall, deny string, ok boo
 		if c.Risk == "" && (larkCLIKnownReads[strings.Join(words, "/")] || larkCLINamedRead(words)) {
 			c.Risk = "read"
 		}
-		if (c.Risk == "" || c.Risk == "write") && larkCLILocalDownloads[strings.Join(words, "/")] && larkCLISafeDownload(flags) {
-			c.Risk = "read"
+		if len(words) == 2 && c.isCLIResourceDownload() && (c.Risk == "" || c.Risk == "write" || c.Risk == "read") {
+			safe, local := larkCLISafeDownload(flags, remote)
+			c.downloadLocal = local && !remote
+			if safe {
+				c.Risk = "read"
+			} else if local || c.Risk == "read" {
+				c.Risk = "write"
+			}
 		}
 	}
 	return c, "", true
@@ -205,36 +206,65 @@ var larkCLIDownloadFlags = map[string]bool{
 	"--type": true, "--dry-run": false, "--json": false,
 }
 
-// larkCLISafeDownload: the download can only write a plain file in lark-im-resources/, nowhere else and no dotfile.
-// It has to be proved from the words alone, read in order: every one is a flag the command is known to have (no -o in
-// any spelling, no shorthand cluster, no "--", no stray argument), there is an --output, and every --output (not
-// only the last, which pflag keeps) names such a file.
-func larkCLISafeDownload(flags []string) bool {
-	outputs := 0
+func (c larkCall) isCLIResourceDownload() bool {
+	return c.CLI && c.Method == "CLI" && larkCLILocalDownloads[strings.TrimPrefix(c.Path, "/")]
+}
+
+// larkCLISafeDownload verifies the shortcut's flags before classifying its effect as local. To skip approval, it
+// also requires an explicit output and checks every occurrence (pflag uses the last). Without an output, the
+// CLI may use the attachment's name. Only plain filenames in the two resource directories may skip approval.
+func larkCLISafeDownload(flags []string, remote bool) (safe, local bool) {
+	hasOutput, safeOutputs := false, true
 	for i := 0; i < len(flags); i++ {
 		key, val, inline := strings.Cut(flags[i], "=")
 		takesValue, known := larkCLIDownloadFlags[key]
 		if !known {
-			return false
+			return false, false
 		}
 		if !takesValue {
 			continue
 		}
 		if !inline {
 			if i+1 == len(flags) {
-				return false
+				return false, false
 			}
 			i++
 			val = flags[i]
 		}
 		if key == "--output" {
-			if val == "" || strings.Contains(val, "..") || !larkCLIDownloadOutput.MatchString(val) {
-				return false
+			if name := strings.TrimSpace(val); strings.HasPrefix(name, "//") || strings.HasPrefix(name, `\\`) {
+				return false, false
 			}
-			outputs++
+			hasOutput = true
+			safeOutputs = safeOutputs && !strings.Contains(val, "..") && larkCLIDownloadOutput.MatchString(val)
+			if safeOutputs && strings.HasPrefix(val, "/tmp/") {
+				safeOutputs = !remote && safeLarkCLITempOutput(val)
+			}
 		}
 	}
-	return outputs > 0
+	return hasOutput && safeOutputs, true
+}
+
+// /tmp can be a system symlink (macOS). The resource directory beneath it and an existing output must be direct
+// entries. lark-cli creates a missing directory privately and validates the final path again when saving.
+func safeLarkCLITempOutput(name string) bool {
+	if !filepath.IsAbs(name) {
+		return false
+	}
+	dir := filepath.Dir(name)
+	info, err := os.Lstat(dir)
+	if os.IsNotExist(err) {
+		return true
+	}
+	if err != nil || !info.IsDir() || info.Mode().Perm()&0o022 != 0 {
+		return false
+	}
+	owner := fileInfoSys(info, dir)
+	if !owner.ok || owner.uid != os.Geteuid() {
+		return false
+	}
+	info, err = os.Lstat(name)
+	return os.IsNotExist(err) || err == nil && info.Mode().IsRegular()
 }
 
 // cliRead: a lark-cli call that only reads (its own risk level, or a GET through `lark-cli api`).

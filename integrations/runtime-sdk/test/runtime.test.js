@@ -1514,6 +1514,42 @@ test('supervision_policy and assistant_environment are explicit assistant-only c
   assert.equal(noSend.hello.caps.assistant_environment, undefined)
 })
 
+test('remote_agent is an explicit assistant-only capability that excludes a local environment and listening', async (t) => {
+  const remote = await startFakeNode(t)
+  const rt = createRuntime(
+    minimal({ start: async () => ({ session: { session_id: 's1', status: 'idle' } }), send: async () => {} }),
+    { runtime: 'remote-like', socketPath: remote.path, retryMs: 20, assistant: true, remoteAgent: true },
+  )
+  t.after(() => rt.stop())
+  rt.start()
+  await remote.ready
+  assert.equal(remote.hello.caps.assistant, true)
+  assert.equal(remote.hello.caps.remote_agent, true)
+  assert.equal(remote.hello.caps.assistant_environment, undefined)
+
+  const plain = await startFakeNode(t)
+  const local = createRuntime(
+    minimal({ start: async () => ({ session: { session_id: 's1', status: 'idle' } }), send: async () => {} }),
+    { runtime: 'local-like', socketPath: plain.path, retryMs: 20, assistant: true },
+  )
+  t.after(() => local.stop())
+  local.start()
+  await plain.ready
+  assert.equal(plain.hello.caps.remote_agent, undefined, 'absent unless explicitly opted in')
+
+  const noAsst = await startFakeNode(t)
+  const nonAsst = createRuntime(minimal(), { runtime: 'plain', socketPath: noAsst.path, retryMs: 20, remoteAgent: true })
+  t.after(() => nonAsst.stop())
+  nonAsst.start()
+  await noAsst.ready
+  assert.equal(noAsst.hello.caps.remote_agent, undefined, 'never advertised without assistant')
+
+  assert.throws(() => createRuntime(minimal(), { runtime: 'x', assistant: true, remoteAgent: true, assistantEnvironment: true }),
+    /remoteAgent and assistantEnvironment cannot be combined/)
+  assert.throws(() => createRuntime(minimal(), { runtime: 'x', assistant: true, remoteAgent: true, listen: { token: 't' } }),
+    /listening runtime cannot be a remote agent/)
+})
+
 test('hello carries codex_claims only when codexClaims names an app-server instance (#12571)', async (t) => {
   const plain = await startFakeNode(t)
   const unclaimed = createRuntime(minimal(), { runtime: 'plain', socketPath: plain.path, retryMs: 20 })

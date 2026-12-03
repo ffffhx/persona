@@ -55,7 +55,7 @@ struct PlanMark {
       } else {
         Circle().width(12).height(12).fill(Color.Transparent).stroke(Colors.planSecondary).strokeWidth(1).strokeDashArray([2, 2])
       }
-    }.width(14).height('20fp').accessibilityLevel('no')
+    }.width(14).height(Tokens.typeLineHeightVp('secondary', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).accessibilityLevel('no')
   }
 }
 
@@ -73,7 +73,7 @@ struct PlanStepLine {
       Text() {
         Span(this.title)
         if (!['completed', 'in_progress', 'pending'].includes(this.step.status)) Span(' · ' + stepState(this.step.status))
-      }.fontSize(Tokens.meta).minFontScale(Tokens.typeMinScaleFor(Tokens.meta)).maxFontScale(Tokens.interfaceScaleFor(Tokens.meta)).lineHeight('20fp').fontWeight(FontWeight.Normal)
+      }.fontSize(Tokens.typeSize('secondary', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).lineHeight(Tokens.typeLineHeightVp('secondary', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).fontWeight(FontWeight.Normal)
         .fontColor(this.step.status === 'in_progress' ? Colors.planCurrent : Colors.planSecondary)
         .layoutWeight(1).wordBreak(WordBreak.BREAK_WORD)
     }.width('100%').alignItems(VerticalAlign.Top).padding({ top: 4, bottom: 4 })
@@ -163,10 +163,10 @@ export struct ConversationPlanCard {
         if (this.running && this.shown.current) PlanMark({status:'in_progress',running:this.active})
         else SymbolGlyph(Symbols.spaces).fontSize('16vp').fontColor([Colors.secondary]).accessibilityLevel('no')
         Text(this.expanded ? tr('chat_execution_plan') : this.headline)
-          .fontSize(Tokens.progressBody).minFontScale(Tokens.typeMinScaleFor(Tokens.progressBody)).maxFontScale(Tokens.interfaceScaleFor(Tokens.progressBody)).lineHeight('21fp').fontColor(Colors.ink).fontWeight(FontWeight.Medium)
+          .fontSize(Tokens.typeSize('secondary', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).lineHeight(Tokens.typeLineHeightVp('secondary', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).fontColor(Colors.ink).fontWeight(FontWeight.Medium)
           .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
         if (this.countLabel) {
-          Text(this.shown.done + '/' + this.shown.total).fontSize(Tokens.caption).minFontScale(Tokens.typeMinScaleFor(Tokens.caption)).maxFontScale(Tokens.interfaceScaleFor(Tokens.caption)).fontColor(Colors.secondary)
+          Text(this.shown.done + '/' + this.shown.total).fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontFeature(Tokens.tabularNumerals).fontColor(Colors.secondary)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         SymbolGlyph(this.expanded ? Symbols.up : Symbols.down).fontSize('10vp').fontColor([Colors.secondary])
@@ -180,7 +180,7 @@ export struct ConversationPlanCard {
   build() {
     Column() {
       if (this.note) {
-        Text(this.note).fontSize(Tokens.caption).minFontScale(Tokens.typeMinScaleFor(Tokens.caption)).maxFontScale(Tokens.interfaceScaleFor(Tokens.caption)).fontColor(Colors.secondary).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(this.note).fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).lineHeight(Tokens.typeLineHeightVp('caption', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).fontColor(Colors.secondary).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%').padding({ left: Tokens.page, right: Tokens.page, top: Tokens.inset }).id('chat.plan.note')
       }
       if (this.expanded && this.shown.complete) {
@@ -195,10 +195,10 @@ export struct ConversationPlanCard {
         if (this.expanded) {
           Column() {
             if (this.loading) {
-              Text(tr('plan_loading_steps')).fontSize(Tokens.meta).minFontScale(Tokens.typeMinScaleFor(Tokens.meta)).maxFontScale(Tokens.interfaceScaleFor(Tokens.meta)).fontColor(Colors.secondary)
+              Text(tr('plan_loading_steps')).fontSize(Tokens.typeSize('secondary', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).lineHeight(Tokens.typeLineHeightVp('secondary', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).fontColor(Colors.secondary)
             } else if (this.unavailable) {
-              Text(tr('plan_steps_unavailable')).fontSize(Tokens.meta).minFontScale(Tokens.typeMinScaleFor(Tokens.meta)).maxFontScale(Tokens.interfaceScaleFor(Tokens.meta)).fontColor(Colors.secondary)
-              Button(tr('retry'), { buttonStyle: ButtonStyleMode.TEXTUAL }).minFontScale(Tokens.typeMinScale('bodyUi')).maxFontScale(Tokens.typeMaxScale('bodyUi')).fontColor(Colors.link).onClick(() => this.load())
+              Text(tr('plan_steps_unavailable')).fontSize(Tokens.typeSize('secondary', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).lineHeight(Tokens.typeLineHeightVp('secondary', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).fontColor(Colors.secondary)
+              Button(tr('retry'), { buttonStyle: ButtonStyleMode.TEXTUAL }).fontSize(Tokens.typeSize('buttonSecondary', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary')).fontColor(Colors.link).onClick(() => this.load())
             }
           }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 16, right: 16, bottom: 11 })
         }

@@ -47,12 +47,12 @@ func (k kept) in(line []byte) (json.RawMessage, bool) {
 
 // ownedMessage is message, read with its params and its result left in the line.
 type ownedMessage struct {
-	ID     string `json:"id,omitempty"`
-	Method string `json:"method,omitempty"`
-	Event  string `json:"event,omitempty"`
-	Params kept   `json:"params,omitempty"`
-	Result kept   `json:"result,omitempty"`
-	Error  *Error `json:"error,omitempty"`
+	ID     MessageID `json:"id,omitempty"`
+	Method string    `json:"method,omitempty"`
+	Event  string    `json:"event,omitempty"`
+	Params kept      `json:"params,omitempty"`
+	Result kept      `json:"result,omitempty"`
+	Error  *Error    `json:"error,omitempty"`
 }
 
 // unmarshalOwned is json.Unmarshal(line, m) for a line the caller owns and m at its zero value, with m.Params or
@@ -73,6 +73,6 @@ func unmarshalOwned(line []byte, m *message) bool {
 	if !ok {
 		return false
 	}
-	*m = message{ID: o.ID, Method: o.Method, Event: o.Event, Params: params, Result: result, Error: o.Error}
+	*m = message{ID: o.ID, Method: o.Method, Event: o.Event, Params: Marshaled(params), Result: Marshaled(result), Error: o.Error}
 	return true
 }

@@ -69,7 +69,7 @@ test('magnified project and Agent views keep symbols inside their slots and give
  }
  assert.match(projects, /this\.narrowOutline\(\)[\s\S]{0,120}Column\(\{space:3\}\)[\s\S]{0,110}Text\(line\.tree!\.title\)/);
  assert.match(projects, /GridRow\(\{columns:this\.narrowOutline\(\) \? 1 : 2/);
- assert.match(agents, /Text\(tr\(QUICK_LABELS\[key\]\)\)\.fontSize\(Tokens\.interfaceFontVp\(this\.compactRoot \? 14 : 15,\s*this\.environment\.fontScale\)\)/);
+ assert.match(agents, /Text\(tr\(QUICK_LABELS\[key\]\)\)\.fontSize\(Tokens\.interfaceFontVp\(this\.isCompact \? 13 : this\.compactRoot \? 14 : 15,\s*this\.environment\.fontScale\)\)/);
  assert.match(picker, /TextInput\(\{text:this\.address[^\n]+\.height\(PhoneStyle\.groupedRowHeight\(nativeEnvironment\.fontScale\)\)\.fontSize\(Tokens\.interfaceFontVp\(13,nativeEnvironment\.fontScale\)\)/);
  assert.match(launch, /width\(this\.agentSize\(144,181\.67\)\)\.height\(this\.machineCardHeight\(row\)\)/);
  assert.match(launch, /Wire\.text\(row\.data\(\),'hostname'\) \|\| tr\('online'\)/);

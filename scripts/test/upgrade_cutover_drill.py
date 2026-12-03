@@ -873,7 +873,7 @@ class Lab:
               "snapshot failure automatically restored the predecessor with all original data")
 
     def recovery(self, home):
-        diagnostic = home / "controlled-upgrade/recovery.json"
+        diagnostic = home / "controlled-upgrade/attempt.json"
 
         def blocked():
             return diagnostic.is_file() and read_json(diagnostic).get("phase") == "commit_unknown"
@@ -892,7 +892,7 @@ class Lab:
         previous, = map(Path, manifest["previous_programs"])
         require(previous.resolve().is_relative_to(self.directory) and digest(previous) == digest(self.root / "old"),
                 "verified predecessor from manifest")
-        diagnostic = read_json(home / "controlled-upgrade/recovery.json")
+        diagnostic = read_json(home / "controlled-upgrade/attempt.json")
         require(diagnostic["backup"] == str(archive), "recover from the fenced attempt's archive")
         for entry in manifest["databases"]:
             for step in ("park_command", "restore_command"):

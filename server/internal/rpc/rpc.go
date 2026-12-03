@@ -34,13 +34,16 @@ const (
 	writeOpMessage writeOpKind = "message"
 )
 
+// MessageID correlates an RPC request with its reply or resume exchange. Its wire form remains a JSON string.
+type MessageID string
+
 type message struct {
-	ID     string          `json:"id,omitempty"`
-	Method string          `json:"method,omitempty"`
-	Event  string          `json:"event,omitempty"`
-	Params json.RawMessage `json:"params,omitempty"`
-	Result json.RawMessage `json:"result,omitempty"`
-	Error  *Error          `json:"error,omitempty"`
+	ID     MessageID `json:"id,omitempty"`
+	Method string    `json:"method,omitempty"`
+	Event  string    `json:"event,omitempty"`
+	Params Marshaled `json:"params,omitempty"`
+	Result Marshaled `json:"result,omitempty"`
+	Error  *Error    `json:"error,omitempty"`
 	// line is the whole line, written already (Marshaled params); nothing else is set.
 	line []byte
 	// opKind and opName label the operation for write-budget diagnostics without changing the wire JSON.
@@ -58,7 +61,7 @@ func (m message) writeOp() (kind writeOpKind, op string) {
 	case m.Event != "":
 		return writeOpEvent, m.Event
 	case m.ID != "":
-		return writeOpReply, m.ID
+		return writeOpReply, string(m.ID)
 	default:
 		return writeOpMessage, ""
 	}
@@ -444,14 +447,14 @@ func (p *Peer) Serve(ctx context.Context, r io.Reader) error {
 			// Registered before the handler starts: a cancel right behind the request finds it.
 			hctx, cancel := context.WithCancel(context.WithValue(ctx, connKey{}, ctx))
 			p.mu.Lock()
-			if p.Limits.ConcurrentRequests > 0 && (len(p.running) >= p.Limits.ConcurrentRequests || p.running[m.ID] != nil || m.ID == "") {
+			if p.Limits.ConcurrentRequests > 0 && (len(p.running) >= p.Limits.ConcurrentRequests || p.running[string(m.ID)] != nil || m.ID == "") {
 				p.mu.Unlock()
 				cancel()
 				err := errors.New("rpc: runtime request budget exceeded")
 				p.Close(err)
 				return err
 			}
-			p.running[m.ID] = cancel
+			p.running[string(m.ID)] = cancel
 			p.mu.Unlock()
 			go p.handle(hctx, m)
 		case m.Event == cancelEvent:
@@ -467,17 +470,17 @@ func (p *Peer) Serve(ctx context.Context, r io.Reader) error {
 			}
 		case m.Event != "":
 			if p.OnEvent != nil {
-				p.OnEvent(m.Event, m.Params)
+				p.OnEvent(m.Event, json.RawMessage(m.Params))
 			}
 		case m.ID != "":
 			p.mu.Lock()
-			ch := p.pending[m.ID]
+			ch := p.pending[string(m.ID)]
 			if ch != nil {
 				ch <- m // publish the reply before WaitPending can observe its completion
 			}
-			delete(p.pending, m.ID)
-			delete(p.methods, m.ID)
-			lanesAnswer := m.ID == p.lanesCall
+			delete(p.pending, string(m.ID))
+			delete(p.methods, string(m.ID))
+			lanesAnswer := string(m.ID) == p.lanesCall
 			if lanesAnswer {
 				p.lanesCall = ""
 			}
@@ -487,7 +490,7 @@ func (p *Peer) Serve(ctx context.Context, r io.Reader) error {
 			if lanesAnswer && !framed && lanesAccepted(m) {
 				p.resumeGranted(resumeTokenOf(m))
 				sc, framed = p.framedInput(lr, act, maximum), true
-				go p.switchOutput(message{Event: lanesMethod, Params: lanesMarker})
+				go p.switchOutput(message{Event: lanesMethod, Params: Marshaled(lanesMarker)})
 			}
 		}
 	}
@@ -507,8 +510,8 @@ func (p *Peer) handle(ctx context.Context, m message) {
 	}
 	defer func() {
 		p.mu.Lock()
-		cancel := p.running[m.ID]
-		delete(p.running, m.ID)
+		cancel := p.running[string(m.ID)]
+		delete(p.running, string(m.ID))
 		p.mu.Unlock()
 		if cancel != nil {
 			cancel()
@@ -519,7 +522,7 @@ func (p *Peer) handle(ctx context.Context, m message) {
 	if p.OnRequest == nil {
 		err = fmt.Errorf("no handler for %s", m.Method)
 	} else {
-		res, err = p.OnRequest(ctx, m.Method, m.Params)
+		res, err = p.OnRequest(ctx, m.Method, json.RawMessage(m.Params))
 	}
 	out := message{ID: m.ID, opKind: writeOpReply, opName: m.Method}
 	var coded *Error
@@ -538,7 +541,7 @@ func (p *Peer) handle(ctx context.Context, m message) {
 	r := p.replyRoute(m.Method)
 	var werr error
 	if limit := p.writeLimit(); limit > 0 && out.Error == nil {
-		if size, ok := replyResultSize(m.ID, len(out.Result)); ok && size > limit {
+		if size, ok := replyResultSize(string(m.ID), len(out.Result)); ok && size > limit {
 			werr = p.writeTooLarge(writeOpReply, m.Method, size, limit)
 		}
 	}
@@ -769,7 +772,7 @@ func (p *Peer) Call(ctx context.Context, method string, params any, out any) err
 		if size, ok := callRawSize(id, method, len(raw)); ok && limit > 0 && size > limit {
 			return p.writeTooLarge(writeOpRequest, method, size, limit)
 		}
-		req = message{ID: id, Method: method, Params: raw}
+		req = message{ID: MessageID(id), Method: method, Params: raw}
 	}
 	writeObservation, err := p.writeContextObserved(ctx, req, p.lanes.request(method))
 	if err != nil {
@@ -840,7 +843,14 @@ func (p *Peer) notifyRoute(ctx context.Context, event string, params any, r rout
 	// with the same errors, so the line is the same without encoding them twice (a computer's session list each time
 	// it changes). An empty one is what json.Marshal says it is (an error).
 	if raw, ok := params.(json.RawMessage); ok && len(raw) > 0 {
-		return p.writeContext(ctx, message{Event: event, Params: raw}, r)
+		err := p.writeContext(ctx, message{Event: event, Params: Marshaled(raw)}, r)
+		if err != nil && !json.Valid(raw) {
+			// Keep the original RawMessage error rather than encoding/json's new named-type wrapper.
+			if _, rawErr := marshal(params); rawErr != nil {
+				return rawErr
+			}
+		}
+		return err
 	}
 	raw, err := marshal(params)
 	if err != nil {

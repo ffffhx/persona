@@ -54,9 +54,19 @@ const subscribe = (f: () => void) => {
   subscribers.add(f);
   if (subscribers.size === 1) {
     const generation = ++healthGeneration;
-    void import("./store").then(({ onHubEvent }) => {
-      if (generation === healthGeneration && subscribers.size) offHealth = onHubEvent("launcher_health", refreshHealthModels);
-    });
+    // Fire-and-forget health subscription: a missing/renamed export or a
+    // module-load failure must never become an unhandled rejection (many test
+    // suites mock ../lib/store with only the surface they use).
+    void import("./store")
+      .then(({ onHubEvent }) => {
+        if (generation === healthGeneration && subscribers.size && typeof onHubEvent === "function") {
+          offHealth = onHubEvent("launcher_health", refreshHealthModels);
+        }
+      })
+      .catch(() => {
+        // The launcher-health push subscription is optional; model lists still
+        // refresh through their explicit reads.
+      });
   }
   return () => {
     subscribers.delete(f);

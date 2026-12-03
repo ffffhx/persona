@@ -437,7 +437,8 @@ requires a pair of local quiesce and resume hooks. See [Web development updates]
 This section is for operators and release contributors. A standalone Manager checks its local install journal
 and its existing database generation before binding, configuring, or writing to the database. An incompatible
 generation leaves a local `controlled-upgrade/compatibility.json` diagnostic next to the installation's private
-configuration. An active recovery fence points to `controlled-upgrade/recovery.json`.
+configuration. An active recovery fence points to `controlled-upgrade/attempt.json` or the legacy recovery checklist
+when it is the only surviving record.
 
 The release's `manager_from_generation` declaration opts matching standalone databases into a stopped cutover.
 Use the Manager migration registry and write range described in [Hub updates](../operations/hub-update.md#stopped-database-backup-and-recovery).

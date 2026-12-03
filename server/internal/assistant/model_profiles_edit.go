@@ -111,7 +111,7 @@ func checkModelProfile(p *ModelProfile, stored []storedLauncher) error {
 				if agent == "" && slices.Contains([]string{"codex", "traex", "agy", "omp", "pi", "cursor"}, name) {
 					agent = name
 				}
-				if !permissionModeSupported(agent, 0, b.PermissionMode) {
+				if !permissionModeSupportedForPurpose(id, agent, 0, b.PermissionMode) {
 					return i18n.Err("assistant-models.err_permission_mode_unsupported")
 				}
 			}
@@ -330,7 +330,8 @@ func (s *Service) checkProfilePermissionModes(ctx context.Context, p ModelProfil
 		if id == "assistant" {
 			machine = s.settings(ctx).MachineID
 		}
-		if !slices.Contains(s.permissionModesForLauncher(ctx, machine, name, nil), b.PermissionMode) {
+		agent, listed := s.launcherPermissionModeDetails(ctx, machine, name, nil)
+		if !permissionModeSupportedForPurpose(id, agent, listed, b.PermissionMode) {
 			return i18n.Err("assistant-models.err_permission_mode_unsupported")
 		}
 	}

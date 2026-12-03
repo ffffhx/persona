@@ -105,19 +105,14 @@ type t3codeLaunched struct {
 }
 
 // launchPictures starts a thread in project p whose first message is text (may be empty) with pics, as `t3 thread
-// start` would: the provider and model sel (nil: the project's default model), the project's default mode, the
-// message's first line as its title.
+// start` would: st's provider, model and options (no selection: the project's default model), st's mode (none: the
+// project's default mode), the message's first line as its title.
 func (b *t3codeBridge) launchPictures(ctx context.Context, p t3codeProject, text string, pics []t3codePicture,
-	sel *t3codeModelSelection) (t3codeLaunched, error) {
+	st t3codeStart) (t3codeLaunched, error) {
 	var launched t3codeLaunched
 	err := b.withPictures(ctx, pics, func(m *t3codeMCP, attachments []map[string]any) error {
-		args := map[string]any{"projectId": p.ID, "title": t3codeLaunchTitle(text), "attachments": attachments}
-		if strings.TrimSpace(text) != "" {
-			args["message"] = text
-		}
-		if sel != nil {
-			args["modelSelection"] = map[string]any{"instanceId": sel.InstanceID, "model": sel.Model}
-		}
+		args := st.launchArgs(p, text)
+		args["attachments"] = attachments
 		return m.call(ctx, "t3_thread_launch", args, &launched)
 	})
 	return launched, err
@@ -136,11 +131,22 @@ func t3codeLaunchTitle(text string) string {
 	return strings.TrimSpace(string([]rune(line)[:79])) + "…"
 }
 
+// withFullAccess signs in at full access for what (its session's name says it: "pictures", "start") and hands the
+// session to do; the session is revoked however it ends.
+func (b *t3codeBridge) withFullAccess(ctx context.Context, what string, do func(m *t3codeMCP) error) error {
+	fa, err := b.signInFullAccess(ctx, what)
+	if err != nil {
+		return fmt.Errorf("signing in to T3 Code for the %s: %w", what, err)
+	}
+	defer fa.end(b.logf)
+	return do(fa.mcp)
+}
+
 // withPictures signs in at full access, uploads pics and hands their attachments to send. Uploads send did not take
 // are discarded, and the session is revoked however it ends.
 func (b *t3codeBridge) withPictures(ctx context.Context, pics []t3codePicture,
 	send func(m *t3codeMCP, attachments []map[string]any) error) error {
-	fa, err := b.signInFullAccess(ctx)
+	fa, err := b.signInFullAccess(ctx, "pictures")
 	if err != nil {
 		return fmt.Errorf("signing in to T3 Code for the pictures: %w", err)
 	}
@@ -185,15 +191,15 @@ var t3codeHTTP = &http.Client{Timeout: 60 * time.Second,
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 // signInFullAccess signs in to the MCP endpoint at full access through T3 Code's sign-in for MCP clients: it registers a
-// client named for this message, approves its sign-in at full access with a one-time pairing code from the t3 command
-// line, and exchanges the approval's code for the session's token.
-func (b *t3codeBridge) signInFullAccess(ctx context.Context) (*t3codeFullAccess, error) {
+// client named for this message (or start: what), approves its sign-in at full access with a one-time pairing code
+// from the t3 command line, and exchanges the approval's code for the session's token.
+func (b *t3codeBridge) signInFullAccess(ctx context.Context, what string) (*t3codeFullAccess, error) {
 	origin, err := url.Parse(b.mcp.endpoint)
 	if err != nil {
 		return nil, err
 	}
 	origin = &url.URL{Scheme: origin.Scheme, Host: origin.Host}
-	fa := &t3codeFullAccess{origin: origin, label: "Persona pictures " + newUUID()[:8]}
+	fa := &t3codeFullAccess{origin: origin, label: "Persona " + what + " " + newUUID()[:8]}
 
 	var client struct {
 		ClientID string `json:"client_id"`
@@ -370,6 +376,6 @@ func (fa *t3codeFullAccess) end(logf func(string, ...any)) {
 		err = errors.New("not listed")
 	}
 	if err != nil {
-		logf("t3code bridge: revoking the session it signed in with for pictures (%s): %v", fa.label, err)
+		logf("t3code bridge: revoking the full-access session it signed in with (%s): %v", fa.label, err)
 	}
 }

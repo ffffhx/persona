@@ -38,13 +38,9 @@ func TestInstallStateBeforeAndAfterCommitBoundary(t *testing.T) {
 	if err := store.MarkMayCommit(id); err != nil {
 		t.Fatal(err)
 	}
-	// The phase is authoritative if the process stopped before replacing the checklist.
-	if err := os.Remove(store.DiagnosticPath()); err != nil {
-		t.Fatal(err)
-	}
 	store = InstallStateAt(home)
 	status, err := store.Inspect()
-	if err != nil || status.Phase() != MayCommit() || status.AttemptID() != id || status.CandidateID() != intent.CandidateID() {
+	if err != nil || !status.BlocksRollback() || status.Phase() != MayCommit() || status.AttemptID() != id || status.CandidateID() != intent.CandidateID() {
 		t.Fatalf("restart lost the commit marker: %+v, %v", status, err)
 	}
 	if got, err := store.ClaimRollback(id); got != RollbackBlocked() || err != nil {
@@ -64,6 +60,15 @@ func TestInstallStateBeforeAndAfterCommitBoundary(t *testing.T) {
 	assertRecoveryDiagnostic(t, store, "committed", "persona-hub.prev")
 	if got, err := InstallStateAt(home).ClaimRollback(id); got != RollbackBlocked() || err != nil {
 		t.Fatalf("rollback after confirmed commit: %v, %v", got, err)
+	}
+	entries, err := os.ReadDir(store.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.Name() != attemptFile && entry.Name() != ".lock" {
+			t.Errorf("new attempt left a second record: %s", entry.Name())
+		}
 	}
 }
 
@@ -118,34 +123,6 @@ func TestInstallStateInterruptedWriteAndStaleAttempt(t *testing.T) {
 	}
 }
 
-func TestPreparedIntentPrecedesDiagnostic(t *testing.T) {
-	for _, blocked := range []string{attemptFile, diagnosticFile} {
-		t.Run(blocked, func(t *testing.T) {
-			home := t.TempDir()
-			store := InstallStateAt(home)
-			var reserved AttemptID
-			_, err := store.BeginCutover(testSwitchIntent(t, home), func(id AttemptID) error {
-				reserved = id
-				return os.Mkdir(store.path(blocked), 0o700)
-			})
-			if err == nil {
-				t.Fatal("write unexpectedly succeeded with a directory at its destination")
-			}
-			if err := os.Remove(store.path(blocked)); err != nil {
-				t.Fatal(err)
-			}
-			status, err := InstallStateAt(home).Inspect()
-			if blocked == attemptFile {
-				if err != nil || status.Phase() != NoAttempt() {
-					t.Fatalf("failed intent left recovery state %s: %v", status.Phase(), err)
-				}
-			} else if err != nil || status.Phase() != Prepared() || status.AttemptID() != reserved {
-				t.Fatalf("failed diagnostic lost the prepared intent: %s %s, %v", status.Phase(), status.AttemptID(), err)
-			}
-		})
-	}
-}
-
 func TestInstallStateInvalidAttemptRequiresRecovery(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -163,11 +140,6 @@ func TestInstallStateInvalidAttemptRequiresRecovery(t *testing.T) {
 		{"unknown phase", func(t *testing.T, path string) {
 			damageInstallRecord(t, path, func(r *installRecord) { r.Phase = "new_phase" })
 		}},
-		{"record missing", func(t *testing.T, path string) {
-			if err := os.Remove(path); err != nil {
-				t.Fatal(err)
-			}
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -184,11 +156,55 @@ func TestInstallStateInvalidAttemptRequiresRecovery(t *testing.T) {
 			if got, err := store.ClaimRollback(AttemptID{}); got != RollbackBlocked() || !errors.Is(err, ErrInstallState) {
 				t.Fatalf("rollback from invalid attempt: %v, %v", got, err)
 			}
-			assertRecoveryDiagnostic(t, store, "invalid_attempt", "backup", "local manager", "persona-hub.prev", "restore")
+			if _, err := os.Stat(store.path(legacyRecoveryFile)); !os.IsNotExist(err) {
+				t.Fatalf("inspection wrote a checklist for a damaged journal: %v", err)
+			}
 			if _, err := store.Begin(testSwitchIntent(t, home)); !errors.Is(err, ErrInstallState) {
 				t.Fatalf("another attempt replaced invalid evidence: %v", err)
 			}
 		})
+	}
+}
+
+func TestInspectLegacyJournalIsReadOnly(t *testing.T) {
+	t.Parallel()
+	for _, orphan := range []bool{false, true} {
+		home := t.TempDir()
+		store := InstallStateAt(home)
+		if err := os.Mkdir(store.dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		r := installRecord{Version: installFormat, AttemptID: newInstallID(), Phase: commitUnknown,
+			installMaterial: testSwitchIntent(t, home).material}
+		wantPhase := CommitUnknown()
+		path := store.path(attemptFile)
+		if orphan {
+			wantPhase = RecoveryBlocked()
+			path = store.path(legacyRecoveryFile)
+			r.Reason = "commit_unknown"
+		}
+		if err := writeInstallJSON(path, r); err != nil {
+			t.Fatal(err)
+		}
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, err := store.Inspect()
+		if status.Phase() != wantPhase || status.AttemptID().id != r.AttemptID || !status.BlocksRollback() ||
+			errors.Is(err, ErrInstallState) != orphan || store.DiagnosticPath() != path {
+			t.Fatalf("legacy inspection: phase=%s, error=%v, diagnostic path=%s", status.Phase(), err, store.DiagnosticPath())
+		}
+		after, err := os.ReadFile(path)
+		entries, listErr := os.ReadDir(store.dir)
+		if err != nil || listErr != nil || len(entries) != 1 || string(before) != string(after) {
+			t.Fatalf("inspection changed the journal: %v, %v, %v", entries, err, listErr)
+		}
+		if orphan {
+			if verdict, err := store.ClaimRollback(status.AttemptID()); verdict != RollbackBlocked() || !errors.Is(err, ErrInstallState) {
+				t.Fatalf("orphaned checklist allowed rollback: %v, %v", verdict, err)
+			}
+		}
 	}
 }
 
@@ -248,7 +264,7 @@ func assertRecoveryDiagnostic(t *testing.T, store InstallState, parts ...string)
 	if err != nil || info.Mode().Perm()&0o077 != 0 {
 		t.Fatalf("diagnostic is not private: %v, %v", info, err)
 	}
-	var diagnostic installDiagnostic
+	var diagnostic installRecord
 	if err := json.Unmarshal(data, &diagnostic); err != nil ||
 		diagnostic.Backup != filepath.Join(store.home, "backup") ||
 		len(diagnostic.Databases) != 2 || len(diagnostic.PreviousPrograms) != 1 ||

@@ -410,7 +410,7 @@ func (d *DB) migrateFrom(ctx context.Context, fsys fs.FS) error {
 	if err != nil {
 		return err
 	}
-	fresh := ledger.fresh()
+	fresh := ledger.Fresh()
 	var initialReceipts []MigrationReceipt
 	for _, part := range parts {
 		track := MigrationTrack{part}
@@ -430,7 +430,7 @@ func (d *DB) migrateFrom(ctx context.Context, fsys fs.FS) error {
 			if err := candidate.requireWritable(policy); err != nil {
 				return err
 			}
-		} else if gen := ledger.Generation(track); !fresh && !policy.Write.includes(gen) {
+		} else if gen := ledger.Generation(track); !fresh && !policy.SupportsWritesAt(gen) {
 			return fmt.Errorf("%w: %s generation %d", ErrUnsupportedGeneration, track, gen)
 		}
 		if fresh && policy.Write.Min > BaselineGeneration {
@@ -467,7 +467,7 @@ func (d *DB) migrateFrom(ctx context.Context, fsys fs.FS) error {
 		}
 	}
 	for _, part := range parts {
-		if err := migrateSet(ctx, writer, relation, fsys, part, plan[part], ledger.records); err != nil {
+		if err := migrateSet(ctx, writer, layout, fsys, part, plan[part], ledger.records); err != nil {
 			return err
 		}
 	}
@@ -589,7 +589,7 @@ func planMigrations(fsys fs.FS, parts []string) (map[string][]migrationFile, err
 
 // migrateSet applies part's migrations (planMigrations) that part has not (recs), adding each to recs as it records
 // it.
-func migrateSet(ctx context.Context, conn migrationConn, relation string, fsys fs.FS, part string, files []migrationFile, recs schemaRecords) error {
+func migrateSet(ctx context.Context, conn migrationConn, layout migrationLayout, fsys fs.FS, part string, files []migrationFile, recs schemaRecords) error {
 	for _, f := range files {
 		if recs.done(f.version, f.name, part) {
 			continue
@@ -599,7 +599,10 @@ func migrateSet(ctx context.Context, conn migrationConn, relation string, fsys f
 			return err
 		}
 		err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-			return applyMigration(ctx, tx, relation, part, f, func() error {
+			return applyMigration(ctx, tx, layout.relation(), part, f, func() error {
+				if err := layout.useMigrationSchema(ctx, tx); err != nil {
+					return err
+				}
 				_, err := tx.Exec(ctx, string(sql))
 				return err
 			})

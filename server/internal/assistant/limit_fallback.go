@@ -17,7 +17,7 @@ import (
 )
 
 // Backup launchers (#14435, docs/assistant/agent-work.md "Usage limits: a backup launcher"): a conversation the owner
-// relies on that a usage limit or persistent gateway failure stopped goes on with the first launcher of
+// relies on that a usage limit, unavailable model or persistent gateway failure stopped goes on with the first launcher of
 // assistant.limit_fallbacks that can take it, and returns when the original can run again. Both moves are conversation-switch
 // batches (conversations_switch.go) like any other: durable before-image, epoch fence, busy queue and the logical
 // segment switch with its summary of what went before. What this adds is when they start, that they are FirstTurn
@@ -56,7 +56,7 @@ type conversationSwitchFallback struct {
 	ResetsAt time.Time `json:"resets_at"`
 	// RestoreAt is when to recheck the original launcher for a return.
 	RestoreAt time.Time `json:"restore_at"`
-	// FailedTurnAt fences a gateway fallback to its failed turn, including a refused switch or a queued replay.
+	// FailedTurnAt fences a model-route or gateway fallback to its failed turn, including a refused switch or a queued replay.
 	FailedTurnAt time.Time `json:"failed_turn_at,omitzero"`
 	// ReturnRepeats counts quick recurrences after automatic returns.
 	ReturnRepeats int `json:"return_repeats,omitempty"`
@@ -127,10 +127,18 @@ func cleanLimitFallbacks(names []string) []string {
 	return out
 }
 
+// limitFallbackModelRoute reports a model this launcher cannot run, not an upstream outage that may recover on retry.
+func limitFallbackModelRoute(sess proto.Session) bool {
+	if strings.TrimSpace(sess.TurnError) == "" {
+		sess.TurnError, sess.TurnErrorKind = latestTurnError(sess)
+	}
+	return sessionTurnErrorCode(sess) == proto.TurnErrorModelRoute && !turnErrorTransient(sess)
+}
+
 // limitFallbackTurnSettled: machine's conversation sid ended a turn, which stayed still. When a subscription's usage
-// limit stopped it, it resets at least limitFallbackMinWait later, and the conversation is one a backup carries on
-// (limitFallbackEligible), the conversation moves to a backup launcher (limitFallbackStart). Every other turn, and
-// every turn while assistant.limit_fallbacks is empty, returns at once.
+// limit stopped it, it resets at least limitFallbackMinWait later; when its model cannot run, continuing on the same
+// launcher cannot repair it. An eligible conversation moves to a backup launcher (limitFallbackStart). Every other
+// turn, and every turn while assistant.limit_fallbacks is empty, returns at once.
 func (s *Service) limitFallbackTurnSettled(ctx context.Context, machine, sid string) {
 	if len(limitFallbacksOf(s.settings(ctx))) == 0 || s.store() == nil {
 		return
@@ -146,12 +154,24 @@ func (s *Service) limitFallbackTurnSettled(ctx context.Context, machine, sid str
 	lim := limitOfTurn(sess)
 	reset, known := usageLimitReset(lim)
 	now := time.Now()
-	if !known || reset.Sub(now) < limitFallbackMinWait || !s.limitFallbackEligible(ctx, machine, sid, sess) {
+	fb := conversationSwitchFallback{}
+	switch {
+	case known:
+		if reset.Sub(now) < limitFallbackMinWait {
+			return
+		}
+		fb.ResetsAt = reset.UTC()
+	case sess.UpdatedAt.IsZero() || !limitFallbackModelRoute(sess):
+		return
+	default:
+		fb.FailedTurnAt = sess.UpdatedAt.UTC()
+	}
+	if !s.limitFallbackEligible(ctx, machine, sid, sess) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, limitFallbackStartTimeout)
 	defer cancel()
-	s.limitFallbackStart(ctx, machine, sid, now, conversationSwitchFallback{ResetsAt: reset.UTC()})
+	s.limitFallbackStart(ctx, machine, sid, now, fb)
 }
 
 // tryGatewayFallback is called after the transient wake was cleared and the stopped work state was stored.
@@ -166,13 +186,18 @@ func (s *Service) tryGatewayFallback(ctx context.Context, machine string, c prot
 
 // gatewayFallbackStillStopped revalidates the failed turn before handing it to a backup.
 func (s *Service) gatewayFallbackStillStopped(ctx context.Context, machine, sid string, c proto.Session, failedAt time.Time) bool {
-	if !c.UpdatedAt.Equal(failedAt) || c.Status != proto.StatusDone && c.Status != proto.StatusIdle || c.ReadOnlyReason != "" || !turnErrorTransient(c) {
+	route := limitFallbackModelRoute(c)
+	if !c.UpdatedAt.Equal(failedAt) || c.Status != proto.StatusDone && c.Status != proto.StatusIdle || c.ReadOnlyReason != "" || !turnErrorTransient(c) && !route {
 		return false
 	}
 	if e, ok := s.workEntry([2]string{machine, sid}); ok && (workRetiredForTurn(e.Work, failedAt) || e.Work.Deferred && sameTurn(c, e.TurnAt)) {
 		return false
 	}
 	text, failing := gatewayOrUpstreamTurnFailure(c)
+	if route {
+		text, _ = latestTurnError(c)
+		failing = text != ""
+	}
 	return failing && !modelretry.AccountExhausted(text) && s.limitFallbackEligible(ctx, machine, sid, c)
 }
 
@@ -302,7 +327,7 @@ func (s *Service) limitFallbackStart(ctx context.Context, machine, sid string, n
 	}
 	item.OperationID, item.Outcome = randomHex(16), conversationSwitchQueued
 	fb.ReturnRepeats = limitFallbackReturnRepeats(ctx, st, state, item, now)
-	reason := "gateway or upstream failure"
+	reason := "model or gateway failure"
 	if fb.FailedTurnAt.IsZero() {
 		fb.RestoreAt = limitFallbackReturnAt(fb.ResetsAt, now, fb.ReturnRepeats)
 		reason = "usage limit until " + fb.ResetsAt.Format(time.RFC3339)

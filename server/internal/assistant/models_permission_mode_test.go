@@ -1004,3 +1004,13 @@ func TestModelPurposeEffectivePermissionResolution(t *testing.T) {
 		t.Fatalf("assistant legacy mode on omp = %+v", ep)
 	}
 }
+
+func TestTraexHeadlessProfilePermission(t *testing.T) {
+	s, _ := routineTierFixture(t)
+	p := ModelProfile{ID: "sample", Name: "Sample", Purposes: map[string]ModelBinding{
+		"assistant": {Provider: "launcher.traex", PermissionMode: "plan"},
+	}}
+	if err := s.checkModelProfileForSave(t.Context(), &p, nil); err != nil {
+		t.Fatal(err)
+	}
+}

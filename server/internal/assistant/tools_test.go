@@ -852,7 +852,8 @@ func TestAgentStartUnknownKeepsPendingTaskAndLinksByCreationID(t *testing.T) {
 // A creation-id confirmation can arrive after the start wait has ended and the user has closed the prepared card.
 // That exact session still belongs on the done card for cleanup; an unrelated manual session gains no link (#5732).
 func TestAgentStartUnknownLinksDelayedCreationIDAfterTaskClosed(t *testing.T) {
-	s, f := newQuietServiceOn(t, &memStore{})
+	store := &memStore{}
+	s, f := newQuietServiceOn(t, store)
 	shortAgentStartTimeout(t)
 	f.slowStart = true
 	res, err := s.runTool(context.Background(), "server", "conv1", "agent_start",
@@ -888,6 +889,14 @@ func TestAgentStartUnknownLinksDelayedCreationIDAfterTaskClosed(t *testing.T) {
 		}
 	}
 	requireStartUnknownState(t, s, todo.ID, false)
+	placements := storedPlacementsForTask(t, store, todo.ID)
+	if len(placements) == 0 {
+		t.Fatal("delayed creation-id start has no placement")
+	}
+	confirmed := placements[len(placements)-1]
+	if confirmed.dec.Status != placementStatusChosen || confirmed.dec.SessionID != "s-late" || confirmed.dec.Choice != "box" {
+		t.Fatalf("delayed creation-id placement = %+v, want chosen with box/s-late", confirmed.dec)
+	}
 }
 
 func TestAgentStartDelayedCreationKeepsOriginalRun(t *testing.T) {

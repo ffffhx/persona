@@ -7,10 +7,20 @@
   "verify_snapshot": "校验清单中每个文件的 SHA-256，并确认旧程序与记录中的版本匹配。",
   "park_and_restore": "在原 PostgreSQL 集群上，对每个数据库先执行 park_command，再执行 restore_command。保留改名后的数据库以供排查。若恢复失败，请保持服务停止，检查 PostgreSQL 报错后再重试。",
   "restore_programs": "将 runtime 下的文件恢复到安装目录中的原位置，并恢复旧程序。确认每个数据库均已回到清单记录的旧代次。",
-  "retire_attempt": "验证恢复后，将 attempt.json、recovery.json 以及已有的 pending.json 或 pending.json.watch 一同移出原位置，连同恢复证据保留。启动旧程序并检查恢复的数据是否可用。",
-  "manager_blocked": "请查看 {path} 中的本机 Manager 恢复清单。",
+  "retire_attempt": "验证恢复后，将 attempt.json、旧版 recovery.json（如存在）以及已有的 pending.json 或 pending.json.watch 一同移出原位置，连同恢复证据保留。启动旧程序并检查恢复的数据是否可用。",
+  "manager_blocked": "请查看 {path} 中的本机 Manager 更新记录。",
   "manager_compatibility": "此 Manager 无法写入该数据库。请查看 {path}。",
   "manager_compatibility_next_step": "请启动支持当前数据库代次的 Manager，或先恢复兼容的数据库，再启动此 Manager。",
   "stop_standalone_writers": "停止此 Manager 及其监督器。更改安装前，保留安装日志、当前程序和本清单。",
-  "retire_standalone_attempt": "验证恢复后，将 attempt.json、recovery.json 和此 Manager 的 .manager-update-active.json（如存在）移出原位置，与恢复证据一起保留。启动恢复后的 Manager 并确认它能够提供恢复后的数据。"
+  "retire_standalone_attempt": "验证恢复后，将 attempt.json、旧版 recovery.json（如存在）和此 Manager 的 .manager-update-active.json（如存在）移出原位置，与恢复证据一起保留。启动恢复后的 Manager 并确认它能够提供恢复后的数据。",
+  "check_journal": "受控更新需要处理。请查看 {path} 中的本机记录。",
+  "check_config": "无法读取 Hub 配置。",
+  "check_database_address": "Hub 配置中没有数据库地址。",
+  "check_declaration": "无法验证候选版本的数据库兼容性声明。",
+  "check_hub_database": "无法读取 Hub 数据库或其迁移记录。",
+  "check_manager_database": "无法读取内置 Manager 的数据库、配置或迁移记录。",
+  "check_predecessor": "有数据库尚未达到此更新要求的代次。",
+  "check_write_window": "此版本无法读写第 {generation} 代的 {track} 数据库。",
+  "check_controlled": "此版本需要切换数据库。请通过 Hub 的受控更新安装。",
+  "check_candidate": "候选版本无法报告启动兼容性。请使用支持 upgrade check 的版本执行检查。"
 }

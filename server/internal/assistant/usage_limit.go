@@ -31,6 +31,17 @@ const (
 	maxScheduledRecoveryHorizon = 7 * 24 * time.Hour
 )
 
+// usageLimitTurnText recognizes subscription quota without turning a CLI's non-quota 429 into a reset wait.
+func usageLimitTurnText(text string) bool {
+	if transcript.UsageLimitText(text) {
+		return true
+	}
+	if kind, _ := proto.CLIErrorKind(text); kind != "" {
+		return kind == proto.CLIErrorQuota
+	}
+	return classifyLauncherError(text) == errKindUsageLimit
+}
+
 // decorateLimit completes what the session list says of a usage limit (sess decorated with its turn error): Claude
 // Code's own line for one counts as one when the node did not say (an older node, an older Claude Code), its reset
 // read off its words when they name a time zone. Known gateway quota/capacity wording also completes older nodes
@@ -39,7 +50,7 @@ func decorateLimit(sess *proto.Session) {
 	if sess.TurnErrorKind == "" {
 		if kind, _ := transcript.GatewayErrorKind(sess.TurnError, sess.UpdatedAt); kind != "" {
 			sess.TurnErrorKind = kind
-		} else if transcript.UsageLimitText(sess.TurnError) {
+		} else if usageLimitTurnText(sess.TurnError) {
 			sess.TurnErrorKind = proto.TurnErrorUsageLimit
 		}
 	}
@@ -48,7 +59,7 @@ func decorateLimit(sess *proto.Session) {
 		return
 	}
 	if sess.TurnErrorResetsAt == nil {
-		if t, ok := transcript.UsageLimitReset(sess.TurnError, sess.UpdatedAt); ok {
+		if t, ok := usageLimitResetText(sess.TurnError, sess.UpdatedAt); ok {
 			sess.TurnErrorResetsAt = &t
 		}
 	}

@@ -337,32 +337,51 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 	case name == runtimeCLITool:
 		return proto.TextResult("unknown tool "+name, true)
 	case strings.HasPrefix(name, "phone_"):
-		if name == "phone_notify" && s.justMeNow(machine, session) {
-			// A Just me turn (meeting_justme.go): a phone on the table shows its notifications to the room. As
-			// notify_user's: nothing goes out, the text stays in the conversation, which the meeting page shows.
-			return proto.TextResult(justMeNotice(s.lang(ctx)), false)
-		}
+		var phoneNotifyTitle, phoneNotifyBody, phoneNotifySpace string
 		if name == "phone_notify" {
+			if s.isPageRoutineConversation(ctx, machine, session) {
+				return proto.TextResult("phone_notify is not available to a dashboard routine; update the dashboard with page patch and Persona handles alerts", true)
+			}
+			if s.justMeNow(machine, session) {
+				// A Just me turn (meeting_justme.go): a phone on the table shows its notifications to the room. As
+				// notify_user's: nothing goes out, the text stays in the conversation, which the meeting page shows.
+				return proto.TextResult(justMeNotice(s.lang(ctx)), false)
+			}
 			// Local phone notifications follow the same privacy rule as notify_user: what they say decides.
 			var a map[string]any
 			decodeErr := json.Unmarshal(args, &a)
 			title, _ := a["title"].(string)
 			body, _ := a["body"].(string)
-			if space, _ := s.selfSpace(ctx, session); s.exitPolicy(ctx, title+"\n"+body, session, space).Redact {
+			space, _ := s.selfSpace(ctx, session)
+			if s.exitPolicy(ctx, title+"\n"+body, session, space).Redact {
 				if decodeErr != nil {
 					return proto.TextResult(decodeErr.Error(), true)
 				}
 				if a != nil {
-					a["title"], a["body"] = s.redactedNotice(ctx, s.lang(ctx), space)
+					title, body = s.redactedNotice(ctx, s.lang(ctx), space)
+					a["title"], a["body"] = title, body
 					args, _ = json.Marshal(a)
 				}
 			}
+			phoneNotifyTitle, phoneNotifyBody, phoneNotifySpace = title, body, space
 		}
 		var res proto.ToolResult
 		params := map[string]any{"name": name, "args": args}
 		mcpWaitParams(ctx, params)
 		if err := s.appCall(ctx, assistantwire.AppPhone, assistantwire.PhoneCall, params, &res); err != nil {
 			return proto.TextResult(err.Error(), true)
+		}
+		if name == "phone_notify" && !res.IsError {
+			s.recordNotify(ctx, machine, session, "")
+			s.recordNotification(ctx, notificationEntry{
+				kind:      assistantwire.NotificationKindNotifyUser,
+				source:    "phone_notify",
+				title:     phoneNotifyTitle,
+				body:      phoneNotifyBody,
+				machineID: machine,
+				sessionID: session,
+				space:     phoneNotifySpace,
+			})
 		}
 		return phoneCreateResultWithSource(name, res)
 	}

@@ -28,7 +28,6 @@ import kotlin.math.abs
 import persona.core.contracts.parseTime
 import persona.core.contracts.generated.TodoWait
 import persona.core.contracts.generated.TodoWaitKind
-import persona.core.contracts.generated.TodoWaitPRBlocker
 import persona.core.designsystem.ContentTokens
 import persona.core.designsystem.JCard
 import persona.core.designsystem.JIcon
@@ -38,6 +37,10 @@ import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Tokens
 import persona.core.designsystem.Tone
 import persona.core.designsystem.icons.PersonaIcons
+import persona.core.designsystem.naturalWaitBlockerSummary
+import persona.core.designsystem.naturalWaitKindLabel
+import persona.core.designsystem.naturalWaitSummary
+import persona.core.domain.tasks.parseAndFormatWaitDateTarget
 
 private const val WaitSeparator = " · "
 
@@ -248,26 +251,33 @@ internal fun todoWaitRowSummary(
 ): TodoWaitRowSummary {
     val target = wait.waitingOn.trimmed()
     val reason = wait.reason.trimmed()
-    val blockers = todoWaitBlockerSummary(wait.prBlockers)
+    val blockers = naturalWaitBlockerSummary(wait.prBlockers)
     var lead = when (wait.kind) {
         TodoWaitKind.UsageLimit -> target?.let {
             stringResource(R.string.agents_todo_wait_limit_reached, it)
-        } ?: todoWaitKindLabel(wait.kind)
+        } ?: naturalWaitSummary(wait, now, zone, locale)
         TodoWaitKind.PrMerge -> {
             val detail = blockers ?: reason
             when {
                 target != null && detail != null -> target + WaitSeparator + detail
-                target != null -> stringResource(R.string.agents_todo_wait_to_merge, target)
+                target != null -> naturalWaitSummary(wait, now, zone, locale)
                 detail != null -> detail
-                else -> todoWaitKindLabel(wait.kind)
+                else -> naturalWaitSummary(wait, now, zone, locale)
+            }
+        }
+        TodoWaitKind.Date -> {
+            val formattedTarget = target?.let { parseAndFormatWaitDateTarget(it, now, zone, locale) }
+            when {
+                formattedTarget != null -> naturalWaitSummary(wait, now, zone, locale)
+                reason != null -> reason
+                else -> naturalWaitSummary(wait, now, zone, locale)
             }
         }
         else -> when {
             target != null && reason != null ->
                 if (reason.contains(target, ignoreCase = true)) reason else target + WaitSeparator + reason
             reason != null -> reason
-            target != null -> stringResource(R.string.agents_todo_wait_on, target)
-            else -> todoWaitKindLabel(wait.kind)
+            else -> naturalWaitSummary(wait, now, zone, locale)
         }
     }
     wait.step.trimmed()?.let { step ->
@@ -336,12 +346,12 @@ internal fun todoWaitDetail(
     }
     val sourceUrl = webUrl(wait.url)?.takeUnless { it == contact?.url }
     return TodoWaitDetailModel(
-        kindTitle = todoWaitKindLabel(wait.kind),
+        kindTitle = naturalWaitKindLabel(wait.kind),
         step = wait.step.trimmed(),
         waitingOn = wait.waitingOn.trimmed(),
         handoffTodoId = wait.handoffTodoId?.raw?.trimmed(),
         reason = wait.reason.trimmed(),
-        blockersText = todoWaitBlockerSummary(wait.prBlockers),
+        blockersText = naturalWaitBlockerSummary(wait.prBlockers),
         wakeCondition = wait.wakeCondition.trimmed(),
         wakeAtText = wakeAtText,
         untilText = untilText,
@@ -351,41 +361,6 @@ internal fun todoWaitDetail(
         isPr = wait.kind == TodoWaitKind.PrMerge || wait.kind == TodoWaitKind.MergeReview,
         contact = contact,
     )
-}
-
-@Composable
-private fun todoWaitKindLabel(kind: TodoWaitKind): String = stringResource(when (kind) {
-    TodoWaitKind.PersonReply -> R.string.agents_todo_wait_kind_person_reply
-    TodoWaitKind.MergeReview -> R.string.agents_todo_wait_kind_merge_review
-    TodoWaitKind.PrMerge -> R.string.agents_todo_wait_kind_pr_merge
-    TodoWaitKind.ExternalEvent -> R.string.agents_todo_wait_kind_external_event
-    TodoWaitKind.Date -> R.string.agents_todo_wait_kind_date
-    TodoWaitKind.TodoHandoff -> R.string.agents_todo_wait_kind_todo_handoff
-    TodoWaitKind.Agent -> R.string.agents_todo_wait_kind_agent
-    TodoWaitKind.UsageLimit -> R.string.agents_todo_wait_kind_usage_limit
-    TodoWaitKind.Parked -> R.string.agents_todo_wait_kind_parked
-    is TodoWaitKind.Unknown -> R.string.agents_todo_wait_kind_unknown
-})
-
-@Composable
-private fun todoWaitBlockerSummary(blockers: List<TodoWaitPRBlocker>?): String? {
-    if (blockers.isNullOrEmpty()) return null
-    val labels = ArrayList<String>(blockers.size)
-    for (blocker in blockers) {
-        val label = todoWaitBlockerLabel(blocker) ?: continue
-        labels += label
-    }
-    return labels.takeIf { it.isNotEmpty() }?.joinToString(WaitSeparator)
-}
-
-@Composable
-private fun todoWaitBlockerLabel(blocker: TodoWaitPRBlocker): String? = when (blocker) {
-    TodoWaitPRBlocker.ReviewRequired -> stringResource(R.string.agents_todo_wait_blocker_review_required)
-    TodoWaitPRBlocker.ChangesRequested -> stringResource(R.string.agents_todo_wait_blocker_changes_requested)
-    TodoWaitPRBlocker.ChecksPending -> stringResource(R.string.agents_todo_wait_blocker_checks_pending)
-    TodoWaitPRBlocker.ChecksFailing -> stringResource(R.string.agents_todo_wait_blocker_checks_failing)
-    TodoWaitPRBlocker.Conflicts -> stringResource(R.string.agents_todo_wait_blocker_conflicts)
-    is TodoWaitPRBlocker.Unknown -> null
 }
 
 @Composable

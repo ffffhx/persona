@@ -560,7 +560,7 @@ all talk to that server. With T3 Code enabled, the node runs an in-process runti
 - **Writing**: a message is `t3 thread send` and a new thread `t3 thread start` (the message on standard input; pictures below), which run with the machine
   owner's authority as T3 Code's own clients do. A session the bridge issues has T3 Code's narrowest mode ceiling (approval-required), which
   would refuse sending to threads in T3 Code's default full-access mode. A new thread goes to the T3 project whose folder is the deepest one holding
-  the chosen directory, in that project's default mode; a directory outside every T3 project is refused.
+  the chosen directory, in the permission mode picked (below), else that project's default mode; a directory outside every T3 project is refused.
 - **Provider and model of a new thread** (`node/t3codebridge_models.go`): T3 Code starts a thread with the model its caller passes, else
   its project's default model, and refuses a start in a project that has none ("Pass modelSelection: the project has no default model").
   A project made with `t3 project`, the MCP tools or a folder opened in the desktop app has none until the user sets one, so the bridge
@@ -576,7 +576,31 @@ all talk to that server. With T3 Code enabled, the node runs an in-process runti
 
   A launcher of a kind T3 Code has no usable provider of (Antigravity turned off, TRAE CLI) is refused with `launcher_kind_missing` (409),
   naming the providers it can use: at the start, and again at a waiting session's first message, as T3 Code's providers may change
-  between them. Nothing is sent. The thinking effort and the permission mode picked in New Agent are not passed on.
+  between them. Nothing is sent.
+- **Thinking effort and permission mode of a new thread** (`node/t3codebridge_modes.go`): T3 Code takes a thread's effort as a model
+  option and its permission mode as the thread's runtime and interaction modes, and neither can be changed from outside T3 Code once
+  the thread runs, so the `effort` and `permission_mode` New Agent sends go with the start that makes the thread:
+  - the effort is the model's thinking option as `orchestrator_capabilities` lists it (Claude's `effort`, Codex's `reasoningEffort`,
+    Antigravity's `thought_level`), set to the level picked when the model takes it, else to the nearest level it takes below it, else
+    the lowest above it (in the order none, minimal, low, medium, high, xhigh, max, ultra; T3 Code's own words such as `ultrathink` or
+    `default` are never picked). It goes on `t3 thread start --option <id>=<level>` or in `t3_thread_launch`'s `modelSelection.options`.
+    A model that lists no thinking option, or a project default model T3 Code does not describe, starts at its own default, logged.
+    T3 Code does not list a thread's options, so the session shows the effort Persona started it with, kept in the bridge's memory;
+  - the permission mode is T3 Code's mode of the same reach: Ask First (`default`) `approval-required`, Auto-Edit (`acceptEdits`)
+    `auto-accept-edits`, Auto (`auto`) `auto`, Allow Everything (`bypassPermissions`) `full-access`, Plan Only (`plan`)
+    `approval-required` with the `plan` interaction mode (the node refuses Plan Only first, as the bridge does not promise read-only
+    starts, `caps.readonly`). A provider that lists the runtime modes it runs and lacks that one runs the broadest it has below it, and
+    the session shows the mode the thread runs in; one with none below it, and a mode T3 Code has no equal of, are refused with a line
+    saying so, at the start and at a waiting session's first message, never started in a broader mode. A start that picks no mode
+    keeps the project's default mode, as before;
+  - `t3 thread start` takes no mode, so a start that picks one is launched with `t3_thread_launch` and its `runtimeMode` and
+    `interactionMode`. T3 Code never starts a thread above its caller's ceiling: an approval-required start goes with the bridge's own
+    session, held to that ceiling, and a broader one with a full-access session signed in for that start (`Persona start <id>`) the
+    way pictures are (below) and revoked after it. A thread in approval-required asks before every change, and those approvals are
+    answered in T3 Code, not from the phone (below).
+- **What a waiting session shows**: until its first message, a waiting session (below) shows the agent, model, effort and mode its
+  thread would start with if it started now, picked by the rules above (the agent of the launcher's kind when T3 Code cannot be asked);
+  they are picked again at the first message, after which the session shows the thread as T3 Code lists it.
 - **Starting without a first message**: T3 Code starts a thread only with its first message, while the apps' New Agent starts a
   Claude Code session with none and sends what was typed as an ordinary message once the session is there. Such a start opens a
   waiting session of the bridge's own (`t3code-new-<uuid>`, idle and empty, in the project that holds the directory;
@@ -587,7 +611,8 @@ all talk to that server. With T3 Code enabled, the node runs an in-process runti
 - **Pictures**: `t3 thread send` and `t3 thread start` take text only, so a message with pictures goes through T3 Code's MCP tools for
   outside clients (`node/t3codebridge_pictures.go`): each picture is announced with `t3_attachment_prepare_upload`, its bytes are POSTed to
   the upload address on the server's own origin, and `t3_thread_send_attachments` sends the message with them to its thread, or
-  `t3_thread_launch` starts a thread with them as `t3 thread start` does (a start, or a waiting session's first message). Those tools refuse a
+  `t3_thread_launch` starts a thread with them as `t3 thread start` does (a start, or a waiting session's first message), with the effort and
+  mode picked. Those tools refuse a
   thread above the caller's mode ceiling, so each such message is sent with a session of its own at full access, as the t3 command line signs
   in for each of its commands: the bridge registers an MCP client named `Persona pictures <id>` with T3 Code's sign-in for MCP clients
   (`/oauth/mcp/register`), approves it at full access with a one-time pairing code from `t3 auth pairing create` (two minutes, the scopes a
@@ -600,7 +625,7 @@ all talk to that server. With T3 Code enabled, the node runs an in-process runti
 - **Interrupting and closing**: Stop is `t3_thread_interrupt`, which the session's ceiling allows only for threads at approval-required; a
   thread above it is refused with a line saying to stop it in T3 Code. Closing archives the thread.
 - **Not supported**: answering approvals (T3 Code's MCP tools cannot) and questions in threads above approval-required (both show as Needs
-  you and are answered in T3 Code), changing modes, changing a thread's model after it started, worktrees, rewinding. The tests run a synthetic MCP server and
+  you and are answered in T3 Code), changing a thread's mode, effort or model after it started, worktrees, rewinding. The tests run a synthetic MCP server and
   command line; starts and pictures were also checked against a throwaway T3 Code 0.1.11 server.
 
 ## tmux (approvals only)

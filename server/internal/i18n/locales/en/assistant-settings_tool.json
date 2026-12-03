@@ -144,6 +144,7 @@
   "admission_line": "- {what}: {before} → {after}",
   "admission_same_lines": "- No line changes its value; only the way the setting is written does",
   "admission_default": "{value} (default)",
+  "admission_unlimited": "Unlimited",
   "admission_general": "{value} (the line for every computer)",
   "admission_hub": "{value} (the hub computer’s line)",
   "admission_direction_general": "{value} (the cap for every direction)",

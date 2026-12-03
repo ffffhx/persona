@@ -67,6 +67,7 @@ func runCutoverFixture() (int, bool) {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 	hubCutoverRegistry = referenceSplitRegistry
+	hubCutoverCompatibility = referenceSplitCompatibility
 	assistantCommand = func(ctx context.Context) (*exec.Cmd, error) {
 		program, err := os.Executable()
 		if err != nil {
@@ -80,7 +81,7 @@ func runCutoverFixture() (int, bool) {
 	case "hub":
 		switch os.Args[2] {
 		case "preflight":
-			err = installupgrade.ServeHubPreflightWithRegistry(ctx, os.Stdin, os.Stdout, build.Number, referenceSplitRegistry())
+			err = installupgrade.ServeHubPreflightWithRegistry(ctx, os.Stdin, os.Stdout, build.Number, referenceSplitRegistry(), referenceSplitCompatibility)
 		case "run":
 			err = Serve(ctx, build)
 		case "slot":
@@ -167,6 +168,15 @@ func referenceSplitRegistry() installupgrade.Registry {
 	return registry
 }
 
+func referenceSplitCompatibility(track db.MigrationTrack) db.CompatibilityPolicy {
+	p := db.CurrentCompatibility(track)
+	p.Read.Max, p.Write.Max = 2, 2
+	if track == db.ManagerMigrationTrack() {
+		p.Read.Min, p.Write.Min = 2, 2
+	}
+	return p
+}
+
 func runReferenceManager(ctx context.Context, stop context.CancelFunc, build update.Build) error {
 	stdin := bufio.NewReader(os.Stdin)
 	token, err := stdin.ReadString('\n')
@@ -187,8 +197,7 @@ func runReferenceManager(ctx context.Context, stop context.CancelFunc, build upd
 	compatibility := db.CurrentCompatibility(db.ManagerMigrationTrack())
 	table := "upgrade_drill_entries"
 	if build.Version == "v2.0.0" {
-		compatibility.Read = db.GenerationRange{Min: 2, Max: 2}
-		compatibility.Write = compatibility.Read
+		compatibility = referenceSplitCompatibility(db.ManagerMigrationTrack())
 		table = "upgrade_drill_bodies"
 	}
 	d, err := db.Open(ctx, target.URL, db.ManagerSet, db.WithMigrationCompatibility(compatibility))
@@ -601,7 +610,7 @@ func restoreDrill(t *testing.T, base, root, target, destination string, m drillM
 	if err := update.Restore(target, m.Previous[0]); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"controlled-upgrade/attempt.json", "controlled-upgrade/recovery.json", "update/pending.json"} {
+	for _, name := range []string{"controlled-upgrade/attempt.json", "update/pending.json"} {
 		if err := os.Rename(filepath.Join(root, name), filepath.Join(destination, filepath.Base(name))); err != nil {
 			t.Fatal(err)
 		}

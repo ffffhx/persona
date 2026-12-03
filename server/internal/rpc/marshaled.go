@@ -1,9 +1,12 @@
 package rpc
 
+import "errors"
+
 // Marshaled is params exactly as json.Marshal wrote them: compact, HTML characters, U+2028 and U+2029 escaped, valid
 // UTF-8 only. Notify puts them into its line as they are. As json.RawMessage the envelope's encoder checks them once
 // more, finds nothing to change (it keeps the escapes), and copies them twice on the way (a computer's session list,
 // each time it changes). Bytes from anywhere else (a runtime's push, a file) go as json.RawMessage, checked as before.
+// The message envelope also uses it for received params and results, whose encoded bytes UnmarshalJSON retains.
 type Marshaled []byte
 
 const eventHead, eventMid, eventTail = `{"event":"`, `","params":`, "}\n"
@@ -100,4 +103,13 @@ func (m Marshaled) MarshalJSON() ([]byte, error) {
 		return []byte("null"), nil
 	}
 	return m, nil
+}
+
+// UnmarshalJSON keeps the encoded value, as json.RawMessage does for the same wire field.
+func (m *Marshaled) UnmarshalJSON(data []byte) error {
+	if m == nil {
+		return errors.New("rpc.Marshaled: UnmarshalJSON on nil pointer")
+	}
+	*m = append((*m)[0:0], data...)
+	return nil
 }

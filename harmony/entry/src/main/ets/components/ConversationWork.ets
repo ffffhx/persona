@@ -61,7 +61,7 @@ struct WorkToolRow {
           if (this.subject && this.kind === 'read') Span(' ' + this.subject).decoration({ type: TextDecorationType.Underline, color: Colors.divider })
           else if (this.subject) Span(' ' + this.subject)
         }
-      }.fontSize(Tokens.toolLabel).minFontScale(Tokens.typeMinScaleFor(Tokens.toolLabel)).maxFontScale(Tokens.interfaceScaleFor(Tokens.toolLabel)).lineHeight(Tokens.typeLineHeightVp('caption', nativeEnvironment.fontScale)).fontColor(this.status === 'working' ? Colors.ink : Colors.activity)
+      }.fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).lineHeight(Tokens.typeLineHeightVp('caption', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).fontColor(this.status === 'working' ? Colors.ink : Colors.activity)
         .maxLines(this.labelLines)
         .ellipsisMode(this.labelLines === 1 && (this.kind === 'read' || this.kind === 'edit') ? EllipsisMode.CENTER : EllipsisMode.END)
         .wordBreak(this.labelLines === 1 ? WordBreak.BREAK_ALL : WordBreak.BREAK_WORD).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
@@ -79,7 +79,7 @@ struct WorkToolRow {
       } else { this.header() }
       if (this.shortOutput || (this.showLogPreview && workStatusFailed(this.status) && this.metric)) {
         Text([workStatusFailed(this.status) ? this.metric : '', this.shortOutput].filter(Boolean).join(' · '))
-          .fontSize(Tokens.toolMeta).minFontScale(Tokens.typeMinScaleFor(Tokens.toolMeta)).maxFontScale(Tokens.interfaceScaleFor(Tokens.toolMeta)).lineHeight('17fp').fontColor(Colors.secondary)
+          .fontSize(Tokens.typeSize('label', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).lineHeight(Tokens.typeLineHeightVp('label', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).fontFeature(Tokens.tabularNumerals).fontColor(Colors.secondary)
           .maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis}).width('100%')
           .padding({left:21,right:Tokens.gap,bottom:Tokens.fine}).id('chat.work.output.' + this.step.id)
       }
@@ -243,20 +243,20 @@ export struct ConversationWork {
             .constraintSize({ maxWidth: '100%' }).flexShrink(1).id(this.liveSummary ? 'chat.live.summary' : 'chat.work.title.' + this.work.workKey)
           if (this.elapsed || this.tally) {
             Row({ space: 4 }) {
-              if (this.elapsed) Text(this.elapsed).fontSize(Tokens.toolMeta).minFontScale(Tokens.typeMinScaleFor(Tokens.toolMeta)).maxFontScale(Tokens.interfaceScaleFor(Tokens.toolMeta)).lineHeight('17fp').fontColor(Colors.activity)
+              if (this.elapsed) Text(this.elapsed).fontSize(Tokens.typeSize('label', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).lineHeight(Tokens.typeLineHeightVp('label', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).fontFeature(Tokens.tabularNumerals).fontColor(Colors.activity)
                 .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).flexShrink(1)
-              if (this.tally) Text(this.displayTally).accessibilityText(this.tally).fontSize(Tokens.toolMeta).minFontScale(Tokens.typeMinScaleFor(Tokens.toolMeta)).maxFontScale(Tokens.interfaceScaleFor(Tokens.toolMeta)).lineHeight('17fp').fontColor(Colors.activity)
+              if (this.tally) Text(this.displayTally).accessibilityText(this.tally).fontSize(Tokens.typeSize('label', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).lineHeight(Tokens.typeLineHeightVp('label', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).fontFeature(Tokens.tabularNumerals).fontColor(Colors.activity)
                 .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).flexShrink(1)
             }.constraintSize({ maxWidth:'42%' }).flexShrink(0)
           }
         }.layoutWeight(1)
       } else {
         ToolGlyph({ name:this.group.kind, ink:Colors.activity })
-        Text(this.group.title).fontSize(Tokens.toolLabel).minFontScale(Tokens.typeMinScaleFor(Tokens.toolLabel)).maxFontScale(Tokens.interfaceScaleFor(Tokens.toolLabel)).fontWeight(FontWeight.Normal).lineHeight(Tokens.typeLineHeightVp('caption', nativeEnvironment.fontScale)).fontColor(Colors.activity)
+        Text(this.group.title).fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontWeight(FontWeight.Normal).lineHeight(Tokens.typeLineHeightVp('caption', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).fontColor(Colors.activity)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1).id('chat.work.title.' + this.work.workKey)
       }
       if (!this.group.active && this.group.failures) Text($r('app.string.activity_failed_count', this.group.failures))
-        .fontSize(Tokens.toolMeta).minFontScale(Tokens.typeMinScaleFor(Tokens.toolMeta)).maxFontScale(Tokens.interfaceScaleFor(Tokens.toolMeta)).fontColor(Colors.activity).maxLines(1).flexShrink(0)
+        .fontSize(Tokens.typeSize('label', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).fontFeature(Tokens.tabularNumerals).fontColor(Colors.activity).maxLines(1).flexShrink(0)
       if (this.work.inspectionSteps.length) ToolGlyph({ name: 'chevron', glyphSize: 12 })
         .rotate({ angle: 90 * this.reveal })
     }.width('100%').justifyContent(FlexAlign.Start).padding({ top: 2, bottom: 2 })
@@ -271,12 +271,12 @@ export struct ConversationWork {
     } else if (row.value.kind === 'narration' && row.value.role !== 'thinking') {
       Column({ space: Tokens.fine }) {
         if (row.value.role === 'notice') Text(tr('work_notice'))
-          .fontSize(Tokens.caption).minFontScale(Tokens.typeMinScaleFor(Tokens.caption)).maxFontScale(Tokens.interfaceScaleFor(Tokens.caption)).fontWeight(FontWeight.Medium).fontColor(Colors.secondary)
+          .fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontWeight(FontWeight.Medium).fontColor(Colors.secondary)
         if (row.value.item.text) MarkdownText({ text:row.value.item.text, transcript:true, compact:true })
       }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: Tokens.fine, bottom: Tokens.fine })
     } else if (row.value.kind === 'fold') {
       Button(tr('work_load_steps'), { buttonStyle: ButtonStyleMode.TEXTUAL }).constraintSize({ minHeight: Tokens.touch })
-        .fontSize(Tokens.meta).minFontScale(Tokens.typeMinScaleFor(Tokens.meta)).maxFontScale(Tokens.interfaceScaleFor(Tokens.meta)).fontColor(Colors.link).onClick(() => this.onLoad())
+        .fontSize(Tokens.typeSize('buttonSecondary', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary')).fontColor(Colors.link).onClick(() => this.onLoad())
     }
   }
 

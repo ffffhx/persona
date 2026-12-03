@@ -664,7 +664,7 @@ func (s *Service) putInboxPermissionMode(ctx context.Context, machine, session s
 // startPermissionModeSupported checks an inherited or saved mode against the launcher the start finally runs on.
 // Unknown launchers keep the existing behavior: the node validates the start rather than the manager guessing a type.
 func (s *Service) startPermissionModeSupported(ctx context.Context, machine, used, mode string) bool {
-	return s.startPurposePermissionModeSupported(ctx, machine, used, "", mode)
+	return s.startPurposePermissionModeSupported(ctx, machine, used, "assistant", mode)
 }
 
 func (s *Service) startPurposePermissionModeSupported(ctx context.Context, machine, used, purpose, mode string) bool {

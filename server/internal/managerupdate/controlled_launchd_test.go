@@ -129,7 +129,7 @@ func TestLaunchdManagerCutoverRollbackVerdict(t *testing.T) {
 								}
 							}
 						}
-						if err := state.ExecuteCutover(ctx, status.AttemptID(), referenceManagerRegistry("complete"), targets, archive, nil, atCommit, nil); err != nil {
+						if err := state.ExecuteCutover(ctx, status.AttemptID(), referenceManagerRegistry("complete"), referenceManagerCompatibility, targets, archive, nil, atCommit, nil); err != nil {
 							t.Fatal(err)
 						}
 						loaded = true

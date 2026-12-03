@@ -144,3 +144,28 @@ func TestDispatchReuseChecksOverlapWhenRequestNamesMultipleTodos(t *testing.T) {
 		t.Fatal("refused planning started new work")
 	}
 }
+
+func TestDispatchChecklistReferenceIsNotScopeEvidence(t *testing.T) {
+	s, f, _ := briefService(t, "Repair fallback card delivery")
+	old, err := s.createTodo(t.Context(), "Deploy the approved release batch", "Deployment checklist: include #19596 before switching the service", "conv1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.linkTodoAgent(t.Context(), old.ID, "box", "previous", "deploy", "/code/deploy", "claude"); err != nil {
+		t.Fatal(err)
+	}
+	f.setSessions("box", proto.Session{SessionID: "previous", MachineID: "box", Agent: "claude", Status: proto.StatusWorking, State: proto.StateWorking})
+	f.mu.Lock()
+	f.dispatchMatch = `{"candidate":1,"proposed_evidence":"#19596","existing_evidence":"#19596"}`
+	f.dispatchSeparation = `{"separate":false}`
+	f.mu.Unlock()
+	for _, declared := range []bool{false, true} {
+		task := PlanTask{Title: "Repair fallback card delivery", Prompt: "Investigate missing fallback cards, related to #19596"}
+		if declared {
+			task.DistinctFrom = []TaskDistinctFrom{{TodoID: old.ID, Reason: "Different functional scope: card delivery repair versus deploying a release checklist"}}
+		}
+		if err := s.checkDispatchReuse(t.Context(), "conv1", task, nil); err != nil {
+			t.Fatalf("declared=%v: checklist falsely blocked repair: %v", declared, err)
+		}
+	}
+}

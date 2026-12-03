@@ -202,6 +202,51 @@ test('race-window cancel during in-flight newSession on a warm shared worker pre
   await until('first session completed prompt on same worker', () => calls().some((c) => c.ended === toAgyId(first) && c.worker === workerPid))
 })
 
+test('caller abort after admission rolls back a session/new returned after the ACP request timeout', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-late-new-timeout-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const record = join(dir, 'record.jsonl')
+  const newGate = join(dir, 'release-new')
+  writeFileSync(newGate, 'go')
+  writeFileSync(record, '')
+  const bin = join(dir, 'agy')
+  writeFileSync(bin, `#!/bin/sh\nexec '${process.execPath}' '${fake}' --record '${record}' --new-session-gate '${newGate}' "$@"\n`, { mode: 0o700 })
+  const client = new AgyAcpClient({ bin, args: ['acp'] })
+  t.after(() => client.stop())
+  const calls = () => readFileSync(record, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)
+
+  const first = await client.newSession({ cwd: dir })
+  const worker = client.proc
+  rmSync(newGate)
+  const ac = new AbortController()
+  const late = []
+  const second = client.newSession({ cwd: dir }, {
+    timeoutMs: 25,
+    signal: ac.signal,
+    onLateSession: (id) => {
+      late.push(id)
+      if (id) void client.cancel(id, 'test_abandoned_start').then(() => client.closeSession(id, { noSpawn: true }))
+    },
+  })
+  const held = await until('second session/new held after worker startup', () => calls().find((c) => c.newSessionHolding))
+  const lateId = held.newSessionHolding
+  ac.abort(new Error('caller-timeout'))
+  await assert.rejects(second, /caller-timeout/)
+
+  // The ACP-side timeout has expired too, not merely the outer caller wait.
+  await until('ACP session/new request timeout elapsed', () => client.pending.size === 0)
+  assert.equal(client.proc, worker)
+  writeFileSync(newGate, 'go')
+  await until('late session ID reaches rollback after the ACP timeout', () => late.includes(lateId))
+  await until('late session is cancelled and closed', () =>
+    calls().some((c) => c.method === 'session/cancel' && c.params?.sessionId === lateId) &&
+    calls().some((c) => c.method === 'session/close' && c.params?.sessionId === lateId))
+  assert.equal(client.loadedSessions.has(first.sessionId), true)
+  assert.equal(client.loadedSessions.has(lateId), false)
+  assert.equal(client.proc, worker)
+  await client.closeSession(first.sessionId, { noSpawn: true })
+})
+
 test('race-window cancel on a dedicated Assistant start retires its process without leaking an orphan', async (t) => {
   const gateDir = mkdtempSync(join(tmpdir(), 'agy-asst-gate-'))
   t.after(() => rmSync(gateDir, { recursive: true, force: true }))

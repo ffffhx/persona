@@ -303,7 +303,7 @@ func (s *Service) patchTaskExecution(ctx context.Context, t *Task, raw map[strin
 	}
 	// Echoing the stored execution fields with a selected prompt leaves its
 	// destination and model unchanged, even if the computer is offline.
-	if !changed || (t.PromptSelections && !destinationChanged && !tierChanged && b == old.Binding) {
+	if (!changed && !(t.Tier != "" && raw["tier"] != nil)) || (t.PromptSelections && !destinationChanged && !tierChanged && b == old.Binding) {
 		return nil, nil
 	}
 	if source {
@@ -325,7 +325,7 @@ func (s *Service) patchTaskExecution(ctx context.Context, t *Task, raw map[strin
 	effective := mergeModel(base, b)
 	if t.Tier != "" {
 		// Checked as its next run would resolve it: on this computer, in the profile in use now.
-		if effective, err = s.taskTierBinding(ctx, t.Tier, p.MachineID); err != nil {
+		if effective, err = s.resolveTaskTier(ctx, t.Tier, p.MachineID, true); err != nil {
 			return nil, err
 		}
 	}
@@ -393,18 +393,8 @@ func (s *Service) validateTaskExecutionModel(ctx context.Context, p ModelPurpose
 // treats an empty list as unknown; tasks must not silently retain a removed choice or substitute another launcher.
 // Configured wrappers and managed providers are merged before checking. Failed discovery remains unknown.
 func (s *Service) checkTaskLauncher(ctx context.Context, machine, name string, previous ...*TaskExecution) (known bool, err error) {
-	stored, known := s.storedLaunchersKnown(ctx)
+	picker, fits, known := s.taskLauncherCatalog(ctx, machine, name)
 	if !known {
-		return false, nil
-	}
-	ctx, cancel := context.WithTimeout(withUnhidden(withManagedSnapshot(ctx, stored), name), 10*time.Second)
-	defer cancel()
-	picker, known, err := s.pickerLaunchersKnown(ctx, machine, "")
-	if err != nil || !known {
-		return false, nil
-	}
-	fits, err := s.assistantLaunchersOf(ctx, machine, picker)
-	if err != nil {
 		return false, nil
 	}
 	named := func(l ConfiguredLauncher) bool { return l.Name == name }
@@ -423,6 +413,26 @@ func (s *Service) checkTaskLauncher(ctx context.Context, machine, name string, p
 		return true, s.mainChatRefusal(ctx, machine, name, "")
 	}
 	return true, i18n.Err("assistant-models.err_provider_missing")
+}
+
+// taskLauncherCatalog takes one authoritative snapshot for a direct launcher or all candidates
+// of a tier, including hidden launchers that the saved configuration explicitly names.
+func (s *Service) taskLauncherCatalog(ctx context.Context, machine string, names ...string) (picker, fits []ConfiguredLauncher, known bool) {
+	stored, known := s.storedLaunchersKnown(ctx)
+	if !known {
+		return nil, nil, false
+	}
+	ctx, cancel := context.WithTimeout(withUnhidden(withManagedSnapshot(ctx, stored), names...), 10*time.Second)
+	defer cancel()
+	picker, known, err := s.pickerLaunchersKnown(ctx, machine, "")
+	if err != nil || !known {
+		return nil, nil, false
+	}
+	fits, err = s.assistantLaunchersOf(ctx, machine, picker)
+	if err != nil {
+		return nil, nil, false
+	}
+	return picker, fits, true
 }
 
 var errTaskEditGone = i18n.Err("assistant-schedule.gone")

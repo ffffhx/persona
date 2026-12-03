@@ -25,6 +25,16 @@ const providers: ModelProvider[] = [
 afterEach(() => vi.unstubAllGlobals());
 
 describe("用途配置", () => {
+  it("offers TRAE thread permissions for assistant tasks and preserves the Inbox and terminal scopes", () => {
+    const modes = (id: string, launch: ModelPurpose["launch"]) => permissionModesForProvider(
+      { ...purpose, id, launch, fields: ["permission_mode"] }, undefined, "traex",
+    ).map((mode) => mode.id);
+    expect(modes("task.report", "headless")).toContain("plan");
+    expect(executionForm({ ...purpose, id: "task.report", launch: "headless", effective: { provider: "launcher.traex" } }).backend).toBe("traex app-server");
+    expect(modes("inbox.agent", "headless")).not.toContain("plan");
+    expect(modes("agent.new", "engine")).toEqual([]);
+  });
+
   it("displays the built-in TRAE CLI provider without changing its saved ID or custom names", () => {
     for (const launcher of ["traex", "traecli", "trae-cli"]) {
       const provider = { id: `launcher.${launcher}`, name: launcher, kind: "launcher" as const };

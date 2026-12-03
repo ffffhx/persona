@@ -94,4 +94,37 @@
     <string name="chat_tray_overview_summary_queued">排队中 %1$d 项</string>
     <string name="chat_tray_overview_queued_group">排队中（%1$d 项）</string>
     <string name="chat_tray_queued_after">排队中 · 等待前置：%1$s</string>
+    <string name="chat_tray_entry_parked">搁置</string>
+    <string name="chat_tray_parked_empty">暂无搁置的任务</string>
+    <string name="chat_tray_not_started">未开始 · %1$d</string>
+    <string name="chat_tray_not_started_toggle">展开或收起未开始的任务</string>
+    <plurals name="chat_tray_parked_subtasks">
+        <item quantity="other">含 %1$d 项子任务</item>
+    </plurals>
+    <string name="chat_tray_parked_details">详情</string>
+    <string name="chat_tray_parked_hide_details">收起</string>
+    <string name="chat_tray_parked_follow_up_due">该跟进了</string>
+    <string name="chat_tray_parked_wake_when">满足后继续：%1$s</string>
+    <string name="chat_tray_parked_recheck">下次复查 %1$s</string>
+    <string name="chat_tray_parked_resets">%1$s 恢复</string>
+    <string name="chat_tray_parked_deadline">截止时间：%1$s</string>
+    <string name="chat_tray_parked_check_in_due">待确认：%1$s</string>
+    <string name="chat_tray_parked_from_step">来自步骤：%1$s</string>
+    <string name="chat_tray_parked_sent_via">已通过 %1$s 发送</string>
+    <string name="chat_tray_parked_sent_via_meta">已通过 %1$s · %2$s 发送</string>
+    <string name="chat_tray_parked_open_message">打开消息</string>
+    <string name="chat_tray_parked_view_pr">查看 PR</string>
+    <string name="chat_tray_parked_open_source">打开来源</string>
+    <string name="chat_tray_parked_watch_machine">在 %1$s · 每 %2$d 秒</string>
+    <string name="chat_tray_parked_age_just_now">不到 1 分钟</string>
+    <plurals name="chat_tray_parked_age_minutes">
+        <item quantity="other">%1$d 分钟</item>
+    </plurals>
+    <plurals name="chat_tray_parked_age_hours">
+        <item quantity="other">%1$d 小时</item>
+    </plurals>
+    <plurals name="chat_tray_parked_age_days">
+        <item quantity="other">%1$d 天</item>
+    </plurals>
+    <string name="chat_tray_parked_waiting_age">已等 %1$s</string>
 </resources>

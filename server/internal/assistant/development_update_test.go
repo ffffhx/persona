@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/update"
 	"github.com/nwverse/persona/server/internal/update/updatetest"
 )
@@ -28,7 +29,7 @@ func TestPublishedManagerFollowsVerifiedPackageAfterLocalRedeploy(t *testing.T) 
 	platform := runtime.GOOS + "-" + runtime.GOARCH
 	const program = "persona-manager"
 	version := fmt.Sprintf("%s\nchannel release, build %d\n", target.Version, target.Build)
-	bin := updatetest.ProgramSource(t, program, runtime.GOOS, runtime.GOARCH,
+	bin := updatetest.CoreProgramSource(t, program, runtime.GOOS, runtime.GOARCH,
 		fmt.Sprintf("package main\nimport \"fmt\"\nfunc main(){fmt.Print(%q)}\n", version))
 	body, err := os.ReadFile(bin)
 	if err != nil {
@@ -37,11 +38,11 @@ func TestPublishedManagerFollowsVerifiedPackageAfterLocalRedeploy(t *testing.T) 
 	digest := fmt.Sprintf("%x", sha256.Sum256(body))
 	name := update.PackageName(program, platform)
 	file := update.File{Name: name, Size: int64(len(body)), SHA256: digest, BinarySHA256: digest}
-	manifest := update.Manifest{Version: target.Version, Build: target.Build, Commit: target.Commit,
+	manifest := update.Manifest{Version: target.Version, Build: target.Build, Commit: target.Commit, Edition: nodeproto.EditionCore.Marker(),
 		Programs:     map[string]map[string]update.File{program: {platform: file}},
 		Files:        map[string]update.File{platform: {Name: update.PackageName("personad", platform)}},
 		HubPreflight: json.RawMessage(`{"format":1,"manager_from_generation":1}`)}
-	var tampered atomic.Bool
+	var tampered, wrongEdition atomic.Bool
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer fixture" {
 			http.Error(w, "missing binding", http.StatusUnauthorized)
@@ -49,7 +50,11 @@ func TestPublishedManagerFollowsVerifiedPackageAfterLocalRedeploy(t *testing.T) 
 		}
 		switch r.URL.Path {
 		case target.Packages + "/manifest.json":
-			_ = json.NewEncoder(w).Encode(manifest)
+			m := manifest
+			if wrongEdition.Load() {
+				m.Edition = ""
+			}
+			_ = json.NewEncoder(w).Encode(m)
 		case target.Packages + "/" + name:
 			if tampered.Load() {
 				_, _ = w.Write(bytes.Repeat([]byte("a"), len(body)))
@@ -61,7 +66,7 @@ func TestPublishedManagerFollowsVerifiedPackageAfterLocalRedeploy(t *testing.T) 
 		}
 	}))
 	defer srv.Close()
-	d := devices.New(devices.Options{PackageHub: func() *bus.Client {
+	d := devices.New(devices.Options{Edition: nodeproto.EditionCore, PackageHub: func() *bus.Client {
 		return &bus.Client{Hub: srv.URL, HTTPClient: srv.Client(), Token: "fixture"}
 	}})
 	d.Configure(devicewire.Config{HubVersion: target.Version, PublishedTarget: &target})
@@ -71,6 +76,11 @@ func TestPublishedManagerFollowsVerifiedPackageAfterLocalRedeploy(t *testing.T) 
 		t.Fatalf("auto-update opted out: %v, %v", image, err)
 	}
 	localRedeploy := func(bool) bool { return true }
+	wrongEdition.Store(true)
+	if image, err := prepareDevelopmentManager(t.Context(), dir, target, d, idle, localRedeploy); image != nil || err == nil || !strings.Contains(err.Error(), "edition") {
+		t.Fatalf("full index served to a Core Manager: %v, %v", image, err)
+	}
+	wrongEdition.Store(false)
 	tampered.Store(true)
 	if image, err := prepareDevelopmentManager(t.Context(), dir, target, d, idle, localRedeploy); image != nil || err == nil {
 		t.Fatalf("tampered package: %v, %v", image, err)

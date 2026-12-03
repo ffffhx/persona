@@ -50,7 +50,7 @@
     },
     {
       "name": "agents",
-      "value": "Agents"
+      "value": "Agent"
     },
     {
       "name": "inbox",
@@ -5782,7 +5782,7 @@
     },
     {
       "name": "settings_agent_options_title",
-      "value": "智能体"
+      "value": "Agent"
     },
     {
       "name": "settings_language_options_title",
@@ -5810,7 +5810,7 @@
     },
     {
       "name": "settings_alias_agents",
-      "value": "代理 智能体 启动器 自动化 工具 引擎"
+      "value": "Agent 代理 智能体 启动器 自动化 工具 引擎"
     },
     {
       "name": "machine_today",
@@ -6302,7 +6302,7 @@
     },
     {
       "name": "phone_agent_layout",
-      "value": "Agents 列表布局"
+      "value": "Agent 列表布局"
     },
     {
       "name": "phone_agent_tools_note",
@@ -8222,7 +8222,7 @@
     },
     {
       "name": "phone_follow_agents",
-      "value": "跟随 Agents"
+      "value": "跟随 Agent"
     },
     {
       "name": "phone_inbox_permission_hint",
@@ -8714,7 +8714,7 @@
     },
     {
       "name": "project_agent_count_one",
-      "value": "1 个代理"
+      "value": "1 个 Agent"
     },
     {
       "name": "fold_inspector_title",
@@ -8722,7 +8722,7 @@
     },
     {
       "name": "fold_inspector_fleet",
-      "value": "代理态势"
+      "value": "Agent 态势"
     },
     {
       "name": "fold_posture_trifold",
@@ -8802,7 +8802,7 @@
     },
     {
       "name": "fold_workbench_pick_session",
-      "value": "选择一个智能体会话即可并排查看文件、Git 差异与终端。"
+      "value": "选择一个 Agent 会话即可并排查看文件、Git 差异与终端。"
     },
     {
       "name": "fold_relay_next",
@@ -9150,11 +9150,11 @@
     },
     {
       "name": "quick_palette_placeholder",
-      "value": "跳转到智能体、工作区或操作…"
+      "value": "跳转到 Agent、工作区或操作…"
     },
     {
       "name": "quick_palette_agents",
-      "value": "待处理与活跃智能体"
+      "value": "待处理与活跃 Agent"
     },
     {
       "name": "quick_palette_workspaces",
@@ -9626,7 +9626,7 @@
     },
     {
       "name": "personal_agents",
-      "value": "个人 Agents"
+      "value": "个人 Agent"
     },
     {
       "name": "personal_agents_hide",
@@ -9730,7 +9730,7 @@
     },
     {
       "name": "todo_decisions_empty",
-      "value": "此待办的决策会记录在这里。你对智能体问题的回答和任务完成结论会自动记下，也可以手动添加。"
+      "value": "此待办的决策会记录在这里。你对 Agent 问题的回答和任务完成结论会自动记下，也可以手动添加。"
     },
     {
       "name": "todo_decisions_show_all",
@@ -9786,7 +9786,7 @@
     },
     {
       "name": "todo_decision_revise_note",
-      "value": "先前的选择“{choice}”会保留在历史记录中并加删除线；只有新决定会传给智能体。"
+      "value": "先前的选择“{choice}”会保留在历史记录中并加删除线；只有新决定会传给 Agent。"
     },
     {
       "name": "todo_decision_question_label",
@@ -9818,11 +9818,11 @@
     },
     {
       "name": "todo_decision_source_outcome",
-      "value": "智能体完成时记下"
+      "value": "Agent 完成时记下"
     },
     {
       "name": "todo_decision_source_agent",
-      "value": "智能体执行中记下"
+      "value": "Agent 执行中记下"
     },
     {
       "name": "todo_decision_source_thread",
@@ -9830,7 +9830,7 @@
     },
     {
       "name": "todo_decision_source_card",
-      "value": "在智能体提问中回答"
+      "value": "在 Agent 提问中回答"
     },
     {
       "name": "todo_decision_recorded_toast",
@@ -9870,11 +9870,11 @@
     },
     {
       "name": "token_usage_by_agent_7d",
-      "value": "按智能体 · 最近 7 天"
+      "value": "按 Agent · 最近 7 天"
     },
     {
       "name": "token_usage_by_agent",
-      "value": "按智能体"
+      "value": "按 Agent"
     },
     {
       "name": "token_usage_by_launcher",
@@ -10214,7 +10214,7 @@
     },
     {
       "name": "assistant_full_search_title",
-      "value": "搜索对话与智能体"
+      "value": "搜索对话与 Agent"
     },
     {
       "name": "assistant_search_scope_chats",
@@ -10222,11 +10222,11 @@
     },
     {
       "name": "archived_agents_empty_title",
-      "value": "没有已归档的智能体"
+      "value": "没有已归档的 Agent"
     },
     {
       "name": "archived_agents_empty_message",
-      "value": "已归档的智能体会话会显示在这里，随时可恢复。"
+      "value": "已归档的 Agent 会话会显示在这里，随时可恢复。"
     },
     {
       "name": "agent_auto_rename",
@@ -11306,7 +11306,7 @@
     },
     {
       "name": "widget_card_description",
-      "value": "随时查看待处理审批、运行中智能体、待办与今日用量。"
+      "value": "随时查看待处理审批、运行中 Agent、待办与今日用量。"
     },
     {
       "name": "widget_fleet_pulse",

@@ -404,7 +404,7 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 	}
 	if n.isAssistantSession(id) {
 		isInbox := n.assistantOrigin(id) == originInbox
-		if mode == proto.ModePlan && n.conversationAgent(id) == traexAgent {
+		if isInbox && mode == proto.ModePlan && n.conversationAgent(id) == traexAgent {
 			return refusal(proto.CodeModesUnsupported, "TRAE CLI Inbox does not support plan mode", map[string]any{"delivered": "none"})
 		}
 		if isInbox && (mode == proto.ModePlan || mode == "auto") && (n.runtimeAssistant(id) || n.conversationAgent(id) == agyAgent) {

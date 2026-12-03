@@ -104,7 +104,7 @@ func Serve(ctx context.Context, b update.Build) error {
 		RunDir: edgeRunDir(), Control: ControlPath(), Version: b.Version, Logf: logger.Printf,
 		RestoreUpdate: restoreUpdate,
 		AdmitStart:    func(binary string) (bool, error) { return admitEdgeStart(update.Dir(), binary, 0) },
-		AdmitSwitch:   func(m hubedge.Msg) error { return admitEdgeSwitch(update.Dir(), m) },
+		AdmitSwitch:   func(m hubedge.Msg) error { return admitEdgeSwitch(ctx, update.Dir(), m) },
 	})
 }
 

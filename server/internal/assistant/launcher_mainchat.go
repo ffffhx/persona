@@ -18,7 +18,7 @@ import (
 // ---- which launchers can run the assistant's conversations ----
 //
 // The main chat, a scheduled task's conversation and the side conversations run headless on their machine: claude -p
-// or codex app-server started through the launcher's shell command (node/assistant_start.go), or a runtime that
+// or a Codex/TRAE app-server started through the launcher's shell command (node/assistant_start.go), or a runtime that
 // declared caps.assistant. The picker (?purpose=assistant) lists assistantLaunchers (modelProviderCompatible), and the
 // check before each message (sendModel) holds a launcher to the same list through mainChatFit. On top of that, the
 // pickers separate launchers whose latest health check failed into unavailable (launcher_health_check.go, withHealth): health keeps a

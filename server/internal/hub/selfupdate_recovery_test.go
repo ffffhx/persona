@@ -80,7 +80,11 @@ func TestControlledDevelopmentBindsAdoptionWithoutWebOverride(t *testing.T) {
 	}
 	defer hub.Close()
 	var plan installupgrade.CutoverPlan
-	if err := plan.Select(t.Context(), hub, db.HubMigrationTrack(), db.BaselineGeneration); err != nil {
+	ledger, err := db.ReadMigrationLedger(t.Context(), hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.Select(t.Context(), hub, ledger, db.HubMigrationTrack(), db.BaselineGeneration); err != nil {
 		t.Fatal(err)
 	}
 	p := update.Pending{FromBuild: 1, ToBuild: 2, Target: filepath.Join(t.TempDir(), "personad"),

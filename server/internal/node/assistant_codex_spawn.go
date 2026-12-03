@@ -143,7 +143,7 @@ func (n *Node) spawnCodexWithMode(id, cwd, launcher string, resume, spare bool, 
 
 func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, spare bool, mode string, options ...modelExecution) (*assistantProc, error) {
 	execution := executionOption(options)
-	if agent == traexAgent && (spare || execution.Origin != originInbox || !execution.OriginKnown) {
+	if agent == traexAgent && (spare || !traexAssistantOrigin(execution.Origin, execution.OriginKnown)) {
 		return nil, errTraexAssistantOrigin
 	}
 	if err := execution.check(agent); err != nil {

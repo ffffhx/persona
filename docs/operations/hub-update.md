@@ -1143,7 +1143,7 @@ cutover, the candidate publishes the backup after the previous writers have stop
 | `quiesced` | The previous Hub finished its shutdown writes and closed its database. The candidate still needs to finish the backup before it can claim commit permission. |
 | `rolling_back` | The same attempt can resume its rollback. Commit permission is fenced out. |
 | `may_commit`, `committed`, `commit_unknown` | Block automatic rollback. The candidate may have changed the data generation. |
-| Unreadable or unknown attempt | Block startup of the previous programs. Preserve the attempt and inspect the local checklist. |
+| Unreadable or unknown attempt | Block startup of the previous programs. Preserve the attempt and inspect the available local records. |
 
 `controlled-upgrade/attempt.json` is the versioned authority. Each transition checks the attempt ID and takes the
 same directory lock. Publishing a record syncs a temporary file, renames it and syncs its directory before granting
@@ -1151,11 +1151,10 @@ permission. A process must acquire `may_commit` once before issuing controlled S
 To retire an attempt, first confirm a compatible candidate or the completed pre-commit rollback and retire the matching
 supervisor instructions. A stale caller presenting a retired attempt ID receives no permission.
 
-`controlled-upgrade/recovery.json` is the private checklist. It holds the backup location, the affected databases,
-the saved program paths and instructions for the operator or their Agent. The installer syncs the prepared attempt
-before publishing this checklist. If a restart leaves only the attempt, use it as the authority. If startup is blocked,
-keep the writers stopped, preserve the available records, and verify all affected database generations or restore
-the complete matching backup before starting a program.
+The attempt record holds the backup location, affected databases, saved program paths, and recovery instructions
+once automatic rollback is blocked. An orphaned legacy checklist in `controlled-upgrade/recovery.json` also blocks
+startup. If startup is blocked, keep the writers stopped, preserve the available records, and verify all affected
+database generations or restore the complete matching backup before starting a program.
 The journal stays on the installation when an upgrade snapshot is restored.
 
 ## 9. Three ways to run
@@ -1219,7 +1218,7 @@ The journal stays on the installation when an upgrade snapshot is restored.
   it can take over. An up-to-date Hub reuses the catalog and ledger reads it already needed for migration.
 - A prepared controlled attempt can roll back its programs after the Edge, Hub or Watchdog claims rollback.
   From `may_commit` onward, or when the attempt cannot be read, automatic fallback stops. The private
-  recovery checklist is `controlled-upgrade/recovery.json` on the Hub machine. Use the checklist to identify
+  recovery record is `controlled-upgrade/attempt.json` on the Hub machine. Use the record to identify
   the retained backup and previous programs before taking a recovery action. An update check or backup apply
   cannot clear this condition.
 - The Hub reports `protocol` and `min_app_build` in `/api/v1/health` and `hello`. The protocol major version
@@ -1227,6 +1226,18 @@ The journal stays on the installation when an upgrade snapshot is restored.
   protocol they support. Old apps ignore the added fields and keep working.
 - When an old Hub lacks the update APIs, the app shows its version and explains that the Hub must be updated
   on the Hub machine.
+
+### Check a candidate before direct deployment
+
+Run the candidate's `personad upgrade check` on the Hub machine with the same `PERSONA_HOME` as the Hub service.
+`persona-hub upgrade check` performs the same check for the separate Hub program. Exit 0 and `direct_start` allow a
+direct start or initial database provisioning. A refusal exits 1 and prints the reason alongside `requires_controlled_update`,
+`incompatible`, `recovery_blocked`, or `unknown`. An unavailable configured database produces `unknown`.
+
+The command reads configuration, the installation journal and PostgreSQL's migration history. It creates no files and
+changes no database or configuration. `hub switch` uses the candidate's verdict before starting a standby.
+`deploy.sh` runs the staged candidate in a temporary directory on the target Hub before running `db.sh` or replacing
+the rollback files. Use the Hub update flow for a candidate that requires a cutover.
 
 ### Opt-in Hub preflight
 
@@ -1253,6 +1264,9 @@ show a declaration and representative input for each check. A Web development pr
 already known to the running Hub. A newly resolved candidate supplies its declaration with its pinned build
 and must pass preflight before the switch. Applying a retained program backup checks its saved declaration
 against the live installation.
+The updater selects any cutover using the active databases, then checks the candidate's read and write windows at
+their expected startup generations. A selected track uses its predecessor plus one. Other active tracks use their
+current generations, including generation one. An undeclared release uses the generation-one compatibility contract.
 
 A transition can declare `hub_from_generation` or `manager_from_generation`. When the active database matches,
 the Hub refuses a legacy shared database, an Edge without controlled cutover support, a local Node sharing the Hub's
@@ -1276,8 +1290,9 @@ on the new version if one is configured. Node reconnects are recorded separately
 Managers can then obtain the confirmed package and act on their local install journals.
 See [Standalone Manager controlled updates](../assistant/managers.md#standalone-manager-controlled-updates).
 
-The Edge gives both a hot handoff and a cold controlled start the maintenance window. The candidate checks how
-much time remains after the backup and before it acquires `may_commit`, while program rollback is still available.
+The Edge gives both a hot handoff and a cold controlled start the maintenance window. After the backup, the candidate
+checks the remaining time and verifies its read and write support for each selected target generation before acquiring
+`may_commit`, while program rollback is still available. A standalone Manager uses the same commit gate.
 If the confirmation timer expires and the journal refuses rollback, the Edge keeps a healthy committed slot serving
 while confirmation finishes.
 

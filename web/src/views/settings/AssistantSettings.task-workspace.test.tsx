@@ -36,7 +36,6 @@ import { forgetModuleSwitches, setModuleSwitchedOff } from "../../core/module-sw
 import { initI18n, t } from "../../i18n";
 import { resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
 import { getState, reset as resetStore, subscribe } from "../../lib/store";
-import { taskWorkspace } from "../../modules/task-workspace/module";
 import { AssistantSettings } from "./AssistantSettings";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -75,7 +74,15 @@ beforeEach(async () => {
   resetStore();
   resetManagerChoice();
   setRosterDefault("assistant");
-  registerModule(taskWorkspace);
+  // Core-only lane (#13932): register the module's identity through the host
+  // with a synthetic descriptor instead of importing src/modules/task-workspace.
+  registerModule({
+    id: "task-workspace",
+    feature: "module.task-workspace",
+    title: () => "Task Workspace",
+    description: () => "Task Workspace",
+    load: async () => ({}),
+  });
   history.replaceState(null, "", "/settings?tab=persona");
   host = document.createElement("div");
   document.body.append(host);

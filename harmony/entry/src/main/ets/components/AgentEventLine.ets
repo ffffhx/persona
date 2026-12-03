@@ -23,7 +23,7 @@ export struct AgentEventLine {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       Row({ space: 6 }) {
         Text() { Span(this.event.label).fontColor(Colors.activity); Span('  ' + this.event.title).fontColor(Colors.ink) }
-          .fontSize(Tokens.typeSecondary).minFontScale(Tokens.typeMinScaleFor(Tokens.typeSecondary)).maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary)).lineHeight('22fp').fontWeight(FontWeight.Normal).maxLines(2)
+          .fontSize(Tokens.typeSize('secondary', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).lineHeight(Tokens.typeLineHeightVp('secondary', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).fontWeight(FontWeight.Normal).maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
         if (this.event.body) SymbolGlyph(this.open ? Symbols.down : Symbols.expand).fontSize('10vp').fontColor([Colors.activity])
       }.width('100%').justifyContent(FlexAlign.Start)
@@ -43,9 +43,9 @@ export struct AgentEventLine {
       Text() {
         Span(this.event.label).fontColor(this.ink)
         if (this.event.title) Span('  ' + this.event.title).fontColor(Colors.ink)
-      }.fontSize(Tokens.meta).minFontScale(Tokens.typeMinScaleFor(Tokens.meta)).maxFontScale(Tokens.interfaceScaleFor(Tokens.meta)).fontWeight(FontWeight.Medium).layoutWeight(1)
-      if (this.open && this.clock) Text(this.clock).fontSize(Tokens.caption).minFontScale(Tokens.typeMinScaleFor(Tokens.caption)).maxFontScale(Tokens.interfaceScaleFor(Tokens.caption)).fontFamily('monospace').fontColor(Colors.secondary)
-      if (this.longBody) SymbolGlyph(this.open ? Symbols.down : Symbols.expand).fontSize(String(Tokens.caption) + 'vp').fontColor([Colors.secondary])
+      }.fontSize(Tokens.typeSize('secondary', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).lineHeight(Tokens.typeLineHeightVp('secondary', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).fontWeight(FontWeight.Medium).layoutWeight(1)
+      if (this.open && this.clock) Text(this.clock).fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontFeature(Tokens.tabularNumerals).fontFamily('monospace').fontColor(Colors.secondary)
+      if (this.longBody) SymbolGlyph(this.open ? Symbols.down : Symbols.expand).fontSize('13vp').fontColor([Colors.secondary])
     }.width('100%')
   }
   build() {
@@ -55,7 +55,7 @@ export struct AgentEventLine {
         Text() {
           Span(this.event.label)
           if (this.event.meta) Span(' · ' + this.event.meta)
-        }.fontSize(Tokens.toolLabel).minFontScale(Tokens.typeMinScaleFor(Tokens.toolLabel)).maxFontScale(Tokens.interfaceScaleFor(Tokens.toolLabel)).lineHeight(Tokens.typeLineHeightVp('caption', nativeEnvironment.fontScale)).fontColor(Colors.activity).flexShrink(1)
+        }.fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).lineHeight(Tokens.typeLineHeightVp('caption', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).fontFeature(Tokens.tabularNumerals).fontColor(Colors.activity).flexShrink(1)
         Divider().layoutWeight(1).strokeWidth(Tokens.hairline).color(Colors.divider)
       }.width('100%').padding({ top: Tokens.fine, bottom: Tokens.fine }).accessibilityGroup(true)
         .accessibilityText([this.event.label, this.event.meta].filter(Boolean).join(' · ')).id('chat.compaction.' + this.identity)
@@ -77,9 +77,9 @@ export struct AgentEventLine {
         this.heading()
       }
       if (this.event.body && (!this.event.detailOnly || this.open)) Text(this.longBody && !this.open ? this.event.body.split('\n', 1)[0] : this.event.body)
-        .fontSize(Tokens.meta).minFontScale(Tokens.typeMinScaleFor(Tokens.meta)).maxFontScale(Tokens.interfaceScaleFor(Tokens.meta)).fontColor(Colors.ink)
+        .fontSize(Tokens.typeSize('secondary', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).lineHeight(Tokens.typeLineHeightVp('secondary', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).fontColor(Colors.ink)
         .maxLines(this.longBody && !this.open ? 2 : undefined).textOverflow({ overflow: TextOverflow.Ellipsis }).copyOption(CopyOptions.LocalDevice)
-      if (this.event.meta) Text(this.event.meta).fontSize(Tokens.caption).minFontScale(Tokens.typeMinScaleFor(Tokens.caption)).maxFontScale(Tokens.interfaceScaleFor(Tokens.caption)).fontColor(Colors.secondary)
+      if (this.event.meta) Text(this.event.meta).fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).lineHeight(Tokens.typeLineHeightVp('caption', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).fontFeature(Tokens.tabularNumerals).fontColor(Colors.secondary)
     }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: this.event.tone === 'normal' ? 0 : Tokens.inset, top: Tokens.fine, bottom: Tokens.fine })
       .border({ width: { left: this.event.tone === 'normal' ? 0 : Tokens.hairline }, color: this.ink })
   }

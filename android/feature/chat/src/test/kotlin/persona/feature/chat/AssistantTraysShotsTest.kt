@@ -512,10 +512,12 @@ class AssistantTraysShotsTest {
         val stopped = Session("computer-a", "stopped", title = "Ship the settings page", state = "idle", status = "done",
             lastText = "Pushed the branch and opened the PR")
         fixture.sessionRows.value = fixture.sessionRows.value + stopped
+        // Draft PR with recent activity stays In progress (a fresh open non-draft PR routes to the separate Parked tray).
         fixture.returnedTodos = todoRows + Todo("task-d", stopped.title, origin = "main", agents = listOf(TodoAgent(stopped.machineId, stopped.sessionId)),
             prUrl = "https://github.com/example/project/pull/57",
-            prStatus = TodoPRStatus(url = "https://github.com/example/project/pull/57", state = "open", checkedAt = Instant.now().toString()),
-            check = TodoCheck("waiting", "Waiting for CI to finish", "2026-11-01T10:00:00Z", "2026-11-01T09:00:00Z"))
+            prStatus = TodoPRStatus(url = "https://github.com/example/project/pull/57", state = "open", draft = true, checkedAt = Instant.now().toString()),
+            check = TodoCheck("waiting", "Waiting for CI to finish", "2026-11-01T10:00:00Z", "2026-11-01T09:00:00Z"),
+            updatedAt = Instant.now().toString())
         fixture.tasks.reloadTodos()
         fixture.requests.value = emptyList(); fixture.drafts.value = emptyList()
         var style by mutableStateOf(AppStyle.Glass)

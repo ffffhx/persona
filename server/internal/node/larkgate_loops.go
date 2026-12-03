@@ -788,7 +788,7 @@ func larkLoopCLIRead(call *syntax.CallExpr, risk larkRisk) bool {
 	if !larkLoopCLIArgs(args) {
 		return false
 	}
-	c, deny, ok := parseLarkCLI(words[at+1:], risk)
+	c, deny, ok := parseLarkCLI(words[at+1:], risk, false)
 	return ok && deny == "" && c.cliRead() && larkRead(c) && larkBypassSafe(c) &&
 		!flagOn(words[at+1:], "--dry-run", "-h", "--help")
 }

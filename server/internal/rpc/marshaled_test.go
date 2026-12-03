@@ -100,7 +100,7 @@ func oldCall(id, method string, params any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return encodeLine(message{ID: id, Method: method, Params: raw})
+	return encodeLine(message{ID: MessageID(id), Method: method, Params: raw})
 }
 
 // lineCatcher keeps what a peer writes and closes it then, so a Call returns without an answer.

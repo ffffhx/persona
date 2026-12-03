@@ -2,6 +2,9 @@ import { ButtonStyles, SelectStyles } from '../design/Controls';
 import { ScreenWheel, ScreenTwoFingers, screenScrollFactor } from '../core/ScreenWheel';
 import { screenScrollPreference } from '../platform/ScreenScrollPreference';
 import { Colors } from '../design/Colors';
+import { Motion } from '../design/Motion';
+import { MotionTokens } from '../core/MotionTokens';
+import { PhoneStyle } from '../design/PhoneStyle';
 import { image } from '@kit.ImageKit';
 import { ScreenPresenter } from '../platform/ScreenPresenter';
 import { ScreenKeyboard } from '../platform/ScreenKeyboard';
@@ -14,6 +17,8 @@ import { ResourceRow, Wire } from '../models/Wire';
 import { Tokens } from '../design/Tokens';
 import { Symbols } from '../design/Symbols';
 import { tr } from '../design/Strings';
+import { Haptics } from '../platform/Haptics';
+import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
 
 @ComponentV2
 export struct ComputerScreenPage {
@@ -39,6 +44,7 @@ export struct ComputerScreenPage {
   @Local viewingWidth: number = 0;
   @Local viewingHeight: number = 0;
   @Local toolbarHeight: number = Tokens.touch + Tokens.gap * 2;
+  @Local private env: NativeEnvironment = nativeEnvironment;
 
   private mounted: boolean = false;
   private frameEpoch: number = 0;
@@ -376,15 +382,27 @@ export struct ComputerScreenPage {
       }.width(Tokens.avatar).height(Tokens.avatar).borderRadius(Tokens.inset).backgroundColor(Colors.control)
         .accessibilityLevel('no')
       Column({ space: Tokens.fine }) {
-        Text(this.row.title || this.row.id).id('screen.machine.title').fontSize(Tokens.title).minFontScale(Tokens.typeMinScaleFor(Tokens.title)).maxFontScale(Tokens.interfaceScaleFor(Tokens.title)).fontWeight(FontWeight.Medium)
+        Text(this.row.title || this.row.id).id('screen.machine.title')
+          .fontSize(Tokens.typeSize('pageTitle', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('pageTitle'))
+          .maxFontScale(Tokens.typeMaxScale('pageTitle'))
+          .fontWeight(FontWeight.Medium)
           .fontColor(Colors.ink).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         Text(tr(signIn ? 'computer_screen_mac_sign_in' : this.screen.controlAllowed() ? 'computer_screen_controlling' : 'computer_screen_read_only'))
-          .fontSize(Tokens.meta).minFontScale(Tokens.typeMinScaleFor(Tokens.meta)).maxFontScale(Tokens.interfaceScaleFor(Tokens.meta)).fontColor(Colors.secondary)
+          .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('secondary'))
+          .maxFontScale(Tokens.typeMaxScale('secondary'))
+          .lineHeight(Tokens.typeLineHeightVp('secondary', this.env.fontScale, this.env.isCompactSlab))
+          .fontColor(Colors.secondary)
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       if (!signIn && this.screen.loginRemembered) {
         Button(tr('computer_screen_forget_login'), { type: ButtonType.Capsule }).id('screen.login.forget')
-          .constraintSize({ minHeight: Tokens.touch }).padding({ left: Tokens.gap, right: Tokens.gap }).fontSize(Tokens.meta).minFontScale(Tokens.typeMinScaleFor(Tokens.meta)).maxFontScale(Tokens.interfaceScaleFor(Tokens.meta))
-          .backgroundColor(Color.Transparent).fontColor(Colors.link).onClick((): void => { this.screen.forgetLogin(); })
+          .constraintSize({ minHeight: Tokens.touch }).padding({ left: Tokens.gap, right: Tokens.gap })
+          .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+          .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+          .backgroundColor(Color.Transparent).fontColor(Colors.link)
+          .onClick((): void => { Haptics.tap(); this.screen.forgetLogin(); })
       }
     }.width('100%').id('screen.machine.heading')
   }
@@ -396,7 +414,11 @@ export struct ComputerScreenPage {
         Column({ space: Tokens.inset }) {
           Column() {
             Column({ space: Tokens.fine }) {
-              Text(tr('computer_screen_account')).fontSize(Tokens.meta).minFontScale(Tokens.typeMinScaleFor(Tokens.meta)).maxFontScale(Tokens.interfaceScaleFor(Tokens.meta)).fontColor(Colors.secondary)
+              Text(tr('computer_screen_account'))
+                .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.secondary)
               TextInput({ text: this.accountDraft, placeholder: tr('computer_screen_account_hint') })
                 .id('screen.login.account').accessibilityText(tr('computer_screen_account')).maxLength(256)
                 .enterKeyType(EnterKeyType.Next).enableKeyboardOnFocus(true)
@@ -406,31 +428,57 @@ export struct ComputerScreenPage {
                   this.focusCredential('password');
                 })
                 .onChange((value: string) => this.accountDraft = value).constraintSize({ minHeight: Tokens.touch })
-                .fontSize(Tokens.body).minFontScale(Tokens.typeMinScaleFor(Tokens.body)).maxFontScale(Tokens.interfaceScaleFor(Tokens.body)).fontColor(Colors.ink).backgroundColor(Color.Transparent).padding(0)
+                .fontSize(Tokens.typeSize('bodyUi', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('bodyUi'))
+                .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+                .placeholderFont({ size: Tokens.cappedFontVp('bodyUi', this.env.fontScale, this.env.isCompactSlab) })
+                .placeholderColor(Colors.secondary)
+                .fontColor(Colors.ink).backgroundColor(Color.Transparent).padding(0)
             }.width('100%').alignItems(HorizontalAlign.Start)
             Divider().color(Colors.divider).margin({ top: Tokens.fine, bottom: Tokens.inset })
             Column({ space: Tokens.fine }) {
-              Text(tr('computer_screen_password')).fontSize(Tokens.meta).minFontScale(Tokens.typeMinScaleFor(Tokens.meta)).maxFontScale(Tokens.interfaceScaleFor(Tokens.meta)).fontColor(Colors.secondary)
+              Text(tr('computer_screen_password'))
+                .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.secondary)
               TextInput({ text: this.passwordDraft, placeholder: tr('computer_screen_password_hint') })
                 .id('screen.login.password').accessibilityText(tr('computer_screen_password')).type(InputType.Password)
                 .showPasswordIcon(true).maxLength(256).enterKeyType(EnterKeyType.Done).onSubmit((): void => this.submitCredentials())
                 .onChange((value: string) => this.passwordDraft = value).constraintSize({ minHeight: Tokens.touch })
-                .fontSize(Tokens.body).minFontScale(Tokens.typeMinScaleFor(Tokens.body)).maxFontScale(Tokens.interfaceScaleFor(Tokens.body)).fontColor(Colors.ink).backgroundColor(Color.Transparent).padding(0)
+                .fontSize(Tokens.typeSize('bodyUi', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('bodyUi'))
+                .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+                .placeholderFont({ size: Tokens.cappedFontVp('bodyUi', this.env.fontScale, this.env.isCompactSlab) })
+                .placeholderColor(Colors.secondary)
+                .fontColor(Colors.ink).backgroundColor(Color.Transparent).padding(0)
             }.width('100%').alignItems(HorizontalAlign.Start)
           }.padding({ top: Tokens.inset, bottom: Tokens.fine, left: Tokens.page, right: Tokens.page })
-            .width('100%').backgroundColor(Colors.control).borderRadius(Tokens.card)
+            .width('100%').backgroundColor(Colors.surface).borderRadius(Tokens.radiusCard)
+            .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(this.env.dark), radius: Tokens.radiusCard })
+            .shadow(PhoneStyle.cardElevation(this.env.dark))
           Row({ space: Tokens.inset }) {
             Column({ space: Tokens.fine }) {
-              Text(tr('computer_screen_remember')).fontSize(Tokens.body).minFontScale(Tokens.typeMinScaleFor(Tokens.body)).maxFontScale(Tokens.interfaceScaleFor(Tokens.body)).fontColor(Colors.ink)
-              Text(tr('computer_screen_remember_hint')).fontSize(Tokens.caption).minFontScale(Tokens.typeMinScaleFor(Tokens.caption)).maxFontScale(Tokens.interfaceScaleFor(Tokens.caption)).fontColor(Colors.secondary)
+              Text(tr('computer_screen_remember'))
+                .fontSize(Tokens.typeSize('bodyUi', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('bodyUi'))
+                .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+                .lineHeight(Tokens.typeLineHeightVp('bodyUi', this.env.fontScale, this.env.isCompactSlab))
+                .fontColor(Colors.ink)
+              Text(tr('computer_screen_remember_hint'))
+                .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .lineHeight(Tokens.typeLineHeightVp('caption', this.env.fontScale, this.env.isCompactSlab))
+                .fontColor(Colors.secondary)
             }.alignItems(HorizontalAlign.Start).layoutWeight(1)
             Toggle({ type: ToggleType.Switch, isOn: this.rememberLogin }).id('screen.login.remember')
-              .accessibilityText(tr('computer_screen_remember')).onChange((checked: boolean): void => { this.rememberLogin = checked; })
+              .accessibilityText(tr('computer_screen_remember')).onChange((checked: boolean): void => { Haptics.selection(); this.rememberLogin = checked; })
           }.width('100%').constraintSize({ minHeight: Tokens.touch })
           if (this.screen.loginNotice) this.loginNotice()
           Button(tr('computer_screen_connect'), { type: ButtonType.Capsule }).attributeModifier(ButtonStyles.primary)
             .width('100%').id('screen.login.submit').enabled(!!this.accountDraft.trim() && !!this.passwordDraft)
-            .onClick(() => this.submitCredentials())
+            .onClick(() => { Haptics.tap(); this.submitCredentials(); })
         }.width('100%')
       }.constraintSize({ maxWidth: Tokens.readingMax }).width('100%').alignItems(HorizontalAlign.Start)
         .padding({ left: Tokens.page, right: Tokens.page, top: Tokens.page, bottom: Tokens.page })
@@ -438,7 +486,12 @@ export struct ComputerScreenPage {
   }
 
   @Builder loginNotice() {
-    Text(tr(this.screen.loginNotice)).id('screen.login.notice').fontSize(Tokens.meta).minFontScale(Tokens.typeMinScaleFor(Tokens.meta)).maxFontScale(Tokens.interfaceScaleFor(Tokens.meta)).fontColor(Colors.secondary).width('100%')
+    Text(tr(this.screen.loginNotice)).id('screen.login.notice')
+      .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+      .minFontScale(Tokens.typeMinScale('secondary'))
+      .maxFontScale(Tokens.typeMaxScale('secondary'))
+      .lineHeight(Tokens.typeLineHeightVp('secondary', this.env.fontScale, this.env.isCompactSlab))
+      .fontColor(Colors.secondary).width('100%')
   }
 
   private inlineFrameHeight(): number {
@@ -448,15 +501,31 @@ export struct ComputerScreenPage {
 
   @Builder shortcut(label: string, name: string, keysym: number) {
     Button(label, { type: ButtonType.Normal, stateEffect: true })
-      .width(Tokens.touch).constraintSize({ minHeight: Tokens.touch }).padding(0).borderRadius(Tokens.inset)
-      .fontSize(Tokens.body).minFontScale(Tokens.typeMinScaleFor(Tokens.body)).maxFontScale(Tokens.interfaceScaleFor(Tokens.body)).fontColor(Colors.ink).backgroundColor(Colors.control).focusOnTouch(false)
+      .constraintSize({ minWidth: Tokens.touch, minHeight: Tokens.controlCompact })
+      .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
+      .responseRegion(ButtonStyles.barTouchRegion(Tokens.controlCompact))
+      .borderRadius(Tokens.radiusControl)
+      .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+      .minFontScale(Tokens.typeMinScale('caption'))
+      .maxFontScale(Tokens.typeMaxScale('caption'))
+      .fontFamily('monospace')
+      .fontWeight(FontWeight.Medium)
+      .fontColor(Colors.ink)
+      .backgroundColor(Colors.surface)
+      .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(this.env.dark), radius: Tokens.radiusControl })
+      .shadow(PhoneStyle.cardElevation(this.env.dark))
+      .focusOnTouch(false)
       .id('screen.key.' + name).accessibilityText(tr('computer_screen_key_' + name)).bindTips(tr('computer_screen_key_' + name))
-      .onClick((): void => { this.screen.pressKey(keysym); })
+      .onClick((): void => { Haptics.tap(); this.screen.pressKey(keysym); })
   }
 
   @Builder keyboardTools() {
     Column({ space: Tokens.fine }) {
-      Text(tr('computer_screen_shortcut_keys')).fontSize(Tokens.caption).minFontScale(Tokens.typeMinScaleFor(Tokens.caption)).maxFontScale(Tokens.interfaceScaleFor(Tokens.caption)).fontColor(Colors.secondary)
+      Text(tr('computer_screen_shortcut_keys'))
+        .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('caption'))
+        .maxFontScale(Tokens.typeMaxScale('caption'))
+        .fontColor(Colors.secondary)
       Scroll() {
         Row({ space: Tokens.fine }) {
           this.shortcut('Esc', 'escape', 0xff1b)
@@ -469,7 +538,12 @@ export struct ComputerScreenPage {
         }
       }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start).width('100%')
       if (this.screen.keyboardInputFailed) {
-        Text(tr('computer_screen_input_failed')).id('screen.keyboard.error').fontSize(Tokens.caption).minFontScale(Tokens.typeMinScaleFor(Tokens.caption)).maxFontScale(Tokens.interfaceScaleFor(Tokens.caption)).fontColor(Colors.danger)
+        Text(tr('computer_screen_input_failed')).id('screen.keyboard.error')
+          .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('caption'))
+          .maxFontScale(Tokens.typeMaxScale('caption'))
+          .lineHeight(Tokens.typeLineHeightVp('caption', this.env.fontScale, this.env.isCompactSlab))
+          .fontColor(Colors.danger)
       }
     }.alignItems(HorizontalAlign.Start).padding({ left: Tokens.inset, right: Tokens.inset, top: Tokens.fine, bottom: Tokens.fine })
       .width('100%').id('screen.keyboard.editor')
@@ -494,9 +568,11 @@ export struct ComputerScreenPage {
       SymbolGlyph(symbol).fontSize(Tokens.symbolFont).fontColor([this.fullscreen ? Color.White : Colors.ink])
     }.width(Tokens.touch).height(Tokens.touch).padding(0)
       .backgroundColor(this.fullscreen ? Colors.viewerControl : Colors.control)
-      .scale({ x: this.pressed === key ? 0.93 : 1, y: this.pressed === key ? 0.93 : 1 }).animation({ duration: 100, curve: Curve.EaseOut })
+      .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: this.fullscreen ? Colors.hairlineGlass : PhoneStyle.cardBorder(this.env.dark), radius: Tokens.touch / 2 })
+      .scale({ x: this.pressed === key ? MotionTokens.pressScale : 1, y: this.pressed === key ? MotionTokens.pressScale : 1 })
+      .animation(Motion.release(this.env.reduceMotion))
       .id(key).accessibilityText(label).bindTips(label).onNeedSoftkeyboard((): boolean => key === 'screen.keyboard')
-      .onTouch((e: TouchEvent) => this.feedback(key, e)).onClick(action)
+      .onTouch((e: TouchEvent) => this.feedback(key, e)).onClick(() => { Haptics.tap(); action(); })
   }
 
   @Builder controlButton() {
@@ -505,19 +581,29 @@ export struct ComputerScreenPage {
         SymbolGlyph(this.screen.controlAllowed() ? $r('sys.symbol.square_fill') : $r('sys.symbol.hand_point_up_tap'))
           .fontSize('16vp').fontColor([this.screen.controlAllowed() ? Colors.danger : Colors.onAction])
         Stack() {
-          Text(tr('computer_screen_control_short')).fontSize(Tokens.meta).minFontScale(Tokens.typeMinScaleFor(Tokens.meta)).maxFontScale(Tokens.interfaceScaleFor(Tokens.meta)).fontWeight(FontWeight.Medium).fontColor(Colors.onAction)
+          Text(tr('computer_screen_control_short'))
+            .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+            .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+            .fontWeight(FontWeight.Medium).fontColor(Colors.onAction)
             .visibility(this.screen.controlAllowed() ? Visibility.Hidden : Visibility.Visible)
-          Text(tr('computer_screen_stop_short')).fontSize(Tokens.meta).minFontScale(Tokens.typeMinScaleFor(Tokens.meta)).maxFontScale(Tokens.interfaceScaleFor(Tokens.meta)).fontWeight(FontWeight.Medium).fontColor(Colors.danger)
+          Text(tr('computer_screen_stop_short'))
+            .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+            .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+            .fontWeight(FontWeight.Medium).fontColor(Colors.danger)
             .visibility(this.screen.controlAllowed() ? Visibility.Visible : Visibility.Hidden)
         }
       }
     }.constraintSize({ minHeight: Tokens.touch }).padding({ left: Tokens.inset, right: Tokens.inset })
-      .backgroundColor(this.screen.controlAllowed() ? Colors.control : Colors.action)
-      .scale({ x: this.pressed === 'control' ? 0.95 : 1, y: this.pressed === 'control' ? 0.95 : 1 }).animation({ duration: 100, curve: Curve.EaseOut })
+      .backgroundColor(this.screen.controlAllowed() ? Colors.dangerWash : Colors.action)
+      .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: this.screen.controlAllowed() ? Colors.danger : Color.Transparent, radius: Tokens.radiusCapsule })
+      .scale({ x: this.pressed === 'control' ? MotionTokens.pressScale : 1, y: this.pressed === 'control' ? MotionTokens.pressScale : 1 })
+      .animation(Motion.release(this.env.reduceMotion))
       .id(this.screen.controlAllowed() ? 'screen.control.stop' : 'screen.control.start')
       .accessibilityText(tr(this.screen.controlAllowed() ? 'computer_screen_release_control' : 'computer_screen_control'))
       .onTouch((e: TouchEvent) => this.feedback('control', e))
-      .onClick((): void => { if (this.screen.controlAllowed()) this.screen.releaseControl(); else this.confirmControl(); })
+      .onClick((): void => { Haptics.tap(); if (this.screen.controlAllowed()) this.screen.releaseControl(); else this.confirmControl(); })
   }
 
   @Builder screenToolbar() {
@@ -525,9 +611,13 @@ export struct ComputerScreenPage {
       if (this.screen.displays.length > 1) {
         Select(this.displayOptions()).attributeModifier(SelectStyles.inline).layoutWeight(1)
           .selected(this.selectedDisplayIndex()).value(this.displayLabel(this.screen.displays[this.selectedDisplayIndex()], this.selectedDisplayIndex()))
-          .id('screen.displays').onSelect((index: number) => this.switchDisplay(index))
+          .id('screen.displays').onSelect((index: number) => { Haptics.selection(); this.switchDisplay(index); })
       } else {
-        Text(tr('computer_screen_main_display')).fontSize(Tokens.meta).minFontScale(Tokens.typeMinScaleFor(Tokens.meta)).maxFontScale(Tokens.interfaceScaleFor(Tokens.meta)).fontColor(Colors.secondary).layoutWeight(1)
+        Text(tr('computer_screen_main_display'))
+          .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('secondary'))
+          .maxFontScale(Tokens.typeMaxScale('secondary'))
+          .fontColor(Colors.secondary).layoutWeight(1)
       }
       this.utilityButton('screen.fullscreen.enter', tr('computer_screen_fullscreen'), $r('sys.symbol.full_screen'), (): void => this.setFullscreen(true))
       this.controlButton()
@@ -551,11 +641,21 @@ export struct ComputerScreenPage {
         if (!this.screen.hasFrame || !this.framePixels) {
           if (['live', 'authenticating', 'connecting', 'checking'].includes(this.screen.phase)) Column({ space: Tokens.gap }) {
             LoadingProgress().width(Tokens.touch).height(Tokens.touch)
-            Text(tr(this.screen.messageKey)).id('screen.status').fontSize(Tokens.body).minFontScale(Tokens.typeMinScaleFor(Tokens.body)).maxFontScale(Tokens.interfaceScaleFor(Tokens.body)).fontColor($r('sys.color.font_secondary')).textAlign(TextAlign.Center)
+            Text(tr(this.screen.messageKey)).id('screen.status')
+              .fontSize(Tokens.typeSize('bodyUi', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('bodyUi'))
+              .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+              .lineHeight(Tokens.typeLineHeightVp('bodyUi', this.env.fontScale, this.env.isCompactSlab))
+              .fontColor(this.fullscreen ? Colors.secondaryGlassInk : Colors.secondary).textAlign(TextAlign.Center)
           }.align(Alignment.Center).padding(Tokens.page)
           else if (!this.screen.credentialsRequested) Column({ space: Tokens.gap }) {
-            Text(tr(this.screen.messageKey)).id('screen.error.' + (this.screen.failureDetail || 'status')).fontSize(Tokens.body).minFontScale(Tokens.typeMinScaleFor(Tokens.body)).maxFontScale(Tokens.interfaceScaleFor(Tokens.body)).fontColor($r('sys.color.font_secondary')).textAlign(TextAlign.Center)
-            Button(tr('computer_screen_connect')).id('screen.retry').attributeModifier(ButtonStyles.secondary).onClick(() => this.open())
+            Text(tr(this.screen.messageKey)).id('screen.error.' + (this.screen.failureDetail || 'status'))
+              .fontSize(Tokens.typeSize('bodyUi', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('bodyUi'))
+              .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+              .lineHeight(Tokens.typeLineHeightVp('bodyUi', this.env.fontScale, this.env.isCompactSlab))
+              .fontColor(this.fullscreen ? Colors.secondaryGlassInk : Colors.secondary).textAlign(TextAlign.Center)
+            Button(tr('computer_screen_connect')).id('screen.retry').attributeModifier(ButtonStyles.secondary).onClick(() => { Haptics.tap(); this.open(); })
           }.align(Alignment.Center).width('100%').padding(Tokens.page)
         }
         if (this.fullscreen) {
@@ -573,10 +673,21 @@ export struct ComputerScreenPage {
           }.position({ left: Tokens.page, bottom: Tokens.page })
         }
         if (this.screen.hasFrame && this.viewport.zoomPercent > 100) {
-          Button(String(this.viewport.zoomPercent) + '%').id('screen.zoom.reset')
-            .constraintSize({ minHeight: Tokens.touch }).width(76).fontSize(Tokens.meta).minFontScale(Tokens.typeMinScaleFor(Tokens.meta)).maxFontScale(Tokens.interfaceScaleFor(Tokens.meta)).backgroundColor(Colors.viewerControl).fontColor(Color.White)
+          Button({ type: ButtonType.Capsule }) {
+            Text(String(this.viewport.zoomPercent) + '%')
+              .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontFeature(Tokens.tabularNumerals)
+              .fontColor(Color.White)
+              .maxLines(1)
+          }
+            .id('screen.zoom.reset')
+            .constraintSize({ minWidth: 68, minHeight: Tokens.touch }).padding({ left: Tokens.spaceM, right: Tokens.spaceM })
+            .backgroundColor(Colors.viewerControl).borderRadius(Tokens.radiusCapsule)
+            .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: Colors.hairlineGlass, radius: Tokens.radiusCapsule })
             .accessibilityText(tr('computer_screen_fit')).bindTips(tr('computer_screen_fit')).position({ right: Tokens.page, bottom: Tokens.page })
-            .onClick((): void => this.fitPicture())
+            .onClick((): void => { Haptics.tap(); this.fitPicture(); })
         }
       }.height(this.fullscreen || !this.screen.isLive() ? '100%' : this.inlineFrameHeight()).width('100%')
         .borderRadius(this.fullscreen || !this.screen.isLive() ? 0 : Tokens.inset).clip(true)

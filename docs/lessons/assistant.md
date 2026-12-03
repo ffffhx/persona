@@ -1350,6 +1350,13 @@ checkout. Ask the original Node to attest its checkout and require every prior u
 Compare the attested head's revision when reserving the destination so a newer use blocks replacement. Keep
 the original checkout and operation available.
 
+- Failed-start events and the stuck watch describe the same incident (#21175). Share their initial wake in the
+  durable ledger and keep its escalation backstop. Recheck supervisor handling and replacement starts at delivery,
+  rather than waiting for the next watch pass to invalidate queued signals. A handled failed attempt is history.
+- Dispatch background notes can include a whole release checklist (#21175). A shared review reference there is not
+  evidence of shared functional scope: ground the existing-task quote in its title or goal. A `distinct_from`
+  declaration explains separation; its presence alone must not manufacture a duplicate match.
+
 ## A section needs a way out that its rows can use (#20161)
 
 The canonical state table (#18506) put a delivery awaiting acknowledgement in Needs you. The acknowledgement is the

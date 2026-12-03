@@ -54,7 +54,7 @@ func (m *memConversationTopicStore) AssistantConversationTopics(context.Context,
 	return &copied, nil
 }
 
-func (m *memConversationTopicStore) ApplyAssistantConversationTopicsAutomatic(_ context.Context, _ db.AssistantConversationTopicKey, expected int64, board db.AssistantConversationTopicBoardRow, topics []db.AssistantConversationTopicRow) (*db.AssistantConversationTopicSnapshot, error) {
+func (m *memConversationTopicStore) ApplyAssistantConversationTopicsAutomatic(_ context.Context, _ db.AssistantConversationTopicKey, expected int64, board db.AssistantConversationTopicBoardRow, topics []db.AssistantConversationTopicRow, _ ...string) (*db.AssistantConversationTopicSnapshot, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.snapshot != nil && m.snapshot.Board.Version != expected {

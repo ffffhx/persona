@@ -161,7 +161,7 @@ func TestNodeAssistantInboxRuntimeAndTraexReturnLauncherIncompatible(t *testing.
 	if err := json.Unmarshal(traexErr.Data, &data); err != nil {
 		t.Fatalf("traex refusal data %s: %v", traexErr.Data, err)
 	}
-	if data["delivered"] != deliveredNone || data["retryable"] != false || data["reason"] != "traex_inbox_only" {
+	if data["delivered"] != deliveredNone || data["retryable"] != false || data["reason"] != "traex_assistant_origin" {
 		t.Fatalf("unexpected traex refusal data: %+v", data)
 	}
 }

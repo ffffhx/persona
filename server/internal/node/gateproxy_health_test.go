@@ -530,7 +530,11 @@ func TestFakeCodexAppServer(t *testing.T) {
 			if record := os.Getenv("PERSONA_FAKE_CODEX_START"); record != "" {
 				_ = os.WriteFile(record, append([]byte(nil), sc.Bytes()...), 0o600)
 			}
-			result = map[string]any{"thread": map[string]any{"id": thread, "path": os.Getenv("PERSONA_FAKE_CODEX_PATH")}}
+			reply := map[string]any{"thread": map[string]any{"id": thread, "path": os.Getenv("PERSONA_FAKE_CODEX_PATH")}}
+			if sandbox := os.Getenv("PERSONA_FAKE_CODEX_SANDBOX"); sandbox != "" {
+				reply["approvalPolicy"], reply["sandbox"] = "untrusted", map[string]any{"type": sandbox}
+			}
+			result = reply
 		}
 		if m.Method == "turn/start" && os.Getenv("PERSONA_FAKE_CODEX_COMPLETE") == "1" {
 			result = map[string]any{"turn": map[string]any{"id": "turn-1"}}

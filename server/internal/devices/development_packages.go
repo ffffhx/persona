@@ -98,6 +98,9 @@ func (d *Devices) developmentManifest(ctx context.Context, t devicewire.Developm
 	if m.Version != t.Version || m.Commit != t.Commit || m.Build != t.Build {
 		return nil, i18n.Err("devices-deploy.hub_changed")
 	}
+	if err := m.ValidateEdition(d.edition()); err != nil {
+		return nil, err
+	}
 	return m, nil
 }
 
@@ -140,8 +143,13 @@ func (d *Devices) lookupDevelopment(ctx context.Context, k packageKey) (nodePack
 		return nodePackage{}, errNoPublishedPackage
 	}
 	p := nodePackage{Version: t.Version, build: t.Build, goos: k.goos, arch: k.arch, Program: program, development: &t, file: update.File{Name: name}}
-	if k.program == "persona-manager" && m != nil {
-		p.preflight = m.HubPreflight
+	if k.program == "persona-manager" {
+		p.edition = k.own
+		if m != nil {
+			p.preflight = m.HubPreflight
+		}
+	} else if t.ValidPublished() {
+		p.edition = k.edition
 	}
 	if found {
 		if f.Name != name || f.Size <= 0 || !validDigest(f.SHA256) || !validDigest(f.BinarySHA256) {
@@ -180,7 +188,7 @@ func developmentCached(p nodePackage, want string) (string, string, bool) {
 		return "", "", false
 	}
 	sum, err := fileSHA256(bin)
-	return bin, r.Source, err == nil && sum == r.SHA256
+	return bin, r.Source, err == nil && sum == r.SHA256 && (p.edition == "" || checkPackageEdition(bin, p.edition) == nil)
 }
 
 func (d *Devices) fetchDevelopment(ctx context.Context, p nodePackage) (string, string, error) {
@@ -248,7 +256,7 @@ func (d *Devices) fetchDevelopment(ctx context.Context, p nodePackage) (string, 
 // ManagerDevelopmentPackage uses the same verified store as the nodes. Only an
 // independent manager that received the target can obtain its own program.
 func (d *Devices) ManagerDevelopmentPackage(ctx context.Context, t devicewire.DevelopmentTarget) (string, json.RawMessage, error) {
-	k := packageKey{goos: runtime.GOOS, arch: runtime.GOARCH, program: "persona-manager", development: t}
+	k := packageKey{goos: runtime.GOOS, arch: runtime.GOARCH, program: "persona-manager", own: d.edition(), development: t}
 	p, err := d.lookupDevelopment(ctx, k)
 	if errors.Is(err, errNoPublishedPackage) {
 		return d.managerReleasePackage(ctx, k)
@@ -266,10 +274,10 @@ func (d *Devices) managerReleasePackage(ctx context.Context, k packageKey) (stri
 	if k.base == "" {
 		return "", nil, errNoPublishedPackage
 	}
-	m, err := d.fetchManifest(ctx, k.base+"/"+url.PathEscape(t.Version)+"/manifest.json")
+	m, err := d.fetchManifest(ctx, k.base+"/"+url.PathEscape(t.Version)+"/"+update.ReleaseManifestName(k.own))
 	flat := errors.Is(err, errNoManifest)
 	if flat {
-		m, err = d.fetchManifest(ctx, k.base+"/latest.json")
+		m, err = d.fetchManifest(ctx, k.base+"/"+update.FeedName(k.own))
 	}
 	if err != nil {
 		return "", nil, err
@@ -288,6 +296,9 @@ func (d *Devices) managerReleasePackage(ctx context.Context, k packageKey) (stri
 	p := remotePackage(k, m, t.Version, f, false)
 	p.Program, p.flat = program, flat
 	path, err := d.fetchPackage(ctx, p)
+	if err == nil {
+		err = checkPackageEdition(path, p.edition)
+	}
 	return path, m.HubPreflight, err
 }
 

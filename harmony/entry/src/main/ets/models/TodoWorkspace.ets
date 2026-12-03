@@ -111,10 +111,17 @@ function sameTodoDue(a:TodoCalendarDue,b:TodoCalendarDue):boolean {
   return a.day===b.day && (a.at===b.at || !!a.at && !!b.at && Date.parse(a.at)===Date.parse(b.at));
 }
 
+export const TODO_CALENDAR_MODES: string[] = ['day', 'week', 'month', 'year'];
+
 export function todoCalendarDays(mode:string, anchor:number, weekStart:number):number[] {
   const first=new Date(anchor);
   first.setHours(0,0,0,0);
   if (mode==='day') return [first.getTime()];
+  if (mode==='year') {
+    const year=first.getFullYear(), months:number[]=[];
+    for (let m=0;m<12;m++) months.push(new Date(year,m,1,0,0,0,0).getTime());
+    return months;
+  }
   if (mode==='month') first.setDate(1);
   const month=first.getMonth();
   first.setDate(first.getDate()-(first.getDay()-weekStart+7)%7);
@@ -675,7 +682,7 @@ export class TodoWorkspace {
       this.dueFilter=TODO_DUE_FILTERS.includes(due) ? due : 'all'; this.order=TODO_LIST_ORDERS.includes(order) ? order : 'recent';
       this.calendarOpen=Wire.bool(saved,'calendar');
       const mode=Wire.text(saved,'calendarMode'),date=dayFromKey(Wire.text(saved,'calendarDate'));
-      this.calendarMode=['day','week','month'].includes(mode) ? mode : 'day';
+      this.calendarMode=TODO_CALENDAR_MODES.includes(mode) ? mode : 'day';
       this.calendarAnchor=Number.isFinite(date) ? date : Date.now();
     } catch (_) { if (this.ownerClient === client && this.loadCurrent(this.rootClient, revision)) this.error = 'draft_restore_failed'; }
     finally { if (this.ownerClient===client && this.loadCurrent(this.rootClient,revision)) this.calendarReady=true; }
@@ -696,7 +703,7 @@ export class TodoWorkspace {
   }
 
   setCalendar(open:boolean,mode:string=this.calendarMode,anchor:number=this.calendarAnchor):void {
-    if (!['day','week','month'].includes(mode) || !Number.isFinite(new Date(anchor).getTime())) return;
+    if (!TODO_CALENDAR_MODES.includes(mode) || !Number.isFinite(new Date(anchor).getTime())) return;
     this.calendarOpen=open; this.calendarMode=mode; this.calendarAnchor=anchor; this.saveViewLater();
   }
 

@@ -134,6 +134,18 @@ remote_state() {
   ssh -o ConnectTimeout=10 "$host" "$(state_prefix "$role")
 $command"
 }
+# Run the candidate on the Hub machine before the database or rollback files can change.
+check_hub_upgrade() {
+  local prefix
+  prefix=$(python3 ../scripts/persona_identity.py --service hub --prefix -) || return 1
+  ssh -o ConnectTimeout=10 "$PERSONA_HUB_SSH" "$prefix
+set -e
+staging=\$(mktemp -d)
+trap 'rm -rf \"\$staging\"' EXIT
+cat > \"\$staging/personad\"
+chmod 700 \"\$staging/personad\"
+\"\$staging/personad\" upgrade check" < "$1"
+}
 if [ -L bin ]; then
   echo "deploy: refusing to use symlink build output directory: bin" >&2
   exit 1
@@ -455,8 +467,9 @@ hub_admin_access() {
 for t in "${TARGETS[@]}"; do
   case "$t" in
     "$HUB")
-      python3 ../scripts/persona_identity.py --service hub --prepare --prefix ../scripts/deploy/db.sh | ssh "$PERSONA_HUB_SSH" 'bash -s'
       hub_plat=$(machine_platform "$t") || exit 2
+      check_hub_upgrade "bin/personad-$hub_plat"
+      python3 ../scripts/persona_identity.py --service hub --prepare --prefix ../scripts/deploy/db.sh | ssh "$PERSONA_HUB_SSH" 'bash -s'
       install_bin "$t" "bin/personad-$hub_plat"
       for p in persona-hub persona-manager; do install_program "$t" "$hub_plat" "$p"; done
       # Use the same publisher as Hub self-update. The private staging directory

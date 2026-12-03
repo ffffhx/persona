@@ -757,7 +757,6 @@
    "RepositoryProviderItem.ID": 1,
    "RequestEnd.MachineID": 1,
    "Resolution.ApprovalID": 1,
-   "ResumeRequest.ID": 1,
    "RoomView.MachineID": 1,
    "RoomView.SessionID": 1,
    "RuleScope.MachineID": 1,
@@ -973,9 +972,7 @@
    "WorktreeDeletePreview.InstanceID": 1,
    "WorktreeDeletePreview.WorkspaceID": 1,
    "WorktreeDeleteResult.WorkspaceID": 1,
-   "WorktreePreset.ID": 1,
-   "message.ID": 1,
-   "ownedMessage.ID": 1
+   "WorktreePreset.ID": 1
   },
   "bare-error": {
    "AuthPrompt.Error": 1,
@@ -1175,9 +1172,7 @@
    "UITarget.Envelope": 1,
    "WaterExtension.Config": 1,
    "WaterExtension.State": 1,
-   "kbHistoryJSON.Sources": 1,
-   "message.Params": 1,
-   "message.Result": 1
+   "kbHistoryJSON.Sources": 1
   },
   "ptr-time": {
    "AssistantConversation.Started": 1,
@@ -3324,7 +3319,6 @@
    "RequestEnd.MachineID": 1,
    "Resolution.ApprovalID": 1,
    "Response.ApprovalID": 1,
-   "ResumeRequest.ID": 1,
    "Retry.ID": 1,
    "Retry.RequestID": 1,
    "RoomView.MachineID": 1,
@@ -4129,7 +4123,6 @@
    "mergeOp.ID": 1,
    "meshHub.HubID": 1,
    "meshHubItem.HubID": 1,
-   "message.ID": 1,
    "messageHead.IDs": 1,
    "messageJSON.AccountID": 1,
    "messageJSON.ID": 2,
@@ -4179,7 +4172,6 @@
    "outsideDecision.ID": 1,
    "outsideDecision.TodoID": 1,
    "overviewPlace.ID": 1,
-   "ownedMessage.ID": 1,
    "ownerActionBatch.ID": 1,
    "ownerActionBatch.MachineID": 1,
    "ownerActionBatch.SessionID": 1,
@@ -4945,8 +4937,6 @@
    "memoryPageShape.Entries": 1,
    "mergeOp.Path": 1,
    "meshRelayReq.Params": 1,
-   "message.Params": 1,
-   "message.Result": 1,
    "modelPatch.Candidates": 1,
    "modelPatch.ConfigDir": 1,
    "modelPatch.Effort": 1,

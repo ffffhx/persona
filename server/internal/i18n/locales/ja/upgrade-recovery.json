@@ -7,10 +7,20 @@
   "verify_snapshot": "記載されたファイルの SHA-256 を照合し、旧プログラムが記録されたバージョンと一致することを確認してください。",
   "park_and_restore": "元の PostgreSQL クラスターで、データベースごとに park_command、restore_command の順に実行してください。名前を変更したデータベースは調査用に残してください。復元に失敗した場合はサービスを停止したまま、PostgreSQL のエラーを確認してから再試行してください。",
   "restore_programs": "runtime 以下のファイルをインストール先の元の場所に戻し、旧プログラムを復元してください。すべてのデータベースが記録された旧世代であることを確認してください。",
-  "retire_attempt": "復元の確認後、attempt.json、recovery.json、および存在する pending.json または pending.json.watch を元の場所からまとめて移し、復旧の記録と共に保存してください。旧プログラムを起動し、復元したデータにアクセスできることを確認してください。",
-  "manager_blocked": "{path} にあるローカルの Manager 復旧チェックリストを確認してください。",
+  "retire_attempt": "復元の確認後、attempt.json、旧形式の recovery.json（存在する場合）、および存在する pending.json または pending.json.watch を元の場所からまとめて移し、復旧の記録と共に保存してください。旧プログラムを起動し、復元したデータにアクセスできることを確認してください。",
+  "manager_blocked": "{path} にあるローカルの Manager 更新記録を確認してください。",
   "manager_compatibility": "この Manager はデータベースに書き込めません。{path} を確認してください。",
   "manager_compatibility_next_step": "記録されているデータベース世代に対応する Manager を起動するか、互換性のあるデータベースを復元してから起動してください。",
   "stop_standalone_writers": "この Manager とその監視プロセスを停止してください。変更前にインストールジャーナル、現在のプログラム、このマニフェストを保存してください。",
-  "retire_standalone_attempt": "復元を確認したら、attempt.json、recovery.json、および Manager の .manager-update-active.json（存在する場合）を稼働時の場所から移動し、復旧の記録と一緒に保管してください。復元した Manager を起動し、データが利用できることを確認してください。"
+  "retire_standalone_attempt": "復元を確認したら、attempt.json、旧形式の recovery.json（存在する場合）、および Manager の .manager-update-active.json（存在する場合）を稼働時の場所から移動し、復旧の記録と一緒に保管してください。復元した Manager を起動し、データが利用できることを確認してください。",
+  "check_journal": "制御された更新に対処する必要があります。{path} にあるローカルの記録を確認してください。",
+  "check_config": "Hub の設定を読み込めませんでした。",
+  "check_database_address": "Hub の設定にデータベースのアドレスがありません。",
+  "check_declaration": "更新候補のデータベース互換性の宣言を確認できませんでした。",
+  "check_hub_database": "Hub のデータベースまたは移行履歴を読み込めませんでした。",
+  "check_manager_database": "組み込み Manager のデータベース、設定、または移行履歴を読み込めませんでした。",
+  "check_predecessor": "データベースがこの更新に必要な世代に達していません。",
+  "check_write_window": "このビルドは第 {generation} 世代の {track} データベースの読み書きに対応していません。",
+  "check_controlled": "このビルドではデータベースの切り替えが必要です。Hub の制御された更新からインストールしてください。",
+  "check_candidate": "更新候補が起動可否を報告できませんでした。upgrade check に対応するビルドで確認してください。"
 }

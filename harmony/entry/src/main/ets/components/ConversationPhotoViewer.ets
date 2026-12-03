@@ -9,6 +9,7 @@ import { tr } from '../design/Strings';
 import { ClientModel } from '../models/ClientModel';
 import { loadMessageImage } from '../models/MessageImage';
 import { readThumbnail, thumbnailCachePath } from '../platform/MessageThumbnailCache';
+import { nativeEnvironment } from '../platform/NativeEnvironment';
 
 /** A modal over the conversation. Only the selected original is decoded. */
 @ComponentV2
@@ -148,13 +149,13 @@ export struct ConversationPhotoViewer {
       }.width('100%').padding({left:Tokens.inset,right:Tokens.inset,top:Tokens.gap})
       this.stage()
       if (this.failed || (!this.model.connected && !this.full)) {
-        if (this.model.connected) Button(tr('retry'), {buttonStyle:ButtonStyleMode.TEXTUAL}).minFontScale(Tokens.typeMinScale('bodyUi')).maxFontScale(Tokens.typeMaxScale('bodyUi')).fontColor(Color.White).onClick(() => { void this.load(); })
-        else Text(tr('chat_photo_offline')).fontSize(Tokens.caption).minFontScale(Tokens.typeMinScaleFor(Tokens.caption)).maxFontScale(Tokens.interfaceScaleFor(Tokens.caption)).fontColor(Color.White)
+        if (this.model.connected) Button(tr('retry'), {buttonStyle:ButtonStyleMode.TEXTUAL}).fontSize(Tokens.typeSize('buttonSecondary', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary')).fontColor(Color.White).onClick(() => { void this.load(); })
+        else Text(tr('chat_photo_offline')).fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).lineHeight(Tokens.typeLineHeightVp('caption', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).fontColor(Color.White)
       }
       if (this.request.gallery.entries.length > 1) {
         Row({space:Tokens.page}) {
           this.icon($r('sys.symbol.chevron_left'), 'chat_photo_previous', this.index > 0, () => this.select(this.index - 1))
-          Text(String(this.index + 1) + ' / ' + this.request.gallery.entries.length).fontSize(Tokens.meta).minFontScale(Tokens.typeMinScaleFor(Tokens.meta)).maxFontScale(Tokens.interfaceScaleFor(Tokens.meta)).fontColor(Color.White)
+          Text(String(this.index + 1) + ' / ' + this.request.gallery.entries.length).fontSize(Tokens.typeSize('secondary', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontFeature(Tokens.tabularNumerals).fontColor(Color.White)
           this.icon($r('sys.symbol.chevron_right'), 'chat_photo_next', this.index + 1 < this.request.gallery.entries.length, () => this.select(this.index + 1))
         }.justifyContent(FlexAlign.Center).width('100%')
       }

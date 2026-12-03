@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
@@ -27,6 +28,8 @@ func (b *t3codeBridge) request(ctx context.Context, method string, params json.R
 		Launcher  string        `json:"launcher"`
 		AgentType string        `json:"agent_type"`
 		Model     string        `json:"model"`
+		Effort    string        `json:"effort"`
+		Mode      string        `json:"permission_mode"`
 	}
 	_ = json.Unmarshal(params, &p)
 	var pics []t3codePicture // checked before anything is sent: a picture T3 Code would not take refuses the message
@@ -49,7 +52,7 @@ func (b *t3codeBridge) request(ctx context.Context, method string, params json.R
 			return nil, &rpc.Error{Code: "unsupported", Message: "unsupported: 只能接着 T3 Code 里还在的线程"}
 		}
 		asked := t3codeAsked{launcher: strings.TrimSpace(p.Launcher), kind: strings.TrimSpace(p.AgentType),
-			model: strings.TrimSpace(p.Model)}
+			model: strings.TrimSpace(p.Model), effort: strings.TrimSpace(p.Effort), mode: strings.TrimSpace(p.Mode)}
 		if strings.TrimSpace(p.Prompt) == "" && len(pics) == 0 {
 			return b.openWaiting(ctx, p.Cwd, asked) // T3 Code starts a thread only with its first message: it waits for one
 		}
@@ -192,6 +195,7 @@ func (b *t3codeBridge) startThread(ctx context.Context, cwd, prompt string, pics
 	b.mu.Lock()
 	b.threadOf[sid] = th.ThreadID
 	b.threads[th.ThreadID] = th
+	b.rememberEffortLocked(th)
 	b.mu.Unlock()
 	b.wakeSoon()
 	return map[string]any{"session": row}, nil
@@ -203,24 +207,33 @@ func errT3CodeOutsideProjects() error {
 	return &rpc.Error{Code: "unsupported", Message: "unsupported: 这个文件夹不在 T3 Code 的项目里，先在 T3 Code 里把它加成项目"}
 }
 
-// launch starts a thread in project p with its first message (`t3 thread start`, or through T3 Code's MCP tools when it
-// carries pictures), with the provider and model picked for what its start asked (modelFor), T3 Code's default mode
-// for that project and the project's root as its workspace, and answers the thread as the bridge knows it until T3
-// Code lists it.
+// launch starts a thread in project p with its first message, with the provider, model, thinking effort and mode
+// picked for what its start asked (startFor) and the project's root as its workspace, and answers the thread as the
+// bridge knows it until T3 Code lists it. A start with no mode picked goes through `t3 thread start` (with its pictures,
+// T3 Code's MCP tools) and gets T3 Code's default mode for that project; one with a mode is launched in that mode
+// (launchInMode).
 func (b *t3codeBridge) launch(ctx context.Context, p t3codeProject, prompt string, pics []t3codePicture, asked t3codeAsked) (t3codeThreadListed, error) {
-	sel, err := b.modelFor(ctx, p, asked)
+	st, err := b.startFor(ctx, p, asked)
 	if err != nil {
 		return t3codeThreadListed{}, err
 	}
 	var launched t3codeLaunched
-	if len(pics) > 0 {
-		if launched, err = b.launchPictures(ctx, p, prompt, pics, sel); err != nil {
+	switch {
+	case len(pics) > 0:
+		if launched, err = b.launchPictures(ctx, p, prompt, pics, st); err != nil {
 			return t3codeThreadListed{}, err
 		}
-	} else {
+	case st.runtimeMode != "":
+		if launched, err = b.launchInMode(ctx, p, prompt, st); err != nil {
+			return t3codeThreadListed{}, err
+		}
+	default:
 		args := []string{"thread", "start", "--json"}
-		if sel != nil {
+		if sel := st.sel; sel != nil {
 			args = append(args, "--provider", sel.InstanceID, "--model", sel.Model)
+			for _, o := range sel.Options {
+				args = append(args, "--option", fmt.Sprintf("%s=%v", o.ID, o.Value))
+			}
 		}
 		out, err := t3codeRun(ctx, prompt, append(args, p.ID, "-")...)
 		if err != nil {
@@ -234,16 +247,58 @@ func (b *t3codeBridge) launch(ctx context.Context, p t3codeProject, prompt strin
 	if t3codeSessionID(launched.ThreadID) == "" {
 		return t3codeThreadListed{}, errors.New("T3 Code 给出的线程 id 用不了")
 	}
+	return st.thread(launched, p, prompt), nil
+}
+
+// thread is a thread just launched with st, as the bridge knows it until T3 Code lists it.
+func (st t3codeStart) thread(launched t3codeLaunched, p t3codeProject, prompt string) t3codeThreadListed {
 	status := "idle"
 	if launched.RunID != nil {
 		status = "starting"
 	}
 	th := t3codeThreadListed{ThreadID: launched.ThreadID, ProjectID: p.ID, Title: t3codeLaunchTitle(prompt), Status: status,
-		UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
-	if sel != nil {
-		th.ProviderInstanceID, th.Model = sel.InstanceID, sel.Model
+		UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano), RuntimeMode: st.runtimeMode, InteractionMode: st.interactionMode,
+		effort: st.effort}
+	if st.sel != nil {
+		th.ProviderInstanceID, th.Model = st.sel.InstanceID, st.sel.Model
 	}
-	return th, nil
+	return th
+}
+
+// launchInMode launches a thread in project p whose first message is prompt, in st's mode, through t3_thread_launch:
+// with the bridge's own session when that mode is within its ceiling (approval-required), else with a full-access
+// session signed in for this start and revoked after.
+func (b *t3codeBridge) launchInMode(ctx context.Context, p t3codeProject, prompt string, st t3codeStart) (t3codeLaunched, error) {
+	var launched t3codeLaunched
+	args := st.launchArgs(p, prompt)
+	if st.runtimeMode == "approval-required" {
+		err := b.mcp.call(ctx, "t3_thread_launch", args, &launched)
+		return launched, err
+	}
+	err := b.withFullAccess(ctx, "start", func(m *t3codeMCP) error {
+		return m.call(ctx, "t3_thread_launch", args, &launched)
+	})
+	return launched, err
+}
+
+// launchArgs are t3_thread_launch's arguments for a thread in project p whose first message is text (may be empty): the
+// title `t3 thread start` gives it, st's provider, model and options, and st's modes when it has them.
+func (st t3codeStart) launchArgs(p t3codeProject, text string) map[string]any {
+	args := map[string]any{"projectId": p.ID, "title": t3codeLaunchTitle(text)}
+	if strings.TrimSpace(text) != "" {
+		args["message"] = text
+	}
+	if sel := st.sel; sel != nil {
+		ms := map[string]any{"instanceId": sel.InstanceID, "model": sel.Model}
+		if len(sel.Options) > 0 {
+			ms["options"] = sel.Options
+		}
+		args["modelSelection"] = ms
+	}
+	if st.runtimeMode != "" {
+		args["runtimeMode"], args["interactionMode"] = st.runtimeMode, st.interactionMode
+	}
+	return args
 }
 
 // t3codeTitleOf is the title T3 Code gives a thread started without one: its message's first line.

@@ -94,4 +94,37 @@
     <string name="chat_tray_overview_summary_queued">待機中 %1$d件</string>
     <string name="chat_tray_overview_queued_group">待機中（%1$d件）</string>
     <string name="chat_tray_queued_after">待機中 · 前提待ち：%1$s</string>
+    <string name="chat_tray_entry_parked">保留中</string>
+    <string name="chat_tray_parked_empty">保留中のタスクはありません</string>
+    <string name="chat_tray_not_started">未着手 · %1$d</string>
+    <string name="chat_tray_not_started_toggle">未着手のタスクを展開または折りたたむ</string>
+    <plurals name="chat_tray_parked_subtasks">
+        <item quantity="other">サブタスク %1$d 件</item>
+    </plurals>
+    <string name="chat_tray_parked_details">詳細</string>
+    <string name="chat_tray_parked_hide_details">閉じる</string>
+    <string name="chat_tray_parked_follow_up_due">フォロー時期</string>
+    <string name="chat_tray_parked_wake_when">再開条件：%1$s</string>
+    <string name="chat_tray_parked_recheck">次回確認 %1$s</string>
+    <string name="chat_tray_parked_resets">%1$s に再開</string>
+    <string name="chat_tray_parked_deadline">期限：%1$s</string>
+    <string name="chat_tray_parked_check_in_due">確認予定：%1$s</string>
+    <string name="chat_tray_parked_from_step">ステップ：%1$s</string>
+    <string name="chat_tray_parked_sent_via">%1$s で送信済み</string>
+    <string name="chat_tray_parked_sent_via_meta">%1$s で送信済み · %2$s</string>
+    <string name="chat_tray_parked_open_message">メッセージを開く</string>
+    <string name="chat_tray_parked_view_pr">PR を見る</string>
+    <string name="chat_tray_parked_open_source">ソースを開く</string>
+    <string name="chat_tray_parked_watch_machine">%1$s · %2$d 秒ごと</string>
+    <string name="chat_tray_parked_age_just_now">1分未満</string>
+    <plurals name="chat_tray_parked_age_minutes">
+        <item quantity="other">%1$d分</item>
+    </plurals>
+    <plurals name="chat_tray_parked_age_hours">
+        <item quantity="other">%1$d時間</item>
+    </plurals>
+    <plurals name="chat_tray_parked_age_days">
+        <item quantity="other">%1$d日</item>
+    </plurals>
+    <string name="chat_tray_parked_waiting_age">%1$s 待機中</string>
 </resources>

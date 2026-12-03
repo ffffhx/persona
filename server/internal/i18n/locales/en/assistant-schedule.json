@@ -55,6 +55,8 @@
   "cron_day_of_week": "day of week (0–7 or SUN–SAT, 0 and 7 are Sunday)",
   "cron_often": "{cron} runs {gap} minutes apart. A scheduled task runs at most every {min} minutes.",
   "cron_never": "{cron} never runs: no date in the next 5 years matches it.",
+  "execution_launcher_unverified": "Could not verify the launchers for tier {tier} on {machine}. Check the connection and try again.",
+  "tier_no_assistant": "None of the launchers in tier {tier} can run a scheduled conversation on {machine} ({launchers}).",
   "execution_offline": "The selected computer is offline or unavailable. Reconnect it and try again.",
   "execution_directory": "Cannot use this working directory. Check the directory on the selected computer and try again. Details: {error}",
   "execution_directory_whitespace": "The working directory has leading or trailing whitespace. Remove it and try again.",

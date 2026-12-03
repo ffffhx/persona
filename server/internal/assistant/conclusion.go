@@ -606,14 +606,14 @@ func liveText(l i18n.Lang, st todoStage) string {
 
 // conclusionInput is what a review says of a task's result, for its conclusion card.
 type conclusionInput struct {
-	AskedAt        time.Time // the review that raised this decision
-	Outcome        string    // outcomeDone, outcomeCannot or outcomeDecide
-	Headline       string    // concise first-screen decision headline (<= 120 runes)
-	Reason         string    // one sentence of why (the review's note when it gave none; legacy decision question)
+	AskedAt        time.Time       // the review that raised this decision
+	Outcome        string          // outcomeDone, outcomeCannot or outcomeDecide
+	Headline       string          // concise first-screen decision headline (<= 120 runes)
+	Reason         string          // one sentence of why (the review's note when it gave none; legacy decision question)
 	EvidenceDetail string          // optional longer rationale / verification numbers (collapsed on Feishu cards)
 	VisualEvidence *visualEvidence // optional structured screenshots, before/after metrics, and preview links
 	Link           string          // the link it gave ("" or not a web address: one is found, see conclusionLink)
-	Recommend      string    // a decision's recommended option
+	Recommend      string          // a decision's recommended option
 	Note           string
 	Checks         []ReviewCheck
 	// Deadline and Reversible: a decision's deadline and whether it can be undone (#3127, decision_deadline.go).

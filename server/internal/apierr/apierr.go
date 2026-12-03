@@ -757,6 +757,7 @@ var reasonKeys = map[string]map[string]string{
 	proto.CodeLauncherIncompatible: {
 		"inbox_launcher_unsupported": "rpc-errors.inbox_launcher_unsupported",
 		"traex_inbox_only":           "rpc-errors.traex_inbox_only",
+		"traex_assistant_origin":     "rpc-errors.traex_assistant_origin",
 	},
 }
 

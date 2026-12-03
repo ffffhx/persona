@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -64,6 +68,119 @@ func answerTaskMCPCard(ctx context.Context, s *Service, allow bool) <-chan error
 		answered <- err
 	}()
 	return answered
+}
+
+func TestCoreTaskMCPListMatchesTaskPages(t *testing.T) {
+	todoStores(t, func(t *testing.T, e *todoEnv, database *db.DB) {
+		attachTaskMCPNode(t, e.s, e.f)
+		ctx := t.Context()
+		call := func(args string) proto.ToolResult {
+			t.Helper()
+			return callAssistantMCP(t, ctx, e.s, "server", "owner", "task_list", args)
+		}
+		if off := call(`{}`); !off.IsError || !strings.Contains(off.Content[0].Text, "unknown tool task_list") {
+			t.Fatalf("disabled task_list: %+v", off)
+		}
+		enableCoreTaskReads(t, e.s)
+		create := func(body string) assistantwire.TaskID {
+			t.Helper()
+			return decodeTaskReply[assistantwire.TaskWriteReply](t, e.must(http.MethodPost, "/api/v1/tasks", body)).Task.ID
+		}
+		titleMatch := create(`{"title":"Release checklist"}`)
+		notesMatch := create(`{"title":"Choose a layout","notes":"Review the RELEASE draft"}`)
+		create(`{"title":"Unrelated work"}`)
+		closed := create(`{"title":"Published release"}`)
+		e.must(http.MethodPatch, "/api/v1/todos/"+closed.String(), `{"done":true}`)
+
+		id := notesMatch.String()
+		now := e.s.todoViewNow()
+		ask := &acceptAsk{Conclusion: true, Outcome: outcomeDecide, AskedAt: now, Reason: "Choose a layout"}
+		if _, _, err := e.s.updateSupervision(ctx, id, func(v *Supervision) bool {
+			v.State = reviewNeedsUser
+			return true
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if database != nil {
+			storeTodoViewState(t, database, id, db.TodoStateRecord{
+				Lifecycle: "open", ExecutionState: "waiting_owner", AskID: projection.DecisionAskID(now), CanWait: &ask.ForBriefing,
+			})
+		}
+		e.s.accept.mu.Lock()
+		e.s.accept.loaded = true
+		e.s.accept.asks = map[string]*acceptAsk{id: ask}
+		e.s.accept.mu.Unlock()
+
+		list := func(args map[string]any) assistantwire.TaskList {
+			t.Helper()
+			body, err := json.Marshal(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return taskMCPReply[assistantwire.TaskList](t, call(string(body)))
+		}
+		counts := assistantwire.TaskListCounts{Open: 3, NeedsYou: 1, Closed: 1}
+		for _, tc := range []struct {
+			filter, httpFilter string
+			rows               int
+		}{
+			{"", "active", 3},
+			{"active", "active", 3},
+			{"needs_you", "needs_you", 1},
+			{"closed", "closed", 1},
+			{"all", "", 4},
+		} {
+			args := map[string]any{"limit": 1}
+			if tc.filter != "" {
+				args["filter"] = tc.filter
+			}
+			q := url.Values{"filter": {tc.httpFilter}, "limit": {"1"}}
+			for i := range tc.rows {
+				got := list(args)
+				want := decodeTaskReply[assistantwire.TaskList](t, e.must(http.MethodGet, "/api/v1/tasks?"+q.Encode(), ""))
+				if len(got.Tasks) != 1 || got.Counts != counts || !reflect.DeepEqual(got, want) {
+					t.Fatalf("filter %q page %d: MCP %+v, HTTP %+v, counts want %+v", tc.filter, i, got, want, counts)
+				}
+				if (got.NextCursor != "") != (i+1 < tc.rows) {
+					t.Fatalf("filter %q page %d: unexpected cursor %q", tc.filter, i, got.NextCursor)
+				}
+				args["cursor"] = got.NextCursor
+				q.Set("cursor", got.NextCursor.String())
+			}
+		}
+
+		args := map[string]any{"query": " rElEaSe ", "limit": 1}
+		first := list(args)
+		if len(first.Tasks) != 1 || first.NextCursor == "" || first.Counts != counts {
+			t.Fatalf("first search page: %+v", first)
+		}
+		args["cursor"] = first.NextCursor
+		second := list(args)
+		if len(second.Tasks) != 1 || second.NextCursor != "" || second.Counts != counts {
+			t.Fatalf("last search page: %+v", second)
+		}
+		ids := []assistantwire.TaskID{first.Tasks[0].ID, second.Tasks[0].ID}
+		if !slices.Contains(ids, titleMatch) || !slices.Contains(ids, notesMatch) {
+			t.Fatalf("search IDs = %v, want %s and %s", ids, titleMatch, notesMatch)
+		}
+		if got := list(map[string]any{"filter": "needs_you", "query": "release"}); len(got.Tasks) != 1 || got.Tasks[0].ID != notesMatch {
+			t.Fatalf("search restricted to needs_you: %+v", got)
+		}
+		if got := list(map[string]any{"query": "no matching text"}); got.Tasks == nil || len(got.Tasks) != 0 || got.NextCursor != "" || got.Counts != counts {
+			t.Fatalf("empty search page: %+v", got)
+		}
+		for _, tc := range []struct{ args, code string }{
+			{`{"filter":"working"}`, "invalid_task_filter"},
+			{`{"limit":0}`, "invalid_task_limit"},
+			{`{"limit":201}`, "invalid_task_limit"},
+			{`{"cursor":""}`, "invalid_task_cursor"},
+			{`{"cursor":"bogus!"}`, "invalid_task_cursor"},
+		} {
+			if got := call(tc.args); !got.IsError || !strings.Contains(got.Content[0].Text, tc.code) {
+				t.Errorf("task_list %s: %+v, want %s", tc.args, got, tc.code)
+			}
+		}
+	})
 }
 
 func TestCoreTaskMCPWritesShareTheTodoLedger(t *testing.T) {

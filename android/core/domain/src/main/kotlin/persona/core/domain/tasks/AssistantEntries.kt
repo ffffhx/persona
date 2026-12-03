@@ -8,6 +8,7 @@ import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.TaskPlan
 import persona.core.contracts.Todo
+import persona.core.contracts.generated.TodoReason
 import persona.core.contracts.parseTime
 import java.time.Instant
 
@@ -88,6 +89,8 @@ data class AssistantEntries(
     val running: List<RunningEntry>,
     val shelved: List<RunningEntry>,
     val finished: List<FinishedEntry> = emptyList(),
+    val parked: List<RunningEntry> = emptyList(),
+    val runningCount: Int = running.size,
 )
 
 /** How long a task's review is its supervisor's alone (docs/assistant/unified-entry.md "Needs you and In progress"):
@@ -134,6 +137,69 @@ fun Todo.decisionDismissed(): Boolean {
     return at == decisionRound()
 }
 
+/**
+ * Whether [entry] is an untouched personal open to-do (no active agent, origin, supervision, plan, wait, PR,
+ * check, or unmet prerequisites) folded under Not started and excluded from the In progress badge count,
+ * matching Web `isNotStartedPersonalTask`.
+ */
+fun isNotStartedPersonalTask(
+    entry: RunningEntry.Task,
+    byId: Map<String, Todo>,
+    plans: Collection<TaskPlan> = emptyList(),
+): Boolean {
+    val todo = byId[entry.todo.id] ?: entry.todo
+    if (entry.status != TriageStatus.NotStarted || entry.activity != null || entry.waiting ||
+        entry.supervisorReview || entry.supervisorHandling
+    ) return false
+    if (todo.isDone || todo.isCancelled || todo.kind == "concern") return false
+    if (todo.agents.isNotEmpty() || todo.supervision != null || !todo.origin.isNullOrBlank() ||
+        !todo.planId.isNullOrBlank() || !todo.startError.isNullOrBlank()
+    ) return false
+    if (todo.view != null && todo.view?.reason != TodoReason.Rest) return false
+    if (todo.wait != null || todo.check != null || todo.orphaned != null || todo.prStatus != null || !todo.otherPrs.isNullOrEmpty()) return false
+    if (unmetPrerequisiteIds(todo, byId).isNotEmpty()) return false
+    if (plans.any { plan -> (plan.state == "open" || plan.state == "started") && plan.tasks.any { it.todoId == todo.id } }) {
+        return false
+    }
+    return true
+}
+
+private fun Todo.hasLiveAgentWork(lookup: (SessionKey) -> Session?): Boolean =
+    activeAgents.any { agent ->
+        val session = lookup(agent.key) ?: return@any false
+        session.agentState == AgentState.Working || session.starting ||
+            session.waitsInBackground || session.waitsWithoutBackground()
+    }
+
+/**
+ * Whether an open non-reviewing task belongs in the dedicated Parked bucket instead of In progress
+ * (aligned with Web `assistant-entries.ts` & `todo-triage.ts`):
+ * - Server-projected `todo.wait` (excluding internal prerequisite `todo_handoff` holds that remain Queued),
+ * - Fresh open non-draft PR merge waits (`placed.section == TriageSection.Pr`), or
+ * - Explicit supervision parks (`supervision.state == "parked"`) with no live active agent work.
+ */
+private fun isParkedAssistantTodo(
+    todo: Todo,
+    status: TriageStatus,
+    placed: Triage,
+    byId: Map<String, Todo>,
+    lookup: (SessionKey) -> Session?,
+    now: Long,
+    pendingCards: Map<SessionKey, List<Interaction>>,
+): Boolean {
+    if (todo.isDone || todo.isCancelled) return false
+    if (todo.reviewState == "pending_review") return false
+    val restStatus = todo.restStatus(lookup, now, pendingCards)
+    if (isInternalPrerequisiteHold(todo, byId, restStatus)) return false
+    if (todo.wait != null) return true
+    if (placed.section == TriageSection.Pr) return true
+    if (todo.supervision?.state == "parked" &&
+        status != TriageStatus.Working && status != TriageStatus.Waiting &&
+        !todo.hasLiveAgentWork(lookup)
+    ) return true
+    return false
+}
+
 /** The web's `todoRank` (what the user must act on first), on the triage status and its display state. */
 private fun Todo.entryRank(status: TriageStatus): Int {
     if (waitsForOwner()) return 0
@@ -171,9 +237,11 @@ fun assistantEntries(
     val asking = mutableListOf<NeedsYouEntry>()
     val deciding = mutableListOf<Pair<NeedsYouEntry.Task, Int>>()
     val open = mutableListOf<Pair<RunningEntry.Task, Int>>()
+    val parked = mutableListOf<RunningEntry.Task>()
     val shelved = mutableListOf<RunningEntry.Task>()
     val finished = mutableListOf<FinishedEntry>()
     val folded = mutableSetOf<SessionKey>()
+    val byTodo = todos.associateBy { it.id }
     // failed starts whose work finished in a related to-do: closed, as the To-dos page has them (#3713)
     val superseded = supersededFailedStarts(todos)
     // the main conversation watches every task (docs/assistant/unified-entry.md); another one the tasks it dispatched or supervises
@@ -222,11 +290,21 @@ fun assistantEntries(
                 val dismissed = status != TriageStatus.NeedsYou && decision && todo.decisionDismissed()
                 if (deliveryApproval || !dismissed) deciding += NeedsYouEntry.Task(todo, status, asks) to todo.entryRank(status)
             }
-            bucket == TodoBucket.Open || reviewing -> {
+            reviewing -> {
                 val activity = todo.backgroundWork(lookup)
                 val waiting = activity == null && todo.activeAgents.mapNotNull { lookup(it.key) }.any { it.waitsWithoutBackground() || it.waitsInBackground }
                 open += RunningEntry.Task(todo, status, activity, waiting, hasAgentsElsewhere,
-                    supervisorReview = reviewing && status in RESTING,
+                    supervisorReview = status in RESTING,
+                    supervisorHandling = supervisorHandling) to todo.entryRank(status)
+            }
+            isParkedAssistantTodo(todo, status, placed, byTodo, lookup, now, pendingCards) -> {
+                parked += RunningEntry.Task(todo, status, hasAgentsElsewhere = hasAgentsElsewhere)
+            }
+            bucket == TodoBucket.Open -> {
+                val activity = todo.backgroundWork(lookup)
+                val waiting = activity == null && todo.activeAgents.mapNotNull { lookup(it.key) }.any { it.waitsWithoutBackground() || it.waitsInBackground }
+                open += RunningEntry.Task(todo, status, activity, waiting, hasAgentsElsewhere,
+                    supervisorReview = false,
                     supervisorHandling = supervisorHandling) to todo.entryRank(status)
             }
             bucket == TodoBucket.Shelved -> shelved += RunningEntry.Task(todo, status, hasAgentsElsewhere = hasAgentsElsewhere)
@@ -263,15 +341,24 @@ fun assistantEntries(
     val plansWaiting = plans.filter { it.conversation == conversation && it.state == "open" }
         .sortedWith(compareBy<TaskPlan> { time(it.createdAt) }.thenBy { it.id }).map { NeedsYouEntry.Plan(it) }
     val messages = feed.filter { it.kind == "message" && it.canSend }.map { NeedsYouEntry.Message(it) }
+    val runningList = open.sortedWith(compareBy<Pair<RunningEntry.Task, Int>> { it.second }.thenByDescending { time(it.first.todo.createdAt) }).map { it.first } +
+        agentsRunning
+    val runningCount = runningList.count { entry ->
+        when (entry) {
+            is RunningEntry.Agent -> true
+            is RunningEntry.Task -> !isNotStartedPersonalTask(entry, byTodo, plans)
+        }
+    }
     return AssistantEntries(
         needsYou = (asking + agentsAsking).sortedBy(firstAsk) + plansWaiting +
             deciding.sortedWith(compareBy<Pair<NeedsYouEntry.Task, Int>> { it.second }.thenByDescending { time(it.first.todo.createdAt) }).map { it.first } +
             messages,
-        running = open.sortedWith(compareBy<Pair<RunningEntry.Task, Int>> { it.second }.thenByDescending { time(it.first.todo.createdAt) }).map { it.first } +
-            agentsRunning,
+        running = runningList,
         shelved = shelved.sortedByDescending { time(it.todo.createdAt) },
         // newest finished first; the same moment by id, so every client lists them in one order
         finished = finished.sortedWith(compareByDescending<FinishedEntry> { it.at }.thenBy { it.todo.id }),
+        parked = parked.sortedByDescending { time(it.todo.createdAt) },
+        runningCount = runningCount,
     )
 }
 

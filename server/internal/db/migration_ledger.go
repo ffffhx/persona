@@ -45,6 +45,11 @@ func CurrentCompatibility(track MigrationTrack) CompatibilityPolicy {
 	return CompatibilityPolicy{Track: track, Read: baseline, Write: baseline}
 }
 
+// SupportsWritesAt checks both generation windows. Ledger classification also checks required milestones.
+func (p CompatibilityPolicy) SupportsWritesAt(generation int64) bool {
+	return p.Read.includes(generation) && p.Write.includes(generation)
+}
+
 // CompatibilityStatus gives the reason for a compatibility verdict. String returns its stable code.
 type CompatibilityStatus struct{ code string }
 
@@ -116,6 +121,15 @@ type migrationLayout struct {
 
 func (l migrationLayout) relation() string {
 	return pgx.Identifier{l.schema, "schema_migrations"}.Sanitize()
+}
+
+// Ordinary migrations use unqualified SQL. Put the ledger's schema first so a migration cannot
+// create an empty table that hides an existing one in that schema.
+func (l migrationLayout) useMigrationSchema(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `SELECT pg_catalog.set_config('search_path',
+		pg_catalog.quote_ident($1) || ', ' || pg_catalog.current_setting('search_path'), true)
+		WHERE pg_catalog.current_schema() IS DISTINCT FROM $1`, l.schema)
+	return err
 }
 
 // The catalog read also checks whether the ledger needs any DDL. A current Hub uses the same catalog and
@@ -396,7 +410,8 @@ func (l MigrationLedger) requireWritable(p CompatibilityPolicy) error {
 	return nil
 }
 
-func (l MigrationLedger) fresh() bool {
+// Fresh reports whether the database has no migration history or application relations.
+func (l MigrationLedger) Fresh() bool {
 	return !l.hasRelations && len(l.records) == 0 && len(l.receipts) == 0
 }
 
@@ -407,7 +422,7 @@ func (l MigrationLedger) classify(p CompatibilityPolicy) (Compatibility, error) 
 	if p.Track.part == "" || !p.Read.valid() || !p.Write.valid() || p.Write.Min < p.Read.Min || p.Write.Max > p.Read.Max {
 		return Compatibility{}, errors.New("classify compatibility: invalid track or generation ranges")
 	}
-	if l.fresh() {
+	if l.Fresh() {
 		return Compatibility{Status: CompatibilityStatus{"fresh"}, Generation: p.Write.Min, Readable: true, Writable: true}, nil
 	}
 	gen, latest := l.Generation(p.Track), l.latestMigration(p.Track)
@@ -424,7 +439,7 @@ func (l MigrationLedger) classify(p CompatibilityPolicy) (Compatibility, error) 
 		}
 	}
 	result.Readable = p.Read.includes(gen) && len(result.MissingMigrations) == 0
-	result.Writable = result.Readable && p.Write.includes(gen)
+	result.Writable = result.Readable && p.SupportsWritesAt(gen)
 	switch {
 	case gen > p.Write.Max:
 		result.Status = CompatibilityStatus{"too_new"}

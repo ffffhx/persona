@@ -451,6 +451,8 @@ internal class AgentsViewModel(
             }?.counts
             fun SessionListCounts.states() = AgentState.entries.associateWith { state -> this.state[state.wire] ?: 0 }
             val countedGroups = projected.list.groups.map { group ->
+                // A named space can gain loose rows while a count for its old membership is still cached.
+                if (projected.settings.grouping == AgentGrouping.MachineSpace && group.projectCountGroupId == null) return@map group
                 count("group:${group.id}")?.let { group.copy(totalCount = it.total, stateCounts = it.states(), waitingInBackground = it.backgroundWaiting) } ?: group
             }
             val countedMachines = projected.list.machines.map { machine ->
@@ -498,8 +500,7 @@ internal class AgentsViewModel(
                 SessionListFilter(machineId = machine, project = project)
             }
             AgentGrouping.MachineSpace -> {
-                val id = members.map { it.session.spaceId?.takeIf(String::isNotEmpty) ?: it.session.workspaceId.orEmpty() }
-                    .distinct().singleOrNull() ?: return
+                val id = group.projectCountGroupId ?: return
                 SessionListFilter(machineId = machine, group = id)
             }
             else -> return // Pin/mute ranks and custom to-do sections are not server groups.

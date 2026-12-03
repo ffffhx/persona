@@ -120,8 +120,8 @@ func TestAdmissionProcsDenied(t *testing.T) {
 	}
 }
 
-// 3. A direction already at its cap is refused even though the machine is healthy.
-func TestAdmissionDirectionFull(t *testing.T) {
+// 3. An explicit cap of 8 keeps a ninth start blocked, so a stored positive direction cap remains in force.
+func TestAdmissionExplicitDirectionCap8DeniesNinth(t *testing.T) {
 	s, f, d := admissionHub(t)
 	healthyIdle(d)
 	d.machines["busy"] = admissionMachine(8)
@@ -130,7 +130,10 @@ func TestAdmissionDirectionFull(t *testing.T) {
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// Eight open tasks of dir-1, each with an agent whose session is working a turn: the default cap is 8.
+	eight := 8
+	s.admission.cached = &AdmissionSettings{Enabled: ptrBool(true), DirectionCap: &eight}
+	s.admission.at = time.Now()
+	// Eight open tasks of dir-1, each with an agent whose session is working a turn.
 	s.todos.mu.Lock()
 	for i := 0; i < 8; i++ {
 		id := "dir-task-" + string(rune('a'+i))
@@ -650,7 +653,7 @@ func TestAdmissionDirectionCountExcludesIdleAgents(t *testing.T) {
 }
 
 // The direction cap is taken from direction_cap_by_direction by supervisor conversation id, then by the direction's
-// displayed name; the project map stays as the fallback, and the global default comes last.
+// displayed name; the project map stays as the fallback, and an explicit global line comes last. Zero means no line.
 func TestAdmissionDirectionCapResolution(t *testing.T) {
 	s, _, d := admissionHub(t)
 	healthyIdle(d)
@@ -669,9 +672,9 @@ func TestAdmissionDirectionCapResolution(t *testing.T) {
 	if got := s.directionCap(ctx, "dir-2", "persona", cfg); got != 8 {
 		t.Fatalf("project fallback must apply, got %d", got)
 	}
-	// Neither map names it: the code default.
-	if got := s.directionCap(ctx, "dir-3", "other", cfg); got != admissionDirectionCap {
-		t.Fatalf("code default must apply, got %d", got)
+	// Neither map names it: the core default leaves the direction unlimited.
+	if got := s.directionCap(ctx, "dir-3", "other", cfg); got != 0 {
+		t.Fatalf("the unset direction line must be unlimited, got %d", got)
 	}
 	// A direction name entry resolves through the displayed name of a current leader.
 	s.prefs.cached = &Settings{Main: "main-conv", Leaders: []string{"dir-4"}}
@@ -682,10 +685,76 @@ func TestAdmissionDirectionCapResolution(t *testing.T) {
 	if got := s.directionCap(ctx, "dir-4", "", cfg); got != 3 {
 		t.Fatalf("direction name override must resolve, got %d", got)
 	}
-	// The global DirectionCap still overrides the code default when no map entry matches.
-	four := 4
-	if got := s.directionCap(ctx, "dir-5", "", AdmissionSettings{DirectionCap: &four}); got != 4 {
-		t.Fatalf("global direction_cap must apply, got %d", got)
+	// The global line stays compatible with stored positive values, including 8 and a wider cap of 99.
+	for _, cap := range []int{8, 99} {
+		if got := s.directionCap(ctx, "dir-5", "", AdmissionSettings{DirectionCap: &cap}); got != cap {
+			t.Fatalf("global direction_cap %d must apply, got %d", cap, got)
+		}
+	}
+	zero := 0
+	if got := s.directionCap(ctx, "dir-6", "", AdmissionSettings{DirectionCap: &zero}); got != 0 {
+		t.Fatalf("explicit direction_cap 0 must mean unlimited, got %d", got)
+	}
+}
+
+// With no direction line, more than eight starts in one direction all pass the direction gate.
+func TestAdmissionDirectionCapDefaultAllowsMoreThanEight(t *testing.T) {
+	s, _, d := admissionHub(t)
+	healthyIdle(d)
+	d.machines["busy"] = admissionMachine(32)
+	d.samples["busy"] = admissionSample(0.8, 64*1024*1024*1024, 2*1024*1024*1024, 0)
+	ctx := context.Background()
+	cfg := s.admissionSettings(ctx)
+	lim := s.limitsFor(ctx, "busy", "dir-default", "", cfg)
+	if lim.directionCap != 0 {
+		t.Fatalf("the default direction line must be unlimited, got %d", lim.directionCap)
+	}
+	var releases []func()
+	t.Cleanup(func() {
+		for _, release := range releases {
+			release()
+		}
+	})
+	for i := 0; i < 12; i++ {
+		release, why := s.claimIfAllowed(ctx, "busy", "dir-default", lim)
+		if why != nil {
+			t.Fatalf("start %d must pass the unlimited direction gate: %v", i+1, why)
+		}
+		releases = append(releases, release)
+	}
+	if got := s.directionInFlight(ctx, "dir-default"); got != 12 {
+		t.Fatalf("all 12 direction claims must be held, got %d", got)
+	}
+}
+
+// With an explicit global cap of 2, a third working agent of that direction is refused.
+func TestAdmissionDirectionCapGlobalDeniesThird(t *testing.T) {
+	s, f, d := admissionHub(t)
+	healthyIdle(d)
+	d.machines["busy"] = admissionMachine(8)
+	d.samples["busy"] = admissionSample(0.8, 16*1024*1024*1024, 2*1024*1024*1024, 1)
+	ctx := context.Background()
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.todos.mu.Lock()
+	for _, sid := range []string{"s1", "s2"} {
+		id := "cap-task-" + sid
+		s.todos.todos[id] = admissionDirTask(id, "dir-1", "busy", sid, nil)
+	}
+	s.todos.mu.Unlock()
+	admissionMarkWorking(s, "busy", "s1", "s2")
+	two := 2
+	s.admission.cached = &AdmissionSettings{Enabled: ptrBool(true), DirectionCap: &two}
+	s.admission.at = time.Now()
+
+	if _, err := s.admitTaskStart(ctx, admissionPlanTask("busy", machineFixed)); err == nil ||
+		!strings.Contains(err.Error(), admissionText(s, "admission_direction_full", i18n.Args{
+			"running": 2, "limit": 2})) {
+		t.Fatalf("the explicit global line of 2 must refuse a third working agent, got %v", err)
+	}
+	if starts := taskStartMachines(f); len(starts) != 0 {
+		t.Fatalf("a refused start reached a node: %v", starts)
 	}
 }
 

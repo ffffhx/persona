@@ -239,12 +239,11 @@ class AssistantRunningOverviewTrayTest {
         rule.waitForIdle()
         assertEquals(listOf(SessionKey("box", "worker-1"), SessionKey("box", "standalone-1")), opened)
 
-        // Expand external group and confirm passive PR item appears
-        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("assistant-overview-external-toggle"))
-        rule.onNodeWithTag("assistant-overview-external-toggle").performClick()
+        // Passive open-PR wait now lives in the dedicated Parked entry instead of inflating In progress
+        rule.onNodeWithTag("assistant-entry-parked").performClick()
         rule.waitForIdle()
-        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("assistant-overview-item-todo-external"))
-        rule.onNodeWithTag("assistant-overview-item-todo-external").assertIsDisplayed()
+        assertEquals(AssistantTray.Parked, trayState.expanded)
+        rule.onNodeWithTag("assistant-parked-row-todo-external").assertIsDisplayed()
     }
 
     @Test
@@ -298,15 +297,12 @@ class AssistantRunningOverviewTrayTest {
         }
         rule.waitForIdle()
 
-        rule.onNodeWithTag("assistant-entry-running").performClick()
+        // Must stay in the dedicated Parked tray despite the display mirror_of card (never NeedsYou or Running)
+        rule.onAllNodes(hasText("1") and hasAnyAncestor(hasTestTag("assistant-entry-parked")), useUnmergedTree = true)
+            .assertCountEquals(1)
+        rule.onNodeWithTag("assistant-entry-parked").performClick()
         rule.waitForIdle()
-        rule.onNodeWithText("Overview", useUnmergedTree = true).performClick()
-        rule.waitForIdle()
-
-        // Must stay in the collapsible external group despite the mirror_of card
-        rule.onNodeWithTag("assistant-overview-external-toggle").performClick()
-        rule.waitForIdle()
-        rule.onNodeWithTag("assistant-overview-item-todo-external-mirror").assertIsDisplayed()
+        rule.onNodeWithTag("assistant-parked-row-todo-external-mirror").assertIsDisplayed()
     }
 
     @Test
@@ -394,7 +390,9 @@ class AssistantRunningOverviewTrayTest {
         rule.waitForIdle()
 
         rule.onNodeWithTag("assistant-overview-summary").assertIsDisplayed()
-        rule.onNodeWithText("In progress: 1 · Queued: 1 · Waiting external: 1", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithText("In progress: 1 · Queued: 1", useUnmergedTree = true).assertIsDisplayed()
+        rule.onAllNodes(hasText("1") and hasAnyAncestor(hasTestTag("assistant-entry-parked")), useUnmergedTree = true)
+            .assertCountEquals(1)
         rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("assistant-overview-item-todo-queued-after"))
         rule.onNodeWithTag("assistant-overview-queued-header").assertIsDisplayed()
         rule.onNodeWithTag("assistant-overview-item-todo-queued-after").assertIsDisplayed()
@@ -526,15 +524,17 @@ class AssistantRunningOverviewTrayTest {
         }
         rule.waitForIdle()
 
-        // Badge count matches Web/iOS running entries only (3: active + queued + external; excludes shelved & backgroundRecords)
-        rule.onAllNodes(hasText("3") and hasAnyAncestor(hasTestTag("assistant-entry-running")), useUnmergedTree = true)
+        // Running badge counts active + queued only (2), excluding parked, shelved, and backgroundRecords; Parked gets its own badge (1)
+        rule.onAllNodes(hasText("2") and hasAnyAncestor(hasTestTag("assistant-entry-running")), useUnmergedTree = true)
+            .assertCountEquals(1)
+        rule.onAllNodes(hasText("1") and hasAnyAncestor(hasTestTag("assistant-entry-parked")), useUnmergedTree = true)
             .assertCountEquals(1)
 
         rule.onNodeWithTag("assistant-entry-running").performClick()
         rule.waitForIdle()
 
-        // Details mode keeps active, queued, external, shelved, and background records — with no quiet schedules header
-        rule.onNodeWithText("3 items", useUnmergedTree = true).assertIsDisplayed()
+        // Details mode keeps active, queued, shelved, and background records — with no quiet schedules header
+        rule.onNodeWithText("2 items", useUnmergedTree = true).assertIsDisplayed()
         rule.onAllNodesWithText("Supervision and schedules", substring = true, useUnmergedTree = true).assertCountEquals(0)
         rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("assistant-tray-shelved"))
         rule.onNodeWithTag("assistant-tray-shelved").assertIsDisplayed()
@@ -550,7 +550,7 @@ class AssistantRunningOverviewTrayTest {
         rule.onNodeWithText("Overview", useUnmergedTree = true).performClick()
         rule.waitForIdle()
 
-        rule.onNodeWithText("In progress: 1 · Queued: 1 · Waiting external: 1", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithText("In progress: 1 · Queued: 1", useUnmergedTree = true).assertIsDisplayed()
         rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("assistant-tray-shelved"))
         rule.onNodeWithTag("assistant-tray-shelved").assertIsDisplayed()
         rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("assistant-tray-background"))

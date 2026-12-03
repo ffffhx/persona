@@ -55,6 +55,7 @@ const usage = `usage:
   persona-hub manager-code  a one-time code that binds the built-in manager's own service (service mode)
   persona-hub assistant-token
                            print a new bus token for an assistant run elsewhere (hub.json assistant.external)
+  persona-hub upgrade check check this build against the local Hub databases (read only)
   persona-hub version [-v]  the version; -v adds the channel and build number`
 
 func isHelpArg(a string) bool {
@@ -98,6 +99,8 @@ func main() {
 		err = clitext.UsageError(versionUsage)
 	case len(args) > 0 && args[0] == "update-watch": // the old binary watching an update come up (hub/selfupdate.go)
 		err = hubcli.UpdateWatch(ctx, args[1:])
+	case len(args) > 0 && args[0] == "upgrade":
+		err = hubcli.Upgrade(ctx, args[1:], os.Stdout)
 	default:
 		err = hubcli.Hub(ctx, buildInfo(), args)
 	}
@@ -106,6 +109,9 @@ func main() {
 
 // finish reports how a command ended: a usage mistake with exit 2, -h with 0, any other error fatally.
 func finish(err error) {
+	if errors.Is(err, hubcli.ErrUpgradeCheck) {
+		os.Exit(1) // the command already printed its verdict
+	}
 	var ue clitext.UsageError
 	if errors.As(err, &ue) {
 		fmt.Fprintln(os.Stderr, string(ue))

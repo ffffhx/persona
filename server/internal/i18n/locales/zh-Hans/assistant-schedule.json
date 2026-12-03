@@ -55,6 +55,8 @@
   "cron_day_of_week": "星期（0–7 或 SUN–SAT，0 和 7 都是周日）",
   "cron_often": "{cron} 两次运行只隔 {gap} 分钟。定时任务最多每 {min} 分钟运行一次。",
   "cron_never": "{cron} 永远不会运行：未来 5 年里没有符合的日期。",
+  "execution_launcher_unverified": "无法核实档位「{tier}」在 {machine} 上的启动器。请检查连接后重试。",
+  "tier_no_assistant": "档位「{tier}」的启动器（{launchers}）都无法在 {machine} 上运行定时任务的助手对话。",
   "execution_offline": "所选电脑离线或不可用，请重新连接后重试。",
   "execution_directory": "无法使用此工作目录，请在所选电脑上检查目录后重试。详情：{error}",
   "execution_directory_whitespace": "工作目录包含首尾空白，请移除后重试。",

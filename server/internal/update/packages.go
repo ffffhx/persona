@@ -120,7 +120,7 @@ func PublishPackages(staged, dir string, build Build, preflight json.RawMessage)
 		}
 	}
 	aliases := make(map[string]string)
-	m := &Manifest{Version: build.Version, Build: build.Number, Commit: build.Commit, HubPreflight: preflight}
+	m := &Manifest{Version: build.Version, Build: build.Number, Commit: build.Commit, Edition: build.Edition.Marker(), HubPreflight: preflight}
 	for name, source := range copies {
 		if tail, daemon := strings.CutPrefix(name, "personad-"); daemon {
 			alias := legacyDaemon + "-" + tail

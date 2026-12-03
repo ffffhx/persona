@@ -100,6 +100,9 @@ func (s *Service) taskNoticeOfStart(ctx context.Context, t Todo, machine, state,
 	g := superviseSignal{Todo: t.ID, Machine: machine, Detail: text, At: time.Now()}
 	switch state {
 	case "failed":
+		if t.failedStart() && !s.noteFailedStartWake(ctx, t, g.At) {
+			return // the watch already told this failure
+		}
 		g.Kind, g.Key = sigFailed, text
 		g.Generation = g.At.UTC()
 		g.Launcher = s.failedStartLauncher(ctx, t)

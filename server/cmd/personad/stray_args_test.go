@@ -37,6 +37,7 @@ func TestStrayArgsRefused(t *testing.T) {
 		{[]string{"hub", "assistant-token", "x"}, "personad hub assistant-token takes no arguments"},
 		{[]string{"hub", "bogus"}, "unknown hub command \"bogus\"\nusage:\n" + named(hubcli.Usage)},
 		{[]string{"relay", "a", "b"}, "usage: personad relay [config]"},
+		{[]string{"upgrade", "check", "unexpected"}, "usage: personad upgrade check"},
 	} {
 		// A regression would start a server: the deadline keeps it from hanging the test.
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -62,6 +63,59 @@ func TestStrayArgsRefused(t *testing.T) {
 		if e.Name() != ".cache" && e.Name() != ".config" {
 			t.Errorf("a refused command wrote %s in HOME", e.Name())
 		}
+	}
+}
+
+func TestUpgradeCheckReadOnly(t *testing.T) {
+	home := t.TempDir()
+	state := filepath.Join(home, "state")
+	run := func(wantStatus string, wantCode int) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestStrayArgsRefused$")
+		cmd.Env = append(os.Environ(), "PERSONAD_TEST_MAIN_ARGS=upgrade\x1fcheck", "PERSONA_HOME="+state,
+			"PERSONA_DATABASE_URL=", "PERSONA_PROFILE_DIR="+home)
+		out, err := cmd.Output()
+		code := 0
+		if exit, ok := err.(*exec.ExitError); ok {
+			code = exit.ExitCode()
+			if len(exit.Stderr) != 0 {
+				t.Fatalf("unexpected diagnostic output: %s", exit.Stderr)
+			}
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if code != wantCode || !strings.HasPrefix(string(out), wantStatus) {
+			t.Fatalf("upgrade check: exit %d, output %q, want exit %d and prefix %q", code, out, wantCode, wantStatus)
+		}
+	}
+	run("direct_start\n", 0)
+	if _, err := os.Stat(state); !os.IsNotExist(err) {
+		t.Fatalf("first-install check created state: %v", err)
+	}
+	partial := filepath.Join(state, "controlled-upgrade", "backups", ".partial-abandoned")
+	if err := os.MkdirAll(partial, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(state, "hub.json")
+	const contents = `{"database_url":"postgres://localhost:1/fixture?sslmode=disable"}`
+	if err := os.WriteFile(config, []byte(contents), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("unknown: ", 1)
+	journal := filepath.Join(state, "controlled-upgrade")
+	if err := os.WriteFile(filepath.Join(journal, "attempt.json"), []byte(`{"version":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run("recovery_blocked: ", 1)
+	entries, err := os.ReadDir(journal)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("upgrade check wrote extra recovery records: %v, %v", entries, err)
+	}
+	if _, err := os.Stat(partial); err != nil {
+		t.Fatalf("upgrade check touched partial backup: %v", err)
+	}
+	if data, err := os.ReadFile(config); err != nil || string(data) != contents {
+		t.Fatalf("upgrade check edited hub.json: %v", err)
 	}
 }
 

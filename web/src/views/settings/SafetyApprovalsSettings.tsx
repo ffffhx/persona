@@ -37,7 +37,7 @@ function permissionModesForSafety(p: ModelPurpose, chosen: ModelProvider | undef
   if (p.kind !== "launcher" || !supportsField(p, "permission_mode")) return [];
   // Match the hub: Claude always has all five; a narrowed advertised list does not remove any of them.
   if (agent === "claude") return permissionModesForLauncher(undefined, agent);
-  if (p.id === "inbox.agent" && agent === "traex") return permissionModesForProvider(p, chosen, agent);
+  if (agent === "traex") return permissionModesForProvider(p, chosen, agent);
   // The generic picker hides a one-item list because no choice is needed there. This dedicated editor still offers
   // that sole mode, plus Use default, so a new explicit choice can be saved and an old one cleared.
   if (chosen?.permission_modes?.length === 1) return chosen.permission_modes.map(listedModeOption);

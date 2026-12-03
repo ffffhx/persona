@@ -22,6 +22,7 @@ import (
 type t3codeWaiting struct {
 	project t3codeProject
 	asked   t3codeAsked // what its start asked the thread to run with (t3codebridge_models.go)
+	planned t3codeStart // what the thread would start with when the session opened, shown on its row until then
 	since   time.Time
 	thread  t3codeThreadListed // the thread its first message started; ThreadID "" until then
 	listed  bool               // T3 Code has listed that thread
@@ -32,18 +33,20 @@ type t3codeWaiting struct {
 const t3codeWaitingPrefix = "t3code-new-"
 
 // openWaiting opens a waiting session in the T3 project that holds cwd; a folder outside every project is refused as
-// a start with a message is, and so is a launcher T3 Code has no usable provider for (modelFor), which would refuse
-// the first message. The provider and model are picked again when that message comes: T3 Code's may change meanwhile.
+// a start with a message is, and so are a launcher T3 Code has no usable provider for and a permission mode it would
+// run only broader (startFor), which would refuse the first message. Its row shows the agent, model, effort and mode
+// the thread would start with now; they are picked again when that message comes, as T3 Code's may change meanwhile.
 func (b *t3codeBridge) openWaiting(ctx context.Context, cwd string, asked t3codeAsked) (any, error) {
 	p, found := b.projectFor(cwd)
 	if !found {
 		return nil, errT3CodeOutsideProjects()
 	}
-	if _, err := b.modelFor(ctx, p, asked); err != nil && isT3CodeRefusal(err) {
+	planned, err := b.startFor(ctx, p, asked)
+	if err != nil && isT3CodeRefusal(err) {
 		return nil, err
 	}
 	sid := t3codeWaitingPrefix + newUUID()
-	w := &t3codeWaiting{project: p, asked: asked, since: time.Now().UTC()}
+	w := &t3codeWaiting{project: p, asked: asked, planned: planned, since: time.Now().UTC()}
 	b.mu.Lock()
 	b.waiting[sid] = w
 	row := w.rowLocked(sid)
@@ -110,6 +113,7 @@ func (b *t3codeBridge) firstMessage(ctx context.Context, sid, text string, pics 
 		b.threadOf[sid] = th.ThreadID
 		b.threads[th.ThreadID] = th
 	}
+	b.rememberEffortLocked(th)
 	b.mu.Unlock()
 	b.wakeSoon()
 	return nil
@@ -150,11 +154,19 @@ func (b *t3codeBridge) waitingRowsLocked(threadOf map[string]string, byID map[st
 	return out
 }
 
-// rowLocked is the waiting session's row: its thread's once started, else an idle one in its project. b.mu held.
+// rowLocked is the waiting session's row: its thread's once started, else an idle one in its project with the agent,
+// model, effort and mode its thread would start with (planned; the agent of the launcher's kind when that could not be
+// told). b.mu held.
 func (w *t3codeWaiting) rowLocked(sid string) map[string]any {
 	th := w.thread
 	if th.ThreadID == "" {
-		th = t3codeThreadListed{ThreadID: "waiting", ProjectID: w.project.ID, UpdatedAt: w.since.Format(time.RFC3339Nano)}
+		pl := w.planned
+		th = t3codeThreadListed{ThreadID: "waiting", ProjectID: w.project.ID, UpdatedAt: w.since.Format(time.RFC3339Nano),
+			ProviderInstanceID: pl.instance, Model: pl.model, RuntimeMode: pl.runtimeMode, InteractionMode: pl.interactionMode,
+			effort: pl.effort}
+		if th.ProviderInstanceID == "" && (w.asked.kind != "" || w.asked.launcher != "") {
+			th.ProviderInstanceID = t3codeDrivers[firstOf(w.asked.kind, launcherAgentType(w.asked.launcher))]
+		}
 	}
 	row, _ := mapT3CodeThread(th, w.project)
 	row["session_id"] = sid

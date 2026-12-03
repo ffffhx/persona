@@ -65,7 +65,7 @@ func TestMCPPersonalTodoGoldens(t *testing.T) {
 }
 
 var taskKernelTools = []string{
-	"task_get", "task_create", "task_update", "task_complete", "task_reopen", "task_delete",
+	"task_list", "task_get", "task_create", "task_update", "task_complete", "task_reopen", "task_delete",
 	"task_gates", "task_links", "task_decisions", "task_external_run",
 }
 

@@ -9,6 +9,7 @@ import persona.core.contracts.TaskStartQueue
 import persona.core.contracts.Todo
 import persona.core.contracts.generated.TodoListSection
 import persona.core.contracts.generated.TodoReason
+import persona.core.contracts.generated.TodoWait
 import persona.core.contracts.generated.TodoWaitKind
 import persona.core.contracts.parseTime
 
@@ -24,7 +25,7 @@ sealed interface OverviewSummary {
     /** Waiting or blocked on an external pull request state. */
     data class ExternalPr(val status: TodoRestStatus) : OverviewSummary
     /** Parked or waiting on an external condition. */
-    data class ExternalWait(val reason: String?) : OverviewSummary
+    data class ExternalWait(val reason: String?, val wait: TodoWait? = null) : OverviewSummary
     /** Fallback: first non-blank line of notes. */
     data class NoteLine(val text: String) : OverviewSummary
 }
@@ -71,11 +72,12 @@ data class RunningOverview(
     val externalItems: List<OverviewItem>,
     val standaloneAgents: List<RunningEntry.Agent>,
     val queuedItems: List<OverviewItem> = emptyList(),
+    val notStarted: List<RunningEntry.Task> = emptyList(),
 ) {
     val activeCount: Int get() = activeItems.size + standaloneAgents.size
     val queuedCount: Int get() = queuedItems.size
     val externalCount: Int get() = externalItems.size
-    val isEmpty: Boolean get() = activeItems.isEmpty() && queuedItems.isEmpty() && externalItems.isEmpty() && standaloneAgents.isEmpty()
+    val isEmpty: Boolean get() = activeItems.isEmpty() && queuedItems.isEmpty() && externalItems.isEmpty() && standaloneAgents.isEmpty() && notStarted.isEmpty()
 }
 
 /** A queued task row in the Running tray Details view, carrying any unmet prerequisite titles. */
@@ -88,9 +90,10 @@ data class QueuedRunningTask(
 data class RunningDetailsPartition(
     val active: List<RunningEntry>,
     val queued: List<QueuedRunningTask>,
+    val notStarted: List<RunningEntry.Task> = emptyList(),
 )
 
-private val EXTERNAL_PR_STATUSES = setOf(
+internal val EXTERNAL_PR_STATUSES = setOf(
     TodoRestStatus.PrConflicts,
     TodoRestStatus.PrChangesRequested,
     TodoRestStatus.PrChecksFailed,
@@ -192,7 +195,7 @@ internal fun planStartQueueFor(todo: Todo, plans: Collection<TaskPlan>): TaskSta
     return null
 }
 
-private fun unmetPrerequisiteIds(todo: Todo, byId: Map<String, Todo>): Set<String> {
+internal fun unmetPrerequisiteIds(todo: Todo, byId: Map<String, Todo>): Set<String> {
     if (todo.isDone || todo.isCancelled) return emptySet()
     val ids = LinkedHashSet<String>()
     for (raw in todo.after) {
@@ -210,7 +213,7 @@ private fun unmetPrerequisiteIds(todo: Todo, byId: Map<String, Todo>): Set<Strin
     return ids
 }
 
-private fun isInternalPrerequisiteHold(
+internal fun isInternalPrerequisiteHold(
     todo: Todo,
     byId: Map<String, Todo>,
     restStatus: TodoRestStatus?,
@@ -345,22 +348,27 @@ fun partitionRunningDetails(
 
     val active = mutableListOf<RunningEntry>()
     val queued = mutableListOf<QueuedRunningTask>()
+    val notStarted = mutableListOf<RunningEntry.Task>()
     for (entry in running) {
         if (entry !is RunningEntry.Task) {
             active += entry
             continue
         }
         val todo = byId[entry.todo.id] ?: entry.todo
-        if (isQueuedTodo(todo, entry, byId, lookup, now, pendingCards, plans)) {
-            queued += QueuedRunningTask(
-                entry = entry,
-                waitingOnTitles = unmetPrerequisiteTitles(todo, byId),
-            )
-        } else {
-            active += entry
+        when {
+            isQueuedTodo(todo, entry, byId, lookup, now, pendingCards, plans) -> {
+                queued += QueuedRunningTask(
+                    entry = entry,
+                    waitingOnTitles = unmetPrerequisiteTitles(todo, byId),
+                )
+            }
+            isNotStartedPersonalTask(entry, byId, plans) -> {
+                notStarted += entry
+            }
+            else -> active += entry
         }
     }
-    return RunningDetailsPartition(active = active, queued = queued)
+    return RunningDetailsPartition(active = active, queued = queued, notStarted = notStarted)
 }
 
 /**
@@ -398,9 +406,12 @@ fun buildRunningOverview(
     for (td in allTodos) byId[td.id] = td
     for (entry in runningTasks) byId.putIfAbsent(entry.todo.id, entry.todo)
 
+    val notStartedAll = runningTasks.filter { isNotStartedPersonalTask(it, byId, plans) }
+    val notStartedIds = notStartedAll.mapTo(HashSet()) { it.todo.id }
     val runningById = runningTasks.associateBy { it.todo.id }
     val rootOrder = LinkedHashMap<String, Todo>()
     for (entry in runningTasks) {
+        if (entry.todo.id in notStartedIds) continue
         val root = resolveTopLevelOpenRoot(entry.todo, byId)
         rootOrder.putIfAbsent(root.id, root)
     }
@@ -488,11 +499,15 @@ fun buildRunningOverview(
         .thenByDescending { it.latestAt }
         .thenBy { it.id }
 
+    val foldedNotStarted = notStartedAll.filter { entry ->
+        resolveTopLevelOpenRoot(entry.todo, byId).id !in rootOrder
+    }
     return RunningOverview(
         activeItems = activeItems.sortedWith(comparator),
         externalItems = externalItems.sortedWith(comparator),
         standaloneAgents = standaloneAgents,
         queuedItems = queuedItems.sortedWith(comparator),
+        notStarted = foldedNotStarted,
     )
 }
 
@@ -627,12 +642,13 @@ private fun computeSummary(
     }
 
     // 4. External / parked wait
+    val waitSource = (openSteps.map { it.todo } + root).firstOrNull { it.wait != null }?.wait
     val waitReason = (openSteps.map { it.todo } + root)
         .firstNotNullOfOrNull { sanitizeSummaryText(it.wait?.reason) }
-    val hasExternalWait = waitReason != null || openSteps.any { isStepPassiveExternal(it, byId, lookup) } ||
+    val hasExternalWait = waitSource != null || waitReason != null || openSteps.any { isStepPassiveExternal(it, byId, lookup) } ||
         isTodoPassiveExternal(root, root.restStatus(lookup, now, pendingCards), byId, lookup)
     if (hasExternalWait) {
-        return OverviewSummary.ExternalWait(waitReason)
+        return OverviewSummary.ExternalWait(waitReason, waitSource)
     }
 
     // 5. Fallback: first non-blank line of notes

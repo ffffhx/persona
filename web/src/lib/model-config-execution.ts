@@ -121,7 +121,7 @@ export function executionForm(p: ModelPurpose, providers: ModelProvider[] = [], 
   }
   else if (p.kind === "api") backend = { messages: "Messages", responses: "Responses", chat: "Chat" }[provider?.api || "messages"];
   else if (launch === "headless") {
-    backend = agent === "codex" ? "codex app-server"
+    backend = agent === "codex" || agent === "traex" ? `${agent} app-server`
       : agent === "claude" ? (p.effective?.runtime === "agentsdk" ? "Agent SDK" : "claude -p")
       : runtimeLabel("cli", agent);
   } else {
@@ -264,6 +264,9 @@ export function permissionModesForProvider(p: ModelPurpose, chosen: ModelProvide
   if (p.kind !== "launcher" || !supportsField(p, "permission_mode")) return [];
   if (p.id === "inbox.agent" && agent === "traex") {
     return PERMISSION_MODES.filter((mode) => mode.id !== "plan");
+  }
+  if (agent === "traex" && p.launch === "headless") {
+    if (["assistant", "assistant.main", SUPERVISE_PURPOSE, "schedule"].includes(p.id) || p.id.startsWith("task.")) return PERMISSION_MODES;
   }
   return permissionModesForLauncher(chosen, agent);
 }

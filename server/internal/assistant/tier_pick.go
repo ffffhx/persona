@@ -44,9 +44,11 @@ type tierFacts struct {
 	Keep *tierKeep
 	// Launcher and Model are the start's explicit fields, applied before candidate validation: a different
 	// launcher bypasses the tier, while an explicit model replaces the saved candidate model for the check.
-	Launcher     string
-	Model        string
-	taskDispatch bool
+	Launcher           string
+	Model              string
+	taskDispatch       bool
+	scheduledChat      bool
+	requireTaskCatalog bool
 }
 
 // tierPick is the candidate chosen for a start on a tier, and why.
@@ -142,6 +144,13 @@ func (s *Service) pickTierCandidateKeeping(ctx context.Context, p *ModelProfile,
 	}
 	t := p.Tiers[name]
 	configured := slices.Clone(s.reprojectCandidates(ctx, t.list()))
+	if facts.scheduledChat {
+		var err error
+		configured, err = s.taskTierCandidates(ctx, name, facts.Machine, configured, facts.requireTaskCatalog)
+		if err != nil {
+			return tierPick{}, err
+		}
+	}
 	list := slices.Clone(configured)
 	pick := tierPick{Profile: p.ID, Active: active, Name: name, description: t.Description, Policy: t.policy(), Of: len(list), Reason: tierReasonOnly}
 	if facts.Launcher != "" && facts.Launcher != list[0].Launcher {
@@ -153,7 +162,7 @@ func (s *Service) pickTierCandidateKeeping(ctx context.Context, p *ModelProfile,
 			list[i].Model = facts.Model
 		}
 	}
-	if !s.keepTierCandidate(ctx, p, facts.Machine, facts.Keep, &pick, list) && len(list) > 1 {
+	if !s.keepTierCandidate(ctx, p, facts.Machine, facts.Keep, &pick, list) && len(t.list()) > 1 {
 		usable := s.chooseTierCandidate(ctx, facts.Machine, &pick, list, -1)
 		if !usable && allTierModelsRejected(pick.Checks) {
 			return tierPick{}, s.tierCandidatesRejected(ctx, name, pick.Checks)

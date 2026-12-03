@@ -144,6 +144,7 @@
   "admission_line": "- {what}：{before} → {after}",
   "admission_same_lines": "- 每条闸线的数值都没变，变的只是设置的写法",
   "admission_default": "{value}（默认）",
+  "admission_unlimited": "无上限",
   "admission_general": "{value}（跟所有电脑的闸线）",
   "admission_hub": "{value}（跟 hub 所在电脑的闸线）",
   "admission_direction_general": "{value}（跟所有方向的上限）",

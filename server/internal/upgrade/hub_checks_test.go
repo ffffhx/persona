@@ -29,14 +29,13 @@ func TestReferenceHubChecksAreOptIn(t *testing.T) {
 	policy := hubPolicy(t, "{}")
 	snapshot := policy.NewSnapshot(202612011300, 1)
 	snapshot.AddClient(1, 1, 500, true, true)
-	ctx := t.Context()
 	if policy.ReadsClients() || policy.ReadsExtensions() || policy.ReadsHubConfig() {
 		t.Fatal("empty declaration requested an inventory")
 	}
-	if checks, err := policy.Evaluate(ctx, snapshot); len(checks) != 0 || err != nil {
-		t.Fatalf("ordinary candidate: %v, %v", checks, err)
+	if checks := policy.Evaluate(snapshot); len(checks) != 0 {
+		t.Fatalf("ordinary candidate: %v", checks)
 	}
-	if n := testing.AllocsPerRun(100, func() { _, _ = policy.Evaluate(ctx, snapshot) }); n != 0 {
+	if n := testing.AllocsPerRun(100, func() { _ = policy.Evaluate(snapshot) }); n != 0 {
 		t.Fatalf("empty declaration used %g allocations", n)
 	}
 }
@@ -113,9 +112,9 @@ type expectedCheck struct {
 
 func assertHubChecks(t *testing.T, policy upgrade.HubPolicy, snapshot upgrade.HubSnapshot, want ...expectedCheck) {
 	t.Helper()
-	checks, err := policy.Evaluate(t.Context(), snapshot)
-	if len(checks) != len(want) || err != nil {
-		t.Fatalf("findings = %+v, error = %v", checks, err)
+	checks := policy.Evaluate(snapshot)
+	if len(checks) != len(want) {
+		t.Fatalf("findings = %+v", checks)
 	}
 	for i, check := range checks {
 		if check.Code != want[i].code || check.Severity != want[i].severity || len(check.Affected) != 1 ||

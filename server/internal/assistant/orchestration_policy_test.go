@@ -901,6 +901,27 @@ func TestOrchestrationPolicyClassAHardGuardrailsMatrix(t *testing.T) {
 	})
 }
 
+func TestFormatSupervisorBacklogHintCapacityModes(t *testing.T) {
+	ready := []Todo{{ID: "todo-ready", Title: "Ready item"}}
+	for _, capLimit := range []int{0, -1} {
+		got := formatSupervisorBacklogHint(ready, 2, capLimit, "")
+		if want := "active agents 2 (unlimited)):"; !strings.Contains(got, want) {
+			t.Fatalf("cap %d must render an unlimited prompt, got %q", capLimit, got)
+		}
+		if strings.Contains(got, "active agents 2/") || strings.Contains(got, "/0") {
+			t.Fatalf("cap %d must not render a zero denominator, got %q", capLimit, got)
+		}
+	}
+
+	got := formatSupervisorBacklogHint(ready, 1, 2, "")
+	if want := "active agents 1/2):"; !strings.Contains(got, want) {
+		t.Fatalf("positive cap must keep active/limit format, got %q", got)
+	}
+	if strings.Contains(got, "unlimited") {
+		t.Fatalf("positive cap must not be labeled unlimited, got %q", got)
+	}
+}
+
 func TestOrchestrationPolicyC1BacklogHintOnCloseout(t *testing.T) {
 	ctx := context.Background()
 
@@ -973,7 +994,7 @@ func TestOrchestrationPolicyC1BacklogHintOnCloseout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("model_led accept failed: %v", err)
 	}
-	if !strings.Contains(resML, "Open unstarted backlog in this direction (6 ready, active agents 0/8):") {
+	if !strings.Contains(resML, "Open unstarted backlog in this direction (6 ready, active agents 0 (unlimited)):") {
 		t.Fatalf("missing backlog header/cap: %s", resML)
 	}
 	if !strings.Contains(resML, "(+1 more ready)") {

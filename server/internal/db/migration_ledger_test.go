@@ -48,14 +48,15 @@ func TestOpenUsesLedgerInSecondSearchPathSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.Close()
-	var split, renumbered, reapplied, duplicate bool
+	var split, renumbered, reapplied, duplicate, shadowTable bool
 	err = d.QueryRow(ctx, `SELECT to_regclass('public.schema_migrations_version_part') IS NOT NULL,
 		EXISTS (SELECT FROM public.schema_migrations WHERE version = 505 AND name = '0505_client_password.sql'),
 		EXISTS (SELECT FROM public.schema_migrations WHERE version = 31 AND name = '0031_device_tokens.sql' AND part = 'hub'),
-		to_regclass('app.schema_migrations') IS NOT NULL`).Scan(&split, &renumbered, &reapplied, &duplicate)
-	if err != nil || !split || !renumbered || !reapplied || duplicate {
-		t.Fatalf("public ledger split=%t renumbered=%t reapplied=%t, duplicate in app=%t, error=%v",
-			split, renumbered, reapplied, duplicate, err)
+		to_regclass('app.schema_migrations') IS NOT NULL,
+		to_regclass('app.device_tokens') IS NOT NULL`).Scan(&split, &renumbered, &reapplied, &duplicate, &shadowTable)
+	if err != nil || !split || !renumbered || !reapplied || duplicate || shadowTable {
+		t.Fatalf("public ledger split=%t renumbered=%t reapplied=%t, duplicate ledger=%t, shadow table=%t, error=%v",
+			split, renumbered, reapplied, duplicate, shadowTable, err)
 	}
 	// A controlled transform can use a transaction-local path without changing where its receipt is written.
 	unit := ControlledMigration{

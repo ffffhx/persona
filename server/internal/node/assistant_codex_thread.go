@@ -48,7 +48,7 @@ func (c *codexConn) start(ctx context.Context, id, cwd string, resume bool, star
 	}
 	params := map[string]any{"cwd": cwd}
 	if c.p.agent == traexAgent {
-		mode = inboxPermissionMode(mode, "", false)
+		mode = traexPermissionMode(c.p.origin, mode)
 		if mode != proto.ModeBypass {
 			params["approvalsReviewer"] = "user"
 		}
@@ -105,7 +105,7 @@ func (c *codexConn) start(ctx context.Context, id, cwd string, resume bool, star
 		wantSandbox := codexSandboxPolicy(mode, "")["type"]
 		var approval string
 		if err := json.Unmarshal(res.ApprovalPolicy, &approval); err != nil || approval != wantApproval || res.Sandbox.Type != wantSandbox {
-			return errors.New("TRAE CLI did not attest the Inbox approval and sandbox policy")
+			return errors.New("TRAE CLI did not attest the requested approval and sandbox policy")
 		}
 	}
 	c.mu.Lock()
@@ -228,7 +228,7 @@ func (c *codexConn) deliver(ctx context.Context, live, text string, images []pro
 	c.p.mu.Unlock()
 	params := map[string]any{"threadId": thread, "input": input}
 	if c.p.agent == traexAgent {
-		mode = inboxPermissionMode(mode, "", false)
+		mode = traexPermissionMode(c.p.origin, mode)
 		if mode != proto.ModeBypass {
 			params["approvalsReviewer"] = "user"
 		}

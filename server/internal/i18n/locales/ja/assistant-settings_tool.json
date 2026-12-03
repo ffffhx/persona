@@ -144,6 +144,7 @@
   "admission_line": "- {what}：{before} → {after}",
   "admission_same_lines": "- どのラインも値は変わりません。変わるのは設定の書き方だけです",
   "admission_default": "{value}（既定）",
+  "admission_unlimited": "無制限",
   "admission_general": "{value}（すべてのコンピューターのライン）",
   "admission_hub": "{value}（ハブのコンピューターのライン）",
   "admission_direction_general": "{value}（すべての方向の上限）",

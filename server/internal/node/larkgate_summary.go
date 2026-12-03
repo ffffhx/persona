@@ -75,6 +75,43 @@ func summarizeGatedCommand(gates []proto.CommandGate, v larkVerdict, command str
 	return s
 }
 
+// describeLarkDownloadApproval uses the whole submitted command, including any calls that have their own allow
+// rules. A remote write, an opaque program, or a shell redirect with an unknown effect keeps the outward flag.
+func describeLarkDownloadApproval(ix *proto.Interaction, gates []proto.CommandGate, v larkVerdict, command string, gateWrite bool, lang i18n.Lang) {
+	if !slices.ContainsFunc(v.calls, func(c larkCall) bool {
+		return c.downloadLocal || c.isCLIResourceDownload() && !c.cliRead()
+	}) {
+		return
+	}
+	if gateWrite || v.other || v.unknown || v.dynamic || v.unparsed || v.unsure || len(v.unread) > 0 ||
+		slices.ContainsFunc(v.calls, func(c larkCall) bool { return !c.downloadLocal && !larkCallRead(gates, c) }) ||
+		!larkDownloadRedirectsLocal(command) {
+		ix.OutwardWrite = true
+		return
+	}
+	ix.OutwardWrite = false
+	if ix.GatedCommand == nil {
+		ix.GatedCommand = summarizeGatedCommand(gates, v, command)
+	}
+	ix.GatedCommand.Risk, ix.GatedCommand.LocalFiles = proto.GatedCommandWrite, true
+	ix.Summary = i18n.T(lang, "node-larkgate.download_local") + "\n" + prettyBody(command)
+}
+
+func larkDownloadRedirectsLocal(command string) bool {
+	file, err := syntax.NewParser().Parse(strings.NewReader(command), "")
+	if err != nil {
+		return false
+	}
+	safe := true
+	syntax.Walk(file, func(node syntax.Node) bool {
+		if redirect, ok := node.(*syntax.Redirect); ok {
+			safe = safe && larkBindingRedirects([]*syntax.Redirect{redirect})
+		}
+		return safe
+	})
+	return safe
+}
+
 func addGatedSummaryTool(refs []string, tool string) []string {
 	if slices.ContainsFunc(refs, func(ref string) bool { return strings.HasPrefix(ref, tool+" ") }) {
 		return refs

@@ -222,6 +222,18 @@ func TestManualTaskRetryAdoptsLateSessionInsteadOfSpawningDuplicateInWorkspace(t
 	if afterStarts := startCount(f); afterStarts != beforeStarts {
 		t.Fatalf("manual retry launched %d extra session.start call(s); want 0 when workspace already has a live session", afterStarts-beforeStarts)
 	}
+	cur, ok := s.todoNow(todo.ID)
+	if !ok {
+		t.Fatal("adopted manual-retry todo disappeared")
+	}
+	p, idx, err = s.currentPlanAssignment(context.Background(), cur)
+	if err != nil {
+		t.Fatal(err)
+	}
+	placement := p.Tasks[idx].Placement
+	if placement == nil || placement.Status != placementStatusChosen || placement.SessionID != "agy-late-before-retry" || placement.Choice != "box" {
+		t.Fatalf("manual retry adoption placement = %+v, want chosen with box/agy-late-before-retry", placement)
+	}
 }
 
 // Regression for #21106: the main conversation or task supervisor must be able

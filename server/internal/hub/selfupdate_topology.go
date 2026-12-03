@@ -66,61 +66,9 @@ func topologyFinding(reason string) proto.HubUpgradeCheck {
 		Code: code, NextStep: action, Affected: []proto.HubUpgradeAffected{proto.HubUpgradeAffectedHubDatabase}}
 }
 
-func (u *updater) breakingTopology(ctx context.Context, policy installupgrade.HubPolicy) (installupgrade.CutoverPlan, string) {
-	hubFrom, managerFrom := policy.MigrationGenerations()
-	var plan installupgrade.CutoverPlan
-	if hubFrom == 0 && managerFrom == 0 {
-		return plan, ""
-	}
-	cfg := u.h.cfg
-	if cfg == nil {
-		return plan, "upgrade_database"
-	}
-	hub, ok := u.h.store.(*db.DB)
-	if !ok {
-		var err error
-		hub, err = db.Attach(ctx, cfg.DatabaseURL, db.HubSet)
-		if err != nil {
-			return plan, "upgrade_database"
-		}
-		defer hub.Close()
-	}
-	if hubFrom != 0 {
-		if err := plan.Select(ctx, hub, db.HubMigrationTrack(), hubFrom); err != nil {
-			return plan, "upgrade_database"
-		}
-	}
-	builtin := cfg.Assistant.StartsBuiltin() || cfg.Assistant.ServiceBound()
-	target := func(part string) (backup.Target, error) { return controlledDatabaseTarget(cfg, part) }
-	split := false
-	if builtin && (!plan.Empty() || managerFrom != 0) {
-		if manager, err := target("manager"); err == nil {
-			d, err := db.Attach(ctx, manager.URL, db.ManagerSet)
-			if err != nil {
-				return plan, "upgrade_database"
-			}
-			defer d.Close()
-			split = installupgrade.VerifySplitManager(ctx, hub, d) == nil
-			if managerFrom != 0 && split {
-				if err := plan.Select(ctx, d, db.ManagerMigrationTrack(), managerFrom); err != nil {
-					return plan, "upgrade_database"
-				}
-			}
-		}
-		if !split {
-			return plan, "upgrade_split_database"
-		}
-	} else if cfg.Assistant.External && !plan.Empty() {
-		// A Hub with a remote Manager can still have the obsolete tables from a completed move.
-		hasData, err := hub.HasManagerData(ctx)
-		if err != nil {
-			return plan, "upgrade_database"
-		}
-		_, out, err := hub.ManagerMovePeers(ctx)
-		split = err == nil && (!hasData || out != "")
-	}
+func (u *updater) breakingTopology(ctx context.Context, plan installupgrade.CutoverPlan, split bool) string {
 	var budget int64
-	reason := checkControlledTopology(!plan.Empty(), topologyProbes{
+	return checkControlledTopology(!plan.Empty(), topologyProbes{
 		split: func() bool { return split },
 		edge: func() bool {
 			if u.h.slot == nil {
@@ -143,7 +91,7 @@ func (u *updater) breakingTopology(ctx context.Context, policy installupgrade.Hu
 			}
 			var targets []backup.Target
 			for _, part := range plan.Parts() {
-				database, err := target(part)
+				database, err := controlledDatabaseTarget(u.h.cfg, part)
 				if err != nil {
 					return false
 				}
@@ -157,7 +105,6 @@ func (u *updater) breakingTopology(ctx context.Context, policy installupgrade.Hu
 			return backup.ControlledBackupSpace(installState(u.dir).BackupRoot(), budget)
 		},
 	})
-	return plan, reason
 }
 
 func controlledDatabaseTarget(cfg *Config, part string) (backup.Target, error) {

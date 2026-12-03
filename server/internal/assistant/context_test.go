@@ -40,6 +40,40 @@ func TestSnapshotIsNowAndDoesNotWait(t *testing.T) {
 	}
 }
 
+func TestSnapshotTaskListHintFollowsTaskKernel(t *testing.T) {
+	e := newTodoEnv(t, nil)
+	e.create("Review the plan")
+	s := e.s
+	cached := &prompts.Snapshot{OpenTodosLoaded: true, OpenTodosTotal: 2,
+		OpenTodos: []prompts.SnapshotOpenTodo{{ID: "todo_first", Title: "Review the plan"}}}
+	for _, tc := range []struct {
+		name, heading, tool string
+		setting             tasksKernelSetting
+	}{
+		{"default", "开放待办", "todo_list", tasksKernelSetting{}},
+		{"enabled", "开放任务", "task_list", tasksKernelSetting{state: tasksKernelEnabled}},
+		{"disabled", "开放待办", "todo_list", tasksKernelSetting{state: tasksKernelDisabled}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setSettings(t, s, func(cfg *Settings) { cfg.TasksKernel = tc.setting })
+			s.live.mu.Lock()
+			s.live.snap, s.live.at = cached, time.Now()
+			s.live.mu.Unlock()
+			ctx := t.Context()
+			got := s.contextSnapshot(ctx, "", false, nil)
+			hint := "（完整列表用 " + tc.tool + "）"
+			if !strings.Contains(got, "- "+tc.heading+"：共 2 件"+hint+"\n") ||
+				!strings.Contains(got, "；其余用 "+tc.tool+" 查\n") {
+				t.Errorf("cached snapshot list hints:\n%s", got)
+			}
+			cleared := s.directionClearSnapshot(ctx, "server", "owner")
+			if !strings.Contains(cleared, "- "+tc.heading+"：共 1 件"+hint+"\n") {
+				t.Errorf("first snapshot after direction clear:\n%s", cleared)
+			}
+		})
+	}
+}
+
 // A snapshot asks the connectors for their live state once and takes both the unread chats and the rest of today's
 // meetings from that answer: each ask has every connector program build its whole state (#2885).
 func TestSnapshotAsksTheConnectorsOnce(t *testing.T) {

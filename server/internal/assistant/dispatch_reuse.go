@@ -69,22 +69,15 @@ func (s *Service) checkDispatchReuseAt(ctx context.Context, self, excludePlanID 
 	}
 	s.todos.mu.RUnlock()
 
-	// Declaring a conflict, or repeating the exact title of current work, is
-	// deterministic evidence. Neither needs a model to rediscover the overlap.
+	// Repeating the exact title of current work is deterministic evidence.
+	// A separation declaration alone does not establish overlapping scope.
 	remaining := eligible[:0]
 	for _, todo := range eligible {
-		declared := false
-		for _, d := range task.DistinctFrom {
-			if strings.TrimSpace(d.TodoID) == todo.ID {
-				declared = true
-				break
-			}
-		}
 		titleMatch := strings.TrimSpace(task.Title) != "" && sameNormalizedTitle(task.Title, todo.Title)
 		activeSameTitle := titleMatch && todo.DoneAt == nil && s.todoHasActiveAgent(ctx, todo)
 		reusableSameTitle := titleMatch && (todo.DoneAt == nil || time.Since(*todo.DoneAt) <= dispatchRecentClose) && s.reusableDispatchAgent(ctx, todo)
 		sameTitle := activeSameTitle || reusableSameTitle
-		if !declared && !sameTitle {
+		if !sameTitle {
 			remaining = append(remaining, todo)
 			continue
 		}

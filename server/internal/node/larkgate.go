@@ -52,10 +52,11 @@ type larkCall struct {
 	Risk string   // lark-cli's own risk level for a "CLI" call: read | write | high-risk-write ("" unknown, larkCLIMissing)
 	Args []string // lark-cli's arguments, for the phone card
 
-	fileBody     bool // an @file body input whose content can change between check time and send time (#8413)
-	relFile      bool // a relative @file body or query input, read from the conversation's directory (classifyLark, #8404)
-	queryUnknown bool // execution-time stdin, expansion, or -G data cannot be bound to a query-confirmed grant
-	dataInQuery  bool // -G moved the parsed data argument to the query, leaving the actual request body empty
+	downloadLocal bool // the message resource shortcut and its inputs describe a local file save
+	fileBody      bool // an @file body input whose content can change between check time and send time (#8413)
+	relFile       bool // a relative @file body or query input, read from the conversation's directory (classifyLark, #8404)
+	queryUnknown  bool // execution-time stdin, expansion, or -G data cannot be bound to a query-confirmed grant
+	dataInQuery   bool // -G moved the parsed data argument to the query, leaving the actual request body empty
 }
 
 // larkVerdict: what the gate makes of a whole Bash command.
@@ -231,6 +232,7 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 			}
 			ix.WriteOperation = knownGateWrite || slices.ContainsFunc(v.calls, larkKnownWrite)
 			ix.OutwardWrite = wholeCommandOutwardWrite(cfg.Gates, v, write, title)
+			describeLarkDownloadApproval(&ix, cfg.Gates, v, command, write, i18n.From(ctx))
 			return n.confirmLark(ctx, session, ix, nil, confirmWrites, title)
 		}
 		return larkCheckOutcome{}, nil
@@ -259,7 +261,7 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 			return larkCheckOutcome{decision: "deny", reason: "这个操作按配置不允许（" + c.Method + " " + c.Path + "）。"}, nil
 		case "allow":
 		default:
-			if confirmWrites || n.isAssistantSession(session) || !n.larkAlways(session, larkPattern(c)) {
+			if confirmWrites || c.isCLIResourceDownload() || n.isAssistantSession(session) || !n.larkAlways(session, larkPattern(c)) {
 				ask = append(ask, c)
 			} else {
 				covered = append(covered, c)
@@ -287,18 +289,20 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 		ix.Summary = larkSummaryWithContext(cfg.Gates, ask, n.larkCardContexts(ctx, cfg, ask), lang)
 	}
 	ix.WriteOperation = slices.ContainsFunc(ask, larkKnownWrite)
+	remember := ask
+	if confirmWrites || bypass || slices.ContainsFunc(ask, larkCall.isCLIResourceDownload) {
+		// The download's destination is a flag, outside the route-based remembered scope.
+		remember = nil
+	}
 	// The hub remembers these routes for assistant conversations and checks them again on every call.
 	ix.AlwaysKeys = nil
-	for _, c := range ask {
-		if k := "lark:" + larkPattern(c); !confirmWrites && !bypass && !slices.Contains(ix.AlwaysKeys, k) {
+	for _, c := range remember {
+		if k := "lark:" + larkPattern(c); !slices.Contains(ix.AlwaysKeys, k) {
 			ix.AlwaysKeys = append(ix.AlwaysKeys, k)
 		}
 	}
-	remember := ask
-	if confirmWrites || bypass {
-		remember = nil // hard boundaries are confirmed each time
-	}
 	ix.OutwardWrite = slices.ContainsFunc(ask, func(c larkCall) bool { return larkCallOutwardWrite(cfg.Gates, c) })
+	describeLarkDownloadApproval(&ix, cfg.Gates, v, command, false, lang)
 	out, err := n.confirmLark(ctx, session, ix, remember, confirmWrites, ix.ToolName)
 	if out.decision == "allow" {
 		// When the owner changed editable_text, never mint an unedited grant for the original body: the edit path

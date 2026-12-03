@@ -583,7 +583,7 @@
   },
   "task_get/en": {
     "Name": "task_get",
-    "Description": "Read a task's state, runs and review criteria by ID. Use todo_list to find the ID.",
+    "Description": "Read a task's state, runs and review criteria by ID. Use task_list to find the ID.",
     "InputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -599,7 +599,7 @@
   },
   "task_get/ja": {
     "Name": "task_get",
-    "Description": "ID でタスクの状態、実行状況、レビュー基準を確認します。ID が不明なら todo_list を使います。",
+    "Description": "ID でタスクの状態、実行状況、レビュー基準を確認します。ID が不明なら task_list を使います。",
     "InputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -615,7 +615,7 @@
   },
   "task_get/zh-Hans": {
     "Name": "task_get",
-    "Description": "按 ID 查看任务状态、运行情况和验收标准。可用 todo_list 查找 ID。",
+    "Description": "按 ID 查看任务状态、运行情况和验收标准。可用 task_list 查找 ID。",
     "InputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -808,6 +808,102 @@
               "type": "object"
             }
           }
+        }
+      }
+    }
+  },
+  "task_list/en": {
+    "Name": "task_list",
+    "Description": "List tasks by latest update. The default active filter shows open tasks. Search titles or notes case-insensitively with query. Pass next_cursor as cursor for the next page. Counts cover all visible tasks.",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "filter": {
+          "type": "string",
+          "enum": [
+            "active",
+            "needs_you",
+            "closed",
+            "all"
+          ],
+          "default": "active"
+        },
+        "query": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "default": 50
+        },
+        "cursor": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "task_list/ja": {
+    "Name": "task_list",
+    "Description": "タスクを更新の新しい順に一覧表示します。既定の active は未完了のタスクを表示します。query はタイトルとメモを大文字・小文字を区別せずに検索します。次のページには next_cursor を cursor に指定します。件数は見える全タスクの集計です。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "filter": {
+          "type": "string",
+          "enum": [
+            "active",
+            "needs_you",
+            "closed",
+            "all"
+          ],
+          "default": "active"
+        },
+        "query": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "default": 50
+        },
+        "cursor": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "task_list/zh-Hans": {
+    "Name": "task_list",
+    "Description": "按最近更新时间列出任务。默认 active 显示开放任务。query 按标题或备注搜索，不区分大小写。翻页时将 next_cursor 传给 cursor。计数涵盖全部可见任务。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "filter": {
+          "type": "string",
+          "enum": [
+            "active",
+            "needs_you",
+            "closed",
+            "all"
+          ],
+          "default": "active"
+        },
+        "query": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "default": 50
+        },
+        "cursor": {
+          "type": "string"
         }
       }
     }

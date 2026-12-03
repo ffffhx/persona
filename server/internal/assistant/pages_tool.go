@@ -150,7 +150,7 @@ func (s *Service) routineConversation(ctx context.Context, machine, session stri
 }
 
 // pageToolListed narrows tools for conversation session on machine:
-//   - a page-bound routine run gets no notify_user/inbox_post and gets page narrowed to get/patch of its own page
+//   - a page-bound routine run gets no notify_user/inbox_post/phone_notify and gets page narrowed to get/patch of its own page
 //     while its grant and current-run checks pass;
 //   - any other conversation gets page only if it may write dashboards.
 func (s *Service) pageToolListed(ctx context.Context, machine, session string, tools []proto.Tool) []proto.Tool {
@@ -159,7 +159,7 @@ func (s *Service) pageToolListed(ctx context.Context, machine, session string, t
 		out := make([]proto.Tool, 0, len(tools))
 		for _, t := range tools {
 			switch t.Name {
-			case "notify_user", "inbox_post":
+			case "notify_user", "inbox_post", "phone_notify":
 				continue
 			case pageToolName:
 				if allowedErr == nil {

@@ -77,6 +77,9 @@ func runHubSwitchWith(args []string, syncNode func(context.Context, string, int6
 			*p = abs
 		}
 	}
+	if err := hub.AdmitDirectSwitch(context.Background(), *binary); err != nil {
+		return fmt.Errorf("hub switch: %w", err)
+	}
 	done, err := hubedge.Switch(hub.ControlPath(), *binary, *prev, *within, func(phase string) { fmt.Printf("hub switch: %s\n", phase) })
 	if err != nil {
 		return fmt.Errorf("hub switch: %w (serving: %s, build %d)", err, done.Version, done.Build)

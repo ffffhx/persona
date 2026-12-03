@@ -97,4 +97,41 @@
     <string name="chat_tray_overview_summary_queued">Queued: %1$d</string>
     <string name="chat_tray_overview_queued_group">Queued (%1$d)</string>
     <string name="chat_tray_queued_after">Queued · Waiting on %1$s</string>
+    <string name="chat_tray_entry_parked">Parked</string>
+    <string name="chat_tray_parked_empty">No tasks parked</string>
+    <string name="chat_tray_not_started">Not started · %1$d</string>
+    <string name="chat_tray_not_started_toggle">Expand or collapse not started tasks</string>
+    <plurals name="chat_tray_parked_subtasks">
+        <item quantity="one">%1$d subtask</item>
+        <item quantity="other">%1$d subtasks</item>
+    </plurals>
+    <string name="chat_tray_parked_details">Details</string>
+    <string name="chat_tray_parked_hide_details">Hide</string>
+    <string name="chat_tray_parked_follow_up_due">Follow-up due</string>
+    <string name="chat_tray_parked_wake_when">Wakes when: %1$s</string>
+    <string name="chat_tray_parked_recheck">Next check %1$s</string>
+    <string name="chat_tray_parked_resets">Resets %1$s</string>
+    <string name="chat_tray_parked_deadline">Deadline: %1$s</string>
+    <string name="chat_tray_parked_check_in_due">Check-in due: %1$s</string>
+    <string name="chat_tray_parked_from_step">From step: %1$s</string>
+    <string name="chat_tray_parked_sent_via">Sent via %1$s</string>
+    <string name="chat_tray_parked_sent_via_meta">Sent via %1$s · %2$s</string>
+    <string name="chat_tray_parked_open_message">Open message</string>
+    <string name="chat_tray_parked_view_pr">View PR</string>
+    <string name="chat_tray_parked_open_source">Open source</string>
+    <string name="chat_tray_parked_watch_machine">On %1$s · every %2$d s</string>
+    <string name="chat_tray_parked_age_just_now">less than a minute</string>
+    <plurals name="chat_tray_parked_age_minutes">
+        <item quantity="one">%1$d min</item>
+        <item quantity="other">%1$d min</item>
+    </plurals>
+    <plurals name="chat_tray_parked_age_hours">
+        <item quantity="one">%1$d hr</item>
+        <item quantity="other">%1$d hr</item>
+    </plurals>
+    <plurals name="chat_tray_parked_age_days">
+        <item quantity="one">%1$d day</item>
+        <item quantity="other">%1$d days</item>
+    </plurals>
+    <string name="chat_tray_parked_waiting_age">Waiting %1$s</string>
 </resources>

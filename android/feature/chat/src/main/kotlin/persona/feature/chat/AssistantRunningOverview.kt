@@ -50,8 +50,11 @@ import persona.core.designsystem.JSegmented
 import persona.core.designsystem.JSpinner
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Tokens
+import java.time.Instant
 import persona.core.designsystem.assistantTrayColor
 import persona.core.designsystem.icons.PersonaIcons
+import persona.core.designsystem.naturalWaitSummary
+import persona.core.domain.tasks.RunningEntry
 import persona.core.domain.tasks.OverviewItem
 import persona.core.domain.tasks.OverviewStep
 import persona.core.domain.tasks.OverviewSummary
@@ -370,8 +373,14 @@ internal fun formatOverviewSummary(summary: OverviewSummary?): String? = when (s
             summary.titles.joinToString(stringResource(R.string.chat_tasks_list_separator)),
         )
     is OverviewSummary.ExternalPr -> formatPrRestStatus(summary.status)
-    is OverviewSummary.ExternalWait ->
-        summary.reason?.takeIf(String::isNotBlank) ?: stringResource(R.string.chat_tray_overview_external_wait)
+    is OverviewSummary.ExternalWait -> {
+        val wait = summary.wait
+        when {
+            wait != null -> naturalWaitSummary(wait, Instant.now())
+            !summary.reason.isNullOrBlank() -> summary.reason
+            else -> stringResource(R.string.chat_tray_overview_external_wait)
+        }
+    }
     is OverviewSummary.NoteLine -> summary.text
 }
 
@@ -416,6 +425,8 @@ internal class RunningOverviewUiState(private val store: RunningTrayModeStore) {
         private set
     var externalOpen by androidx.compose.runtime.mutableStateOf(false)
         private set
+    var notStartedOpen by androidx.compose.runtime.mutableStateOf(false)
+        private set
 
     fun selectMode(next: RunningTrayMode) {
         mode = next
@@ -428,6 +439,10 @@ internal class RunningOverviewUiState(private val store: RunningTrayModeStore) {
 
     fun toggleExternal() {
         externalOpen = !externalOpen
+    }
+
+    fun toggleNotStarted() {
+        notStartedOpen = !notStartedOpen
     }
 }
 
@@ -557,6 +572,61 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.runningOverviewItems
                     onOpenAgent = { host.onOpen(it) },
                 )
             }
+        }
+    }
+    runningNotStartedItems(
+        notStarted = overview.notStarted,
+        expanded = uiState.notStartedOpen,
+        onToggle = uiState::toggleNotStarted,
+        host = host,
+    )
+}
+
+internal fun androidx.compose.foundation.lazy.LazyListScope.runningNotStartedItems(
+    notStarted: List<RunningEntry.Task>,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    host: AssistantTaskHost,
+) {
+    if (notStarted.isEmpty()) return
+    item(key = "running:not-started-header") {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("assistant-running-not-started-header"),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            JSectionHeader(
+                title = stringResource(R.string.chat_tray_not_started, notStarted.size),
+                modifier = Modifier.weight(1f),
+            )
+            JDisclosureButton(
+                open = expanded,
+                onToggle = onToggle,
+                label = stringResource(R.string.chat_tray_not_started_toggle),
+                modifier = Modifier.testTag("assistant-running-not-started-toggle"),
+            )
+        }
+    }
+    if (expanded) {
+        items(
+            items = notStarted,
+            key = { "running:not-started:${it.key}" },
+        ) { entry ->
+            val palette = PersonaTheme.palette
+            persona.core.designsystem.JRow(
+                title = entry.todo.title,
+                onClick = { openTask(host, entry.todo) },
+                modifier = Modifier.testTag("assistant-not-started-${entry.todo.id}"),
+                trailing = {
+                    Text(
+                        text = stringResource(persona.core.designsystem.R.string.designsystem_core_todo_not_started),
+                        style = PersonaTheme.type.micro,
+                        color = palette.ink3,
+                        maxLines = 1,
+                    )
+                },
+            )
         }
     }
 }

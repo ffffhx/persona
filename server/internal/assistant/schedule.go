@@ -922,16 +922,9 @@ func (s *Service) toolScheduleFollowup(ctx context.Context, machine, sessionID s
 	if err := json.Unmarshal(args, &a); err != nil {
 		return "", err
 	}
-	tier := ""
-	if a.Tier != nil {
-		tier = strings.TrimSpace(*a.Tier)
-		if tier != "" {
-			if nonEmpty(a.Launcher) || nonEmpty(a.Model) || nonEmpty(a.Effort) {
-				return "", i18n.Err("assistant-schedule.tier_with_model")
-			}
-			cleared := ""
-			a.Launcher, a.Model, a.Effort = &cleared, &cleared, &cleared // the routine's own go: the tier decides them
-		}
+	tier, err := scheduleToolTier(a.Tier, a.Launcher, a.Model, a.Effort)
+	if err != nil {
+		return "", err
 	}
 	delivery, hasDelivery, err := deliveryRaw(a.Delivery)
 	if err != nil {
@@ -1009,11 +1002,11 @@ func (s *Service) toolScheduleFollowup(ctx context.Context, machine, sessionID s
 			return "", err
 		}
 	}
-	needsOwn := hasTaskModel(a.Launcher, a.Model, a.Effort)
+	needsOwn := hasTaskModel(a.Launcher, a.Model, a.Effort) || nonEmpty(tier)
 	// A one-off ignores until, even a bad one. An interval task takes it; scheduleOwn applies it when this run is
 	// rescheduling its own task (including a one-off this call turns into an interval).
-	if out, id, ok, err := s.scheduleOwn(ctx, sessionID, a.Title, a.Prompt, prompt, a.At, at, every, rule, push, inbox, a.FreshEachRun, a.Until, a.Launcher, a.Model, a.Effort, a.TodoID, delivery, hasDelivery, wakeOn); ok || err != nil {
-		if err == nil && id != "" {
+	if out, id, ok, err := s.scheduleOwn(ctx, sessionID, a.Title, a.Prompt, prompt, a.At, at, every, rule, push, inbox, a.FreshEachRun, a.Until, a.Launcher, a.Model, a.Effort, tier, a.TodoID, delivery, hasDelivery, wakeOn); ok || err != nil {
+		if err == nil && id != "" && !nonEmpty(tier) {
 			err = s.setTaskModel(ctx, id, a.Launcher, a.Model, a.Effort)
 		}
 		return out, err
@@ -1062,16 +1055,24 @@ func (s *Service) toolScheduleFollowup(ctx context.Context, machine, sessionID s
 	if needsOwn && t.SessionID != "" { // it would run on that conversation's launcher, not its own
 		return "", errTaskModelNeedsOwnConversation
 	}
-	sc, err := s.lockedSchedule(ctx)
+	if nonEmpty(tier) {
+		t.Tier = *tier
+		err = s.saveToolTier(ctx, nil, t)
+	} else {
+		sc, lockErr := s.lockedSchedule(ctx)
+		if lockErr != nil {
+			return "", lockErr
+		}
+		err = s.saveLocked(sc, append(slices.Clone(sc.tasks), t))
+		sc.mu.Unlock()
+	}
 	if err != nil {
 		return "", err
 	}
-	err = s.saveLocked(sc, append(slices.Clone(sc.tasks), t))
-	sc.mu.Unlock()
-	if err != nil {
-		return "", err
+	if !nonEmpty(tier) {
+		err = s.setTaskModel(ctx, t.ID, a.Launcher, a.Model, a.Effort)
 	}
-	if err := s.setTaskModel(ctx, t.ID, a.Launcher, a.Model, a.Effort); err != nil {
+	if err != nil {
 		if !errors.Is(err, errTaskSelectionsOwner) {
 			_, _ = s.deleteTask(ctx, t.ID) // a task that cannot run with what was asked is not left behind
 		}
@@ -1100,7 +1101,7 @@ func (s *Service) toolScheduleFollowup(ctx context.Context, machine, sessionID s
 // told so, nothing is scheduled (#4792), unless this conversation deleted it itself (#9090). A one-off given a cron rule (`cron`, zero spec for none) runs on it from now on. ok is false when this conversation's latest run isn't one of the task's
 // (rawPrompt is what was asked, before stripScheduleHeader), or the title and prompt are another task's. A one-off
 // given wakeOn waits for a reply again and stays a one-off; one asked without it no longer waits (schedule_wake_on.go).
-func (s *Service) scheduleOwn(ctx context.Context, sessionID, title, rawPrompt, prompt, atArg string, at time.Time, every int, cron cronRule, push, inbox *string, freshEachRun *bool, untilRaw json.RawMessage, launcher, model, effort, todoID *string, delivery *TaskDelivery, hasDelivery bool, wakeOn *taskWakeOn) (string, string, bool, error) {
+func (s *Service) scheduleOwn(ctx context.Context, sessionID, title, rawPrompt, prompt, atArg string, at time.Time, every int, cron cronRule, push, inbox *string, freshEachRun *bool, untilRaw json.RawMessage, launcher, model, effort, tier, todoID *string, delivery *TaskDelivery, hasDelivery bool, wakeOn *taskWakeOn) (string, string, bool, error) {
 	if sessionID == "" {
 		return "", "", false, nil
 	}
@@ -1140,13 +1141,14 @@ func (s *Service) scheduleOwn(ctx context.Context, sessionID, title, rawPrompt, 
 		return "", "", false, nil
 	}
 	id, sourceSession := sc.tasks[i].ID, sc.tasks[i].SessionID
+	if sourceSession != "" && (hasTaskModel(launcher, model, effort) || nonEmpty(tier)) {
+		sc.mu.Unlock()
+		return "", id, true, errTaskModelNeedsOwnConversation
+	}
 	if hasTaskModel(launcher, model, effort) {
 		// A model configuration is checked before the schedule changes (the model configuration reads the task list,
 		// so the schedule lock is not held here).
 		sc.mu.Unlock()
-		if sourceSession != "" { // its runs keep that conversation's launcher
-			return "", id, true, errTaskModelNeedsOwnConversation
-		}
 		if err := s.validateTaskModel(ctx, id, launcher, model, effort); err != nil {
 			return "", id, true, err
 		}
@@ -1159,6 +1161,9 @@ func (s *Service) scheduleOwn(ctx context.Context, sessionID, title, rawPrompt, 
 	tasks := slices.Clone(sc.tasks)
 	t := &tasks[i]
 	previous := *t
+	if tier != nil {
+		t.Tier = *tier
+	}
 	if title = strings.TrimSpace(title); title != "" {
 		t.Title = title
 	}
@@ -1243,8 +1248,13 @@ func (s *Service) scheduleOwn(ctx context.Context, sessionID, title, rawPrompt, 
 	}
 	t.keepSkipFrom(previous)
 	out += stopsAt(*t, loc)
-	err = s.saveLocked(sc, tasks)
-	sc.mu.Unlock()
+	if nonEmpty(tier) {
+		sc.mu.Unlock()
+		err = s.saveToolTier(ctx, &previous, *t)
+	} else {
+		err = s.saveLocked(sc, tasks)
+		sc.mu.Unlock()
+	}
 	if err != nil {
 		return "", t.ID, true, err
 	}
@@ -1442,16 +1452,9 @@ func (s *Service) toolScheduleRoutine(ctx context.Context, machine, self string,
 	if err := json.Unmarshal(args, &a); err != nil {
 		return "", err
 	}
-	tier := ""
-	if a.Tier != nil {
-		tier = strings.TrimSpace(*a.Tier)
-		if tier != "" {
-			if nonEmpty(a.Launcher) || nonEmpty(a.Model) || nonEmpty(a.Effort) {
-				return "", i18n.Err("assistant-schedule.tier_with_model")
-			}
-			cleared := ""
-			a.Launcher, a.Model, a.Effort = &cleared, &cleared, &cleared // the routine's own go: the tier decides them
-		}
+	tier, err := scheduleToolTier(a.Tier, a.Launcher, a.Model, a.Effort)
+	if err != nil {
+		return "", err
 	}
 	delivery, hasDelivery, err := deliveryRaw(a.Delivery)
 	if err != nil {
@@ -1528,7 +1531,7 @@ func (s *Service) toolScheduleRoutine(ctx context.Context, machine, self string,
 			return "", err
 		}
 	}
-	needsOwn := hasTaskModel(a.Launcher, a.Model, a.Effort)
+	needsOwn := hasTaskModel(a.Launcher, a.Model, a.Effort) || nonEmpty(tier)
 	changesRun := needsOwn || a.Tier != nil || a.Time != "" || a.Weekdays != nil || a.Cron != "" || a.Until != nil ||
 		a.FreshEachRun != nil || a.Push != nil || a.Inbox != nil || a.Report != nil || a.RunIf != nil || a.TodoID != nil || a.PageID != nil || hasDelivery
 	title := strings.TrimSpace(a.Title)
@@ -1575,15 +1578,15 @@ func (s *Service) toolScheduleRoutine(ctx context.Context, machine, self string,
 					return "", err
 				}
 			}
-			if tier != "" {
-				if _, err := s.taskTierBinding(ctx, tier, s.taskMachine(ctx, prev)); err != nil {
+			if runIf != nil && !unchangedRunIf && nonEmpty(tier) {
+				if _, err := s.resolveTaskTier(ctx, *tier, s.taskMachine(ctx, prev), true); err != nil {
 					return "", err
 				}
 			}
 		}
 	}
-	if a.ID == "" && tier != "" {
-		if _, err := s.taskTierBinding(ctx, tier, s.taskMachine(ctx, Task{Space: space})); err != nil {
+	if a.ID == "" && runIf != nil && nonEmpty(tier) {
+		if _, err := s.resolveTaskTier(ctx, *tier, s.taskMachine(ctx, Task{Space: space}), true); err != nil {
 			return "", err
 		}
 	}
@@ -1673,10 +1676,8 @@ func (s *Service) toolScheduleRoutine(ctx context.Context, machine, self string,
 	if hasDelivery {
 		t.Delivery = delivery
 	}
-	if a.Tier != nil {
-		t.Tier = tier
-	} else if nonEmpty(a.Launcher) || nonEmpty(a.Model) || nonEmpty(a.Effort) {
-		t.Tier = "" // a launcher, model or effort of its own replaces the tier
+	if tier != nil {
+		t.Tier = *tier
 	}
 	if t.PageID != "" {
 		t.Push = pushAsked
@@ -1720,12 +1721,24 @@ func (s *Service) toolScheduleRoutine(ctx context.Context, machine, self string,
 	} else {
 		tasks[i] = t
 	}
-	err = s.saveLocked(sc, tasks)
-	sc.mu.Unlock()
+	if nonEmpty(tier) {
+		sc.mu.Unlock()
+		var before *Task
+		if i >= 0 {
+			before = &old
+		}
+		err = s.saveToolTier(ctx, before, t)
+	} else {
+		err = s.saveLocked(sc, tasks)
+		sc.mu.Unlock()
+	}
 	if err != nil {
 		return "", err
 	}
-	if err := s.setTaskModel(ctx, t.ID, a.Launcher, a.Model, a.Effort); err != nil {
+	if !nonEmpty(tier) {
+		err = s.setTaskModel(ctx, t.ID, a.Launcher, a.Model, a.Effort)
+	}
+	if err != nil {
 		if i < 0 && !errors.Is(err, errTaskSelectionsOwner) {
 			_, _ = s.deleteTask(ctx, t.ID) // a task that cannot run with what was asked is not left behind
 		}
@@ -3965,7 +3978,7 @@ func (s *Service) scheduleRoutes() {
 		v, _ := s.taskView(i18n.With(r.Context(), s.requestLang(r)), t.ID)
 		apierr.WriteJSON(w, map[string]any{"task": v})
 	})
-	s.handle("PUT /api/v1/assistant/tasks/{id}", func(w http.ResponseWriter, r *http.Request) {
+	editTaskRoute := func(w http.ResponseWriter, r *http.Request) {
 		var raw map[string]json.RawMessage
 		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
 			apierr.Write(w, http.StatusBadRequest, err)
@@ -4111,7 +4124,9 @@ func (s *Service) scheduleRoutes() {
 		s.broadcastSchedule()
 		v, _ := s.taskView(i18n.With(r.Context(), s.requestLang(r)), t.ID)
 		apierr.WriteJSON(w, map[string]any{"task": v})
-	})
+	}
+	s.handle("PUT /api/v1/assistant/tasks/{id}", editTaskRoute)
+	s.handle(assistantwire.RoutePatchTask, editTaskRoute)
 	s.handle("DELETE /api/v1/assistant/tasks/{id}", s.deleteTaskRoute)
 	s.handle("POST /api/v1/assistant/tasks/{id}/run", s.runTaskRoute)
 	s.handle("POST /api/v1/assistant/tasks/{id}/skip-next", s.skipNextRoute)

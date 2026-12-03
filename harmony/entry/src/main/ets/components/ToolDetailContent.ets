@@ -4,6 +4,7 @@ import { ConversationCodeText } from './ConversationCode';
 import { Colors } from '../design/Colors';
 import { Tokens } from '../design/Tokens';
 import { tr } from '../design/Strings';
+import { nativeEnvironment } from '../platform/NativeEnvironment';
 
 @ComponentV2
 export struct ToolDetailContent {
@@ -36,17 +37,17 @@ export struct ToolDetailContent {
 
   @Builder line(line: ToolDetailLine) {
     if (line.kind === 'file' || line.kind === 'hunk') {
-      Text(line.text).fontSize(Tokens.toolMeta).minFontScale(Tokens.typeMinScaleFor(Tokens.toolMeta)).maxFontScale(Tokens.interfaceScaleFor(Tokens.toolMeta)).fontFamily('monospace').fontColor(line.kind === 'hunk' ? Colors.codeKeyword : Colors.ink)
-        .fontWeight(line.kind === 'file' ? FontWeight.Medium : FontWeight.Normal).lineHeight('19fp')
+      Text(line.text).fontSize(Tokens.typeSize('label', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).fontFeature(Tokens.tabularNumerals).fontFamily('monospace').fontColor(line.kind === 'hunk' ? Colors.codeKeyword : Colors.ink)
+        .fontWeight(line.kind === 'file' ? FontWeight.Medium : FontWeight.Normal).lineHeight(Tokens.typeLineHeightVp('codeBlock', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab))
         .wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice)
         .width(this.wrap ? '100%' : undefined).padding({ left: 10, right: 10, top: 5, bottom: 5 })
         .backgroundColor(Colors.grouped)
     } else {
       Row({ space: 6 }) {
-        if (this.numbers) Text(line.number).fontFamily('monospace').fontSize(Tokens.toolMeta).minFontScale(Tokens.typeMinScaleFor(Tokens.toolMeta)).maxFontScale(Tokens.interfaceScaleFor(Tokens.toolMeta)).fontColor(Colors.activity)
-          .lineHeight('20fp').constraintSize({ minWidth: 26 }).textAlign(TextAlign.End)
+        if (this.numbers) Text(line.number).fontFamily('monospace').fontSize(Tokens.typeSize('label', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).fontFeature(Tokens.tabularNumerals).fontColor(Colors.activity)
+          .lineHeight(Tokens.typeLineHeightVp('codeBlock', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).constraintSize({ minWidth: 26 }).textAlign(TextAlign.End)
         if (this.field.style === 'diff') Text(line.kind === 'add' ? '+' : line.kind === 'remove' ? '−' : '')
-          .width(10).fontFamily('monospace').fontSize(Tokens.toolLabel).minFontScale(Tokens.typeMinScaleFor(Tokens.toolLabel)).maxFontScale(Tokens.interfaceScaleFor(Tokens.toolLabel)).lineHeight('20fp')
+          .width(10).fontFamily('monospace').fontSize(Tokens.typeSize('codeBlock', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('codeBlock')).maxFontScale(Tokens.typeMaxScale('codeBlock')).lineHeight(Tokens.typeLineHeightVp('codeBlock', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab))
           .fontColor(line.kind === 'add' ? Colors.positive : Colors.danger)
         if (this.wrap) {
           ConversationCodeText({ code: line.text || ' ', language: this.language, compact: true }).layoutWeight(1)
@@ -65,12 +66,12 @@ export struct ToolDetailContent {
       }.width(this.wrap ? '100%' : undefined).alignItems(HorizontalAlign.Start)
     } else if (this.command) {
       Row({ space: 7 }) {
-        Text('$').fontSize(Tokens.toolLabel).minFontScale(Tokens.typeMinScaleFor(Tokens.toolLabel)).maxFontScale(Tokens.interfaceScaleFor(Tokens.toolLabel)).fontFamily('monospace').lineHeight('20fp').fontColor(Colors.activity)
+        Text('$').fontSize(Tokens.typeSize('codeBlock', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('codeBlock')).maxFontScale(Tokens.typeMaxScale('codeBlock')).fontFamily('monospace').lineHeight(Tokens.typeLineHeightVp('codeBlock', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).fontColor(Colors.activity)
         if (this.wrap) ConversationCodeText({ code: this.value, language: 'sh', compact: true }).layoutWeight(1)
         else ConversationCodeText({ code: this.value, language: 'sh', compact: true, wrap: false })
       }.width(this.wrap ? '100%' : undefined).alignItems(VerticalAlign.Top).padding(10)
     } else if (this.field.style === 'text') {
-      Text(this.value).fontSize(Tokens.meta).minFontScale(Tokens.typeMinScaleFor(Tokens.meta)).maxFontScale(Tokens.interfaceScaleFor(Tokens.meta)).lineHeight('21fp').fontColor(Colors.ink).wordBreak(WordBreak.BREAK_WORD)
+      Text(this.value).fontSize(Tokens.typeSize('secondary', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).lineHeight(Tokens.typeLineHeightVp('secondary', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).fontColor(Colors.ink).wordBreak(WordBreak.BREAK_WORD)
         .width('100%').copyOption(CopyOptions.LocalDevice)
     } else {
       ConversationCodeText({ code: this.value, language: this.language, compact: true, wrap: this.wrap })
@@ -79,7 +80,7 @@ export struct ToolDetailContent {
   }
   build() {
     Column({ space: 7 }) {
-      if (this.caption) Text(this.caption).fontSize(Tokens.toolMeta).minFontScale(Tokens.typeMinScaleFor(Tokens.toolMeta)).maxFontScale(Tokens.interfaceScaleFor(Tokens.toolMeta)).fontWeight(FontWeight.Medium)
+      if (this.caption) Text(this.caption).fontSize(Tokens.typeSize('label', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).lineHeight(Tokens.typeLineHeightVp('label', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).fontWeight(FontWeight.Medium)
         .fontColor(this.failure && this.field.key === 'work_output' ? Colors.danger : Colors.secondary)
       Column() {
         if (this.wrap || this.field.style === 'text') { this.contents() }
@@ -88,7 +89,7 @@ export struct ToolDetailContent {
         .backgroundColor(this.command || this.field.key === 'work_arguments' ? Colors.grouped : Colors.canvas)
         .border({ width: this.rows.length ? 0.5 : 0, color: Colors.divider, radius: 7 }).borderRadius(7).clip(true)
       if (this.value.length < this.field.text.length) Button(tr('tool_inspect_more'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-        .fontSize(Tokens.toolLabel).minFontScale(Tokens.typeMinScaleFor(Tokens.toolLabel)).maxFontScale(Tokens.interfaceScaleFor(Tokens.toolLabel)).fontColor(Colors.link).constraintSize({ minHeight: 36 }).onClick(() => { this.pages++; })
+        .fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontColor(Colors.link).constraintSize({ minHeight: 36 }).onClick(() => { this.pages++; })
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 }

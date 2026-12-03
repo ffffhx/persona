@@ -7,6 +7,7 @@ import { Tokens } from '../design/Tokens';
 import { AgentWorkspace } from '../models/AgentWorkspace';
 import { ResourceRow } from '../models/Wire';
 import { Haptics } from '../platform/Haptics';
+import { nativeEnvironment } from '../platform/NativeEnvironment';
 
 @ComponentV2
 export struct FamilyDisclosureButton {
@@ -21,7 +22,7 @@ export struct FamilyDisclosureButton {
   build() {
     Button({ type:ButtonType.Normal, buttonStyle:ButtonStyleMode.TEXTUAL }) {
       Row({ space:Tokens.fine }) {
-        Text(this.label + ' ' + this.count).fontSize(Tokens.caption).minFontScale(Tokens.typeMinScaleFor(Tokens.caption)).maxFontScale(Tokens.interfaceFontMaxScale)
+        Text(this.label + ' ' + this.count).fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontFeature(Tokens.tabularNumerals)
           .fontWeight(FontWeight.Medium).fontColor(Colors.secondary).maxLines(1)
           .textOverflow({overflow:TextOverflow.Ellipsis}).flexShrink(1)
         SymbolGlyph(this.expanded ? Symbols.down : Symbols.expand).fontSize('10vp').fontColor([Colors.secondary])
@@ -80,8 +81,8 @@ export struct AgentFamilyLine {
             count:this.children.length,summary:this.summary,expanded:this.workspace.familyExpanded(this.row),
             identity:this.row.key(),owner:this.title(this.row),
             toggle:() => { Haptics.tap(); this.workspace.toggleFamily(this.row); }})
-          if (this.accessoryTime) Text(this.accessoryTime).fontSize(Tokens.caption).minFontScale(Tokens.typeMinScaleFor(Tokens.caption)).fontColor(Colors.secondary)
-            .maxFontScale(Tokens.interfaceFontMaxScale).maxLines(1).margin({right:Tokens.inset})
+          if (this.accessoryTime) Text(this.accessoryTime).fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontFeature(Tokens.tabularNumerals).fontColor(Colors.secondary)
+            .maxLines(1).margin({right:Tokens.inset})
         }.constraintSize({maxWidth:'36%'}).alignItems(HorizontalAlign.End)
       }.width('100%').alignItems(VerticalAlign.Top)
     } else if (this.ownerCaption || this.activityNote) {
@@ -89,7 +90,7 @@ export struct AgentFamilyLine {
         if (this.ownerCaption) {
           Row({space:Tokens.gap}) {
             Row().width(9).height(8).border({width:{left:1,bottom:1},color:Colors.secondary,radius:{bottomLeft:3}})
-            Text(this.ownerCaption).fontSize(Tokens.caption).minFontScale(Tokens.typeMinScaleFor(Tokens.caption)).maxFontScale(Tokens.interfaceFontMaxScale).fontColor(Colors.secondary)
+            Text(this.ownerCaption).fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).lineHeight(Tokens.typeLineHeightVp('caption', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).fontColor(Colors.secondary)
               .maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis}).layoutWeight(1)
           }.width('100%').padding({left:this.inset,right:Tokens.page,top:Tokens.gap})
             .accessibilityGroup(true).accessibilityText(this.ownerCaption)
@@ -97,7 +98,7 @@ export struct AgentFamilyLine {
         }
         this.content(false)
         if (this.activityNote) {
-          Text(this.activityNote).fontSize(Tokens.caption).minFontScale(Tokens.typeMinScaleFor(Tokens.caption)).maxFontScale(Tokens.interfaceScaleFor(Tokens.caption)).fontColor(Colors.secondary)
+          Text(this.activityNote).fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).lineHeight(Tokens.typeLineHeightVp('caption', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).fontFeature(Tokens.tabularNumerals).fontColor(Colors.secondary)
             .padding({left:this.inset,right:Tokens.page,bottom:Tokens.gap})
         }
       }.width('100%').alignItems(HorizontalAlign.Start)

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/operations/backup"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -19,6 +20,7 @@ import (
 )
 
 var hubCutoverRegistry = installupgrade.HubMigrationRegistry
+var hubCutoverCompatibility = db.CurrentCompatibility
 
 var publishedManagerPredecessor = sync.OnceValue(func() int64 {
 	raw, err := installupgrade.PublishedHubPolicy()
@@ -189,7 +191,7 @@ func (u *updater) executeControlled(ctx context.Context, p update.Pending) (func
 	// There are no HTTP listeners during the stopped backup. Replay the safe progress after loading the old
 	// Hub's event log, so clients that were disconnected can see the completed backup and the new phase.
 	var progress []int
-	err = state.ExecuteCutover(ctx, status.AttemptID(), hubCutoverRegistry(), target, archive, func(percent int) {
+	err = state.ExecuteCutover(ctx, status.AttemptID(), hubCutoverRegistry(), hubCutoverCompatibility, target, archive, func(percent int) {
 		progress = append(progress, percent)
 	}, nil, u.h.logf)
 	if err != nil {

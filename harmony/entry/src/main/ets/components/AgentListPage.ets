@@ -2052,19 +2052,19 @@ export struct AgentListPage {
         else this.searchControl()
       }
       Row({ space: this.compactRoot ? 0 : 6 }) {
-        List({ scroller: this.quickScroller, space: Tokens.spaceXs }) {
+        List({ scroller: this.quickScroller, space: this.isCompact ? 2 : Tokens.spaceXs }) {
           ForEach(this.shownQuickFilters, (key: string) => {
             ListItem() {
               Button({ type: ButtonType.Capsule, stateEffect: false }) {
-                Row({ space: Tokens.spaceXs }) {
-                  if (key !== 'all' && key !== 'feishu' && key !== 'terminal') Circle().width(5).height(5)
+                Row({ space: this.isCompact ? 3 : Tokens.spaceXs }) {
+                  if (key !== 'all' && key !== 'feishu' && key !== 'terminal') Circle().width(this.isCompact ? 4 : 5).height(this.isCompact ? 4 : 5)
                     .fill(key === 'needsYou' ? Colors.needs : key === 'unread' ? Colors.unread : key === 'working' ? Colors.working : Colors.secondary)
-                  Text(tr(QUICK_LABELS[key])).fontSize(Tokens.interfaceFontVp(this.compactRoot ? 14 : 15, this.environment.fontScale))
+                  Text(tr(QUICK_LABELS[key])).fontSize(Tokens.interfaceFontVp(this.isCompact ? 13 : this.compactRoot ? 14 : 15, this.environment.fontScale))
                     .minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary'))
                     .fontWeight(this.workspace.quickFilter === key ? 600 : FontWeight.Medium)
                     .fontColor(this.workspace.quickFilter === key ? Colors.link : Colors.ink).maxLines(1)
                   if (key !== 'all' && typeof this.workspace.filterCounts[key] === 'number') Text(String(Wire.number(this.workspace.filterCounts,key)))
-                    .fontSize(Tokens.interfaceFontVp(this.compactRoot ? 14 : 15, this.environment.fontScale))
+                    .fontSize(Tokens.interfaceFontVp(this.isCompact ? 13 : this.compactRoot ? 14 : 15, this.environment.fontScale))
                     .minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary'))
                     .fontFeature(Tokens.tabularNumerals).fontWeight(this.workspace.quickFilter === key ? 600 : FontWeight.Medium)
                     .fontColor(this.workspace.quickFilter === key ? Colors.link : Colors.secondary)
@@ -2072,10 +2072,10 @@ export struct AgentListPage {
                 .backgroundColor(this.workspace.quickFilter === key ? Colors.selection : this.compactRoot ? Colors.surface : Colors.control)
                 .animation(this.workspace.quickFilter === key ? Motion.press(this.environment.reduceMotion) : undefined)
                 .borderRadius(Tokens.capsule)
-                .padding({ left: Tokens.spaceS, right: Tokens.spaceS, top: Tokens.spaceXs, bottom: Tokens.spaceXs })
+                .padding({ left: this.isCompact ? 6 : Tokens.spaceS, right: this.isCompact ? 6 : Tokens.spaceS, top: Tokens.spaceXs, bottom: Tokens.spaceXs })
                 .constraintSize({ minWidth: this.compactRoot ? 0 : this.quickHeight(), minHeight: this.compactRoot ? 0 : this.quickHeight() })
               }
-              .height(this.quickHeight()).constraintSize({minWidth:this.compactRoot ? 36 : this.quickHeight()}).padding(0).backgroundColor(Color.Transparent)
+              .height(this.quickHeight()).constraintSize({minWidth:this.isCompact && key === 'all' ? 32 : this.compactRoot ? 36 : this.quickHeight()}).padding(0).backgroundColor(Color.Transparent)
               .accessibilityText(tr(QUICK_LABELS[key]))
               .accessibilityDescription(key !== 'all' && typeof this.workspace.filterCounts[key] === 'number' ? String(Wire.number(this.workspace.filterCounts,key)) : '')
               .accessibilitySelected(this.workspace.quickFilter === key)
@@ -2089,7 +2089,7 @@ export struct AgentListPage {
           }, (key: string) => key)
         }
         .listDirection(Axis.Horizontal).alignListItem(ListItemAlign.Center).scrollBar(BarState.Off)
-        .contentStartOffset(Tokens.spaceXs).contentEndOffset(Tokens.spaceS)
+        .contentStartOffset(Tokens.spaceXs).contentEndOffset(this.isCompact ? Tokens.spaceXs : Tokens.spaceS)
         .fadingEdge(true, { fadingEdgeLength: LengthMetrics.vp(Tokens.spaceS) }).edgeEffect(EdgeEffect.None)
         .layoutWeight(1).height(this.quickHeight())
         .onSizeChange((_:SizeOptions,size:SizeOptions) => { this.quickViewportWidth = Number(size.width); })

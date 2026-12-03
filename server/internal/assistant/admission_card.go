@@ -161,11 +161,15 @@ type admissionLines struct {
 
 func resolveAdmissionLines(l i18n.Lang, cfg AdmissionSettings, hubMachine string) admissionLines {
 	builtIn := func(value string) admissionSide { return admissionBuiltIn(l, value) }
+	directionDefault := builtIn(i18n.T(l, "assistant-settings_tool.admission_unlimited"))
+	if admissionDirectionCap > 0 {
+		directionDefault = builtIn(strconv.Itoa(admissionDirectionCap))
+	}
 	v := admissionLines{
 		gate:        builtIn(i18n.T(l, "assistant-settings_tool.on")),
 		load:        admissionLoadSide(cfg.LoadPerCore, builtIn(admissionLoadText(admissionLoadPerCore))),
 		swap:        admissionSwapSide(cfg.MaxSwapPercent, builtIn(admissionSwapText(admissionMaxSwapPercent))),
-		direction:   admissionCountSide(cfg.DirectionCap, builtIn(strconv.Itoa(admissionDirectionCap))),
+		direction:   admissionCountSide(cfg.DirectionCap, directionDefault),
 		memory:      admissionBytesSide(cfg.MinMemoryBytes, admissionBuiltInBytes(l, admissionMinMemoryBytes)),
 		working:     admissionCountSide(cfg.MaxClaudeProcs, builtIn(strconv.Itoa(admissionMaxClaudeProcs))),
 		hubMemory:   admissionBytesSide(cfg.HubMinMemoryBytes, admissionBuiltInBytes(l, admissionHubMinMemory)),

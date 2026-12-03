@@ -114,7 +114,7 @@ func (p *Peer) UpgradeLanes(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if _, err := p.writeContextObserved(ctx, message{ID: id, Method: lanesMethod, Params: params}, controlRoute); err != nil {
+	if _, err := p.writeContextObserved(ctx, message{ID: MessageID(id), Method: lanesMethod, Params: params}, controlRoute); err != nil {
 		p.mu.Lock()
 		if p.lanesCall == id {
 			p.lanesCall = ""

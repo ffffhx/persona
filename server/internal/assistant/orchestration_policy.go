@@ -310,7 +310,11 @@ func formatSupervisorBacklogHint(ready []Todo, active, capLimit int, waitVerdict
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "\nOpen unstarted backlog in this direction (%d ready, active agents %d/%d):", len(ready), active, capLimit)
+	if capLimit <= 0 {
+		fmt.Fprintf(&b, "\nOpen unstarted backlog in this direction (%d ready, active agents %d (unlimited)):", len(ready), active)
+	} else {
+		fmt.Fprintf(&b, "\nOpen unstarted backlog in this direction (%d ready, active agents %d/%d):", len(ready), active, capLimit)
+	}
 	for _, todo := range shown {
 		title := clip(oneLine(todo.Title), 80)
 		if strings.ToLower(strings.TrimSpace(todo.Priority)) == "high" {
@@ -362,8 +366,9 @@ func (s *Service) supervisorBacklogHint(ctx context.Context, self, closedTodoID 
 }
 
 // supervisorBacklogHintOnWait surfaces ready independent backlog items under model_led
-// when a task transitions to parked or needs_user and direction concurrency still has headroom
-// (active < capLimit). Deduplicates repeated per-task and per-direction transitions to avoid spam.
+// when a task transitions to parked or needs_user and direction concurrency still has headroom.
+// A non-positive cap means unlimited concurrency and always has headroom. Deduplicates repeated
+// per-task and per-direction transitions to avoid spam.
 func (s *Service) supervisorBacklogHintOnWait(ctx context.Context, self, todoID, verdict string) string {
 	if !s.modelLedOrchestration(ctx) || strings.TrimSpace(self) == "" {
 		return ""
@@ -372,7 +377,7 @@ func (s *Service) supervisorBacklogHintOnWait(ctx context.Context, self, todoID,
 		return ""
 	}
 	ready, active, capLimit := s.collectSupervisorBacklog(ctx, self, todoID)
-	if len(ready) == 0 || capLimit <= 0 || active >= capLimit {
+	if len(ready) == 0 || capLimit > 0 && active >= capLimit {
 		return ""
 	}
 	if !s.allowWaitBacklogHint(self, todoID, verdict, backlogHintDigest(ready), active) {

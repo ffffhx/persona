@@ -1,8 +1,10 @@
 {{- $w := .Now.Weekday -}}
+{{- $taskList := "todo_list" -}}
+{{- if .TasksKernel -}}{{- $taskList = "task_list" -}}{{- end -}}
 - 现在：{{.Now.Format "2006-01-02"}} 周{{if eq $w 0}}日{{else if eq $w 1}}一{{else if eq $w 2}}二{{else if eq $w 3}}三{{else if eq $w 4}}四{{else if eq $w 5}}五{{else}}六{{end}} {{.Now.Format "15:04"}}（{{.Zone}}）
 {{with .SourceSync}}- {{$.SourceSyncHeading}}
 {{range .}}  - {{.}}
-{{end}}{{end}}{{if .OpenTodosLoaded}}- 开放待办：共 {{.OpenTodosTotal}} 件（完整列表用 todo_list）
+{{end}}{{end}}{{if .OpenTodosLoaded}}- {{if .TasksKernel}}开放任务{{else}}开放待办{{end}}：共 {{.OpenTodosTotal}} 件（完整列表用 {{$taskList}}）
 {{end -}}
 - 模型档位：{{with .ModelProfile}}{{if .Unreadable}}unavailable (model_profiles_list to retry){{else if .Gone}}{{.ID}}，已被删除（没有 Agent 预设；model_profile_switch 换一个）{{else}}{{ctx (or .Name .ID)}} ({{.ID}}){{with .Tiers}}；Agent 预设（agent_start / task_plan 的 tier）：{{if $.ModelProfile.Lookup}}{{range $i, $t := .}}{{if $i}}、{{end}}{{$t.Name}}{{end}}（各预设的用途和配置没列在这里，挑预设前先用 {{$.ModelProfile.Lookup}} 查）{{else}}{{range $i, $t := .}}{{if $i}}；{{end}}{{$t.Name}} = {{ctx $t.Launcher}} · {{if $t.Model}}{{ctx $t.Model}}{{else}}默认模型{{end}}{{with $t.Effort}} · {{.}}{{end}}{{with $t.Speed}} · {{.}}{{end}}{{with $t.PermissionMode}} · {{.}}{{end}}{{with $t.More}}，另有 {{.}} 个候选{{end}}{{with $t.Aliases}}，旧名 {{range $j, $a := .}}{{if $j}}、{{end}}{{$a}}{{end}}{{end}}{{with $t.Description}}（{{ctx .}}）{{end}}{{end}}{{end}}{{else}}；没有 Agent 预设{{end}}{{end}}{{else}}未设置（model_profiles_list 查看，model_profile_switch 切换）{{end}}{{with .DefaultCodingAgent}}
 - 默认编程 Agent：{{ctx .}}（launcher 留空即走这里）{{end}}
@@ -14,7 +16,7 @@
 {{end}}{{with .Waiting}}  - 在等的（hub 到时会叫醒它们，不用管）：{{if $.Omit.Waiting}}{{len .}} 个，{{template "assistant/snapshot_omitted" "agents_list"}}{{else}}{{template "assistant/snapshot_agents" .}}{{end}}
 {{end}}{{with .Done}}  - 做完的（24 小时内）：{{len .}} 个，agents_list state=done 查
 {{end}}{{with .Muted}}  - 已屏蔽（用户关了它们的通知，上面的数不算它们；别主动提，问到再说）：{{len .}} 个，agents_list state=muted 查
-{{end}}{{if .Scoped}}{{template "assistant/snapshot_own_tasks" .}}{{else}}{{if .OpenTodosTotal}}- 开放待办索引（{{if $.Omit.OpenTodos}}仅列 ID{{else}}列出 ID 和标题{{end}}）：{{range $i, $t := .OpenTodos}}{{if $i}}；{{end}}{{$t.ID}}{{if not $.Omit.OpenTodos}}「{{$t.Title}}」{{with $t.Link}}（{{.}}）{{end}}{{end}}{{if $t.Failed}}（没开起来）{{end}}{{end}}{{if gt .OpenTodosTotal (len .OpenTodos)}}；其余用 todo_list 查{{end}}
+{{end}}{{if .Scoped}}{{template "assistant/snapshot_own_tasks" .}}{{else}}{{if .OpenTodosTotal}}- 开放待办索引（{{if $.Omit.OpenTodos}}仅列 ID{{else}}列出 ID 和标题{{end}}）：{{range $i, $t := .OpenTodos}}{{if $i}}；{{end}}{{$t.ID}}{{if not $.Omit.OpenTodos}}「{{$t.Title}}」{{with $t.Link}}（{{.}}）{{end}}{{end}}{{if $t.Failed}}（没开起来）{{end}}{{end}}{{if gt .OpenTodosTotal (len .OpenTodos)}}；其余用 {{$taskList}} 查{{end}}
 {{end}}{{with .Tasks}}- 优先显示的开放任务详情（含个人待办；最近结束的对话任务也会列出；task_plan；问已有结果看这里，不够用 agent_read 读它的对话；要它新查、新做或改方向才用 agent_send）：{{if $.Omit.Tasks}}{{len .}} 个，{{template "assistant/snapshot_omitted" "todo_list"}}
 {{else}}
 {{range .}}{{template "assistant/snapshot_task" .}}

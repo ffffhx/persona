@@ -656,7 +656,7 @@ func (s *Service) runConversationSwitchItem(ctx context.Context, st logicalSwitc
 	}
 	if fb := batch.Fallback; fb != nil && !fb.FailedTurnAt.IsZero() &&
 		!s.gatewayFallbackStillStopped(ctx, item.Machine, item.ConversationID, row, fb.FailedTurnAt) {
-		item.Outcome, item.Reason = conversationSwitchRefused, "the conversation is no longer stopped on this gateway failure"
+		item.Outcome, item.Reason = conversationSwitchRefused, "the conversation is no longer stopped on this model or gateway failure"
 		return true
 	}
 	c, err := st.LogicalConversation(ctx, item.Machine, item.ConversationID)

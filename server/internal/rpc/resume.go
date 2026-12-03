@@ -149,7 +149,7 @@ func (p *Peer) Lose(err error) bool {
 
 // ResumeRequest is an rpc.resume read as the first line of a new transport (ParseResume).
 type ResumeRequest struct {
-	ID    string
+	ID    MessageID
 	Token string
 	Read  uint64
 }
@@ -303,7 +303,7 @@ func (p *Peer) Resume(ctx context.Context, r io.Reader, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	line, err := encodeLine(message{ID: id, Method: resumeMethod, Params: params})
+	line, err := encodeLine(message{ID: MessageID(id), Method: resumeMethod, Params: params})
 	if err != nil {
 		return err
 	}
@@ -341,7 +341,7 @@ func (p *Peer) Resume(ctx context.Context, r io.Reader, w io.Writer) error {
 	if a.err != nil {
 		return a.err
 	}
-	if a.m.ID != id {
+	if string(a.m.ID) != id {
 		return fmt.Errorf("rpc: answer to %s: id %q", resumeMethod, a.m.ID)
 	}
 	if a.m.Error != nil {

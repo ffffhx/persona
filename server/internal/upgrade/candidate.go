@@ -78,11 +78,12 @@ func (b *candidateOutput) Write(p []byte) (int, error) {
 
 // ServeHubPreflight is the candidate's read-only command. It opens neither configuration nor PostgreSQL.
 func ServeHubPreflight(ctx context.Context, in io.Reader, out io.Writer, binaryBuild int64) error {
-	return ServeHubPreflightWithRegistry(ctx, in, out, binaryBuild, HubMigrationRegistry())
+	return ServeHubPreflightWithRegistry(ctx, in, out, binaryBuild, HubMigrationRegistry(), db.CurrentCompatibility)
 }
 
 // ServeHubPreflightWithRegistry runs the read-only contract for the units wired into this candidate.
-func ServeHubPreflightWithRegistry(ctx context.Context, in io.Reader, out io.Writer, binaryBuild int64, registry Registry) error {
+func ServeHubPreflightWithRegistry(ctx context.Context, in io.Reader, out io.Writer, binaryBuild int64, registry Registry,
+	compatibility func(db.MigrationTrack) db.CompatibilityPolicy) error {
 	payload, err := io.ReadAll(io.LimitReader(in, preflightLimit+1))
 	if err != nil {
 		return err
@@ -106,14 +107,10 @@ func ServeHubPreflightWithRegistry(ctx context.Context, in io.Reader, out io.Wri
 		return errors.New("candidate Hub preflight snapshot does not match its declaration")
 	}
 	request.Snapshot.Protocol = proto.Protocol
-	checks, err := policy.Evaluate(ctx, HubSnapshot{request.Snapshot})
-	if err != nil {
-		return err
-	}
+	checks := policy.Evaluate(HubSnapshot{request.Snapshot})
 	generations := request.Snapshot.DatabaseGenerations
 	checks = append(checks, generations.checkWrites(func(track db.MigrationTrack, generation int64) bool {
-		p := db.CurrentCompatibility(track)
-		return p.Read.Min <= generation && generation <= p.Read.Max && p.Write.Min <= generation && generation <= p.Write.Max
+		return compatibility(track).SupportsWritesAt(generation)
 	})...)
 	if checks == nil {
 		checks = []proto.HubUpgradeCheck{}

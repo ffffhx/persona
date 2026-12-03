@@ -94,7 +94,7 @@ func TestBuiltinToolClasses(t *testing.T) {
 		"model_profile_deactivate": "money", "persona_settings": "identity_only", "secret_run": "identity_only",
 		"owner_action_prepare": "identity_only", "agent_send": "local_write", "kb_update": "local_write",
 		"schedule_followup": "local_write", "schedule_routine": "local_write", "kb_search": "read_only",
-		"agents_list": "read_only", "browser_run": "unknown", "no_such_tool": "unknown", "": "unknown",
+		"agents_list": "read_only", "task_list": "read_only", "browser_run": "unknown", "no_such_tool": "unknown", "": "unknown",
 		"agent_start": "identity_only", "computer_run": "identity_only", "agent_archive": "irreversible",
 		"subscription_save": "irreversible", "delete_routine": "irreversible", "cancel_followup": "irreversible",
 		"health_intake": "irreversible", "file_transfer": "local_write",

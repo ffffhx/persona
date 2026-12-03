@@ -48,7 +48,7 @@ func classifyLarkWith(cmd string, gates []proto.CommandGate, cwd string, risk la
 // loop over a file's words that only runs lark-cli reads (larkFileReadLoops) and a note written through a literal
 // path variable (normalizeLarkCommandRelaxed, larkWritesFileVars), #15860. Every other mode keeps the usual reading.
 func classifyLarkRelaxed(cmd string, gates []proto.CommandGate, cwd string, risk larkRisk, extraPATH larkExtraPATH, relax bool) larkVerdict {
-	v := classifyLarkDepth(cmd, gates, cwd, risk, extraPATH, 0, relax)
+	v := classifyLarkAt(cmd, gates, cwd, risk, extraPATH, 0, false, relax)
 	// A relative @file body or query input is read from cwd at check time. Whatever else the command runs may run
 	// the call elsewhere (cd in any spelling, env -C, sudo -D, a subshell) or change the file first (a redirect, an
 	// earlier command), so its contents are known only for a lone call (larkLoneGateCall, #8404).
@@ -188,12 +188,8 @@ func larkReadFormattingPipeline(cmd string, gates []proto.CommandGate) bool {
 	return true
 }
 
-func classifyLarkDepth(cmd string, gates []proto.CommandGate, cwd string, risk larkRisk, extraPATH larkExtraPATH, depth int, relax bool) larkVerdict {
-	return classifyLarkAt(cmd, gates, cwd, risk, extraPATH, depth, false, relax)
-}
-
-// classifyLarkAt is classifyLarkDepth for a command run here or, remote, on another machine through ssh: there PATH
-// names that machine's directories, which say nothing about the programs here.
+// classifyLarkAt reads a command run here or on another machine through ssh. Remote paths name that machine's
+// directories and cannot be verified against this machine's filesystem.
 func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk larkRisk, extraPATH larkExtraPATH, depth int, remote, relax bool) larkVerdict {
 	var v larkVerdict
 	if depth > 16 {
@@ -234,7 +230,7 @@ func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk lark
 	if commands, ok := literalLarkLoopCommands(cmd, gates); ok {
 		v.unknown, v.other = false, true
 		for _, command := range commands {
-			child := classifyLarkDepth(command, gates, cwd, risk, extraPATH, depth+1, relax)
+			child := classifyLarkAt(command, gates, cwd, risk, extraPATH, depth+1, remote, relax)
 			merge(child)
 			v.unsure = v.unsure || child.unsure
 			v.unparsed = v.unparsed || child.unparsed
@@ -365,7 +361,7 @@ func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk lark
 				// value is evaluated as an expression, which may hold a substitution of its own).
 				nestedUnsure, fileReads = true, false
 				for _, c := range inner {
-					child := classifyLarkDepth(c, gates, cwd, risk, extraPATH, depth+1, relax)
+					child := classifyLarkAt(c, gates, cwd, risk, extraPATH, depth+1, remote, relax)
 					if len(child.calls) > 0 || child.unknown || child.unparsed {
 						v.other = true
 					}
@@ -373,7 +369,7 @@ func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk lark
 				}
 				continue
 			}
-			child := classifyLarkDepth(nested, gates, cwd, risk, extraPATH, depth+1, relax)
+			child := classifyLarkAt(nested, gates, cwd, risk, extraPATH, depth+1, remote, relax)
 			if len(child.calls) > 0 || child.unknown || child.unparsed {
 				v.other = true
 			}
@@ -469,10 +465,10 @@ func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk lark
 		switch {
 		case shellScriptIndex(words) >= 0:
 			v.other = true
-			merge(classifyLarkDepth(words[shellScriptIndex(words)], gates, cwd, risk, extraPATH, depth+1, relax))
+			merge(classifyLarkAt(words[shellScriptIndex(words)], gates, cwd, risk, extraPATH, depth+1, remote, relax))
 		case name == "eval":
 			v.other = true
-			merge(classifyLarkDepth(strings.Join(words[1:], " "), gates, cwd, risk, extraPATH, depth+1, relax))
+			merge(classifyLarkAt(strings.Join(words[1:], " "), gates, cwd, risk, extraPATH, depth+1, remote, relax))
 		case codeBuiltinRuns(name, words) && (gateNamed(gates, s.Text) || gateNamedFields(gates, words)):
 			v.other, v.unknown = true, true
 		case name == "trap" && (gateNamed(gates, strings.Join(words[1:], " ")) || gateNamedFields(gates, words) || larkCLIRe.MatchString(strings.Join(words[1:], " "))):
@@ -488,7 +484,7 @@ func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk lark
 				args[i] = expandKnownVars(a, vars)
 			}
 			dynamic := strings.ContainsAny(strings.Join(args, " "), "$`")
-			c, deny, ok := parseLarkCLI(args, risk)
+			c, deny, ok := parseLarkCLI(args, risk, remote)
 			if deny != "" {
 				v.deny = deny
 				return v
@@ -496,6 +492,12 @@ func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk lark
 			if !ok {
 				v.other, v.cliWrite, v.unknown = true, true, true
 				continue
+			}
+			// The download exemption depends on the whole flag list. A splitting expansion can change the
+			// output argument or add flags, including when the initial value was statically resolved.
+			if c.downloadLocal && splitGateArguments(s.Text) {
+				c.downloadLocal, c.Risk = false, ""
+				v.other, v.unknown = true, true
 			}
 			if !c.cliRead() {
 				v.cliWrite = true

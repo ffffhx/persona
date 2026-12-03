@@ -31,10 +31,9 @@ var coreTools = []string{
 	"task_scope", "todo_get", "todo_list", "todo_update",
 }
 
-// leaderCoreTools supplement the shared list for current direction supervisors. Loading
-// these definitions does not change each tool's caller authorization. agent_transfer joins
-// them because a lead hands off its own open tasks with it (#13192): behind lazy loading,
-// leads only discover that path after an extra ToolSearch round.
+// leaderCoreTools supplement the shared defaults for current direction supervisors.
+// agent_transfer lets a lead hand off its own open tasks (#13192). Task Kernel
+// moves it to discovery with the other less frequent tools.
 var leaderCoreTools = []string{"agent_transfer", "leader_progress", "todo_create", "ask_escalate", "direction_name"}
 
 // The operations taught by persona-work. Match built-in names exactly: an
@@ -76,12 +75,12 @@ func (s *Service) withToolLoading(ctx context.Context, self string, tools []prot
 		eager := slices.Contains(coreTools, name) || (leader && slices.Contains(leaderCoreTools, name)) ||
 			(pageRoutine && name == pageToolName)
 		if deferring && taskKernel {
-			// Keep the legacy commands discoverable through Tools and isOwnTool.
-			// Only their eager slots change, including todo_create in direction chats.
+			// Load the small, frequent task operations up front. The rest stay discoverable.
 			switch name {
-			case "task_get":
+			case "task_list", "task_get", "task_create", "task_update":
 				eager = true
-			case "task_scope", "todo_get", "todo_list", "todo_update", "todo_create":
+			case "agent_archive", "agent_supervise", "agent_transfer", "direction_name",
+				"task_scope", "todo_get", "todo_list", "todo_update", "todo_create":
 				eager = false
 			}
 		}

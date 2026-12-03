@@ -48,10 +48,9 @@ const (
 	// #16757's protection against heavy swapping while staying monotonic in swap_used.
 	admissionDarwinSwapBudgetNum = 2
 	admissionDarwinSwapBudgetDen = 5
-	// admissionDirectionCap is the code default every direction falls back to when neither direction_cap_by_direction
-	// nor direction_cap_by_project names it. The counts are taken per supervising conversation, so the default must fit
-	// the busiest charter direction (the main product line's charter is 8); narrower lines are configured per direction.
-	admissionDirectionCap   = 8
+	// admissionDirectionCap is the fallback when no direction, project or global setting names a positive line.
+	// Zero leaves direction concurrency unlimited; a positive configured value opts in to a limit.
+	admissionDirectionCap   = 0
 	admissionMinMemoryBytes = int64(2) * 1024 * 1024 * 1024        // 2 GiB
 	admissionHubMinMemory   = int64(2.5 * float64(1024*1024*1024)) // 2.5 GiB
 	// recommendMinMemoryBytes is the healthy-candidate available memory floor (4 GiB) for automatic selection
@@ -69,8 +68,8 @@ const (
 	admissionSampleFresh = 30 * time.Second
 )
 
-// AdmissionSettings is the assistant.admission setting. Pointer fields leave the code default in place when nil or
-// out of bounds, so a half-filled setting can never zero a limit by accident.
+// AdmissionSettings is the assistant.admission setting. Pointer fields leave the code default in place when nil.
+// Non-positive lines are invalid except DirectionCap, where zero explicitly leaves direction concurrency unlimited.
 type AdmissionSettings struct {
 	// Enabled nil means on. Set it false to switch the whole gate off without redeploying.
 	Enabled *bool `json:"enabled,omitempty"`
@@ -81,9 +80,10 @@ type AdmissionSettings struct {
 	// physical memory (32% of RAM at the default 80) because its swapfiles grow and shrink dynamically (#18742). Values
 	// outside (0, 100] keep the default; a computer reporting no swap skips the line.
 	MaxSwapPercent *float64 `json:"max_swap_percent,omitempty"`
-	// DirectionCap is the most running execution Agents one direction may have (8 by default). DirectionCapByDirection
-	// overrides it for one supervising conversation id or the direction's displayed name, and DirectionCapByProject for
-	// a knowledge-base project slug; the direction map wins over the project map.
+	// DirectionCap is the most running execution Agents one direction may have. Nil or zero means unlimited; only a
+	// positive value imposes a limit. DirectionCapByDirection overrides it for one supervising conversation id or the
+	// direction's displayed name, and DirectionCapByProject for a knowledge-base project slug; the direction map wins
+	// over the project map.
 	DirectionCap            *int           `json:"direction_cap,omitempty"`
 	DirectionCapByDirection map[string]int `json:"direction_cap_by_direction,omitempty"`
 	DirectionCapByProject   map[string]int `json:"direction_cap_by_project,omitempty"`
@@ -284,7 +284,7 @@ func (s *Service) limitsFor(ctx context.Context, machineID, direction, project s
 // directionCap resolves one start's direction line. The count is taken per supervising conversation, so the first and
 // exact match is DirectionCapByDirection keyed by that conversation id; the same map also accepts the direction's
 // displayed name for a hand-written setting. A task's knowledge-base project stays as the fallback the original gate
-// shipped with, then the global DirectionCap, then the code default.
+// shipped with, then the global DirectionCap. Nil and zero mean unlimited; only a positive value imposes a limit.
 func (s *Service) directionCap(ctx context.Context, direction, project string, cfg AdmissionSettings) int {
 	if direction != "" {
 		if cap, ok := cfg.DirectionCapByDirection[direction]; ok && cap > 0 {
@@ -299,7 +299,10 @@ func (s *Service) directionCap(ctx context.Context, direction, project string, c
 	if cap, ok := cfg.DirectionCapByProject[project]; ok && cap > 0 {
 		return cap
 	}
-	return positiveOrInt(cfg.DirectionCap, admissionDirectionCap)
+	if cfg.DirectionCap != nil && *cfg.DirectionCap > 0 {
+		return *cfg.DirectionCap
+	}
+	return admissionDirectionCap
 }
 
 // directionDisplayName is the displayed name of a current leader conversation (the directions tree's name), so a
@@ -769,7 +772,7 @@ func (s *Service) placementViolationLocked(p *placement, machine, direction stri
 	if why := s.machineViolationWith(p, machine, lim, s.admission.machineClaims[machine]); first == nil {
 		first = why
 	}
-	if direction != "" {
+	if direction != "" && lim.directionCap > 0 {
 		running := s.directionCountLocked(direction) + s.admission.directionClaims[direction]
 		if running >= lim.directionCap {
 			why := admissionMessage("assistant-tasks.admission_direction_full", i18n.Args{"running": running, "limit": lim.directionCap})
@@ -958,7 +961,8 @@ func (s *Service) getAdmission(ctx context.Context) (string, error) {
 }
 
 // setAdmission replaces the admission setting after the user approves the change card. A half-filled document is
-// valid: every pointer field nil means "keep the code default", but an explicitly non-positive line is refused.
+// valid: every pointer field nil means "keep the code default", direction_cap zero means unlimited, and other explicit
+// non-positive lines are refused.
 func (s *Service) setAdmission(ctx context.Context, v json.RawMessage) (*ownChange, error) {
 	var in AdmissionSettings
 	if err := json.Unmarshal(v, &in); err != nil {
@@ -998,15 +1002,15 @@ func (s *Service) setAdmission(ctx context.Context, v json.RawMessage) (*ownChan
 		}}, nil
 }
 
-// validate refuses an explicitly non-positive line rather than letting positiveOr* silently ignore it, and keeps every
-// map key non-empty so a setting cannot carry dead entries.
+// validate rejects negative direction_cap and other explicitly non-positive lines rather than letting positiveOr*
+// silently ignore them, and keeps every map key non-empty so a setting cannot carry dead entries.
 func (cfg AdmissionSettings) validate() error {
 	bad := func(field string) error { return fmt.Errorf("%s must be a positive number when set", field) }
 	if cfg.LoadPerCore != nil && *cfg.LoadPerCore <= 0 {
 		return bad("load_per_core")
 	}
-	if cfg.DirectionCap != nil && *cfg.DirectionCap <= 0 {
-		return bad("direction_cap")
+	if cfg.DirectionCap != nil && *cfg.DirectionCap < 0 {
+		return fmt.Errorf("direction_cap must be a non-negative number when set")
 	}
 	if cfg.MinMemoryBytes != nil && *cfg.MinMemoryBytes <= 0 {
 		return bad("min_memory_bytes")

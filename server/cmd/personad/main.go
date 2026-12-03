@@ -93,6 +93,7 @@ var usage = `usage:
                            the publisher's release manifest and checks (scripts/release/publish.sh, docs/operations/hub-update.md "Public publishing")
   personad update-watch <pending>
                            the watchdog the hub starts over its own update (docs/operations/hub-update.md "Updating")
+  personad upgrade check   check this build against the local Hub databases (read only)
   personad version [-v]     the version; -v adds the channel and build number`
 
 // usageText is usage with the lines of the built-in modules' programs this build has (internal/builtinext), before
@@ -132,6 +133,10 @@ func main() {
 	if os.Args[1] == sandbox.RunCommand { // an extension's sandbox (docs/extensions/extensions.md "Sandbox"); it passes signals on itself
 		stop()
 		os.Exit(sandbox.Run(os.Args[2:], os.Stderr))
+	}
+	if os.Args[1] == "upgrade" { // a read-only command must also stay clear of the profile writer
+		finish(hubcli.Upgrade(ctx, os.Args[2:], os.Stdout))
+		return
 	}
 	selfprofile.Start(os.Args[1]) // only with PERSONA_PROFILE_DIR (docs/operations/profiling.md)
 	var err error
@@ -227,7 +232,7 @@ func main() {
 
 // finish reports how a command ended: a usage mistake with exit 2, -h with 0, any other error fatally.
 func finish(err error) {
-	if errors.Is(err, agentsend.ErrUnconfirmed) {
+	if errors.Is(err, agentsend.ErrUnconfirmed) || errors.Is(err, hubcli.ErrUpgradeCheck) {
 		os.Exit(1) // the command already printed its result
 	}
 	var ue usageError

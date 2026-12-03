@@ -81,8 +81,8 @@ func (n *Node) assistantWarm(cwd, launcher string, options ...modelExecution) er
 	execution.MainCompactWindow = n.mainWindowOn(launcher, execution.MainCompactWindow)
 	if agent, err := n.assistantAgent(context.Background(), launcher); err != nil {
 		return err
-	} else if agent == "claude" && execution.Interactive {
-		// No spare for interactive Claude Code (assistant_tui.go): it would start before its conversation's mode is
+	} else if agent == traexAgent || (agent == "claude" && execution.Interactive) {
+		// TRAE requires the origin at startup. Interactive Claude needs the mode: it would start before its mode is
 		// known, and one in print mode would be adopted by a conversation that asked for interactive.
 		n.mu.Lock()
 		old := n.spare

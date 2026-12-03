@@ -39,7 +39,7 @@ func ownedIsUnmarshal(t *testing.T, line []byte) bool {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("%q:\nread as          %+v\njson.Unmarshal's %+v", line, got, want)
 	}
-	for _, value := range []json.RawMessage{got.Params, got.Result} {
+	for _, value := range []Marshaled{got.Params, got.Result} {
 		if value == nil {
 			continue
 		}
