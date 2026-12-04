@@ -219,7 +219,7 @@ func (s *Service) routineTaskUpdate(g superviseSignal) bool {
 			return false
 		}
 		v := t.Supervision
-		if v.Round >= maxReworkRounds {
+		if v.Round >= maxReworkRounds || (v.Submission != nil && v.Submission.Hold != "" && v.Submission.Scope == submissionScope(t)) {
 			return false
 		}
 		a := v.AutoReview

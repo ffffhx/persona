@@ -181,12 +181,13 @@ func (s *Service) taskWorking(ctx context.Context, mid, sid string) {
 		}
 		s.logf("task %s: reopened: its agent works again", t.ID)
 	}
-	s.taskWorks(ctx, t)
+	s.taskWorks(ctx, t, mid, sid)
 }
 
 // taskWorks is what follows a turn's start on open task t: the stretch of work begins now, and what was judged or
 // waited for before is moot. s.tasks.completionMu is held (taskWorking, or taskStartMissed for a start nobody heard).
-func (s *Service) taskWorks(ctx context.Context, t Todo) {
+func (s *Service) taskWorks(ctx context.Context, t Todo, machine, session string) {
+	s.clearWorkerSubmission(ctx, t, machine, session)
 	s.tasks.mu.Lock()
 	s.tasks.working[t.ID] = time.Now()
 	s.tasks.mu.Unlock()
@@ -487,7 +488,7 @@ func (s *Service) settleTurn(ctx context.Context, machine, sid, unheard string) 
 		}
 		if !heard {
 			s.logf("task %s: its agent %s/%s ended a turn with no start heard: taken up", t.ID, last.MachineID, short(last.SessionID))
-			if !s.taskStartMissed(ctx, t.ID) {
+			if !s.taskStartMissed(ctx, t.ID, last.MachineID, last.SessionID) {
 				return settleRefused
 			}
 		}
@@ -643,7 +644,7 @@ func (s *Service) settleTurn(ctx context.Context, machine, sid, unheard string) 
 	// Persona follows up on a supervised stop through sigReview or sigIdle after judgment; the receipt need not wait.
 	// needs_user waits on the user instead. Read the latest todo in case it changed while reading the reply.
 	if current, ok := s.todoNow(t.ID); ok && current.DoneAt == nil {
-		if v := current.Supervision; v != nil && v.state(current) != reviewNeedsUser {
+		if v := current.Supervision; v != nil && v.state(current) != reviewNeedsUser && !s.workerSubmitsToMain(cctx, current) {
 			state := "checking" // receipt stays ahead of the model; a stopped turn is not a completion verdict
 			if v.state(current) == reviewPending {
 				state = "awaiting"
@@ -708,10 +709,13 @@ func (s *Service) settleTurn(ctx context.Context, machine, sid, unheard string) 
 		return settleTaken
 	}
 	s.taskNoticeOf(cctx, t, name, "done", "", clipMarkdown(text, 1500), 0, files)
-	if s.advanceTaskReply(cctx, t, last.MachineID, last.SessionID, text) {
+	submittedMode := s.workerSubmitsToMain(cctx, t)
+	if s.advanceTaskReply(cctx, t, last.MachineID, last.SessionID, text) && !submittedMode {
 		go s.askAcceptance(t, last.MachineID, last.SessionID, text) // verified, by the supervising assistant or the user (acceptance.go)
 	}
-	s.taskReport(t, reportDone, name, [2]string{last.MachineID, last.SessionID}, text, nil)
+	if !submittedMode {
+		s.taskReport(t, reportDone, name, [2]string{last.MachineID, last.SessionID}, text, nil)
+	}
 	s.autoFinishTask(t, since, worked) // the work may be finished: then the todo is done (done.go)
 	return settleTaken
 }
@@ -791,7 +795,7 @@ func (s *Service) successorOpens(ctx context.Context, t Todo, started proto.Sess
 		return
 	}
 	if cur, ok := s.taskOf(ctx, started.MachineID, started.SessionID); ok && cur.ID == t.ID {
-		s.taskWorks(ctx, cur)
+		s.taskWorks(ctx, cur, started.MachineID, started.SessionID)
 	}
 }
 

@@ -362,10 +362,10 @@ func (s *Service) relayLocked(ctx context.Context) bool {
 	return true
 }
 
-func (s *Service) saveRelayLocked() {
+func (s *Service) saveRelayLocked() bool {
 	st := s.store()
 	if st == nil {
-		return
+		return true
 	}
 	for id, hp := range s.relays.st.Hops {
 		if time.Since(hp.At) > relayHopMemory {
@@ -387,7 +387,9 @@ func (s *Service) saveRelayLocked() {
 	defer cancel()
 	if err := st.PutSetting(ctx, relayKey, s.relays.st); err != nil {
 		s.logf("save conversation relay: %v", err)
+		return false
 	}
+	return true
 }
 
 // hopLocked is the hop a message from → to would be, and whether it is an answer: the first message back to the
@@ -681,9 +683,22 @@ func (s *Service) queueRelay(to string, msg relayMsg) int {
 		b.mu.Unlock()
 		return 0
 	}
+	if msg.Tool == taskConclusionTool {
+		for _, queued := range b.st.Queue[to] {
+			if queued.Tool == msg.Tool && queued.From == msg.From && queued.At.Equal(msg.At) && queued.Text == msg.Text {
+				n := len(b.st.Queue[to])
+				b.mu.Unlock()
+				return n
+			}
+		}
+	}
 	msg.QueuedAt, msg.Depth = time.Now().UTC(), len(b.st.Queue[to])+1
 	b.st.Queue[to] = append(b.st.Queue[to], msg)
-	s.saveRelayLocked()
+	if !s.saveRelayLocked() && msg.Tool == taskConclusionTool {
+		b.st.Queue[to] = b.st.Queue[to][:len(b.st.Queue[to])-1]
+		b.mu.Unlock()
+		return 0
+	}
 	n := len(b.st.Queue[to])
 	b.mu.Unlock()
 	go s.releaseHeldAsks(to)

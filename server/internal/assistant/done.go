@@ -442,6 +442,10 @@ func (s *Service) autoFinishTask(t Todo, work time.Time, worked bool) {
 	if !s.taskCompletionCurrent(ctx, t, work) {
 		return
 	}
+	if s.workerSubmitsToMain(ctx, t) {
+		s.readTaskSubmissions(ctx, t, work)
+		return
+	}
 	c, err := s.judgeTaskDone(ctx, t)
 	if err != nil && !ai.IsPaused(err) && !ai.IsNotConfigured(err) && ctx.Err() == nil {
 		// One failed call (a model service hiccup, a reply that was no verdict) is asked once more before the task is

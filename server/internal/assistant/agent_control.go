@@ -816,6 +816,26 @@ func (s *Service) reportNow(ctx context.Context, t Todo, machine, session, kind,
 		}
 	}
 	s.logf("task %s: %s reports %s", t.ID, short(session), kind)
+	if kind == upReportDone && s.workerSubmitsToMain(ctx, t) {
+		part := submittedReport(machine, session, text, evidence, now)
+		if items, ok := s.lastTurnItems(ctx, machine, session); ok {
+			if _, source := taskTurnSource(t, items); source != "" {
+				return "Recorded on the task. Submit the final delivery from the task conversation.", nil
+			}
+		}
+		files := []string{text}
+		for _, line := range evidence {
+			if path := taskFilePath(line); path != "" {
+				line = "file: " + path
+			}
+			files = append(files, line)
+		}
+		s.deliverTaskFiles(ctx, t, machine, s.conversationMachine(ctx, s.taskReceiver(ctx, t), ""), strings.Join(files, "\n"))
+		if err := s.recordTaskSubmission(ctx, t, part, now); err != nil {
+			return "", err
+		}
+		return "Delivery recorded. No supervisor reply is required.", nil
+	}
 	if kind == upReportProgress || kind == upReportDone {
 		cfg := s.settings(ctx)
 		if s.listRoutineUpdates(cfg) && !s.agentSupervised(t) && s.digestTo(cfg, superviseSignal{Todo: t.ID, Kind: sigReport}) == cfg.Main {

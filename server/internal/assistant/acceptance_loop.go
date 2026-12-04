@@ -32,6 +32,7 @@ func (s *Service) acceptLoop(ctx context.Context) {
 		case <-due.C:
 			s.goSweepDecisionDeadlines(time.Now())
 		case <-deploys.C:
+			s.retryTaskSubmissions(ctx)
 			s.sweepDeploys(time.Now()) // held tasks whose deploy landed (deploy_check.go)
 		case <-tick.C:
 			now := time.Now()

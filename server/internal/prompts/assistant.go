@@ -755,14 +755,17 @@ func RenderTaskEnded(n TaskEnded) string { return render("assistant/task_ended",
 // or a leader conversation closed it: direction/source attribution, one-sentence result and key links (at most 5 lines),
 // without repeating the card's full text or criteria list.
 type TaskConclusion struct {
-	AutoChecked bool   // the Hub verified the criteria and closed the task
-	Direction   string // direction / leader name (or main/background source label)
-	ByLeader    bool   // true when a leader conversation accepted it; false for the background supervisor
-	Title       string
-	Outcome     string // done | cannot
-	Reason      string
-	Link        string // PR or primary delivery link
-	TaskLink    string // task page link when distinct from Link
+	Submitted     bool
+	VerifiedFacts string
+	ReviewReason  string
+	AutoChecked   bool   // the Hub verified the criteria and closed the task
+	Direction     string // direction / leader name (or main/background source label)
+	ByLeader      bool   // true when a leader conversation accepted it; false for the background supervisor
+	Title         string
+	Outcome       string // done | cannot
+	Reason        string
+	Link          string // PR or primary delivery link
+	TaskLink      string // task page link when distinct from Link
 }
 
 func RenderTaskConclusion(c TaskConclusion) string { return render("assistant/task_conclusion", c) }
@@ -1053,6 +1056,8 @@ type SuperviseReviewRework struct {
 func RenderSuperviseReviewRework(r SuperviseReviewRework) string {
 	return render("assistant/supervise_review_rework", r)
 }
+
+func RenderWorkerSubmission() string { return render("agents/task_submission", struct{}{}) }
 
 // RenderTaskDoneWhen is what follows a supervised task's prompt: what done means, and that the agent shows it.
 func RenderTaskDoneWhen(criteria []string) string {

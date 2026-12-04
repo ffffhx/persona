@@ -598,6 +598,9 @@ func (s *Service) turnAgain(ctx context.Context, t Todo, e taskTurn, last proto.
 	if !ok {
 		return
 	}
+	if s.workerSubmitsToMain(ctx, current) {
+		return
+	}
 	c := j.Check
 	c.reasonKey = j.ReasonKey
 	var err error
@@ -876,12 +879,13 @@ func (s *Service) resumeTurn(ctx context.Context, t Todo, e taskTurn) (looked bo
 		}
 		return work
 	}
-	if tries <= turnJudgeTries {
+	workerDelivery := s.workerSubmitsToMain(ctx, t)
+	if workerDelivery || tries <= turnJudgeTries {
 		s.autoFinishTask(t, stretch(), true)
 		if now, ok := s.turnOf(ctx, t.ID); ok && now.Judged != nil {
 			return true
 		}
-		if tries < turnJudgeTries {
+		if workerDelivery || tries < turnJudgeTries {
 			return false // asked again, later each time (watchTurn)
 		}
 	}
@@ -893,13 +897,13 @@ func (s *Service) resumeTurn(ctx context.Context, t Todo, e taskTurn) (looked bo
 // taskStartMissed is taskWorking for a start nobody heard, found by its turn's end (recoverTurn): the open task is
 // taken to work from now. It never reopens a closed task: a turn found in a transcript is no word that someone asked
 // for more. False when the task is closed or gone.
-func (s *Service) taskStartMissed(ctx context.Context, id string) bool {
+func (s *Service) taskStartMissed(ctx context.Context, id, machine, session string) bool {
 	s.tasks.completionMu.Lock()
 	defer s.tasks.completionMu.Unlock()
 	t, ok := s.todoNow(id)
 	if !ok || t.DoneAt != nil {
 		return false
 	}
-	s.taskWorks(ctx, t)
+	s.taskWorks(ctx, t, machine, session)
 	return true
 }

@@ -317,6 +317,9 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	if len(t.DoneWhen) > 0 { // what the supervisor will check (supervise.go)
 		prompt += "\n\n" + prompts.RenderTaskDoneWhen(t.DoneWhen)
 	}
+	if todo, ok := s.todoNow(t.TodoID); ok && s.workerSubmitsToMain(ctx, todo) {
+		prompt += "\n\n" + prompts.RenderWorkerSubmission()
+	}
 	if t.TodoID != "" && !s.isWorkMachine(m.ID) {
 		prompt += "\n\n" + s.taskHandoff(ctx, m.ID, fit)
 	}

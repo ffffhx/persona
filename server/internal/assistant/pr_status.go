@@ -19,6 +19,7 @@ type TodoPRStatus struct {
 	Own                bool       `json:"own,omitempty"`
 	Review             string     `json:"review"`
 	ChangesRequestedAt *time.Time `json:"changes_requested_at,omitempty"`
+	SuccessfulCheck    bool       `json:"successful_check,omitempty"` // at least one check actually succeeded
 	Checks             string     `json:"checks"`
 	Conflicts          bool       `json:"conflicts"`
 	CheckedAt          time.Time  `json:"checked_at"`
@@ -120,6 +121,7 @@ func (g githubForge) PRStatus(ctx context.Context, repo string, number int) (Tod
 	}
 	if status.Total > 0 {
 		out.Checks = checkState(status.State)
+		out.SuccessfulCheck = status.State == "success"
 	}
 	var checks struct {
 		Total int `json:"total_count"`
@@ -138,9 +140,11 @@ func (g githubForge) PRStatus(ctx context.Context, repo string, number int) (Tod
 		state := "pending"
 		if run.Status == "completed" {
 			state = checkState(run.Conclusion)
+			out.SuccessfulCheck = out.SuccessfulCheck || run.Conclusion == "success"
 		}
 		out.Checks = joinCheckState(out.Checks, state)
 	}
+	out.SuccessfulCheck = out.SuccessfulCheck && out.Checks == "success"
 	return out, nil
 }
 

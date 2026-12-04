@@ -485,19 +485,15 @@ func TestMainRoutineSupervisionOff(t *testing.T) {
 	if s.view(ctx, false).MainSupervisesOwnTasks {
 		t.Fatal("profile reports routine supervision is on")
 	}
-	// A completed turn without evidence for every criterion must remain on the list.
+	// A stopped agent gave no explicit submission. Nothing should call the judge.
 	finishTurn(t, s, f, judgeWithChecks("live", false, true))
-	waitFor(t, "review signal handled", func() bool {
-		s.supervise.mu.Lock()
-		defer s.supervise.mu.Unlock()
-		return s.supervise.sent[task.ID+"|"+sigReview] != ""
+	waitFor(t, "stop recorded without a judge", func() bool {
+		turn, ok := s.turnOf(ctx, task.ID)
+		return ok && turn.Judged != nil && turn.Judged.Skip == "worker_submission"
 	})
-	// Wait for dispatch itself, including a possible send or queue, to finish.
-	s.supervise.dedupMu.Lock()
-	s.supervise.dedupMu.Unlock()
 	current := todoNow(s, task.ID)
-	if current.Supervision.State != reviewPending || current.DoneAt != nil || current.Supervision.PendingSince == nil {
-		t.Fatalf("expected a reviewable open task, got %+v", current.Supervision)
+	if current.Supervision.State != "" || current.DoneAt != nil || f.judged != 0 {
+		t.Fatalf("stop changed task state or called judge: %+v", current.Supervision)
 	}
 	if sent := f.noticesTo("conv1"); len(sent) != 0 || s.queuedFor("conv1") != 0 {
 		t.Fatalf("ordinary review woke or queued main: %v", sent)

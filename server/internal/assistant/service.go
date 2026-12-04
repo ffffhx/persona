@@ -67,6 +67,7 @@ type Service struct {
 	extTr extTranscriptions
 	// id is Options.ID: the manager this assistant is.
 	id               string
+	submissionSends  sync.Map // one in-flight main-chat delivery per task
 	repositoriesMu   sync.Mutex
 	repositoryConfig string
 	repositoryCheck  func(context.Context, repository.Identity) error // tests only; production uses the guarded checker

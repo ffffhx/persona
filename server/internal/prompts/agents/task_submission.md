@@ -1,0 +1,1 @@
+完成交付时，请调用 report_to_supervisor（kind 为 done），用一句话概括结果，并在 evidence 中附交付物链接。没有该工具时，在最终答复末尾附上 <closeout status="done">，其中用 did: 写结果，用 artifact: url 写交付物网址或用 artifact: file 写文件路径，最后写 </closeout>。还有工作或需要他人决定时，请报告进展或阻塞。

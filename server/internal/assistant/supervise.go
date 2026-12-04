@@ -50,7 +50,8 @@ type Supervision struct {
 	Round   int          `json:"round"` // reworks so far
 	Reviews []TaskReview `json:"reviews"`
 	// AutoReview is the latest independent review of its change (supervise_autoreview.go, #2173); nil when none ran.
-	AutoReview *AutoReview `json:"auto_review,omitempty"`
+	Submission *taskSubmission `json:"-"` // durable worker handoff and main-chat delivery receipt
+	AutoReview *AutoReview     `json:"auto_review,omitempty"`
 	// Waits: the done judge found the latest stretch of work stopped on a decision only the owner can make (verdict
 	// needs_user, #1277). While it holds, task_review accepted is refused: closing the task would lose the decision.
 	// Its agent working again, or any review, clears it. nil when the last judgment said otherwise.
@@ -176,6 +177,11 @@ func (v *Supervision) clone() *Supervision {
 	if out.DoneWhen == nil {
 		out.DoneWhen = []string{}
 	}
+	if v.Submission != nil {
+		sub := *v.Submission
+		sub.Parts = slices.Clone(sub.Parts)
+		out.Submission = &sub
+	}
 	if v.Progress != nil {
 		p := *v.Progress
 		out.Progress = &p
@@ -230,6 +236,9 @@ func supervisionFromRow(r db.TodoSupervisionRow) *Supervision {
 	v := &Supervision{Supervisor: r.Supervisor, DoneWhen: r.DoneWhen, Criteria: r.Criteria, ExpectMinutes: r.ExpectMinutes, State: r.State, Round: r.Round,
 		PendingSince: r.PendingSince, UpdatedAt: r.UpdatedAt}
 	_ = json.Unmarshal(r.Reviews, &v.Reviews)
+	if len(r.Submission) != 0 {
+		_ = json.Unmarshal(r.Submission, &v.Submission)
+	}
 	if len(r.AutoReview) > 0 {
 		var a AutoReview
 		if json.Unmarshal(r.AutoReview, &a) == nil {
@@ -247,7 +256,10 @@ func supervisionFromRow(r db.TodoSupervisionRow) *Supervision {
 
 func (v *Supervision) row(todoID string) db.TodoSupervisionRow {
 	raw, _ := json.Marshal(v.Reviews)
-	var auto, waits json.RawMessage
+	var auto, waits, submission json.RawMessage
+	if v.Submission != nil {
+		submission, _ = json.Marshal(v.Submission)
+	}
 	if v.AutoReview != nil {
 		auto, _ = json.Marshal(v.AutoReview)
 	}
@@ -255,7 +267,7 @@ func (v *Supervision) row(todoID string) db.TodoSupervisionRow {
 		waits, _ = json.Marshal(v.Waits)
 	}
 	return db.TodoSupervisionRow{TodoID: todoID, Supervisor: v.Supervisor, DoneWhen: v.DoneWhen, Criteria: v.Criteria, ExpectMinutes: v.ExpectMinutes,
-		State: v.State, Round: v.Round, Reviews: raw, AutoReview: auto, Waits: waits, PendingSince: v.PendingSince, UpdatedAt: v.UpdatedAt}
+		State: v.State, Round: v.Round, Reviews: raw, Submission: submission, AutoReview: auto, Waits: waits, PendingSince: v.PendingSince, UpdatedAt: v.UpdatedAt}
 }
 
 // cleanDoneWhen is a task's criteria as kept: trimmed, no empty or repeated ones, at most 6 of at most 200 characters.

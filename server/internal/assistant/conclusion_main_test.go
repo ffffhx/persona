@@ -655,7 +655,7 @@ func TestConclusionToMainChatQueuesWhenMainBusy(t *testing.T) {
 	}
 }
 
-func TestAutoAcceptedTaskNotifiesMainWithRoutineSupervisionOff(t *testing.T) {
+func TestSubmittedTaskNotifiesMainWithRoutineSupervisionOff(t *testing.T) {
 	for _, busy := range []bool{false, true} {
 		name := "idle"
 		if busy {
@@ -671,7 +671,16 @@ func TestAutoAcceptedTaskNotifiesMainWithRoutineSupervisionOff(t *testing.T) {
 				main.Status = proto.StatusWorking
 			}
 			f.setSessions("server", main)
-			finishTurn(t, s, f, judgeWithChecks("live", true, true))
+			agent := task.Agents[0]
+			ctx := context.Background()
+			report := func() {
+				t.Helper()
+				_, err := s.reportNow(ctx, task, agent.MachineID, agent.SessionID, upReportDone, "修复了登录崩溃", []string{"https://example.org/report/7"}, 0, 0, time.Now())
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			report()
 			if busy {
 				waitFor(t, "completed task queued", func() bool { return s.queuedFor("conv1") == 1 })
 				if n := len(f.noticesTo("conv1")); n != 0 {
@@ -684,24 +693,24 @@ func TestAutoAcceptedTaskNotifiesMainWithRoutineSupervisionOff(t *testing.T) {
 			waitFor(t, "one task result in main", func() bool { return len(f.noticesTo("conv1")) == 1 })
 			text := f.noticesTo("conv1")[0]
 			notice := prompts.ParseInjected(text)
-			if notice == nil || notice.Kind != proto.InjectedTaskNotice || notice.State != "done" || notice.Title != task.Title {
+			if notice == nil || notice.Kind != proto.InjectedTaskNotice || notice.State != "submitted" || notice.Title != task.Title {
 				t.Fatalf("not a visible completion: %s", text)
 			}
-			for _, want := range []string{"PR 已合并并上线", "https://github.com/example/app/pull/7", "Hub 已逐项核对通过"} {
+			for _, want := range []string{"修复了登录崩溃", "https://example.org/report/7", "已交付"} {
 				if !strings.Contains(text, want) {
 					t.Fatalf("missing %q: %s", want, text)
 				}
 			}
 			cur := todoNow(s, task.ID)
-			if cur.DoneAt == nil || cur.Supervision.State != reviewAccepted {
-				t.Fatal("sent before acceptance")
+			if cur.DoneAt == nil || len(cur.Supervision.Reviews) != 0 || !cur.Supervision.Submission.Told || f.judged != 0 {
+				t.Fatalf("submission unexpectedly reviewed or not delivered: %+v", cur.Supervision)
 			}
-			if s.deliverConclusionToMain(context.Background(), "", cur, *cur.Supervision, conclusionInput{AutoChecked: true}) ||
-				len(f.noticesTo("conv1")) != 1 || s.queuedFor("conv1") != 0 {
+			s.finishTaskSubmission(ctx, cur)
+			if len(f.noticesTo("conv1")) != 1 || s.queuedFor("conv1") != 0 {
 				t.Fatal("duplicate conclusion")
 			}
 			cur.Origin = "private-side-chat"
-			if _, ok := s.shouldDeliverConclusionToMain(context.Background(), "", cur, *cur.Supervision, true); ok {
+			if s.workerSubmitsToMain(ctx, cur) {
 				t.Fatal("side chat result exposed in main")
 			}
 		})

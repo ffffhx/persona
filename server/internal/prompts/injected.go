@@ -20,7 +20,7 @@ import (
 
 var (
 	noticeHeadRe         = lazyre.New(`^🔔 任务「(.+)」(做完了|在等用户|被模型服务出错打断了|没开起来)(?:（(.+)）)?$`)
-	conclusionHeadRe     = lazyre.New(`^🔔 (?:「(.+?)」· )?任务「(.+)」(已完成|无法完成)$`)
+	conclusionHeadRe     = lazyre.New(`^🔔 (?:「(.+?)」· )?任务「(.+)」(已完成|无法完成|已交付)$`)
 	leaderDecisionHeadRe = lazyre.New(`^🔔 「(.+?)」· 待你决定：(.+)$`)
 	followupHeadRe   = lazyre.New(`^⏰ (.+)（(你之前安排的跟进|定时任务(?:，每 [^）]+)?)）$`)
 	wakeHeadRe       = lazyre.New(`^⏰（Persona 叫醒你，第 \d+ 次）你上一轮停下时说在等「(.*?)」`)
@@ -118,6 +118,8 @@ func ParseInjected(text string) *proto.Injected {
 			state := "done"
 			if m[3] == "无法完成" {
 				state = "cannot"
+			} else if m[3] == "已交付" {
+				state = "submitted"
 			}
 			line := "任务「" + m[2] + "」" + m[3]
 			if m[1] != "" {
