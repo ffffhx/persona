@@ -138,6 +138,7 @@ func (s *Service) sendDigest(ctx context.Context) {
 	}
 	b.last = now
 	b.mu.Unlock()
+	var listOnly []superviseSignal
 	for _, g := range list {
 		if lead, handled, reachable := s.leaderRoute(g); handled { // never digestTo: a session is no conversation
 			if reachable {
@@ -170,10 +171,25 @@ func (s *Service) sendDigest(ctx context.Context) {
 				to = here.Main
 			}
 		}
+		if to == here.Main && s.listRoutineUpdates(here) && s.routineTaskUpdate(g) {
+			listOnly = append(listOnly, g)
+			continue
+		}
 		if _, ok := groups[to]; !ok {
 			order = append(order, to)
 		}
 		groups[to] = append(groups[to], g)
+	}
+	if len(listOnly) > 0 {
+		s.turnsTold(ctx, listOnly)
+		if len(order) == 0 && len(leaderOrder) == 0 {
+			b.mu.Lock()
+			if b.last.Equal(now) {
+				b.last = prev // No conversation turn used the shared delivery interval.
+			}
+			b.mu.Unlock()
+			return
+		}
 	}
 	delivered := false
 	for _, lead := range leaderOrder {
@@ -190,6 +206,26 @@ func (s *Service) sendDigest(ctx context.Context) {
 		}
 		b.mu.Unlock()
 	}
+}
+
+// Progress, delivery reports and ordinary pending reviews already live on the task.
+func (s *Service) routineTaskUpdate(g superviseSignal) bool {
+	switch g.Kind {
+	case sigReport:
+		return g.Report == upReportProgress || g.Report == upReportDone
+	case sigReview:
+		t, ok := s.todoNow(g.Todo)
+		if !ok || t.Supervision == nil {
+			return false
+		}
+		v := t.Supervision
+		if v.Round >= maxReworkRounds {
+			return false
+		}
+		a := v.AutoReview
+		return a == nil || a.Round != v.Round || (a.State != autoFailed && a.State != autoBlocking)
+	}
+	return false
 }
 
 // deliverDigest puts the signals list into conversation to (the main conversation, a leader or the background

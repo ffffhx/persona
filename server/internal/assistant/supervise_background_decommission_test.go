@@ -32,8 +32,8 @@ func TestBackgroundDecommissionedByDefault(t *testing.T) {
 		if s.backgroundOn(cfg) {
 			t.Fatalf("%s: backgroundOn must be false by default", name)
 		}
-		if !s.mainSupervisesOwnTasks(ctx) {
-			t.Fatalf("%s: mainSupervisesOwnTasks must be true by default", name)
+		if got, want := s.mainSupervisesOwnTasks(ctx), flag == nil; got != want {
+			t.Fatalf("%s: mainSupervisesOwnTasks = %v, want %v", name, got, want)
 		}
 		if got := s.ownSupervisor(cfg); got != "conv1" {
 			t.Fatalf("%s: ownSupervisor = %q, want conv1", name, got)
@@ -473,5 +473,73 @@ func TestBackgroundDecommission_RescuedSuperviseNotOverwrittenByLaterDigests(t *
 	}
 	if got := f.noticesTo(legacyBG); len(got) != 0 {
 		t.Fatalf("legacy BG must never be woken, got %q", got)
+	}
+}
+
+func TestMainRoutineSupervisionOff(t *testing.T) {
+	s, f, task := newSupervisedService(t)
+	ctx := context.Background()
+	off := false
+	setSettings(t, s, func(v *Settings) { v.MainSupervisesOwnTasks = &off })
+	sampleAt(t, s, 0)
+	if s.view(ctx, false).MainSupervisesOwnTasks {
+		t.Fatal("profile reports routine supervision is on")
+	}
+	// A completed turn without evidence for every criterion must remain on the list.
+	finishTurn(t, s, f, judgeWithChecks("live", false, true))
+	waitFor(t, "review signal handled", func() bool {
+		s.supervise.mu.Lock()
+		defer s.supervise.mu.Unlock()
+		return s.supervise.sent[task.ID+"|"+sigReview] != ""
+	})
+	// Wait for dispatch itself, including a possible send or queue, to finish.
+	s.supervise.dedupMu.Lock()
+	s.supervise.dedupMu.Unlock()
+	current := todoNow(s, task.ID)
+	if current.Supervision.State != reviewPending || current.DoneAt != nil || current.Supervision.PendingSince == nil {
+		t.Fatalf("expected a reviewable open task, got %+v", current.Supervision)
+	}
+	if sent := f.noticesTo("conv1"); len(sent) != 0 || s.queuedFor("conv1") != 0 {
+		t.Fatalf("ordinary review woke or queued main: %v", sent)
+	}
+	// A worker can still report a genuine blocker; a simultaneous delivery report
+	// must not be folded into the exception.
+	at := time.Now().Add(-time.Minute)
+	for _, kind := range []string{upReportDone, upReportBlocked} {
+		s.signal(superviseSignal{Todo: task.ID, Kind: sigReport, Report: kind, Key: kind, Detail: "test-report-" + kind, At: at})
+	}
+	waitFor(t, "blocked report on main", func() bool { return len(f.noticesTo("conv1")) == 1 })
+	if msg := f.noticesTo("conv1")[0]; !strings.Contains(msg, "test-report-blocked") || strings.Contains(msg, "signal=review") || strings.Contains(msg, "test-report-done") {
+		t.Fatalf("unexpected mixed digest: %s", msg)
+	}
+}
+
+func TestRoutineReviewExceptions(t *testing.T) {
+	s, _, task := newSupervisedService(t)
+	for _, tt := range []struct {
+		name    string
+		round   int
+		review  *AutoReview
+		routine bool
+	}{
+		{"ordinary", 0, nil, true},
+		{"clean review", 0, &AutoReview{State: autoClean}, true},
+		{"review failed", 0, &AutoReview{State: autoFailed}, false},
+		{"blocking findings", 1, &AutoReview{Round: 1, State: autoBlocking}, false},
+		{"old findings", 1, &AutoReview{State: autoBlocking}, true},
+		{"rework limit", maxReworkRounds, nil, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, _, err := s.updateSupervision(context.Background(), task.ID, func(v *Supervision) bool {
+				v.Round, v.AutoReview = tt.round, tt.review
+				return true
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := s.routineTaskUpdate(superviseSignal{Kind: sigReview, Todo: task.ID}); got != tt.routine {
+				t.Fatalf("routine = %t, want %t", got, tt.routine)
+			}
+		})
 	}
 }

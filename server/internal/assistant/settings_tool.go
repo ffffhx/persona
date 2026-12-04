@@ -249,11 +249,9 @@ func (s *Service) ownSettings() []ownSetting {
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.inboxSignalsOn(ctx)), nil },
 			set: s.setInboxSignals},
 		{Setting: Setting{Key: "assistant.main_supervises_own_tasks", Title: "The main chat supervises its own tasks", Actions: getSet,
-			About: "on (the default while the resident background supervisor LLM is decommissioned; stored false values also read " +
-				"back as true and route signals to the main conversation unless PERSONA_RESIDENT_BACKGROUND_SUPERVISOR=1 is set " +
-				"at hub startup): the main conversation gets supervision messages for tasks no leader supervises directly. " +
-				"Turning it on while the emergency rollback env is enabled immediately hot-disables the background supervisor " +
-				"and revokes its review authority",
+			About: "On: the main chat follows routine progress and reviews. Off: routine work stays on the task list, " +
+				"and the main chat receives blockers, decisions and failed or exhausted reviews. An explicitly enabled " +
+				"resident background supervisor can handle routine work while this setting is off.",
 			Value: "true or false"},
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.mainSupervisesOwnTasks(ctx)), nil },
 			set: s.setMainSupervisesOwnTasks},
@@ -790,8 +788,7 @@ func (s *Service) setMainSupervisesOwnTasks(ctx context.Context, v json.RawMessa
 	return s.setBoolSetting(ctx, v, s.mainSupervisesOwnTasks, "assistant.main_supervises_own_tasks is unchanged", func(l i18n.Lang, before, after string) string {
 		return i18n.T(l, "assistant-settings_tool.change_main_supervises_own_tasks", i18n.Args{"before": before, "after": after})
 	}, func(v *Settings) **bool { return &v.MainSupervisesOwnTasks },
-		"assistant.main_supervises_own_tasks is %v for the signals raised from now on (open tasks keep running; what the "+
-			"background supervisor was already sent it finishes).")
+		"assistant.main_supervises_own_tasks is %v for new task updates.")
 }
 
 func (s *Service) setBackgroundSupervisorKeepsContext(ctx context.Context, v json.RawMessage) (*ownChange, error) {

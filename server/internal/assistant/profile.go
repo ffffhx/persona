@@ -165,8 +165,8 @@ type Settings struct {
 	// runtimes) get the next message suggested by the suggest.next model after a turn (#4644, suggest_next.go). nil is
 	// off (the default).
 	NextSuggestions *bool `json:"next_suggestions,omitempty"`
-	// MainSupervisesOwnTasks: the main conversation follows up the tasks no leader supervises itself. nil is off (the
-	// default, #4927): the background supervisor does (supervise_background.go).
+	// MainSupervisesOwnTasks controls routine reviews in the main chat. When off, the
+	// task list tracks routine work and the main chat still receives exceptions.
 	MainSupervisesOwnTasks *bool `json:"main_supervises_own_tasks,omitempty"`
 	// BackgroundSupervisorKeepsContext: the background supervisor is one long conversation again from its next round,
 	// keeping each later round in context, as before #7315 (rounds already run from the first turn stay on their own
@@ -566,8 +566,7 @@ type assistantView struct {
 	InboxSignals bool `json:"inbox_signals"`
 	// NextSuggestions is in effect, like DoneNeedsDelivery.
 	NextSuggestions bool `json:"next_suggestions"`
-	// MainSupervisesOwnTasks is in effect, like DoneNeedsDelivery: false means the background supervisor follows up
-	// the tasks no leader supervises.
+	// MainSupervisesOwnTasks is the effective preference for routine supervision.
 	MainSupervisesOwnTasks bool `json:"main_supervises_own_tasks"`
 }
 
@@ -604,7 +603,7 @@ func (s *Service) view(ctx context.Context, withArchived bool, space ...string) 
 		AgentAutoNaming:              quietOn(v.AgentAutoNaming),
 		AgentAutoNamingMax:           agentNamingLimit(v),
 		AgentAutoNamingIntervalHours: agentNamingInterval(v),
-		InboxSignals:                 v.InboxSignals != nil && *v.InboxSignals, MainSupervisesOwnTasks: !s.backgroundOn(v),
+		InboxSignals:                 v.InboxSignals != nil && *v.InboxSignals, MainSupervisesOwnTasks: s.mainReviewsTasks(v),
 		NextSuggestions: v.NextSuggestions != nil && *v.NextSuggestions}
 	if d, ok := s.device(ctx, v.MachineID); ok {
 		out.Cwd = s.spaceCwd(d, sp)

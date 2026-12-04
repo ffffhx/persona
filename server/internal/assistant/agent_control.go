@@ -816,6 +816,12 @@ func (s *Service) reportNow(ctx context.Context, t Todo, machine, session, kind,
 		}
 	}
 	s.logf("task %s: %s reports %s", t.ID, short(session), kind)
+	if kind == upReportProgress || kind == upReportDone {
+		cfg := s.settings(ctx)
+		if s.listRoutineUpdates(cfg) && !s.agentSupervised(t) && s.digestTo(cfg, superviseSignal{Todo: t.ID, Kind: sigReport}) == cfg.Main {
+			return "Recorded on the task. Continue any remaining work; no supervisor reply is required.", nil
+		}
+	}
 	if kind == upReportProgress {
 		return "Noted for your supervisor: it reads it with its next supervision message. Go on with the work.", nil
 	}

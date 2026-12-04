@@ -1,7 +1,7 @@
 {
   "legacy": "Historical read status unverified",
   "unknown": "Status unverified",
-  "review": "Awaiting supervisor review",
+  "review": "Awaiting review",
   "parked": "On hold",
   "external": "Awaiting external review",
   "queued": "Queued",

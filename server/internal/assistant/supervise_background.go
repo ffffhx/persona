@@ -79,10 +79,22 @@ func (s *Service) backgroundOn(cfg Settings) bool {
 		s.residentBackgroundEnabled()
 }
 
-// mainSupervisesOwnTasks reports whether the main conversation follows up its own tasks (true by default while the
-// resident background supervisor LLM session is decommissioned).
+// An explicit preference also applies while the resident supervisor is disabled.
+// Keep the previous routing default for installations without a stored preference.
+func (s *Service) mainReviewsTasks(cfg Settings) bool {
+	if cfg.MainSupervisesOwnTasks != nil {
+		return *cfg.MainSupervisesOwnTasks
+	}
+	return !s.backgroundOn(cfg)
+}
+
+// An opted-in resident supervisor retains its main-chat fallback if it cannot start.
+func (s *Service) listRoutineUpdates(cfg Settings) bool {
+	return cfg.MainSupervisesOwnTasks != nil && !*cfg.MainSupervisesOwnTasks && !s.backgroundOn(cfg)
+}
+
 func (s *Service) mainSupervisesOwnTasks(ctx context.Context) bool {
-	return !s.backgroundOn(s.settings(ctx))
+	return s.mainReviewsTasks(s.settings(ctx))
 }
 
 // ownSupervisor returns the conversation that receives signals for tasks with no leader: cfg.Main while the resident

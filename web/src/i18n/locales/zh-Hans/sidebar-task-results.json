@@ -1,7 +1,7 @@
 {
   "legacy": "历史已读无法核实",
   "unknown": "状态待核实",
-  "review": "待督办复核",
+  "review": "待验收",
   "parked": "已搁置",
   "external": "待外部评审",
   "queued": "排队中",
