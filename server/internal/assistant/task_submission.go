@@ -28,10 +28,10 @@ type taskSubmission struct {
 }
 
 type submissionPart struct {
-	Machine, Session         string
-	At                       time.Time
-	Result, Link, Conflict   string
-	ClaimsLive, ClaimsMerged bool
+	Machine, Session                   string
+	At                                 time.Time
+	Result, Link, Conflict             string
+	ClaimsLive, ClaimsMerged, ClaimsCI bool
 }
 
 func submissionScope(t Todo) string {
@@ -105,7 +105,7 @@ func (s *Service) readTaskSubmissions(ctx context.Context, t Todo, work time.Tim
 			result = refs[0]
 		}
 		p := submissionPart{Machine: a.MachineID, Session: a.SessionID, At: at, Result: result, Link: submissionLink(refs, result),
-			Conflict: cmp.Or(c.Missing, c.Waiting), ClaimsLive: c.Deployed == proto.CloseoutYes, ClaimsMerged: c.Merged == proto.CloseoutYes}
+			Conflict: cmp.Or(c.Missing, c.Waiting), ClaimsLive: c.Deployed == proto.CloseoutYes, ClaimsMerged: c.Merged == proto.CloseoutYes, ClaimsCI: submissionClaimsCI(c.Verified)}
 		if err := s.recordTaskSubmission(ctx, t, p, work); err != nil {
 			s.logf("task %s: record closeout: %v", t.ID, err)
 			return
@@ -126,9 +126,15 @@ func submissionClaim(text string, positives, negatives []string) bool {
 	return false
 }
 
+func submissionClaimsCI(text string) bool {
+	return submissionClaim(text, []string{"ci passed", "ci green", "ci 通过", "ci通过", "ci 已通过", "ci 检查通过", "ci 全绿", "all checks passed", "checks pass"},
+		[]string{"not passed", "not all checks", "未通过", "尚未", "等待", "待确认"})
+}
+
 func submittedReport(machine, session, result string, evidence []string, at time.Time) submissionPart {
 	p := submissionPart{Machine: machine, Session: session, At: at, Result: result, Link: submissionLink(evidence, result)}
 	text := strings.Join(append([]string{result}, evidence...), "\n")
+	p.ClaimsCI = submissionClaimsCI(text)
 	p.ClaimsLive = submissionClaim(text, []string{"已上线", "已部署", "deployed to production"}, []string{"尚未", "未上线", "未部署", "not deployed", "未确认", "待确认"})
 	p.ClaimsMerged = submissionClaim(text, []string{"已合并", "pr merged", "pr was merged"}, []string{"未合并", "not merged"})
 	if c, _, ok := closeout.Parse(text); ok {
@@ -194,20 +200,22 @@ func (s *Service) submissionEvidence(ctx context.Context, t Todo, p submissionPa
 	if f != nil && f.HeadOID != "" {
 		switch {
 		case f.Checks == "failure":
-			hold = "PR 的 CI 检查失败"
-		case f.Review == "changes_requested":
-			hold = "PR 仍有要求修改的评审"
-		case f.Conflicts:
-			hold = "PR 仍有合并冲突"
+			facts = "CI 检查失败（" + short(f.HeadOID) + "，" + pr + "）"
+			if p.ClaimsCI || slices.ContainsFunc(t.Supervision.DoneWhen, submissionClaimsCI) {
+				hold = "交付说明或任务标准要求 CI 通过，PR 的 CI 检查失败"
+			}
 		case f.Checks == "success" && f.SuccessfulCheck:
 			facts = "CI 检查通过（" + short(f.HeadOID) + "，" + pr + "）"
+		}
+		if p.ClaimsMerged && f.State == "open" {
+			hold = "交付报告称已合并，PR 仍处于打开状态"
 		}
 	}
 	d := s.checkDeployed(probe, pr)
 	switch {
 	case d.State == deployIn:
 		facts = strings.TrimSpace(facts + " 已上线（Hub " + short(d.Hub) + "）")
-	case p.ClaimsLive && (d.State == deployOut || d.State == deployNotIn || d.State == deployUnmerged):
+	case p.ClaimsLive && d.State == deployOut:
 		hold = "交付报告称已上线，运行中的 Hub 未包含这项变更"
 	case p.ClaimsMerged && d.State == deployUnmerged:
 		hold = "交付报告称已合并，PR 仍未合并"
@@ -355,6 +363,14 @@ func (s *Service) completeSubmissionParts(ctx context.Context, t Todo, work time
 	reason := clip(strings.Join(results, "；"), 240)
 	direction, _ := s.conclusionDirection(ctx, "", t, *v)
 	taskURL := todoLink(s.webBase(ctx), t.ID)
+	// Persona renders the delivered copy's absolute path as a file link on the receiving computer.
+	if len(links) == 0 {
+		for _, file := range s.taskFilesNow(t.ID) {
+			if file.Error == "" && file.local() != "" {
+				links = append(links, file.local())
+			}
+		}
+	}
 	if len(links) == 0 && t.PRURL != "" {
 		links = append(links, t.PRURL)
 	}

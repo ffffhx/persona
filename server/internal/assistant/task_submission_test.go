@@ -80,7 +80,8 @@ func TestSubmissionUsesForgeAndRunningBuild(t *testing.T) {
 	}{
 		{"skipped checks", "success", false, false, false, "", ""},
 		{"successful CI", "success", true, true, false, "CI 检查通过", ""},
-		{"failed CI", "failure", false, false, false, "", "CI 检查失败"},
+		{"failed CI", "failure", false, false, false, "CI 检查失败", "CI 检查失败"},
+		{"delivered an investigation of failing CI", "failure", false, false, false, "CI 检查失败", ""},
 		{"contradictory deployment", "none", false, false, true, "", "未包含"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -89,7 +90,7 @@ func TestSubmissionUsesForgeAndRunningBuild(t *testing.T) {
 			s.deploy.cache = nil
 			s.deploy.forge = &statusForge{fakeForge: fakeForge{merged: true, sha: "7654321", contains: map[string]bool{hub: tc.live}},
 				status: TodoPRStatus{HeadOID: "7654321", Checks: tc.checks, SuccessfulCheck: tc.success}}
-			facts, hold := s.submissionEvidence(context.Background(), task, submissionPart{Link: url, ClaimsLive: tc.claim})
+			facts, hold := s.submissionEvidence(context.Background(), task, submissionPart{Link: url, ClaimsLive: tc.claim, ClaimsCI: tc.name == "failed CI"})
 			if !strings.Contains(facts, tc.want) || tc.want == "" && facts != "" || strings.Contains(facts, "已上线") != tc.live ||
 				!strings.Contains(hold, tc.conflict) || tc.conflict == "" && hold != "" {
 				t.Fatalf("facts %q, hold %q", facts, hold)
