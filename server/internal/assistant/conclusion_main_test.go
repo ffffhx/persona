@@ -654,3 +654,56 @@ func TestConclusionToMainChatQueuesWhenMainBusy(t *testing.T) {
 		t.Fatalf("delivered message mismatch: %q", f.noticesTo("conv1")[0])
 	}
 }
+
+func TestAutoAcceptedTaskNotifiesMainWithRoutineSupervisionOff(t *testing.T) {
+	for _, busy := range []bool{false, true} {
+		name := "idle"
+		if busy {
+			name = "busy"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, f, task := newSupervisedService(t)
+			off := false
+			setSettings(t, s, func(v *Settings) { v.MainSupervisesOwnTasks = &off })
+			sampleAt(t, s, 0)
+			main := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
+			if busy {
+				main.Status = proto.StatusWorking
+			}
+			f.setSessions("server", main)
+			finishTurn(t, s, f, judgeWithChecks("live", true, true))
+			if busy {
+				waitFor(t, "completed task queued", func() bool { return s.queuedFor("conv1") == 1 })
+				if n := len(f.noticesTo("conv1")); n != 0 {
+					t.Fatalf("interrupted a busy main chat with %d messages", n)
+				}
+				main.Status = proto.StatusIdle
+				f.setSessions("server", main)
+				s.drainRelays("server", []proto.Session{main})
+			}
+			waitFor(t, "one task result in main", func() bool { return len(f.noticesTo("conv1")) == 1 })
+			text := f.noticesTo("conv1")[0]
+			notice := prompts.ParseInjected(text)
+			if notice == nil || notice.Kind != proto.InjectedTaskNotice || notice.State != "done" || notice.Title != task.Title {
+				t.Fatalf("not a visible completion: %s", text)
+			}
+			for _, want := range []string{"PR 已合并并上线", "https://github.com/example/app/pull/7", "Hub 已逐项核对通过"} {
+				if !strings.Contains(text, want) {
+					t.Fatalf("missing %q: %s", want, text)
+				}
+			}
+			cur := todoNow(s, task.ID)
+			if cur.DoneAt == nil || cur.Supervision.State != reviewAccepted {
+				t.Fatal("sent before acceptance")
+			}
+			if s.deliverConclusionToMain(context.Background(), "", cur, *cur.Supervision, conclusionInput{AutoChecked: true}) ||
+				len(f.noticesTo("conv1")) != 1 || s.queuedFor("conv1") != 0 {
+				t.Fatal("duplicate conclusion")
+			}
+			cur.Origin = "private-side-chat"
+			if _, ok := s.shouldDeliverConclusionToMain(context.Background(), "", cur, *cur.Supervision, true); ok {
+				t.Fatal("side chat result exposed in main")
+			}
+		})
+	}
+}

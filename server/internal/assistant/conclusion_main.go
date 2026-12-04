@@ -11,20 +11,17 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
-// taskConclusionTool marks a brief accepted-task conclusion relayed back to the main conversation when the background
-// supervisor or a leader conversation closes a task (conclusion_main.go); relayMsg.From is the todo id.
+// taskConclusionTool marks an accepted task's short result for the main conversation.
 const taskConclusionTool = "task_conclusion"
 
 // mainConclusionSendTimeout bounds the immediate delivery attempt into the main conversation before falling back to
 // the durable relay queue (relayOrQueue).
 const mainConclusionSendTimeout = 15 * time.Second
 
-// shouldDeliverConclusionToMain reports whether an accepted task_review from conversation self should also deliver a
-// concise conclusion message to the main conversation: for supervised tasks owned by the main conversation, the
-// background supervisor, or a leader conversation (assistant.leaders), when accepted by the background supervisor or
-// a leader conversation (never when the main conversation reviewed it itself, never for side-conversation tasks, never
-// for task-leader agent worker sub-tasks, and never for manually created or unsupervised to-dos).
-func (s *Service) shouldDeliverConclusionToMain(ctx context.Context, self string, t Todo, v Supervision) (string, bool) {
+// Route verified results from the Hub, a leader or the resident supervisor to the
+// current main chat. Side conversations and a leader agent's worker tasks have
+// their own audience. The main chat already saw reviews it performed itself.
+func (s *Service) shouldDeliverConclusionToMain(ctx context.Context, self string, t Todo, v Supervision, autoChecked bool) (string, bool) {
 	cfg := s.settings(ctx)
 	if cfg.Main == "" || cfg.MachineID == "" || self == cfg.Main {
 		return "", false
@@ -34,6 +31,16 @@ func (s *Service) shouldDeliverConclusionToMain(ctx context.Context, self string
 	}
 	if s.isLeaderRef(v.Supervisor) {
 		return "", false
+	}
+	if autoChecked {
+		// Only report top-level work belonging to the main chat or one of its leaders.
+		// A side conversation keeps its own results, even when main supervises it.
+		if t.DoneAt == nil || v.State != reviewAccepted ||
+			(t.Origin != cfg.Main && !s.isLeader(ctx, t.Origin)) ||
+			(v.Supervisor != "" && v.Supervisor != cfg.Main && !s.isLeader(ctx, v.Supervisor)) {
+			return "", false
+		}
+		return cfg.Main, true
 	}
 	switch {
 	case s.backgroundSupervises(ctx, self, t):
@@ -125,20 +132,21 @@ func (s *Service) mainConclusionText(ctx context.Context, t Todo, direction stri
 		taskLink = ""
 	}
 	return prompts.RenderTaskConclusion(prompts.TaskConclusion{
-		Direction: direction,
-		ByLeader:  byLeader,
-		Title:     clip(oneLine(t.Title), 80),
-		Outcome:   outcome,
-		Reason:    reason,
-		Link:      link,
-		TaskLink:  taskLink,
+		Direction:   direction,
+		ByLeader:    byLeader,
+		AutoChecked: in.AutoChecked,
+		Title:       clip(oneLine(t.Title), 80),
+		Outcome:     outcome,
+		Reason:      reason,
+		Link:        link,
+		TaskLink:    taskLink,
 	})
 }
 
 // deliverConclusionToMain delivers a concise accepted-task conclusion to the main conversation via the internal relay
 // channel (relayOrQueue), at most once per task. Returns true when it claimed and sent/queued the message.
 func (s *Service) deliverConclusionToMain(ctx context.Context, self string, t Todo, v Supervision, in conclusionInput) bool {
-	main, ok := s.shouldDeliverConclusionToMain(ctx, self, t, v)
+	main, ok := s.shouldDeliverConclusionToMain(ctx, self, t, v, in.AutoChecked)
 	if !ok {
 		return false
 	}

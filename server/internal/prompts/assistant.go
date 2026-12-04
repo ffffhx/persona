@@ -755,13 +755,14 @@ func RenderTaskEnded(n TaskEnded) string { return render("assistant/task_ended",
 // or a leader conversation closed it: direction/source attribution, one-sentence result and key links (at most 5 lines),
 // without repeating the card's full text or criteria list.
 type TaskConclusion struct {
-	Direction string // direction / leader name (or main/background source label)
-	ByLeader  bool   // true when a leader conversation accepted it; false for the background supervisor
-	Title     string
-	Outcome   string // done | cannot
-	Reason    string
-	Link      string // PR or primary delivery link
-	TaskLink  string // task page link when distinct from Link
+	AutoChecked bool   // the Hub verified the criteria and closed the task
+	Direction   string // direction / leader name (or main/background source label)
+	ByLeader    bool   // true when a leader conversation accepted it; false for the background supervisor
+	Title       string
+	Outcome     string // done | cannot
+	Reason      string
+	Link        string // PR or primary delivery link
+	TaskLink    string // task page link when distinct from Link
 }
 
 func RenderTaskConclusion(c TaskConclusion) string { return render("assistant/task_conclusion", c) }

@@ -167,9 +167,11 @@ func (s *Service) judgeClose(ctx context.Context, t Todo, key, reason string, c 
 		defer cancel()
 		result := s.recordBriefResult(ctx, t, checks, nil, reviewerJudge, reviewAccepted)
 		_, _ = s.appendFeed(ctx, t.Origin, feedReview, t.ID, reviewFeedBody{Title: t.Title, Verdict: reviewAccepted, Note: note, Checks: checks, Result: result})
-		if cur, ok := s.todoNow(t.ID); ok && closed {
-			s.askConclusion(ctx, cur, conclusionInput{Outcome: outcomeDone, Reason: reason, Note: note, Checks: checks,
-				Verified: supervisorVerified(cur)}) // checked by the judge: told, not left for the owner (#3356)
+		if cur, ok := s.todoNow(t.ID); ok && closed && cur.Supervision != nil && cur.DoneAt != nil {
+			in := conclusionInput{Outcome: outcomeDone, Reason: reason, Note: note, Checks: checks,
+				Verified: supervisorVerified(cur), AutoChecked: true}
+			s.deliverConclusionToMain(ctx, "", cur, *cur.Supervision, in)
+			s.askConclusion(ctx, cur, in)
 		}
 	}()
 	s.logf("task %s: closed by the judge, its check passed (%d criteria, live; work %s)", t.ID, len(checks), key)
