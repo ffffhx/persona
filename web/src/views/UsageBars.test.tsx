@@ -152,6 +152,19 @@ describe("the sidebar's usage strip", () => {
     expect(renderToStaticMarkup(<UsageBars accounts={[kept]} now={NOW} />)).toContain("数据已过期");
     expect(renderToStaticMarkup(<UsageBars accounts={[{ ...kept, stale_at: iso(60_000) }]} now={NOW} />)).not.toContain("数据已过期");
   });
+  it("renders muted sample status, account dividers, and company-funded rows in the sidebar strip", () => {
+    const a = account("a", 10, 20, { probe: { at: iso(-60_000), refresh_seconds: 1800 } });
+    const html = renderToStaticMarkup(
+      <UsageBars
+        accounts={[a]}
+        company={[{ id: "corp-codex", note: "TeamPlan", badge: "公司付费" }]}
+        now={NOW}
+      />,
+    );
+    expect(html).toMatch(/<small[^>]*text-ink-3[^>]*>上次采样/);
+    expect(html).toContain('data-usage-company="corp-codex"');
+    expect(html).toContain("公司付费");
+  });
 });
 
 describe("the popover", () => {

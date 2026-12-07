@@ -6,8 +6,9 @@ import { formatDate, t as tr } from "../i18n";
 import { balanceTone, formatBalanceAmount, liveAccounts, remainingPercent, remainingTone, resetLabel, sampleAge, sidebarWindows, sourceNames, topAccounts, useUsageWindows, windowKey, type RemainingTone, type UnconnectedProvider, type UsageAccount, type UsageWindow } from "../lib/usage-windows";
 import { cx, useNow } from "../ui/atoms";
 import { lazyOverlay } from "./LazyOverlay";
+import type { CompanyQuotaEntry } from "./UsageUnconnected";
 
-const UsagePopover = lazyOverlay<{ accounts: UsageAccount[]; now?: number; unconnected?: readonly UnconnectedProvider[]; onClose: () => void }>(() => import("./UsagePopover").then((m) => m.UsagePopover));
+const UsagePopover = lazyOverlay<{ accounts: UsageAccount[]; now?: number; unconnected?: readonly UnconnectedProvider[]; companyLaunchers?: readonly CompanyQuotaEntry[]; onClose: () => void }>(() => import("./UsagePopover").then((m) => m.UsagePopover));
 let loadedExtras: typeof import("./UsageUnconnected") | undefined;
 
 const percent = (p: number) => Math.min(100, Math.max(0, p));
@@ -81,9 +82,11 @@ const probeReasons: Readonly<Record<string, string>> = {
 };
 
 const EMPTY_UNCONNECTED: readonly UnconnectedProvider[] = [];
+const EMPTY_COMPANY: readonly CompanyQuotaEntry[] = [];
+const COMPANY_BADGE_STYLE = { backgroundColor: "color-mix(in srgb, currentColor 12%, transparent)" } as const;
 
 /** The sidebar's strip. `accounts` as the hub gave them; `unconnected` lists active providers without usage data yet. */
-export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now: fixed }: { accounts: UsageAccount[]; unconnected?: readonly UnconnectedProvider[]; now?: number }) {
+export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, company = EMPTY_COMPANY, now: fixed }: { accounts: UsageAccount[]; unconnected?: readonly UnconnectedProvider[]; company?: readonly CompanyQuotaEntry[]; now?: number }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const tick = useNow(30_000, fixed === undefined);
@@ -105,42 +108,51 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now: fixe
     };
   }, [open]);
 
-  if (!top.length && !unconnected.length) return null;
+  if (!top.length && !unconnected.length && !company.length) return null;
   return (
-    <div ref={ref} className="relative shrink-0 px-2.5 pb-2.5 pt-1" data-usage-bars>
-      {open && <UsagePopover accounts={accounts} now={fixed} unconnected={unconnected} onClose={() => setOpen(false)} />}
+    <div ref={ref} className="relative shrink-0 px-2.5 pb-2 pt-1" data-usage-bars>
+      {open && <UsagePopover accounts={accounts} now={fixed} unconnected={unconnected} companyLaunchers={company.length ? company : undefined} onClose={() => setOpen(false)} />}
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-haspopup="dialog"
         aria-expanded={open}
         title={tr("usage.title")}
-        className="touch-hit flex w-full flex-col gap-2 rounded-control px-2.5 py-2 text-left shadow-hairline transition-colors hover:bg-hover"
+        className="touch-hit flex w-full flex-col gap-1.5 rounded-control bg-surface px-2.5 py-2 text-left shadow-hairline transition-colors hover:bg-hover"
       >
-        {top.map((a) => {
+        {top.map((a, i) => {
           const from = sourceNames(a);
           const status = probeText(a, now);
           const title = [from.length ? tr("usage.sources_title", { sources: from.join(" · ") }) : "", a.stale ? tr("usage.stale_title") : ""].filter(Boolean).join(" · ");
+          const rowClass = cx("flex flex-col gap-1", i > 0 && "border-t border-line pt-1.5", a.stale && "opacity-60");
+          const statusEl = status && (
+            <small className={cx("block text-[10.5px] leading-tight text-ink-3", !a.stale && !a.probe?.reason && "truncate")}>{status}</small>
+          );
           if (!a.windows.length && a.balance) {
             const amount = formatBalanceAmount(a.balance, a.balance.total);
             const tone = balanceTone(a.balance);
             return (
-              <span key={a.id} data-usage-balance={a.id} className={cx("flex flex-col gap-1", a.stale && "opacity-60")} title={title || undefined}>
-                <span className="flex items-baseline gap-2">
-                  <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink-3">{a.name}</span>
-                  <span className={cx("shrink-0 text-[11.5px] tabular-nums", TONE_TEXT[tone])}>
+              <span key={a.id} data-usage-balance={a.id} className={rowClass} title={title || undefined}>
+                <span className="flex items-center gap-1.5">
+                  <span aria-hidden className={cx("h-2 w-2 shrink-0 rounded-full", TONE_BG[tone])} />
+                  <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-ink">{a.name}</span>
+                  <span className={cx("shrink-0 text-[11.5px] font-medium tabular-nums", TONE_TEXT[tone])}>
                     {a.balance.available ? tr("usage.balance_remaining", { amount }) : tr("usage.balance_unavailable")}
                   </span>
                 </span>
-                {status && <small>{status}</small>}
+                {statusEl}
               </span>
             );
           }
           const wins = sidebarWindows(a);
+          const dotTone = wins.length ? remainingTone(Math.min(...wins.map((w) => remainingPercent(w.used_percent)))) : "green";
           return (
-            <span key={a.id} data-usage-account={a.id} className={cx("flex flex-col gap-1", a.stale && "opacity-60")} title={title || undefined}>
-              <span className="truncate text-[11.5px] font-medium leading-tight text-ink-2">{a.name}</span>
-              {status && <small>{status}</small>}
+            <span key={a.id} data-usage-account={a.id} className={rowClass} title={title || undefined}>
+              <span className="flex items-center gap-1.5">
+                <span aria-hidden className={cx("h-2 w-2 shrink-0 rounded-full", TONE_BG[dotTone])} />
+                <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium leading-tight text-ink">{a.name}</span>
+              </span>
+              {statusEl}
               <span className="flex flex-col gap-1">
                 {wins.map((w) => {
                   const rem = remainingPercent(w.used_percent);
@@ -154,13 +166,13 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now: fixe
                   return (
                     <span key={windowKey(w)} data-usage-window={w.label} data-usage-model={w.model || undefined} className="flex flex-col gap-0.5">
                       <span className="flex items-baseline gap-1.5 text-[11px] leading-tight">
-                        <span className="min-w-0 truncate text-ink-3" title={w.model ? windowText : undefined}>
+                        <span className="min-w-0 truncate font-mono text-[10.5px] text-ink-3" title={w.model ? windowText : undefined}>
                           {windowText}
                         </span>
-                        <span className={cx("shrink-0 tabular-nums", TONE_TEXT[tone])}>{tr("usage.remaining_compact", { percent: shown(rem) })}</span>
-                        {reset && <span className="ml-auto shrink-0 text-right text-[10.5px] text-ink-3">{reset}</span>}
+                        <span className={cx("shrink-0 font-medium tabular-nums", TONE_TEXT[tone])}>{tr("usage.remaining_compact", { percent: shown(rem) })}</span>
+                        {reset && <span className="ml-auto shrink-0 text-right text-[10.5px] tabular-nums text-ink-3">{reset}</span>}
                       </span>
-                      {detail && <small>{detail}</small>}
+                      {detail && <small className="block text-[10.5px] leading-tight text-ink-3">{detail}</small>}
                       <Meter used={w.used_percent} label={label} />
                     </span>
                   );
@@ -169,8 +181,24 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now: fixe
             </span>
           );
         })}
+        {company.map((entry, i) => (
+          <span
+            key={`c:${entry.id}`}
+            data-usage-company={entry.id}
+            className={cx("flex items-center gap-1.5", (top.length > 0 || i > 0) && "border-t border-line pt-1.5")}
+            title={entry.note || undefined}
+          >
+            <span aria-hidden className="h-2 w-2 shrink-0 rounded-full bg-accent" />
+            <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-ink">{entry.id}</span>
+            {entry.badge && (
+              <span className="shrink-0 rounded-full px-1.5 py-0.5 text-[10.5px] font-medium text-accent-ink" style={COMPANY_BADGE_STYLE}>
+                {entry.badge}
+              </span>
+            )}
+          </span>
+        ))}
         {unconnected.slice(0, Math.max(0, 4 - top.length)).map((p) => (
-          <span key={`_${p.id}`} data-usage-unconnected={p.id} className="flex items-baseline gap-2 text-xs text-ink-3">
+          <span key={`_${p.id}`} data-usage-unconnected={p.id} className="flex items-baseline gap-2 border-t border-line pt-1.5 text-xs text-ink-3">
             <span className="min-w-0 flex-1 truncate">{p.title}</span>
             <span className="shrink-0">{tr("usage.not_connected")}</span>
           </span>
@@ -188,6 +216,7 @@ export function SidebarUsage() {
 function SidebarUsageInner({ accounts }: { accounts: UsageAccount[] }) {
   const [extras, setExtras] = useState(loadedExtras);
   const [unconnected, setUnconnected] = useState(EMPTY_UNCONNECTED);
+  const [company, setCompany] = useState(EMPTY_COMPANY);
   useEffect(() => {
     if (extras) return;
     void import("./UsageUnconnected").then((m) => {
@@ -197,8 +226,8 @@ function SidebarUsageInner({ accounts }: { accounts: UsageAccount[] }) {
   }, [extras]);
   return (
     <>
-      {extras && <extras.UsageUnconnected accounts={accounts} onChange={setUnconnected} />}
-      <UsageBars accounts={accounts} unconnected={unconnected} />
+      {extras && <extras.UsageUnconnected accounts={accounts} onChange={setUnconnected} onCompany={setCompany} />}
+      <UsageBars accounts={accounts} unconnected={unconnected} company={company} />
       {extras && <extras.UsageRefresh />}
     </>
   );
