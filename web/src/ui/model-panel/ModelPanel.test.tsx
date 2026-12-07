@@ -207,17 +207,52 @@ describe("assistant launcher groups", () => {
     expect(onPick).toHaveBeenLastCalledWith({provider, model: "gemini-4-carbon-medium", effort: "medium"});
   });
 
-  it("pins the active launcher above recent launchers and groups AGY under one heading", async () => {
+  it("pins the active launcher above recent launchers and groups every engine under a unified heading", async () => {
     localStorage.setItem(panelStoreKey("assistant", "recent"), JSON.stringify([{ provider: "codex", model: "gpt-5.5" }]));
     await openAssistant();
     expect(launchers().map((el) => el.dataset.panelLauncher)).toEqual(["claude", "codex", "agy-pro", "agy-ultra", "agy"]);
     expect(launchers().filter((el) => el.getAttribute("aria-expanded") === "true")).toEqual([launcher("claude")]);
+    const engineGroups = [...document.querySelectorAll<HTMLElement>("[data-panel-engine-group]")];
+    expect(engineGroups.map((el) => [el.dataset.panelEngineGroup, el.getAttribute("aria-label"), el.querySelectorAll("[data-panel-launcher]").length])).toEqual([
+      ["claude", "Claude Code", 1],
+      ["codex", "Codex", 1],
+      ["agy", "AGY", 3],
+    ]);
+    expect(engineGroups[0].className).not.toContain("border-t");
+    expect(engineGroups[1].className).toContain("border-t");
+    expect(engineGroups[2].className).toContain("border-t");
     const group = document.querySelector('[role="group"][aria-label="AGY"]')!;
     expect(group.querySelectorAll("[data-panel-launcher]")).toHaveLength(3);
     expect(launcher("agy").textContent).toContain("默认");
     expect(launcher("agy").textContent).toContain("Pro 配置");
     expect(launcher("agy-ultra").textContent).toContain("Ultra 配置");
     expect(group.textContent).not.toContain("existing-model");
+    const quick = document.querySelector<HTMLElement>("[data-panel-quick]")!;
+    expect(quick.className).toContain("border-t");
+    expect(quick.className).not.toContain("border-b");
+    expect(quick.textContent).toContain("最近与收藏");
+  });
+
+  it("groups same-engine launchers together, handles custom AGY IDs, and matches engine group names in search", async () => {
+    const deepseek: PanelProvider = {
+      id: "deepseek",
+      name: "DeepSeek",
+      engine: "claude",
+      models: [{ id: "deepseek-v4-pro", name: "deepseek-v4-pro[1m]", efforts: [] }],
+    };
+    const customAgy: PanelProvider = { ...agy("agy-team"), name: "Team AGY" };
+    await openAssistant({
+      providers: [agy("agy-ultra"), codex(), deepseek, claude(), customAgy],
+      state: { current: { provider: "agy-ultra", model: "gemini" }, recommended: ["agy-ultra"] },
+    });
+    const engineGroups = [...document.querySelectorAll<HTMLElement>("[data-panel-engine-group]")];
+    expect(engineGroups.map((el) => [el.getAttribute("aria-label"), [...el.querySelectorAll<HTMLElement>("[data-panel-launcher]")].map((l) => l.dataset.panelLauncher)])).toEqual([
+      ["AGY", ["agy-ultra", "agy-team"]],
+      ["Codex", ["codex"]],
+      ["Claude Code", ["deepseek", "claude"]],
+    ]);
+    type(search(), "Claude Code");
+    expect(launchers().map((el) => el.dataset.panelLauncher)).toEqual(["deepseek", "claude"]);
   });
 
   it("opens the active AGY variant when the launcher arrives before its current model", async () => {

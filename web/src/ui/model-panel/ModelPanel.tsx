@@ -585,7 +585,18 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, currentLa
     );
   };
   const quickGroup = !searching && quick.length > 0 && (
-    <div role="group" aria-label={t("ui-modelpanel.quick_picks")} data-panel-quick className="relative mb-1 border-b border-line pb-1">
+    <div
+      role="group"
+      aria-label={t("ui-modelpanel.quick_picks")}
+      data-panel-quick
+      className={cx("relative", assistant ? "mt-1.5 border-t border-line pt-1.5" : "mb-1 border-b border-line pb-1")}
+    >
+      {assistant && (
+        <div className="flex items-center gap-1.5 px-3 py-1 text-label font-medium text-ink-3">
+          <span>{t("ui-modelpanel.quick_picks")}</span>
+          <CountBadge dense tone="neutral" count={quick.length} label={false} />
+        </div>
+      )}
       {quick.map(renderRow)}
     </div>
   );
@@ -698,14 +709,21 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, currentLa
                           {s.rows.map(renderRow)}
                         </div>
                       ))}
-                    {assistant ? groups.map(({ key, sections: members }) => key === "family:agy" ? (
-                      <div key={key} role="group" aria-label="AGY">
-                        <div className="flex items-center gap-2 px-3 py-1.5 text-meta font-medium">AGY
+                    {assistant ? groups.map(({ key, engine, label, sections: members }, index) => (
+                      <div
+                        key={key}
+                        role="group"
+                        aria-label={label}
+                        data-panel-engine-group={engine}
+                        className={cx(index > 0 && "mt-1.5 border-t border-line pt-1.5")}
+                      >
+                        <div className="flex items-center gap-1.5 px-3 py-1 text-label font-medium text-ink-3">
+                          <span>{label}</span>
                           <CountBadge dense tone="neutral" count={members.length} label={false} />
                         </div>
                         {members.map(renderSection)}
                       </div>
-                    ) : members.map(renderSection)) : searching ? (
+                    )) : searching ? (
                       <>
                         {matches.map((p) => (
                           <LauncherRow

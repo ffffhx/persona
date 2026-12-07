@@ -1,5 +1,6 @@
 // The on-demand launcher column reuses the existing setup and family projection (#10249).
 import { t } from "../i18n";
+import { agentId, agentName } from "./agent-kind";
 import { matches } from "./launcher-models";
 import { panelSections, sameSetup, type SectionsInput, type PanelProvider, type PanelSection, type PanelRow } from "./model-panel";
 
@@ -27,25 +28,46 @@ export function agyVariant(p: PanelProvider) {
   }
 }
 
-/** Preserve wire IDs and the catalog's model order inside each launcher. */
-export function assistantLauncherGroups(input: ColumnInput, current?: string) {
+export interface AssistantLauncherGroup {
+  key: string;
+  engine: string;
+  label: string;
+  sections: PanelSection[];
+}
+
+/** Display title for an assistant engine group: AGY stays short, other engines use their canonical agent name. */
+export function assistantEngineLabel(engine: string, label?: string): string {
+  const id = agentId(engine);
+  if (id === "agy") return "AGY";
+  return agentName(id, label);
+}
+
+/** Group every assistant launcher by its engine, preserving wire IDs and each launcher's catalog order. */
+export function assistantLauncherGroups(input: ColumnInput, current?: string): AssistantLauncherGroup[] {
   const priority = [current, ...input.recent.map((r) => r.provider)];
   const rank = (p: PanelProvider) => {
     const index = priority.indexOf(p.id);
     return index < 0 ? priority.length : index;
   };
-  const groups = new Map<string, PanelSection[]>();
+  const groups = new Map<string, AssistantLauncherGroup>();
   const query = input.query.trim();
   const providers = [...input.providers].sort((a, b) => rank(a) - rank(b));
   const candidates = providers.map((p) => {
+    const engine = agentId(p.engine);
+    const label = assistantEngineLabel(engine, p.engineLabel);
     const variant = agyVariant(p);
-    const searchTerms = [p.id, p.engine, ...(variant ? ["AGY", variant.name, t("ui-modelpanel.agy_profile", { profile: variant.profile })] : [])];
+    const searchTerms = [
+      p.id,
+      p.engine,
+      label,
+      ...(variant ? [variant.name, t("ui-modelpanel.agy_profile", { profile: variant.profile })] : []),
+    ];
     const section = launcherSection(input, query ? { ...p, searchTerms } : p, query);
     const matched = matches([p.name, ...searchTerms], query) || section.rows.some((r) => r.kind !== "typed");
-    return { section, matched, key: variant ? "family:agy" : section.key };
+    return { section, matched, key: `engine:${engine}`, engine, label };
   });
   const hasMatch = query && candidates.some((c) => c.matched);
-  for (const { section, matched, key } of candidates) {
+  for (const { section, matched, key, engine, label } of candidates) {
     if (query && !matched && (hasMatch || !section.rows.length)) continue;
     // A typed ID is a fallback only when no listed model or launcher matched.
     if (hasMatch) {
@@ -53,14 +75,20 @@ export function assistantLauncherGroups(input: ColumnInput, current?: string) {
       // A search shows all matches directly inside the launcher, including older versions.
       section.blocks = undefined;
     }
-    const members = groups.get(key) ?? [];
-    members.push(section);
-    groups.set(key, members);
+    const existing = groups.get(key);
+    if (existing) existing.sections.push(section);
+    else groups.set(key, { key, engine, label, sections: [section] });
   }
-  return [...groups].map(([key, sections]) => {
-    if (key === "family:agy") sections.sort((a, b) =>
-      rank(a.provider!) - rank(b.provider!) || agyVariant(a.provider!)!.order - agyVariant(b.provider!)!.order);
-    return { key, sections };
+  return [...groups.values()].map((group) => {
+    if (group.engine === "agy") {
+      group.sections.sort(
+        (a, b) =>
+          rank(a.provider!) - rank(b.provider!) ||
+          (agyVariant(a.provider!)?.order ?? Number.MAX_SAFE_INTEGER) -
+            (agyVariant(b.provider!)?.order ?? Number.MAX_SAFE_INTEGER),
+      );
+    }
+    return group;
   });
 }
 
