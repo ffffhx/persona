@@ -760,3 +760,30 @@ func TestMainChatPickerHidesWhatFailed(t *testing.T) {
 		t.Fatalf("the main chat's menu still hides the fixed launcher: %v", names)
 	}
 }
+
+// Pruning stale records for launchers no longer in healthLaunchers (e.g. runtime-sourced launchers) must persist to
+// the store even when no new probe writes a record, so removed entries do not come back after a manager restart.
+func TestCheckMachinePrunePersistsToStore(t *testing.T) {
+	s, f := launcherHealthHub(t)
+	ctx := context.Background()
+	s.recordHealth(ctx, "l4", "agy-pro", healthResult{
+		err:    "Individual quota reached. Resets in 1h.",
+		source: healthSourceSession,
+	})
+	// agy-pro is runtime-sourced and therefore excluded from healthLaunchers(); checkMachine should prune and persist it.
+	f.launcherList = []proto.Launcher{{Name: "work"}, {Name: "agy-pro", Source: "runtime"}}
+	postJSON(t, s, "/api/v1/launchers/health/check?machine=l4&launcher=agy-pro")
+
+	if _, ok := s.launcherHealth(ctx, "l4", "agy-pro"); ok {
+		t.Fatal("agy-pro still present in memory after checkMachine prune")
+	}
+	var stored healthStore
+	if _, err := s.store().Setting(ctx, launchersHealthKey, &stored); err != nil {
+		t.Fatalf("read persisted launchers.health: %v", err)
+	}
+	for _, r := range stored.Records {
+		if r.Machine == "l4" && r.Launcher == "agy-pro" {
+			t.Fatalf("pruned agy-pro record was not persisted out of store: %+v", r)
+		}
+	}
+}
