@@ -42,12 +42,43 @@ export interface LauncherHealthRecord {
   checked_at?: string;
   fails?: number;
   resets_at?: string;
+  limit_resets?: Record<string, string>;
   blocked_reason?: string;
   source?: string;
 }
 
+const HEALTH_STALE_MS = 6 * 3600_000;
+const HEALTH_LIMIT_MAX_MS = 8 * 24 * 3600_000;
+
+/** Mirrors server LauncherHealth.unusable(): a failing/blocked record stops alerting once its usage-limit reset has
+ *  passed, or (when no future reset applies) once checked_at is older than healthStale (6h). Single-arg wrapper keeps
+ *  Array.prototype.filter(launcherFailing) safe from passing the array index as `now`. */
+export function launcherFailingAt(
+  r: Pick<LauncherHealthRecord, "state" | "kind" | "checked_at" | "resets_at" | "limit_resets">,
+  now: number,
+): boolean {
+  if (r.state !== "failing" && r.state !== "blocked") return false;
+  const checkedAt = r.checked_at ? Date.parse(r.checked_at) : NaN;
+  const hasChecked = Number.isFinite(checkedAt);
+  const withinMax = (t: number) => !hasChecked || t - checkedAt <= HEALTH_LIMIT_MAX_MS;
+  if (r.kind === "usage_limit") {
+    const resetAt = r.resets_at ? Date.parse(r.resets_at) : NaN;
+    if (Number.isFinite(resetAt) && withinMax(resetAt)) return now < resetAt;
+    if (r.limit_resets) {
+      for (const v of Object.values(r.limit_resets)) {
+        const t = Date.parse(v);
+        if (Number.isFinite(t) && now < t && withinMax(t)) return true;
+      }
+    }
+  }
+  if (hasChecked) return now - checkedAt < HEALTH_STALE_MS;
+  return true;
+}
+
 /** A record that says the launcher does not work on its computer now. */
-export const launcherFailing = (r: Pick<LauncherHealthRecord, "state">): boolean => r.state === "failing" || r.state === "blocked";
+export const launcherFailing = (
+  r: Pick<LauncherHealthRecord, "state" | "kind" | "checked_at" | "resets_at" | "limit_resets">,
+): boolean => launcherFailingAt(r, Date.now());
 
 export interface AlertInput {
   machine: Machine;

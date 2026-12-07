@@ -140,11 +140,16 @@ func (s *Service) checkMachine(ctx context.Context, d Device, cfg healthConfig, 
 	}
 	b := &s.health
 	b.mu.Lock()
+	pruned := false
 	for key, r := range b.recs {
 		if r.Machine == d.ID && !slices.Contains(names, r.Launcher) {
 			delete(b.recs, key)
 			delete(b.recheckAt, key)
+			pruned = true
 		}
+	}
+	if pruned {
+		s.healthSaveLocked(ctx)
 	}
 	b.mu.Unlock()
 	var out []LauncherHealth

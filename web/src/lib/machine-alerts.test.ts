@@ -2,7 +2,7 @@
 // explains itself (pending, never connected, its assistant offline); the cards' order (the apps' MachineConcern);
 // and how far apart two builds are.
 import { describe, expect, it } from "vitest";
-import { alertLabel, buildGap, buildTime, concernOf, gapText, machineAlerts, offlineReason, orderMachines, worst, type MachineAlert } from "./machine-alerts";
+import { alertLabel, buildGap, buildTime, concernOf, gapText, launcherFailing, launcherFailingAt, machineAlerts, offlineReason, orderMachines, worst, type MachineAlert } from "./machine-alerts";
 import type { Machine, MachineMetrics } from "./types";
 
 const GB = 1024 ** 3;
@@ -118,5 +118,48 @@ describe("builds", () => {
     expect(gapText(-5 * 3600_000)).toBe("5 小时");
     expect(gapText(10_000)).toBe("1 分钟");
     expect(buildGap("dev", "v1-202611110815")).toBeUndefined();
+  });
+});
+
+describe("launcherFailing", () => {
+  const now = Date.UTC(2026, 11, 7, 13, 0, 0);
+
+  it("ignores usage_limit failures whose resets_at has already passed", () => {
+    expect(launcherFailingAt({
+      state: "failing",
+      kind: "usage_limit",
+      checked_at: new Date(now - 5 * 24 * 3600_000).toISOString(),
+      resets_at: new Date(now - 4 * 24 * 3600_000).toISOString(),
+    }, now)).toBe(false);
+    expect(launcherFailingAt({
+      state: "failing",
+      kind: "usage_limit",
+      checked_at: new Date(now - 3600_000).toISOString(),
+      resets_at: new Date(now + 2 * 3600_000).toISOString(),
+    }, now)).toBe(true);
+  });
+
+  it("honors future family limit_resets and ignores stale non-limit failures older than 6h", () => {
+    expect(launcherFailingAt({
+      state: "failing",
+      kind: "usage_limit",
+      checked_at: new Date(now - 10 * 3600_000).toISOString(),
+      limit_resets: { opus: new Date(now + 3600_000).toISOString() },
+    }, now)).toBe(true);
+    expect(launcherFailingAt({
+      state: "failing",
+      kind: "other",
+      checked_at: new Date(now - 7 * 3600_000).toISOString(),
+    }, now)).toBe(false);
+    expect(launcherFailingAt({
+      state: "blocked",
+      kind: "auth",
+      checked_at: new Date(now - 2 * 3600_000).toISOString(),
+    }, now)).toBe(true);
+  });
+
+  it("keeps backward compatibility without checked_at and works with Array.filter", () => {
+    const records = [{ state: "ok" }, { state: "failing" }, { state: "blocked" }];
+    expect(records.filter(launcherFailing)).toEqual([{ state: "failing" }, { state: "blocked" }]);
   });
 });
