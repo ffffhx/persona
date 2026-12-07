@@ -2854,3 +2854,14 @@ documenting an order.
   guards against moving a switching computer were checked in memory and acted on without a lock. Each of these could leave
   the computer at `kind: link` with nobody able to undo it. Write the intent row first and decide under the lock. Keep what
   must survive a restart in the database.
+
+## A block checked after authentication must reach every failed credential (#25632)
+
+#25557 moved the source's failure block from before authentication into the auth middleware's failure branches, so a
+valid credential works from a blocked source. A pairing code already traded is still a valid credential for its
+two-minute grace, so it passes the middleware; trading it again fails only in `POST /api/v1/auth/tokens`, which counted
+the failure but never checked the block. A blocked source then got 401 forever, never 429, and ran a redemption
+transaction per attempt. Every failed credential now goes through one function (`authFailure`, `server/internal/hub/http.go`):
+the block once the credential has failed, then the source's count and the proxy's total. A code the lookup saw as
+traded fails without the transaction. When a limiter check moves, search for every caller of the limiter
+(`failures.fail(`), not only the middleware, and test a credential the middleware accepts but the handler refuses.
