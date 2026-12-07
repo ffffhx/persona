@@ -254,13 +254,6 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 	if err := s.savePlan(ctx, p); err != nil {
 		return "", err
 	}
-	// The plan goes in the item's body too: a client that missed the task_plan event (or raced it) still draws the
-	// card from the conversation itself.
-	if scope == nil {
-		if _, err := s.appendFeed(ctx, sessionID, feedPlan, p.ID, map[string]any{"plan": p}); err != nil {
-			s.logf("task plan %s: feed: %v", p.ID, err)
-		}
-	}
 	// A plan from the health space hands its prompts to agents outside it: it waits for the user's "Start" on its card,
 	// whatever would start it at once, and its push names no task (health.go).
 	health := s.inHealth(ctx, sessionID)
@@ -287,8 +280,14 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 	if inRound {
 		granted = func() func(PlanTask) bool { return s.scheduleGrantCover(ctx, round, machine, sessionID) }
 	}
-	if health || !s.planStartsAtOnceUnder(ctx, p.Tasks, granted) {
+	autoStart := !health && s.planStartsAtOnceUnder(ctx, p.Tasks, granted)
+	if !autoStart {
 		s.event(ctx, map[string]any{"type": "task_plan", "plan": s.planWithSuggestion(ctx, p, s.lang(ctx))})
+		// The plan goes in the item's body too: a client that missed the task_plan event (or raced it) still draws the
+		// card from the conversation itself.
+		if _, err := s.appendFeed(ctx, sessionID, feedPlan, p.ID, map[string]any{"plan": p}); err != nil {
+			s.logf("task plan %s: feed: %v", p.ID, err)
+		}
 		// A card below the answer is easy to miss: push it as well.
 		titles := make([]string, 0, len(p.Tasks))
 		for _, t := range p.Tasks {
@@ -318,7 +317,22 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 	}
 	started, err := s.startPlan(ctx, p.ID, nil, false)
 	if err != nil {
+		// Auto-start failed before starting: fall back to leaving the plan open and visible in the feed so it is not lost.
+		if cur, lerr := s.loadPlan(ctx, p.ID); lerr == nil && cur != nil {
+			p = cur
+		}
+		if p.State == planOpen {
+			s.event(ctx, map[string]any{"type": "task_plan", "plan": s.planWithSuggestion(ctx, p, s.lang(ctx))})
+		}
+		if _, ferr := s.appendFeed(ctx, sessionID, feedPlan, p.ID, map[string]any{"plan": p}); ferr != nil {
+			s.logf("task plan %s: feed: %v", p.ID, ferr)
+		}
 		return "", err
+	}
+	// Auto-started plans enter the feed already started (with todo_ids), after startPlan broadcast task_plan(started),
+	// so clients render the hand-off card directly without flashing an open PlanCard.
+	if _, err := s.appendFeed(ctx, sessionID, feedPlan, started.ID, map[string]any{"plan": started}); err != nil {
+		s.logf("task plan %s: feed: %v", started.ID, err)
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Queued %d task(s) for dispatch without asking (read-only, asked for by the user, a kind the user trusts, or one "+

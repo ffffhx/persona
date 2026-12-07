@@ -46,7 +46,7 @@ import { navigate } from "../../lib/router";
 import { plainMarkdown } from "../../lib/plain-markdown";
 import { LiveCard } from "../../ui/AssistantCard";
 import type { AssistantView } from "../../lib/extension-wire";
-import { getState, hubHas, taskSessionLookup, useStore, type State } from "../../lib/store";
+import { getState, hubHas, taskSessionLookup, todosSyncPending, useStore, type State } from "../../lib/store";
 import type { AgentState, Interaction, Machine, Session } from "../../lib/types";
 import { Button, Collapse, cx, Loading, Menu, toast, useNow } from "../../ui/atoms";
 import { StatusMark } from "../../ui/StatusMark";
@@ -449,7 +449,7 @@ function itemPlan(item: FeedItem): TaskPlan | undefined {
 export const FeedLineView = memo(function FeedLineView({ item, simplified = false }: { item: FeedItem; simplified?: boolean }) {
   const plan = useFeed((s) => (item.kind === "plan" && item.ref ? s.plans[item.ref] : undefined));
   const isLater = useFeed((s) => !!s.later[item.id]);
-  const title = useStore((s) => s.todos.find((todo) => todo.id === item.ref)?.title) ?? t("assistant-tasks.task_fallback");
+  const title = useStore((s) => s.todos.find((todo) => todo.id === item.ref)?.title) ?? field(item, "title") ?? t("assistant-tasks.task_fallback");
   const known = useStore((s) => s.todos.some((t) => t.id === item.ref));
   const planned = useFeed((s) => item.kind === "task" && Object.values(s.plans).some((p) => p.conversation === item.conversation && p.tasks.some((task) => task.todo_id === item.ref)));
   // the computer of the Agent a message started for its task (#4754): from the hub's line, else (a hub before it said) the to-do's
@@ -770,9 +770,10 @@ const EMPTY_FEED: FeedItem[] = [];
  *  while its Agent is starting, or says why it did not start), in plan order; live to-do titles over the plan's. */
 function PlanHandoffs({ plan }: { plan: TaskPlan }) {
   const plans = useFeed((s) => s.plans);
-  const handoffs = useStoreRows((s) =>
-    plan.tasks.flatMap((task, i) => taskHandoffs(task.todo_id ? s.todos.find((x) => x.id === task.todo_id) : undefined, { key: `${plan.id}/${i}`, title: task.title, error: task.error, todoId: task.todo_id }, "created", plans, s.todosLoaded)),
-  );
+  const handoffs = useStoreRows((s) => {
+    const pending = todosSyncPending();
+    return plan.tasks.flatMap((task, i) => taskHandoffs(task.todo_id ? s.todos.find((x) => x.id === task.todo_id) : undefined, { key: `${plan.id}/${i}`, title: task.title, error: task.error, todoId: task.todo_id }, "created", plans, s.todosLoaded, pending));
+  });
   return <HandoffCards handoffs={handoffs} />;
 }
 
@@ -781,7 +782,7 @@ function PlanHandoffs({ plan }: { plan: TaskPlan }) {
 function TaskHandoffs({ item }: { item: FeedItem }) {
   const plans = useFeed((s) => s.plans);
   const wake = feedWake(field(item, "wake"));
-  const handoffs = useStoreRows((s) => (item.ref ? taskHandoffs(s.todos.find((x) => x.id === item.ref), { key: item.id, title: "", todoId: item.ref }, wake, plans, s.todosLoaded) : []));
+  const handoffs = useStoreRows((s) => (item.ref ? taskHandoffs(s.todos.find((x) => x.id === item.ref), { key: item.id, title: field(item, "title") ?? "", todoId: item.ref, mid: field(item, "machine_id"), sid: field(item, "session_id") }, wake, plans, s.todosLoaded, todosSyncPending()) : []));
   return <HandoffCards handoffs={handoffs} />;
 }
 

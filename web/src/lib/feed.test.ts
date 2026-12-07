@@ -560,3 +560,79 @@ it("R2-6 atomically swaps Start for its bound task while GET /todos is still pen
     reset();
   }
 });
+
+it("auto-started task_plan (before[id] === undefined) immediately calls putBoundTodos without resurrecting historical loadFeed plans", async () => {
+  const { connect } = await import("./store");
+  let sock!: { onopen?: () => void; onmessage?: (e: { data: string }) => void; close: () => void; send: () => void; readyState: number };
+  class FakeSocket {
+    static OPEN = 1;
+    readyState = 1;
+    onopen?: () => void;
+    onmessage?: (e: { data: string }) => void;
+    onclose?: () => void;
+    onerror?: () => void;
+    constructor() { sock = this; }
+    send() {}
+    close() { this.readyState = 3; }
+  }
+  const push = (msg: Record<string, unknown>) => sock.onmessage?.({ data: JSON.stringify(msg) });
+  const autoPlan: TaskPlan = {
+    id: "auto-plan-1",
+    conversation: "auto-conv",
+    state: "started",
+    tasks: [{ title: "自动启动任务", machine: "M", cwd: "/w", prompt: "go", todo_id: "todo-auto-1" }],
+  };
+  const oldPlan: TaskPlan = {
+    id: "old-plan-1",
+    conversation: "auto-conv",
+    state: "started",
+    tasks: [{ title: "已删历史任务", machine: "M", cwd: "/w", prompt: "old", todo_id: "todo-deleted-old" }],
+  };
+  vi.stubGlobal("WebSocket", FakeSocket);
+  vi.stubGlobal("location", { protocol: "http:", host: "127.0.0.1" });
+  vi.stubGlobal("localStorage", { getItem: () => "tok", setItem() {}, removeItem() {} });
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (String(url).includes("/feed")) {
+      return new Response(JSON.stringify({
+        items: [{ id: "f-old", conversation: "auto-conv", at: "2026-10-01T00:00:00Z", kind: "plan", ref: oldPlan.id }],
+        plans: { [oldPlan.id]: oldPlan },
+        task_cards: [],
+      }), { headers: { "Content-Type": "application/json" } });
+    }
+    return new Response(JSON.stringify({ todos: [] }), { headers: { "Content-Type": "application/json" } });
+  }));
+  try {
+    connect();
+    // 1. Historical loadFeed must NOT resurrect deleted historical todos into store.todos
+    await loadFeed("auto-conv");
+    expect(getFeedState().plans[oldPlan.id]?.state).toBe("started");
+    expect(getState().todos.some((t) => t.id === "todo-deleted-old")).toBe(false);
+
+    // 2. Live auto-started task_plan (never seen as open before) MUST bind placeholder todo immediately
+    push({ type: "task_plan", plan: autoPlan });
+    const bound = getState().todos.find((t) => t.id === "todo-auto-1");
+    expect(bound).toBeDefined();
+    expect(bound?.title).toBe("自动启动任务");
+    expect(bound?.plan_id).toBe("auto-plan-1");
+
+    // 3. Live assistant_feed with inline started plan also binds placeholder todo if task_plan was missed
+    const inlinePlan: TaskPlan = {
+      id: "auto-plan-inline",
+      conversation: "auto-conv",
+      state: "started",
+      tasks: [{ title: "内联启动任务", machine: "M", cwd: "/w", prompt: "go", todo_id: "todo-auto-inline" }],
+    };
+    push({
+      type: "assistant_feed",
+      item: { id: "f-inline", conversation: "auto-conv", at: "2026-12-07T00:00:00Z", kind: "plan", ref: inlinePlan.id, body: { plan: inlinePlan } },
+    });
+    expect(getState().todos.find((t) => t.id === "todo-auto-inline")?.title).toBe("内联启动任务");
+  } finally {
+    delete getFeedState().plans[autoPlan.id];
+    delete getFeedState().plans[oldPlan.id];
+    delete getFeedState().plans["auto-plan-inline"];
+    delete getFeedState().feeds["auto-conv"];
+    vi.unstubAllGlobals();
+    reset();
+  }
+});

@@ -200,9 +200,7 @@ func (s *Service) openTodoIn(ctx context.Context, ev feishubot.MessageEvent, st 
 	}
 	// The main conversation follows up what it hands out (supervise.go), and its feed shows the task as task_plan's do.
 	s.superviseTodo(ctx, todo.ID, origin, nil, 0)
-	if _, err := s.appendFeed(ctx, origin, feedTask, todo.ID, nil); err != nil {
-		s.logf("task %s: feed: %v", todo.ID, err)
-	}
+	s.taskCard(ctx, origin, todo.ID, "")
 	s.logf("bots: %s opened todo %s", where, todo.ID)
 
 	line := i18n.T(l, "assistant-feishu.thread_open_done", i18n.Args{"title": title})

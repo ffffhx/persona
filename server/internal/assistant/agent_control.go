@@ -511,15 +511,31 @@ func (h *handedTask) sendFailed(ctx context.Context, s *Service, err error) erro
 // it (#5096, the clients' hand-off badge): wakeActive for an Agent that was running already (agent_supervise,
 // agent_send with a task, an Agent that became a task at its turn's end, a task moved to another conversation),
 // wakeResumed for a closed one the hand-off's message resumed. "": the task started its Agent, as task_plan and
-// agent_start do, and the card has no body.
+// agent_start do. When the to-do is known, its title (and linked active agent, if any) is carried in the card body so
+// clients can render immediately without falling back to a generic title before GET /todos settles.
 func (s *Service) taskCard(ctx context.Context, self, id, wake string) {
-	var body any
-	if wake != "" {
-		body = taskCardBody{Wake: wake}
-	}
+	body := s.taskCardBodyFor(id, wake)
 	if _, err := s.appendFeed(ctx, self, feedTask, id, body); err != nil {
 		s.logf("task %s: feed: %v", id, err)
 	}
+}
+
+func (s *Service) taskCardBodyFor(id, wake string) any {
+	body := taskCardBody{Wake: wake}
+	if t, ok := s.todoNow(id); ok {
+		body.Title = strings.TrimSpace(t.Title)
+		for _, a := range t.Agents {
+			if a.ReleasedAt == nil && a.DismissedAt == nil && a.StartError == "" {
+				body.MachineID = a.MachineID
+				body.SessionID = a.SessionID
+				break
+			}
+		}
+	}
+	if body == (taskCardBody{}) {
+		return nil
+	}
+	return body
 }
 
 // A task card's wake (taskCard).
@@ -528,9 +544,12 @@ const (
 	wakeResumed = "resumed"
 )
 
-// taskCardBody is a task card's body: none for a task that started its Agent.
+// taskCardBody is a task card's body: optional wake plus immediate display metadata (title, linked agent).
 type taskCardBody struct {
-	Wake string `json:"wake,omitempty"`
+	Wake      string `json:"wake,omitempty"`
+	Title     string `json:"title,omitempty"`
+	MachineID string `json:"machine_id,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
 }
 
 // dropAdoption closes the todo an adoption made when the agent could not be put on it (why), so no empty task stays.

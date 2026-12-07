@@ -55,21 +55,30 @@ export interface Handoff {
   ended?: boolean;
 }
 
-/** A task's cards: one per Agent the hand-off went to (its first Agents, released since or not), or one for the task
- *  while it has none: starting, why it did not start, or gone (removed since). `planned`: the plan's task, for its
- *  title and error before the to-do arrives (or after it was removed); `loaded`: the to-do list is in, so a to-do it
- *  lacks is gone rather than on its way. */
-export function taskHandoffs(todo: Todo | undefined, planned: { key: string; title: string; error?: string; todoId?: string } | undefined, wake: HandoffWake, plans: Record<string, TaskPlan>, loaded = true): Handoff[] {
+export interface PlannedHandoff {
+  key: string;
+  title: string;
+  error?: string;
+  todoId?: string;
+  mid?: string;
+  sid?: string;
+}
+
+export function taskHandoffs(todo: Todo | undefined, planned: PlannedHandoff | undefined, wake: HandoffWake, plans: Record<string, TaskPlan>, loaded = true, pending = false): Handoff[] {
+  const baseKey = (todo?.id ?? planned?.todoId) ? `todo:${todo?.id ?? planned?.todoId}` : (planned?.key ?? "task");
   const started = (todo?.agents ?? []).filter((a) => !a.start_error);
   const at = (a: { linked_at: string }) => Date.parse(a.linked_at) || 0;
   const first = Math.min(...started.map(at));
   const shown = started.filter((a) => at(a) - first <= SAME_HANDOFF_MS);
   if (todo && shown.length > 0) {
-    return shown.map((a) => ({ key: `${a.machine_id}/${a.session_id}`, title: todo.title, wake, mid: a.machine_id, sid: a.session_id, agentTitle: a.title, todo: todo.id }));
+    return shown.map((a, i) => ({ key: i === 0 ? baseKey : `${a.machine_id}/${a.session_id}`, title: todo.title, wake, mid: a.machine_id, sid: a.session_id, agentTitle: a.title, todo: todo.id }));
   }
   const failure = ((todo ? whyNotStarted(todo, plans) : undefined) ?? planned?.error)?.trim();
-  const ended = !failure && (todo ? Boolean(todo.done_at) : Boolean(planned?.todoId) && loaded);
-  return [{ key: todo ? `todo:${todo.id}` : (planned?.key ?? "task"), title: todo?.title ?? planned?.title ?? "", wake, todo: todo?.id, failure: failure || undefined, ended: ended || undefined }];
+  const ended = !failure && (todo ? Boolean(todo.done_at) : Boolean(planned?.todoId) && loaded && !pending);
+  if (!todo && !failure && !ended && planned?.mid && planned?.sid) {
+    return [{ key: baseKey, title: planned.title, wake, mid: planned.mid, sid: planned.sid, todo: planned.todoId }];
+  }
+  return [{ key: baseKey, title: todo?.title || planned?.title || "", wake, todo: todo?.id ?? (!ended && !failure ? planned?.todoId : undefined), failure: failure || undefined, ended: ended || undefined }];
 }
 
 /** cindy's short id: the first 8 and last 4 characters ("83639512…7ed0"). Only in the card's tooltip: the Assistant's

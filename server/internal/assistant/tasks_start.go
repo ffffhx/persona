@@ -97,6 +97,7 @@ func (s *Service) startPlan(ctx context.Context, id string, edits []PlanTask, re
 	if !ok {
 		return nil, errPlanNotOpen
 	}
+	var feedTodoIDs []string
 	for i := range p.Tasks {
 		t := &p.Tasks[i]
 		if err := s.checkPlannedInbox(ctx, p.Conversation, *t); err != nil {
@@ -184,14 +185,17 @@ func (s *Service) startPlan(ctx context.Context, id string, edits []PlanTask, re
 		if t.ReuseTodo != "" {
 			continue
 		}
-		if _, err := s.appendFeed(ctx, p.Conversation, feedTask, todo.ID, nil); err != nil {
-			s.logf("task %s: feed: %v", todo.ID, err)
-		}
+		feedTodoIDs = append(feedTodoIDs, todo.ID)
 	}
 	if _, err := s.movePlan(ctx, p, planStarted); err != nil { // keep the todo ids
 		s.logf("plan %s: %v", p.ID, err)
 	}
+	// Broadcast task_plan(started) with todo_ids BEFORE feedTask so clients recognize these todos as planned and
+	// never render a duplicate TaskHandoffs card beside the plan card.
 	s.event(ctx, map[string]any{"type": "task_plan", "plan": p})
+	for _, todoID := range feedTodoIDs {
+		s.taskCard(ctx, p.Conversation, todoID, "")
+	}
 	for i := range p.Tasks {
 		if task := p.Tasks[i]; task.TodoID != "" && task.Error == "" {
 			s.startPlanTaskAsync(p.ID, p.Conversation, i, task, false, func() {

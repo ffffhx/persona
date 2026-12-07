@@ -3,7 +3,7 @@
 // to, which opens that Agent's own page, never a side panel and never the whole In progress tray.
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
@@ -16,13 +16,15 @@ import { getFeedState, type FeedItem, type TaskPlan } from "../../lib/feed";
 import { handoffFrom } from "../../lib/handoff";
 import { setAgentOpenMode } from "../../lib/agent-open";
 import { closePanel, getPanel } from "../../lib/panel";
-import { applyCompleteSessions, refreshTodos, reset } from "../../lib/store";
+import { loadPages } from "../../lib/lazy-page";
+import { applyCompleteSessions, putBoundTodos, refreshTodos, reset } from "../../lib/store";
 import type { Todo } from "../../lib/todos";
 import type { Session } from "../../lib/types";
 import { lastActive, shortSessionId } from "./Handoff";
 import { AssistantActionBar, FeedLineView } from "./Tasks";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+beforeAll(() => loadPages(), 60_000);
 const at = "2026-11-10T08:00:00Z";
 const conversation = "dispatch-demo";
 const agent: Session = { machine_id: "example-computer", session_id: "0f3c2a91-5d7e-4b8a-9c11-2e4f6a8b7ed0", title: "Example Agent", cwd: "/example", state: "working", status: "working", updated_at: at } as Session;
@@ -153,6 +155,103 @@ describe("hand-off cards", () => {
     setAgentOpenMode("page");
     act(() => card!.click());
     expect(opened()).toBe("/s/example-computer/next-agent");
+  });
+
+  it("does not misclassify a newly pushed task as gone while GET /todos is in flight, and uses item.body.title fallback", async () => {
+    // First load todos so todosLoaded === true (realistic active chat state)
+    served = [];
+    await act(async () => { await refreshTodos(); });
+
+    // Hold the next GET /todos in flight while rendering a freshly pushed feedTask
+    let releaseTodos!: (res: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (String(url).includes("/todos")) {
+        return new Promise<Response>((resolve) => { releaseTodos = resolve; });
+      }
+      return new Response(JSON.stringify({}), { headers: { "Content-Type": "application/json" } });
+    }));
+    const inflight = refreshTodos();
+    const item: FeedItem = { id: "fresh-task-event", conversation, at, kind: "task", ref: "fresh-todo", body: { title: "实时派发新任务" } };
+    act(() => root.render(<StrictMode><div data-chat-scroll><FeedLineView item={item} simplified /></div></StrictMode>));
+    const [duringFetch] = cards();
+    expect(duringFetch!.tagName).toBe("BUTTON");
+    expect(duringFetch!.textContent).toContain("实时派发新任务");
+    expect(duringFetch!.textContent).toContain(t("assistant-tasks.starting_agent"));
+    expect(duringFetch!.textContent).not.toContain(t("assistant-tasks.handoff_gone"));
+
+    // Resolve GET /todos with the todo + linked agent: the exact same <button> DOM node updates in place (0 remounts)
+    const worker = { ...agent, session_id: "fresh-worker", title: "实时派发新任务" };
+    await act(async () => {
+      applyCompleteSessions([worker]);
+      releaseTodos(new Response(JSON.stringify({ todos: [linked("fresh-todo", "实时派发新任务", [worker])] }), { headers: { "Content-Type": "application/json" } }));
+      await inflight;
+    });
+    const [afterFetch] = cards();
+    expect(afterFetch).toBe(duringFetch);
+    expect(afterFetch!.getAttribute("data-handoff-card")).toBe("example-computer/fresh-worker");
+    expect(afterFetch!.querySelector('[data-handoff-state="working"]')).not.toBeNull();
+  });
+
+  it("keeps the exact same HandoffCard DOM element across starting -> bound todo -> single linked agent (0 remounts)", async () => {
+    const plan: TaskPlan = {
+      id: "plan-stable-dom",
+      conversation,
+      state: "started",
+      created_at: at,
+      tasks: [{ title: "稳定挂载任务", prompt: "p", cwd: "/example", machine: "example-computer", todo_id: "stable-todo" }],
+    };
+    getFeedState().plans[plan.id] = plan;
+    const planItem: FeedItem = { id: "plan-stable-feed", conversation, at, kind: "plan", ref: plan.id, body: { plan } };
+
+    // Step 1: bound placeholder todo immediately present (starting_agent)
+    await act(async () => {
+      served = [];
+      await refreshTodos();
+      putBoundTodos([{ id: "stable-todo", title: "稳定挂载任务", plan_id: plan.id, origin: conversation, created_at: at, updated_at: at, agents: [] }]);
+    });
+    act(() => root.render(<StrictMode><div data-chat-scroll><FeedLineView item={planItem} simplified /></div></StrictMode>));
+    const [el1] = cards();
+    expect(el1!.tagName).toBe("BUTTON");
+    expect(el1!.textContent).toContain(t("assistant-tasks.starting_agent"));
+
+    // Step 2: full todo arrives from GET /todos (still 0 agents)
+    await act(async () => {
+      served = [linked("stable-todo", "稳定挂载任务", [])];
+      await refreshTodos();
+    });
+    const [el2] = cards();
+    expect(el2).toBe(el1);
+
+    // Step 3: single agent links and works
+    await act(async () => {
+      applyCompleteSessions([agent]);
+      served = [linked("stable-todo", "稳定挂载任务", [agent])];
+      await refreshTodos();
+    });
+    const [el3] = cards();
+    expect(el3).toBe(el1);
+    expect(el3!.getAttribute("data-handoff-card")).toBe(`example-computer/${agent.session_id}`);
+    act(() => el3!.click());
+    expect(getPanel()).toEqual({ kind: "agent", mid: "example-computer", sid: agent.session_id });
+  });
+
+  it("preserves multi-agent task cards and click routing for each linked agent", async () => {
+    const second: Session = { ...agent, session_id: "second-agent", title: "Second Agent" };
+    await show(
+      { id: "multi-task-event", conversation, at, kind: "task", ref: "multi-task" },
+      [linked("multi-task", "Multi task", [agent, second])],
+      [agent, second],
+    );
+    const list = cards();
+    expect(list).toHaveLength(2);
+    expect(list.map((c) => c.getAttribute("data-handoff-card"))).toEqual([
+      `example-computer/${agent.session_id}`,
+      "example-computer/second-agent",
+    ]);
+    act(() => list[0]!.click());
+    expect(getPanel()).toEqual({ kind: "agent", mid: "example-computer", sid: agent.session_id });
+    act(() => list[1]!.click());
+    expect(getPanel()).toEqual({ kind: "agent", mid: "example-computer", sid: "second-agent" });
   });
 });
 

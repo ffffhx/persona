@@ -286,11 +286,286 @@ async function run(browser, dpr) {
   } finally { await context.close(); }
 }
 
+// Live task card popup under "正在工作…" while pinned at the bottom:
+// guards both auto-started task_plan (task_plan(started) -> feedTask -> feedPlan(started) -> agent linked)
+// and direct agent_start (feedTask -> async GET /todos -> agent working).
+async function runTaskCardPopScenarios(browser, dpr) {
+  for (const kind of ["auto_start_plan", "direct_agent_start"]) {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 840 }, deviceScaleFactor: dpr, locale: "zh-CN", serviceWorkers: "block" });
+    try {
+      const now = Date.now();
+      const iso = (offsetMs) => new Date(now + offsetMs).toISOString();
+      const mainSession = {
+        ...session(main),
+        title: "助手",
+        state: "working",
+        status: "working",
+        updated_at: iso(-1000),
+        activity_at: iso(-1000),
+      };
+      const existingWorker = {
+        machine_id: mid,
+        session_id: "worker-existing",
+        title: "Existing background task",
+        state: "working",
+        status: "working",
+        cwd: "/work",
+        updated_at: iso(-5000),
+        activity_at: iso(-5000),
+      };
+      let sessions = [mainSession, existingWorker];
+      let todos = [
+        {
+          id: "todo-existing",
+          title: "Existing background task",
+          origin: main,
+          created_at: iso(-300_000),
+          updated_at: iso(-5000),
+          agents: [{ machine_id: mid, session_id: "worker-existing", linked_at: iso(-300_000) }],
+        },
+        ...Array.from({ length: 3 }, (_, i) => ({
+          id: `todo-done-${i}`,
+          title: `Completed task ${i}`,
+          origin: main,
+          created_at: iso(-3600_000),
+          updated_at: iso(-1800_000),
+          done_at: iso(-1800_000),
+          done_by: "auto",
+        })),
+      ];
+      const baseItems = [];
+      for (let i = 0; i < 12; i++) {
+        const seq = i * 2 + 1;
+        baseItems.push(
+          { seq, id: `u${seq}#0`, ts: iso(-(40 - i * 2) * 60_000), role: "user", kind: "text", text: `历史消息第 ${i + 1} 轮：请问如何拆分配置？` },
+          { seq: seq + 1, id: `a${seq + 1}#0`, ts: iso(-(39 - i * 2) * 60_000), role: "assistant", kind: "text", text: `第 ${i + 1} 轮回复：建议先确认规则分组和节点路由策略，避免冲突。` },
+        );
+      }
+      baseItems.push({ seq: 100, id: "u-cur#0", ts: iso(-38_000), role: "user", kind: "text", text: "按推荐方案拆一下并派 Agent 执行" });
+      let feed = [];
+      let plans = {};
+      const sockets = new Set();
+      const sendWs = (payload) => {
+        const raw = JSON.stringify(payload);
+        for (const ws of sockets) ws.send(raw);
+      };
+      await context.addInitScript(() => {
+        if (window.top !== window) return;
+        localStorage.setItem("persona.token", "synthetic-gate-token");
+        localStorage.setItem("persona.language", "zh-Hans");
+      });
+      await context.routeWebSocket("**/api/v1/ws**", (ws) => {
+        sockets.add(ws);
+        ws.send(JSON.stringify({ type: "hello", protocol: 1, server_version: "test", features: ["assistant_views", "sessions_list"] }));
+        ws.onMessage((raw) => { if (String(raw).includes("app_ping")) ws.send(JSON.stringify({ type: "pong" })); });
+        ws.onClose(() => sockets.delete(ws));
+      });
+      await context.route("**/*", async (r) => {
+        const url = new URL(r.request().url());
+        if (url.origin !== base.origin) return r.abort();
+        if (!url.pathname.startsWith("/api/")) return r.continue();
+        const path = url.pathname.replace("/api/v1", "");
+        if (path === "/machines") return r.fulfill({ json: { machines: [{ id: mid, name: "Gate", online: true, os: "linux" }] } });
+        if (path === "/sessions" || path === "/sessions/summary") return r.fulfill({ json: { sessions } });
+        if (path === "/assistant") return r.fulfill({ json: { machine_id: mid, main, conversations: [mainSession], tasks: [], memory: [] } });
+        if (path.endsWith("/items")) return r.fulfill({ json: { items: baseItems, history, has_more: false, more_after: false, from_seq: baseItems[0].seq, to_seq: baseItems.at(-1).seq } });
+        if (path.endsWith("/feed")) return r.fulfill({ json: { items: feed, plans, task_cards: [] } });
+        if (path === "/todos") {
+          await delay(80);
+          return r.fulfill({ json: { todos } });
+        }
+        if (path === "/interactions") return r.fulfill({ json: { interactions: [] } });
+        if (path.startsWith("/sessions/")) {
+          const sid = path.split("/").at(-1);
+          return r.fulfill({ json: { session: sessions.find((s) => s.session_id === sid) ?? mainSession } });
+        }
+        return r.fulfill({ json: {} });
+      });
+
+      const page = await context.newPage();
+      page.setDefaultTimeout(10000);
+      const errors = [];
+      page.on("pageerror", (e) => { errors.push(e.message); console.error(e.message); });
+      await page.goto(base.href);
+      await page.waitForSelector("[data-chat-scroll]");
+      await page.waitForSelector("[data-work-group]");
+      await page.waitForSelector("[data-assistant-actionbar]");
+      await page.waitForFunction(() => {
+        const sc = document.querySelector("[data-chat-scroll]");
+        return sc && sc.scrollHeight - sc.clientHeight - sc.scrollTop <= 1;
+      });
+      await delay(200);
+
+      await page.evaluate(() => {
+        const ids = new WeakMap();
+        let seq = 0;
+        const domId = (el) => {
+          if (!el) return null;
+          if (!ids.has(el)) ids.set(el, ++seq);
+          return ids.get(el);
+        };
+        const frames = [];
+        window.__taskPopProbe = { frames, stop: false };
+        const sample = () => {
+          const sc = document.querySelector("[data-chat-scroll]");
+          const planCount = document.querySelectorAll("[data-plan-actions]").length;
+          const handoffs = [...document.querySelectorAll("[data-handoff-card]")].map((el) => {
+            const titleEl = el.querySelector(".font-semibold");
+            return {
+              domId: domId(el),
+              tag: el.tagName,
+              attr: el.getAttribute("data-handoff-card"),
+              title: titleEl?.textContent?.trim() || "",
+              text: el.textContent?.trim().replace(/\s+/g, " ") || "",
+              state: el.querySelector("[data-handoff-state]")?.getAttribute("data-handoff-state") || "",
+            };
+          });
+          frames.push({
+            scrollTop: sc ? sc.scrollTop : null,
+            scrollHeight: sc ? sc.scrollHeight : null,
+            gap: sc ? sc.scrollHeight - sc.clientHeight - sc.scrollTop : null,
+            planCount,
+            handoffs,
+          });
+          if (!window.__taskPopProbe.stop) requestAnimationFrame(sample);
+        };
+        requestAnimationFrame(sample);
+      });
+
+      await delay(60);
+      if (kind === "auto_start_plan") {
+        const planId = "plan_gate_auto";
+        const todoId = "todo_gate_auto";
+        const workerId = "worker-gate-auto";
+        const taskTitle = "拆分本地代理模块并校验配置";
+        const startedPlan = {
+          id: planId,
+          conversation: main,
+          state: "started",
+          created_at: iso(0),
+          updated_at: iso(10),
+          tasks: [{
+            title: taskTitle,
+            prompt: "拆分模块并验证配置语法",
+            machine: mid,
+            cwd: "/work",
+            why: "用户明确授权自动执行",
+            todo_id: todoId,
+            brief: { goal: "拆分模块", done_when: ["拆分完成"], expect_minutes: 5 },
+          }],
+        };
+        const taskFeedItem = { id: "feed_auto_task", conversation: main, at: iso(25), kind: "task", ref: todoId, body: { title: taskTitle } };
+        const planFeedItem = { id: "feed_auto_plan", conversation: main, at: iso(50), kind: "plan", ref: planId, body: { plan: startedPlan } };
+        plans = { [planId]: startedPlan };
+        todos = [
+          ...todos,
+          { id: todoId, title: taskTitle, plan_id: planId, origin: main, created_at: iso(10), updated_at: iso(10), agents: [] },
+        ];
+        // Fixed server order: task_plan(started) -> feedTask -> feedPlan(started)
+        sendWs({ type: "task_plan", plan: startedPlan });
+        await delay(25);
+        feed = [taskFeedItem];
+        sendWs({ type: "assistant_feed", item: taskFeedItem });
+        await delay(25);
+        feed = [taskFeedItem, planFeedItem];
+        sendWs({ type: "assistant_feed", item: planFeedItem });
+        await page.waitForSelector(`[data-handoff-card="todo:${todoId}"]`);
+        await delay(140);
+        // Agent starts and links: starting -> working in-place
+        const worker = {
+          machine_id: mid,
+          session_id: workerId,
+          title: taskTitle,
+          state: "working",
+          status: "working",
+          cwd: "/work",
+          updated_at: new Date().toISOString(),
+          activity_at: new Date().toISOString(),
+        };
+        sessions = [...sessions, worker];
+        todos = todos.map((t) => (t.id === todoId ? { ...t, agents: [{ machine_id: mid, session_id: workerId, title: taskTitle, linked_at: new Date().toISOString() }] } : t));
+        sendWs({ type: "sessions", machine_id: mid, sessions });
+        sendWs({ type: "todos" });
+        await page.waitForSelector(`[data-handoff-card="${mid}/${workerId}"] [data-handoff-state="working"]`);
+      } else {
+        const todoId = "todo_gate_direct";
+        const workerId = "worker-gate-direct";
+        const taskTitle = "直接启动排查线上闪动根因";
+        const taskFeedItem = { id: "feed_direct_task", conversation: main, at: iso(10), kind: "task", ref: todoId, body: { title: taskTitle } };
+        feed = [taskFeedItem];
+        // Keep todo in /todos ready for the async GET /todos triggered by feedTask (80ms delay)
+        todos = [
+          ...todos,
+          { id: todoId, title: taskTitle, origin: main, created_at: iso(10), updated_at: iso(10), agents: [] },
+        ];
+        sendWs({ type: "assistant_feed", item: taskFeedItem });
+        await page.waitForSelector(`[data-handoff-card="todo:${todoId}"]`);
+        await delay(140);
+        // Agent links and starts working: starting -> working in-place
+        const worker = {
+          machine_id: mid,
+          session_id: workerId,
+          title: taskTitle,
+          state: "working",
+          status: "working",
+          cwd: "/work",
+          updated_at: new Date().toISOString(),
+          activity_at: new Date().toISOString(),
+        };
+        sessions = [...sessions, worker];
+        todos = todos.map((t) => (t.id === todoId ? { ...t, agents: [{ machine_id: mid, session_id: workerId, title: taskTitle, linked_at: new Date().toISOString() }] } : t));
+        sendWs({ type: "sessions", machine_id: mid, sessions });
+        sendWs({ type: "todos" });
+        await page.waitForSelector(`[data-handoff-card="${mid}/${workerId}"] [data-handoff-state="working"]`);
+      }
+      await delay(200);
+
+      const frames = await page.evaluate(() => {
+        window.__taskPopProbe.stop = true;
+        return window.__taskPopProbe.frames;
+      });
+      const planCardFrames = frames.filter((f) => f.planCount > 0).length;
+      const reversals = frames.filter((f, j) => j > 0 && f.scrollTop !== null && frames[j - 1].scrollTop !== null && f.scrollTop < frames[j - 1].scrollTop - 0.01);
+      const maxHandoffCount = Math.max(0, ...frames.map((f) => f.handoffs.length));
+      const goneFlashFrames = frames.filter((f) =>
+        f.handoffs.some((h) => h.text.includes("没有这个任务了") || h.title === "任务" || h.title === "Task"),
+      ).length;
+      const distinctHandoffDomIds = [...new Set(frames.flatMap((f) => f.handoffs.map((h) => h.domId)).filter(Boolean))];
+      const maxGap = Math.max(0, ...frames.map((f) => (f.gap ?? 0)));
+      const stat = {
+        dpr,
+        scenario: kind,
+        frames: frames.length,
+        planCardFrames,
+        reversals: reversals.length,
+        maxHandoffCount,
+        goneFlashFrames,
+        distinctHandoffDomIds: distinctHandoffDomIds.length,
+        maxGap: Math.round(maxGap * 100) / 100,
+      };
+      console.log(JSON.stringify(stat));
+      assert.equal(planCardFrames, 0, `${kind}: transient PlanCard flashed (${planCardFrames} frames)`);
+      assert.equal(reversals.length, 0, `${kind}: scrollTop reversed ${reversals.length} times`);
+      assert.equal(maxHandoffCount, 1, `${kind}: expected single HandoffCard, saw ${maxHandoffCount}`);
+      assert.equal(goneFlashFrames, 0, `${kind}: flashed '没有这个任务了' or fallback title (${goneFlashFrames} frames)`);
+      assert.equal(distinctHandoffDomIds.length, 1, `${kind}: HandoffCard remounted (${distinctHandoffDomIds.length} distinct DOM nodes)`);
+      assert.ok(maxGap <= 1, `${kind}: stick-to-bottom gap ${maxGap}px > 1px`);
+      assert.ok(frames.at(-1)?.handoffs.some((h) => h.state === "working"), `${kind}: final card did not reach working state`);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  }
+}
+
 const browser = await chromium.launch(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : { channel: "chrome" });
 try {
   const failures = [];
   for (const dpr of [1, 2]) {
-    try { await run(browser, dpr); } catch (error) { failures.push(error); }
+    try {
+      await run(browser, dpr);
+      await runTaskCardPopScenarios(browser, dpr);
+    } catch (error) { failures.push(error); }
   }
   if (failures.length) throw new AggregateError(failures, "Chat scroll gate failed");
 }

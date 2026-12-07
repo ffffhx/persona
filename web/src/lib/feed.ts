@@ -425,13 +425,14 @@ const draftOwners = new WeakMap<FeedItem, string>();
 const feedKey = (item: FeedItem) => `${item.conversation}/${item.id}`;
 const currentCard = (card: FeedItem) => st.feeds[card.conversation]?.find((it) => it.id === card.id) ?? card;
 const listeners = new Set<() => void>();
-function set(patch: Partial<FeedState>, owner?: string) {
+function set(patch: Partial<FeedState>, owner?: string, bindNewStarted = false) {
   const before = st.plans;
   st = { ...st, ...patch };
   if (patch.plans) {
     const bound: Todo[] = [];
     for (const plan of Object.values(patch.plans)) {
-      if (before[plan.id]?.state !== "open" || plan.state !== "started") continue;
+      const prev = before[plan.id]?.state;
+      if (plan.state !== "started" || prev === "started" || (prev !== "open" && !bindNewStarted)) continue;
       for (const slot of plan.tasks) {
         if (!slot.todo_id) continue;
         bound.push({ id: slot.todo_id, title: slot.title, plan_id: plan.id, origin: plan.conversation,
@@ -496,7 +497,7 @@ export function draftPlaceholder(text: string): string | undefined {
   return /【[^】\n]*】|\{\{[^}\n]*\}\}/.exec(text)?.[0];
 }
 
-function received(items: FeedItem[], plans?: Record<string, TaskPlan>, owner?: string) {
+function received(items: FeedItem[], plans?: Record<string, TaskPlan>, owner?: string, bindNewStarted = false) {
   items = items.filter((it) => !deletedConversationID(it.conversation));
   const feeds = { ...st.feeds };
   // one merge per conversation: merging item by item re-sorted the whole feed once per item of a 500-item page
@@ -513,8 +514,10 @@ function received(items: FeedItem[], plans?: Record<string, TaskPlan>, owner?: s
     byConversation.set(it.conversation, group);
   }
   for (const [c, group] of byConversation) feeds[c] = mergeInto(feeds[c] ?? [], [...group.values()]);
-  set({ feeds, plans: plans ? { ...st.plans, ...plans } : st.plans }, owner);
+  // Start the /todos refresh before notifying feed listeners so newly pushed task cards see todosSyncPending() === true
+  // on their very first render and never flash "gone" before GET /todos resolves.
   if (items.some((i) => i.kind === "task" || i.kind === "receipt")) todosPushed();
+  set({ feeds, plans: plans ? { ...st.plans, ...plans } : st.plans }, owner, bindNewStarted);
 }
 
 const loading = new Set<string>();
@@ -602,10 +605,12 @@ export async function loadToday(conversation: string) {
 
 onHubEvent("assistant_feed", (m) => {
   const it = m.item as FeedItem | undefined;
-  if (it) {
-    draftOwners.set(it, typeof m.manager === "string" ? m.manager : BUILTIN_MANAGER);
-    received([it]);
-  }
+  if (!it) return;
+  const owner = typeof m.manager === "string" ? m.manager : BUILTIN_MANAGER;
+  draftOwners.set(it, owner);
+  const p = it.kind === "plan" ? (it.body?.plan as TaskPlan | undefined) : undefined;
+  const inline = p && p.id === it.ref && Array.isArray(p.tasks) && (!st.plans[p.id] || (st.plans[p.id].state === "open" && p.state !== "open")) ? { [p.id]: p } : undefined;
+  received([it], inline, owner, true);
 });
 // A connection that did not resume missed events: the conversations open here read their feed (and cards) again.
 onHubEvent("hello", (m) => {
@@ -614,7 +619,7 @@ onHubEvent("hello", (m) => {
 });
 onHubEvent("task_plan", (m) => {
   const p = m.plan as TaskPlan | undefined;
-  if (p && !deletedConversationID(p.conversation)) set({ plans: { ...st.plans, [p.id]: p } }, typeof m.manager === "string" ? m.manager : undefined);
+  if (p && !deletedConversationID(p.conversation)) set({ plans: { ...st.plans, [p.id]: p } }, typeof m.manager === "string" ? m.manager : undefined, true);
 });
 
 // ── actions ──
@@ -703,7 +708,7 @@ export async function startPlan(plan: TaskPlan, remember: boolean, edits?: Parti
     const headers = conversationHeaders(plan.conversation);
     const owner = headers?.[MANAGER_HEADER] || managerHeaderFor(`/task-plans/${enc(plan.id)}/start`) || defaultManager();
     const res = await api<{ plan: TaskPlan }>(`/task-plans/${enc(plan.id)}/start`, { method: "POST", json, headers: { [MANAGER_HEADER]: owner } });
-    set({ plans: { ...st.plans, [res.plan.id]: res.plan } }, owner);
+    set({ plans: { ...st.plans, [res.plan.id]: res.plan } }, owner, true);
     void refreshTodos();
   } finally {
     set({ busy: { ...st.busy, [plan.id]: false } });

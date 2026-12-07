@@ -1524,18 +1524,16 @@ export function todosPushed() {
 }
 
 let latestTodoRead: Promise<void> | undefined;
-export function pendingTodoSnapshot() {
-  return latestTodoRead;
-}
+export const pendingTodoSnapshot = () => latestTodoRead;
+export const todosSyncPending = () => Boolean(latestTodoRead || pushedAgain);
 
 export function refreshTodos() {
   const asked = todosAsked.ask();
+  const clear = () => { if (latestTodoRead === read) latestTodoRead = undefined; };
   const read = asked.answer.then(
-    res => applyTodos({ status: "fulfilled", value: res }, asked.fresh),
-    reason => applyTodos({ status: "rejected", reason }, asked.fresh),
-  ).finally(() => {
-    if (latestTodoRead === read) latestTodoRead = undefined;
-  });
+    res => { clear(); applyTodos({ status: "fulfilled", value: res }, asked.fresh); },
+    reason => { clear(); applyTodos({ status: "rejected", reason }, asked.fresh); },
+  );
   latestTodoRead = read;
   return read;
 }

@@ -308,9 +308,7 @@ func (s *Service) quietAgentTask(ctx context.Context, conversation string, m Dev
 	if err := s.linkTodoAgent(ctx, todo.ID, m.ID, sid, title, cwd, ""); err != nil {
 		s.logf("agent_start %s: link %s: %v", short(sid), todo.ID, err)
 	}
-	if _, err := s.appendFeed(ctx, conversation, feedTask, todo.ID, nil); err != nil {
-		s.logf("task %s: feed: %v", todo.ID, err)
-	}
+	s.taskCard(ctx, conversation, todo.ID, "")
 	if supervisor != "" && supervisor != conversation {
 		return startToldMain, true
 	}
