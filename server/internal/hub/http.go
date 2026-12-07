@@ -177,6 +177,37 @@ func (m *markedWriter) FlushError() error {
 // Unwrap lets the handlers reach the underlying writer's Hijacker and deadlines.
 func (m *markedWriter) Unwrap() http.ResponseWriter { return m.ResponseWriter }
 
+func (h *Hub) authRateLimited(w http.ResponseWriter, r *http.Request, extension bool) bool {
+	key, now := authSourceKey(r), time.Now()
+	retry := h.devtok.failures.retry(key, now, h.cfg.Security)
+	if extension {
+		retry = max(retry, h.devtok.extFailures.retry(key, now, h.cfg.Security))
+	}
+	if peer := authProxyPeerKey(r); peer != "" {
+		retry = max(retry, h.devtok.proxyFailures.retry(peer, now, h.publicAdminLimits()))
+		if extension {
+			retry = max(retry, h.devtok.proxyExtFailures.retry(peer, now, h.publicAdminLimits()))
+		}
+	}
+	if retry > 0 {
+		retryAfter(w, retry)
+		h.securityError(w, r, http.StatusTooManyRequests, "rate_limited", 0)
+	}
+	return retry > 0
+}
+
+func (h *Hub) authFailed(r *http.Request, extension bool) int {
+	failed, total := &h.devtok.failures, &h.devtok.proxyFailures
+	if extension {
+		failed, total = &h.devtok.extFailures, &h.devtok.proxyExtFailures
+	}
+	now := time.Now()
+	count := failed.fail(authSourceKey(r), now, h.cfg.Security)
+	if peer := authProxyPeerKey(r); peer != "" {
+		total.fail(peer, now, h.publicAdminLimits())
+	}
+	return count
+}
 func (h *Hub) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		public := h.sourceOf(r) == sourcePublic
@@ -193,21 +224,6 @@ func (h *Hub) auth(next http.Handler) http.Handler {
 		// hub can't place (the manager off the bus a moment) must not lock the manager itself out. There is nothing
 		// to guess in one either: it is 32 random bytes, new each start.
 		ext := strings.HasPrefix(tok, extTokenPrefix)
-		failed := &h.devtok.failures
-		if ext {
-			failed = &h.devtok.extFailures
-		}
-		if limited {
-			retry := h.devtok.failures.retry(authSourceKey(r), time.Now(), h.cfg.Security)
-			if ext {
-				retry = max(retry, failed.retry(authSourceKey(r), time.Now(), h.cfg.Security))
-			}
-			if retry > 0 {
-				retryAfter(w, retry)
-				h.securityError(w, r, http.StatusTooManyRequests, "rate_limited", 0)
-				return
-			}
-		}
 		// A manager's proof is read here and goes no further: not to a manager, a log or anything that copies headers.
 		proof := r.Header.Get(extwire.HeaderManagerProof)
 		if _, there := r.Header[http.CanonicalHeaderKey(extwire.HeaderManagerProof)]; there {
@@ -249,7 +265,10 @@ func (h *Hub) auth(next http.Handler) http.Handler {
 		if !ok {
 			failures := 0
 			if limited {
-				failures = failed.fail(authSourceKey(r), time.Now(), h.cfg.Security)
+				if h.authRateLimited(w, r, ext) {
+					return
+				}
+				failures = h.authFailed(r, ext)
 			}
 			if ext && sure { // nobody's: a manager's relay holds its extensions' requests till its next bus connection
 				authRefused(w, r, extwire.RefusedToken)
@@ -284,7 +303,10 @@ func (h *Hub) auth(next http.Handler) http.Handler {
 				default:
 					failures := 0
 					if limited {
-						failures = failed.fail(authSourceKey(r), time.Now(), h.cfg.Security)
+						if h.authRateLimited(w, r, ext) {
+							return
+						}
+						failures = h.authFailed(r, ext)
 					}
 					h.securityError(w, r, http.StatusForbidden, "extension_token_local_only", failures)
 					return
