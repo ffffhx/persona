@@ -177,7 +177,7 @@ describe("assistant launcher groups", () => {
   const launchers = () => [...document.querySelectorAll<HTMLElement>("[data-panel-launcher]")];
   const openAssistant = (o: Opts = {}) => open({ scope: "assistant", providers, ...o });
 
-  it("shows one row per AGY model, preserves old saved variants and selects a native ID from search", async () => {
+  it("shows one row per AGY model, omits quick picks in assistant mode and selects a native ID from search", async () => {
     const provider = "agy-ultra";
     const catalog = ["Neon", "Carbon"].flatMap(name => (name === "Neon" ? ["High", "XHigh", "Low"] : ["Low", "Medium"]).map(level => ({
       id: `gemini-4-${name.toLowerCase()}-${level.toLowerCase()}`, name: `Gemini 4 ${name} (${level})`,
@@ -192,14 +192,12 @@ describe("assistant launcher groups", () => {
       () => ({list: {agent: "agy", models: catalog}}),
     );
     const { onPick } = await openAssistant({ providers, state });
+    expect(document.querySelector("[data-panel-quick]")).toBeNull();
     const group = launcher(provider).closest("[data-panel-section]")!;
     expect(group.querySelectorAll("[data-panel-row]")).toHaveLength(4);
     const current = group.querySelector<HTMLElement>("[data-current][data-panel-row]")!;
     expect(current.textContent).toContain("Gemini 4 Neon");
     expect(current.querySelector("[data-row-setup]")?.textContent).toBe(effortTitle("xhigh"));
-    act(() => document.querySelector<HTMLElement>("[data-panel-quick] [data-panel-row]")!.click());
-    await flush();
-    expect(onPick).toHaveBeenLastCalledWith({...saved, effort: "low"});
     type(search(), "gemini-4-carbon-medium");
     const match = group.querySelector<HTMLElement>("[data-panel-row]")!;
     act(() => match.click());
@@ -227,10 +225,7 @@ describe("assistant launcher groups", () => {
     expect(launcher("agy").textContent).toContain("Pro 配置");
     expect(launcher("agy-ultra").textContent).toContain("Ultra 配置");
     expect(group.textContent).not.toContain("existing-model");
-    const quick = document.querySelector<HTMLElement>("[data-panel-quick]")!;
-    expect(quick.className).toContain("border-t");
-    expect(quick.className).not.toContain("border-b");
-    expect(quick.textContent).toContain("最近与收藏");
+    expect(document.querySelector("[data-panel-quick]")).toBeNull();
   });
 
   it("groups same-engine launchers together, handles custom AGY IDs, and matches engine group names in search", async () => {

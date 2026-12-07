@@ -126,7 +126,7 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, currentLa
   );
   const groups = useMemo(() => assistant ? assistantLauncherGroups(input, active) : [], [assistant, input, active]);
   const sections = useMemo(() => assistant ? groups.flatMap((g) => g.sections) : launcherSections(input), [assistant, groups, input]);
-  const quick = useMemo(() => quickPicks(input), [input]);
+  const quick = useMemo(() => (assistant ? [] : quickPicks(input)), [assistant, input]);
   const found = useMemo(() => (searching && !assistant ? launcherSearch(input) : []), [input, searching, assistant]);
   const presetSections = useMemo(() => panelSections({ ...input, view: { kind: "all" } }).filter((s) => s.kind === "presets"), [input]);
   const matches = providers.filter((p) =>
@@ -584,19 +584,8 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, currentLa
       </div>
     );
   };
-  const quickGroup = !searching && quick.length > 0 && (
-    <div
-      role="group"
-      aria-label={t("ui-modelpanel.quick_picks")}
-      data-panel-quick
-      className={cx("relative", assistant ? "mt-1.5 border-t border-line pt-1.5" : "mb-1 border-b border-line pb-1")}
-    >
-      {assistant && (
-        <div className="flex items-center gap-1.5 px-3 py-1 text-label font-medium text-ink-3">
-          <span>{t("ui-modelpanel.quick_picks")}</span>
-          <CountBadge dense tone="neutral" count={quick.length} label={false} />
-        </div>
-      )}
+  const quickGroup = !assistant && !searching && quick.length > 0 && (
+    <div role="group" aria-label={t("ui-modelpanel.quick_picks")} data-panel-quick className="relative mb-1 border-b border-line pb-1">
       {quick.map(renderRow)}
     </div>
   );
@@ -747,7 +736,6 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, currentLa
                     ) : (
                       sections.map(renderSection)
                     )}
-                    {assistant && quickGroup}
                   </>
                 )}
               </div>

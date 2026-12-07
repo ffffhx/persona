@@ -157,7 +157,7 @@ describe("新对话页：第一条消息发出、会话还没开起来 (#1697)",
     expect(pickedFast()).toBe(false);
   });
 
-  it("a Fast-only Recent pick names the displayed launcher, model and effort in the first request", async () => {
+  it("hides quick picks in assistant mode and pins launcher, model and effort when toggling Fast on the current model", async () => {
     Object.assign(getState(), { features: [ASSISTANT_START_SERVICE_TIER_FEATURE] });
     localStorage.setItem(panelStoreKey("assistant", "recent"), JSON.stringify([{ provider: "codex", model: "gpt-fast", effort: "low", fast: true }]));
     const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
@@ -179,12 +179,12 @@ describe("新对话页：第一条消息发出、会话还没开起来 (#1697)",
     await act(async () => pill.click());
     await act(async () => vi.dynamicImportSettled());
     await flush();
-    expect(document.querySelector("[data-panel-quick]")).not.toBeNull();
+    expect(document.querySelector("[data-panel-quick]")).toBeNull();
+    const customize = document.querySelector<HTMLButtonElement>("[data-panel-row] [data-row-customize]")!;
+    await act(async () => customize.click());
     await flush();
-    const recent = document.querySelector<HTMLElement>('[data-panel-row="recent:0"]')!;
-    expect(recent.getAttribute("aria-disabled")).toBeNull();
-    expect(recent.querySelector("[data-row-setup]")?.getAttribute("title")).toContain("Fast");
-    await act(async () => recent.click());
+    const fastToggle = document.querySelector<HTMLButtonElement>("[data-fast-toggle]")!;
+    await act(async () => fastToggle.click());
     await flush();
     await send();
     expect(sentBody()).toMatchObject({ launcher: "codex", model: "gpt-fast", effort: "low", service_tier: "priority" });
