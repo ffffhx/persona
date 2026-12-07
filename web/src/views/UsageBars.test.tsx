@@ -179,6 +179,24 @@ describe("the popover", () => {
   it("is a labelled dialog", () => {
     expect(renderToStaticMarkup(<UsagePopover accounts={[account("a", 1, 1)]} now={NOW} />)).toContain('role="dialog" aria-label="订阅额度"');
   });
+  it("hoists a shared host to the header, renders company-funded entries, and styles sample status muted", () => {
+    const html = renderToStaticMarkup(
+      <UsagePopover
+        accounts={[
+          account("u", 0, 3, { name: "AGY Ultra", provider: "agy", machines: ["WORKSTATION"], probe: { at: iso(-60_000), schedule_seconds: 1800 } }),
+          account("p", 0, 0, { name: "AGY Pro", provider: "agy", machines: ["WORKSTATION"], probe: { at: iso(-60_000), schedule_seconds: 1800 } }),
+        ]}
+        companyLaunchers={[{ id: "codex-company", note: "TeamPlan · 不限个人额度" }]}
+        now={NOW}
+      />,
+    );
+    expect(html).toContain('data-usage-shared-host="true"');
+    expect(html.match(/WORKSTATION/g)).toHaveLength(1);
+    expect(html).toContain('data-usage-company="codex-company"');
+    expect(html).toContain("公司");
+    expect(html).toContain("TeamPlan · 不限个人额度");
+    expect(html).toMatch(/<small[^>]*text-ink-3/);
+  });
 });
 
 describe("where the numbers came from (#2595)", () => {
