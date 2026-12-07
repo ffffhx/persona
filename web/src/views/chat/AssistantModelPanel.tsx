@@ -110,8 +110,8 @@ export function PickStrip({
 
 // Optional per-install labels for launchers whose catalogs do not report a funding source.
 // Read when the picker opens. Older hubs serve their HTML shell for an absent static file.
-function usePersonalLaunchers(mid: string) {
-  const [saved, setSaved] = useState<{ mid: string; names: string[] }>();
+function useLauncherFunding(mid: string) {
+  const [saved, setSaved] = useState<{ mid: string; personal?: string[]; company?: string[] }>();
   useEffect(() => {
     if (!mid) return;
     const abort = new AbortController();
@@ -119,19 +119,21 @@ function usePersonalLaunchers(mid: string) {
       .then(async response => {
         if (!response.ok || !response.headers.get("content-type")?.includes("application/json")) return;
         const data = await response.json();
-        if (!abort.signal.aborted && Array.isArray(data?.personal)) {
-          setSaved({ mid, names: data.personal.filter((name: unknown) => typeof name === "string") });
-        }
+        if (abort.signal.aborted || !data || typeof data !== "object") return;
+        const names = (v: unknown) => Array.isArray(v) ? v.filter((name): name is string => typeof name === "string") : undefined;
+        const personal = names(data.personal);
+        const company = names(data.company);
+        if (personal || company) setSaved({ mid, personal, company });
       })
       .catch(() => {});
     return () => abort.abort();
   }, [mid]);
-  return saved?.mid === mid ? saved.names : undefined;
+  return saved?.mid === mid ? saved : undefined;
 }
 
 export function AssistantModelPanel({ chat, mid, anchor, onClose }: { chat: AssistantChat; mid: string; anchor: HTMLElement; onClose: () => void }) {
   const version = useModelLists();
-  const personalLaunchers = usePersonalLaunchers(mid);
+  const funding = useLauncherFunding(mid);
   const typed = useStore((s) => hubHas(s.features, TYPED_MODELS_FEATURE));
   const chosen = useChosenManager();
   const startServiceTier = useStore((s) => hubHas(s.features, ASSISTANT_START_SERVICE_TIER_FEATURE)) && !chosen;
@@ -144,9 +146,13 @@ export function AssistantModelPanel({ chat, mid, anchor, onClose }: { chat: Assi
   const fast = Boolean(chat.session?.service_tiers?.some((x) => x.id === "priority"));
   const fastOn = Boolean(setup.fast);
   const { providers, state } = useMemo(
-    () => assistantPanel(setup, info, (name) => modelList(mid, name, "assistant"), { personalLaunchers, typed, engine, running, starting: !chat.session && startServiceTier, fast, fastOn }),
+    () => assistantPanel(setup, info, (name) => modelList(mid, name, "assistant"), {
+      personalLaunchers: funding?.personal,
+      companyLaunchers: funding?.company,
+      typed, engine, running, starting: !chat.session && startServiceTier, fast, fastOn,
+    }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` stands for what was read
-    [setup.provider, setup.model, setup.effort, setup.fast, info, mid, typed, engine, running, fast, fastOn, startServiceTier, version, personalLaunchers],
+    [setup.provider, setup.model, setup.effort, setup.fast, info, mid, typed, engine, running, fast, fastOn, startServiceTier, version, funding],
   );
   const latest = () => (chat.session ? (getSession(chat.session.machine_id, chat.session.session_id) ?? chat.session) : undefined);
   const key = assistantPickKey(chat);

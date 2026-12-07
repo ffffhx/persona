@@ -306,16 +306,16 @@ describe("the model panel", () => {
     expect(document.body.textContent).toContain("需要新开对话");
   });
 
-  it("shows funding only on the launcher, preferring its reported source over a personal fallback", async () => {
-    const names = ["claude", "traexcc", "my-deepseek", "unknown", "agy-ultra", "codex"];
-    const sources = ["company_first", "company", "personal", undefined, undefined, undefined] as const;
-    const labels = ["公司优先 · 个人兜底", "公司", "个人", "来源未确认", "个人", "个人"];
+  it("shows funding only on the launcher, preferring its reported source over personal/company fallbacks", async () => {
+    const names = ["claude", "traexcc", "my-deepseek", "unknown", "agy-ultra", "codex", "codex-company"];
+    const sources = ["company_first", "company", "personal", undefined, undefined, undefined, undefined] as const;
+    const labels = ["公司优先 · 个人兜底", "公司", "个人", "来源未确认", "个人", "个人", "公司"];
     const { providers, state } = assistantPanel({ provider: "claude", source: "default" }, {
       launchers: names.map((name) => ({ name })), def: { provider: "claude" }, unavailable: [],
     }, (name) => ({ list: {
       agent: "claude", quota_source: sources[names.indexOf(name)],
       models: [{ id: "default", name: "Default", default: true, resolved: "deepseek-flash" }, { id: "deepseek-flash", name: "Flash" }],
-    } }), { personalLaunchers: ["agy-ultra", "codex", "traexcc"] });
+    } }), { personalLaunchers: ["agy-ultra", "codex", "traexcc"], companyLaunchers: ["codex-company", "my-deepseek"] });
     const { onPick } = await open({ providers, state });
     for (const [i, name] of names.entries()) {
       const group = launcher(name);
