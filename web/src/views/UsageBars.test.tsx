@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { onDraftEvent, type DraftEvent } from "../lib/drafts";
 import { type UsageAccount } from "../lib/usage-windows";
@@ -50,7 +50,8 @@ describe("the sidebar's usage strip", () => {
     expect(html).toMatch(/bg-orange[^>]*style="width:40%/);
     expect(html).toMatch(/bg-green[^>]*style="width:58%/);
     expect(html).toMatch(/bg-green[^>]*style="width:80%/);
-    expect(html).toContain('aria-expanded="false"');
+    expect(html).not.toContain('aria-expanded=');
+    expect(html).not.toContain("<button");
   });
   it("renders only the single real window for single-window accounts without faking 5h", () => {
     const codex: UsageAccount = {
@@ -126,23 +127,11 @@ describe("the sidebar's usage strip", () => {
     expect(pop).toContain("充值 ¥66.37 · 赠金 ¥0.00");
     expect(unconnectedUsageProviders([{ name: "claude" }], [ds])).toEqual([]);
   });
-  it("opens its details on intent, including the gateway's retained-number warning", async () => {
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const root = createRoot(host);
-    try {
-      await act(async () => root.render(<UsageBars accounts={[account("a", 10, 20, { problem: "unreachable" })]} now={NOW} />));
-      expect(host.querySelector("[role=dialog]")).toBeNull();
-      await act(async () => host.querySelector<HTMLButtonElement>("[data-usage-bars] > button")!.click());
-      await vi.waitFor(() => expect(host.querySelector("[role=dialog]")?.textContent).toContain("5h"));
-      const dialog = host.querySelector("[role=dialog]");
-      expect(dialog?.textContent).toContain("网关暂时读不到，显示的是上次的数字");
-      await act(async () => host.querySelector<HTMLButtonElement>("[data-usage-bars] > button")!.click());
-      expect(host.querySelector("[role=dialog]")).toBeNull();
-    } finally {
-      await act(async () => root.unmount());
-      host.remove();
-    }
+  it("stays a static card without an expandable popover", () => {
+    const html = renderToStaticMarkup(<UsageBars accounts={[account("a", 10, 20, { problem: "unreachable" })]} now={NOW} />);
+    expect(html).not.toContain('role="dialog"');
+    expect(html).not.toContain("aria-haspopup");
+    expect(renderToStaticMarkup(<UsagePopover accounts={[account("a", 10, 20, { problem: "unreachable" })]} now={NOW} />)).toContain("网关暂时读不到，显示的是上次的数字");
   });
   it("marks a stale account", () => {
     expect(renderToStaticMarkup(<UsageBars accounts={[account("a", 10, 20, { stale: true })]} now={NOW} />)).toContain("数据已过期");

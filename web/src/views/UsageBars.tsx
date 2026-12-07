@@ -1,14 +1,12 @@
 // The sidebar's bottom (#2432, docs/server/usage-windows.md): the two fullest subscription accounts as thin bars; a click opens
 // a popover with every window of every account, its reset countdown, when it was sampled and whether use is ahead of or
 // behind an even pace. Hidden entirely while the hub has no data.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { formatDate, t as tr } from "../i18n";
 import { balanceTone, formatBalanceAmount, liveAccounts, remainingPercent, remainingTone, resetLabel, sampleAge, sidebarWindows, sourceNames, topAccounts, useUsageWindows, windowKey, type RemainingTone, type UnconnectedProvider, type UsageAccount, type UsageWindow } from "../lib/usage-windows";
 import { cx, useNow } from "../ui/atoms";
-import { lazyOverlay } from "./LazyOverlay";
 import type { CompanyQuotaEntry } from "./UsageUnconnected";
 
-const UsagePopover = lazyOverlay<{ accounts: UsageAccount[]; now?: number; unconnected?: readonly UnconnectedProvider[]; companyLaunchers?: readonly CompanyQuotaEntry[]; onClose: () => void }>(() => import("./UsagePopover").then((m) => m.UsagePopover));
 let loadedExtras: typeof import("./UsageUnconnected") | undefined;
 
 const percent = (p: number) => Math.min(100, Math.max(0, p));
@@ -87,38 +85,17 @@ const COMPANY_BADGE_STYLE = { backgroundColor: "color-mix(in srgb, currentColor 
 
 /** The sidebar's strip. `accounts` as the hub gave them; `unconnected` lists active providers without usage data yet. */
 export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, company = EMPTY_COMPANY, now: fixed }: { accounts: UsageAccount[]; unconnected?: readonly UnconnectedProvider[]; company?: readonly CompanyQuotaEntry[]; now?: number }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
   const tick = useNow(30_000, fixed === undefined);
   const now = fixed ?? tick;
   const live = liveAccounts(accounts, now);
   const top = topAccounts(live, 4);
 
-  useEffect(() => {
-    if (!open) return;
-    const down = (e: PointerEvent) => {
-      if (!ref.current?.contains(e.target as Node)) setOpen(false);
-    };
-    const key = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
-    addEventListener("pointerdown", down, true);
-    addEventListener("keydown", key);
-    return () => {
-      removeEventListener("pointerdown", down, true);
-      removeEventListener("keydown", key);
-    };
-  }, [open]);
-
   if (!top.length && !unconnected.length && !company.length) return null;
   return (
-    <div ref={ref} className="relative shrink-0 px-2.5 pb-2 pt-1" data-usage-bars>
-      {open && <UsagePopover accounts={accounts} now={fixed} unconnected={unconnected} companyLaunchers={company.length ? company : undefined} onClose={() => setOpen(false)} />}
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        aria-haspopup="dialog"
-        aria-expanded={open}
+    <div className="relative shrink-0 px-2.5 pb-2 pt-1" data-usage-bars>
+      <div
         title={tr("usage.title")}
-        className="touch-hit flex w-full flex-col gap-1.5 rounded-control bg-surface px-2.5 py-2 text-left shadow-hairline transition-colors hover:bg-hover"
+        className="flex w-full flex-col gap-1.5 rounded-control bg-surface px-2.5 py-2 text-left shadow-hairline"
       >
         {top.map((a, i) => {
           const from = sourceNames(a);
@@ -203,7 +180,7 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, company =
             <span className="shrink-0">{tr("usage.not_connected")}</span>
           </span>
         ))}
-      </button>
+      </div>
     </div>
   );
 }
