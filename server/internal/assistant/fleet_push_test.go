@@ -502,3 +502,12 @@ func TestDoneAlertBodyStartsWithTheReport(t *testing.T) {
 		t.Fatalf("body %q", text)
 	}
 }
+
+func TestFleetTimingsDoneDelayDefault(t *testing.T) {
+	if got := (fleetTimings{}).doneDelay(); got != 15*time.Second {
+		t.Fatalf("default doneDelay = %v, want 15s", got)
+	}
+	if got := (fleetTimings{DoneDelayMS: 5_000}).doneDelay(); got != 5*time.Second {
+		t.Fatalf("configured doneDelay = %v, want 5s", got)
+	}
+}

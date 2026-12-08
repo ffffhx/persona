@@ -706,3 +706,19 @@ func TestRelayStateReadsAcrossVersions(t *testing.T) {
 		t.Fatalf("the last version reads: %+v", prev)
 	}
 }
+
+func TestOwnerPresentDefaultWindow(t *testing.T) {
+	if ownerPresentFor != 30*time.Second {
+		t.Fatalf("default ownerPresentFor = %v, want 30s", ownerPresentFor)
+	}
+	b := &relayBook{st: relayState{Spoke: map[string]time.Time{}}}
+	spoke := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	b.st.Spoke["conv1"] = spoke
+	msg := relayMsg{Tool: "conversation_send", At: spoke}
+	if h := b.holdLocked("conv1", msg, spoke.Add(29*time.Second)); h != time.Second {
+		t.Fatalf("hold at 29s = %v, want 1s", h)
+	}
+	if h := b.holdLocked("conv1", msg, spoke.Add(30*time.Second)); h != 0 {
+		t.Fatalf("hold at 30s = %v, want 0", h)
+	}
+}

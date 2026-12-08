@@ -3991,7 +3991,7 @@ Editing the roster, creating codes and deleting require a full-permission device
 // "助手" is the name the hub records for the assistant identity ("Assistant")
 {"id":"s1","method":"manager.hello","params":{"id":"assistant","capabilities":["config.own"]}}
 {"id":"s1","result":{"name":"助手","role":"manager","managers":[{"id":"assistant","name":"助手","role":"manager","online":true}],
-                     "owner":"","owner_notes":"","assistant":{"machine_id":"server","machines":["server"]},"done_delay_ms":60000}}
+                     "owner":"","owner_notes":"","assistant":{"machine_id":"server","machines":["server"]},"done_delay_ms":15000}}
 {"id":"s2","error":{"code":"stale_connection","message":"…"}}
 {"event":"managers","params":{"managers":[{"id":"assistant","name":"助手","role":"manager","online":false}]}}
 ```

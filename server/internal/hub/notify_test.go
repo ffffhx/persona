@@ -12,11 +12,11 @@ import (
 
 func TestNotifyConfigDefaults(t *testing.T) {
 	var c NotifyConfig
-	if c.doneDelay() != time.Minute || c.longTurn() != time.Minute || c.backgroundHold() != 2*time.Hour {
+	if c.doneDelay() != 15*time.Second || taskSettleDelay(c) != 15*time.Second || c.longTurn() != time.Minute || c.backgroundHold() != 2*time.Hour {
 		t.Fatalf("defaults: %v %v %v", c.doneDelay(), c.longTurn(), c.backgroundHold())
 	}
 	c = NotifyConfig{DoneDelaySeconds: 5, LongTurnSeconds: 300, BackgroundHoldMinutes: 10}
-	if c.doneDelay() != 5*time.Second || c.longTurn() != 5*time.Minute || c.backgroundHold() != 10*time.Minute {
+	if c.doneDelay() != 5*time.Second || taskSettleDelay(c) != 5*time.Second || c.longTurn() != 5*time.Minute || c.backgroundHold() != 10*time.Minute {
 		t.Fatalf("configured: %v %v %v", c.doneDelay(), c.longTurn(), c.backgroundHold())
 	}
 }
@@ -96,7 +96,7 @@ func TestDevicePrefsAPI(t *testing.T) {
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&timings)
 	resp.Body.Close()
-	if timings.Long != 60 || timings.Delay != 60 {
+	if timings.Long != 60 || timings.Delay != 15 {
 		t.Fatalf("timings %+v", timings)
 	}
 	// A partial update keeps the other field.
