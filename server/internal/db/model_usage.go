@@ -30,6 +30,17 @@ type ModelUsage struct {
 	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
 }
 
+// ModelUsageModelRow is one UTC day's model_usage summed for one model across purposes, routes, and providers.
+type ModelUsageModelRow struct {
+	Day                      time.Time
+	Model                    string
+	Calls                    int64
+	InputTokens              int64
+	OutputTokens             int64
+	CacheReadInputTokens     int64
+	CacheCreationInputTokens int64
+}
+
 func utcDay(t time.Time) time.Time {
 	y, m, d := t.UTC().Date()
 	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
@@ -75,6 +86,28 @@ func (d *DB) ModelUsageByPurpose(ctx context.Context, now time.Time, days int) (
 			return nil, err
 		}
 		out[purpose] = u
+	}
+	return out, rows.Err()
+}
+
+// ModelUsageByModel returns per-day, per-model totals in [fromDay, toDay] (UTC calendar days, inclusive).
+func (d *DB) ModelUsageByModel(ctx context.Context, fromDay, toDay time.Time) ([]ModelUsageModelRow, error) {
+	rows, err := d.pool.Query(ctx, `SELECT day, model, sum(calls)::bigint, sum(input_tokens)::bigint,
+		sum(output_tokens)::bigint, sum(cache_read_input_tokens)::bigint, sum(cache_creation_input_tokens)::bigint
+		FROM model_usage WHERE day >= $1 AND day <= $2 GROUP BY day, model`,
+		utcDay(fromDay), utcDay(toDay))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ModelUsageModelRow
+	for rows.Next() {
+		var r ModelUsageModelRow
+		if err := rows.Scan(&r.Day, &r.Model, &r.Calls, &r.InputTokens, &r.OutputTokens,
+			&r.CacheReadInputTokens, &r.CacheCreationInputTokens); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
 	}
 	return out, rows.Err()
 }

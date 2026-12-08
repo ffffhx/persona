@@ -414,3 +414,57 @@ func TestUsageRoute(t *testing.T) {
 		t.Fatalf("unknown machine: %d", code)
 	}
 }
+
+type hubModelUsageStoreStub struct {
+	*memStore
+	rows []db.ModelUsageModelRow
+}
+
+func (s *hubModelUsageStoreStub) ModelUsageByModel(_ context.Context, _, _ time.Time) ([]db.ModelUsageModelRow, error) {
+	return slices.Clone(s.rows), nil
+}
+
+func TestMetricsIncludesHubUsageWithoutPollutingMachines(t *testing.T) {
+	now := time.Now().UTC()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	yesterday := today.AddDate(0, 0, -1)
+
+	st := &hubModelUsageStoreStub{
+		memStore: newMemStore(),
+		rows: []db.ModelUsageModelRow{
+			{Day: today, Model: "deepseek-flash", Calls: 281, InputTokens: 302455, OutputTokens: 164617, CacheReadInputTokens: 178432},
+			{Day: yesterday, Model: "deepseek-flash", Calls: 303, InputTokens: 500000, OutputTokens: 200000, CacheReadInputTokens: 300795},
+		},
+	}
+	d := newTestDevices(t)
+	d.opts.Store = st
+	entry, _ := json.Marshal(MachineConfig{ID: "mac", Name: "Mac", Kind: kindLink})
+	d.Configure(devicewire.Config{Machines: []json.RawMessage{entry}})
+
+	mux := http.NewServeMux()
+	d.metricsRoutes(mux)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/metrics", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Machines []MachineMetrics `json:"machines"`
+		HubUsage *UsageCard       `json:"hub_usage"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Machines) != 1 || body.Machines[0].Usage != nil {
+		t.Fatalf("machine usage should stay untouched: %+v", body.Machines)
+	}
+	if body.HubUsage == nil || body.HubUsage.Today.Total() != 645504 || body.HubUsage.Today.Requests != 281 {
+		t.Fatalf("hub_usage today = %+v", body.HubUsage)
+	}
+	if len(body.HubUsage.Models) != 1 || body.HubUsage.Models[0].Name != "deepseek-flash" || body.HubUsage.Models[0].Total() != 645504 {
+		t.Fatalf("hub_usage models = %+v", body.HubUsage.Models)
+	}
+	if body.HubUsage.Yesterday == nil || body.HubUsage.Yesterday.Total() != 1000795 || len(body.HubUsage.YesterdayModels) != 1 {
+		t.Fatalf("hub_usage yesterday = %+v", body.HubUsage)
+	}
+}

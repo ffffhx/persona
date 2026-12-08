@@ -32,7 +32,7 @@ import { Segmented } from "./assistant/parts";
 export { Spark } from "./machines/MachineMetricsSummary";
 import { useScopedMachines } from "../lib/current-assistant";
 import { t } from "../i18n";
-import { formatTokens, hitRate, percentText, totalTokens } from "../lib/tokens";
+import { formatTokens, hitRate, percentText, totalTokens, type UsageCard } from "../lib/tokens";
 import { buildFleetTokenBreakdown, formatDeltaPercent, formatSharePercent } from "../lib/model-usage";
 
 export function Machines({ onToggleSidebar }: { onToggleSidebar: () => void }) {
@@ -46,6 +46,7 @@ export function Machines({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   const [helping, setHelping] = useState(false);
   const [answering, setAnswering] = useState("");
   const [metrics, setMetrics] = useState<MachineMetrics[] | null>(null);
+  const [hubUsage, setHubUsage] = useState<UsageCard[]>([]);
   const [error, setError] = useState("");
   // Each computer's agents. A hub that pages its Agents list pushes no sessions, so the store holds none of them: they
   // are read as the Agents list reads them (each parent once, folded; the assistant's conversations are no agents),
@@ -77,10 +78,11 @@ export function Machines({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   useEffect(() => {
     let dead = false;
     const previous = new Map<string, MachineMetrics[]>();
+    const previousHub = new Map<string, UsageCard | undefined>();
     const load = async () => {
       const roster = currentRoster();
       const ids = multiManager(roster) ? managerOrder(roster).filter((m) => m.online).map((m) => m.id) : [defaultManager()];
-      const results = await Promise.allSettled(ids.map((id) => api<{ machines: MachineMetrics[] }>(withManager("/metrics", id))));
+      const results = await Promise.allSettled(ids.map((id) => api<{ machines: MachineMetrics[]; hub_usage?: UsageCard }>(withManager("/metrics", id))));
       if (dead) return;
       const failed = results.find((r) => r.status === "rejected");
       if (failed && results.every((r) => r.status === "rejected")) {
@@ -88,13 +90,20 @@ export function Machines({ onToggleSidebar }: { onToggleSidebar: () => void }) {
         return;
       }
       const merged = new Map<string, MachineMetrics>();
+      const hubs: UsageCard[] = [];
       results.forEach((r, i) => {
-        if (r.status === "fulfilled") previous.set(ids[i], r.value.machines ?? []);
+        if (r.status === "fulfilled") {
+          previous.set(ids[i], r.value.machines ?? []);
+          previousHub.set(ids[i], r.value.hub_usage);
+        }
         for (const m of previous.get(ids[i]) ?? []) {
           if (!merged.has(m.machine_id)) merged.set(m.machine_id, m);
         }
+        const hu = previousHub.get(ids[i]);
+        if (hu) hubs.push(hu);
       });
       setMetrics([...merged.values()]);
+      setHubUsage(hubs);
       setError("");
     };
     // Right away and every 10 s while the tab is shown; a hidden tab asks nothing and loads again when shown.
@@ -149,7 +158,7 @@ export function Machines({ onToggleSidebar }: { onToggleSidebar: () => void }) {
       <div className="min-h-0 flex-1 overflow-y-auto">
         {/* two columns, three on a wide screen: the cards used to stop at 1000px and leave half a wide window empty; a full-row item takes col-span-full, since md:col-span-2 alone leaves a third of the row to the next card */}
         <div className="mx-auto grid max-w-[1560px] grid-cols-1 gap-3 px-5 py-6 sm:px-8 md:grid-cols-2 2xl:grid-cols-3">
-          <TodayTokens machines={machines} metrics={metrics} />
+          <TodayTokens machines={machines} metrics={metrics} hubUsage={hubUsage} />
           {!metrics && !error && <Loading />}
           {/* a failed refresh says so even with the last numbers on screen (iOS / Android keep their notice up) */}
           {error && (
@@ -453,15 +462,26 @@ function machineModelLabel(model: string, tier: string): string {
 
 // Today's tokens across the computers (#4973): the total (with yesterday comparison), every token per minute now,
 // the cache hit rate, each computer's share, and a compact per-model breakdown (default top 4 + expand toggle).
-function TodayTokens({ machines, metrics }: { machines: Machine[]; metrics: MachineMetrics[] | null }) {
+function TodayTokens({ machines, metrics, hubUsage = [] }: { machines: Machine[]; metrics: MachineMetrics[] | null; hubUsage?: UsageCard[] }) {
   const [expanded, setExpanded] = useState(false);
   const shares = machines
     .map((m) => ({ id: m.id, name: m.name, usage: metrics?.find((x) => x.machine_id === m.id)?.usage }))
     .filter((s): s is { id: string; name: string; usage: NonNullable<MachineMetrics["usage"]> } => !!s.usage);
-  if (!shares.length) return null;
-  const breakdown = buildFleetTokenBreakdown(shares.map((s) => s.usage));
+  const allCards = [...shares.map((s) => s.usage), ...hubUsage];
+  if (!allCards.length) return null;
+  const breakdown = buildFleetTokenBreakdown(allCards);
   const all = breakdown.todayTotal;
-  const ranked = shares.filter((s) => totalTokens(s.usage.today) > 0).sort((a, b) => totalTokens(b.usage.today) - totalTokens(a.usage.today));
+  const hubTodayTotal = hubUsage.reduce((sum, u) => sum + totalTokens(u.today), 0);
+  const hubModels = new Set<string>();
+  for (const u of hubUsage) {
+    for (const m of u.models ?? []) if (totalTokens(m) > 0) hubModels.add(m.name.trim() || "unknown");
+    for (const m of u.yesterday_models ?? []) if (totalTokens(m) > 0) hubModels.add(m.name.trim() || "unknown");
+  }
+  const sources = [
+    ...shares.map((s) => ({ id: s.id, name: s.name, tokens: totalTokens(s.usage.today) })),
+    ...(hubTodayTotal > 0 ? [{ id: "__hub__", name: t("machines-usage.hub_bg"), tokens: hubTodayTotal }] : []),
+  ];
+  const ranked = sources.filter((s) => s.tokens > 0).sort((a, b) => b.tokens - a.tokens);
   const shade = (i: number) => Math.max(0.85 - i * 0.2, 0.2);
   const totalDelta = formatDeltaPercent(breakdown.totalDeltaRatio);
   const totalDeltaTone =
@@ -506,7 +526,7 @@ function TodayTokens({ machines, metrics }: { machines: Machine[]; metrics: Mach
           <div className="min-w-[220px] flex-1 self-center">
             <div className="flex h-2 gap-0.5 overflow-hidden rounded-full" aria-hidden>
               {ranked.map((s, i) => (
-                <div key={s.id} className="h-2 bg-ink" style={{ flexGrow: totalTokens(s.usage.today), opacity: shade(i) }} />
+                <div key={s.id} className="h-2 bg-ink" style={{ flexGrow: s.tokens, opacity: shade(i) }} />
               ))}
             </div>
             <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[11.5px]">
@@ -514,7 +534,7 @@ function TodayTokens({ machines, metrics }: { machines: Machine[]; metrics: Mach
                 <span key={s.id} className="flex items-center gap-1 whitespace-nowrap">
                   <span aria-hidden className="inline-block size-2 rounded-full bg-ink" style={{ opacity: shade(i) }} />
                   <span className="text-ink-2">{s.name}</span>
-                  <span className="text-ink-3 tabular-nums">{formatTokens(totalTokens(s.usage.today))}</span>
+                  <span className="text-ink-3 tabular-nums">{formatTokens(s.tokens)}</span>
                 </span>
               ))}
             </div>
@@ -559,14 +579,18 @@ function TodayTokens({ machines, metrics }: { machines: Machine[]; metrics: Mach
                     {row.classification.tier ? (
                       <>
                         <span className="shrink-0 font-medium text-ink">{machineModelLabel(row.model, row.classification.tier)}</span>
+                        {hubModels.has(row.model) && <span className="shrink-0 rounded bg-inset px-1 py-px text-[10px] text-ink-2">{t("machines-usage.hub_bg")}</span>}
                         <span className="min-w-0 truncate font-mono text-[11px] text-ink-3" title={row.model}>
                           {row.model}
                         </span>
                       </>
                     ) : (
-                      <span className="min-w-0 truncate font-mono text-ink" title={row.model}>
-                        {row.model === "unknown" ? t("machines-usage.unknown_model") : row.model}
-                      </span>
+                      <>
+                        <span className="min-w-0 truncate font-mono text-ink" title={row.model}>
+                          {row.model === "unknown" ? t("machines-usage.unknown_model") : row.model}
+                        </span>
+                        {hubModels.has(row.model) && <span className="shrink-0 rounded bg-inset px-1 py-px text-[10px] text-ink-2">{t("machines-usage.hub_bg")}</span>}
+                      </>
                     )}
                   </div>
                   <span aria-hidden className="flex h-1.5 flex-1 overflow-hidden rounded-full bg-inset" style={{ minWidth: 64 }}>

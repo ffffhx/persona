@@ -29,7 +29,7 @@ type usageQuery interface {
 }
 
 // usageQueries are the agents this node meters by query (new values: a live meter keeps its own).
-func (n *Node) usageQueries() []usageQuery { return []usageQuery{&opencodeUsage{}} }
+func (n *Node) usageQueries() []usageQuery { return []usageQuery{&opencodeUsage{}, &agyUsage{}} }
 
 // opencodeDB is opencode's database: PERSONA_OPENCODE_DB (the opencode runtime's too), else opencode's own place under
 // XDG_DATA_HOME (default <home>/.local/share); "" for a node bound to a session scope.

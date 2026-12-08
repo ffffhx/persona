@@ -486,6 +486,58 @@ type usageModelRangeStore interface {
 	UsageByMachineModel(ctx context.Context, from, to time.Time) ([]db.UsageModelRow, error)
 }
 
+type hubModelUsageStore interface {
+	ModelUsageByModel(ctx context.Context, fromDay, toDay time.Time) ([]db.ModelUsageModelRow, error)
+}
+
+// hubUsageCard builds a UsageCard for the hub's own background model_usage (today & yesterday UTC days),
+// or nil when no store is available or no usage was recorded in either day.
+func (d *Devices) hubUsageCard(ctx context.Context, now time.Time) *UsageCard {
+	st, ok := d.opts.Store.(hubModelUsageStore)
+	if !ok {
+		return nil
+	}
+	y, mo, dd := now.UTC().Date()
+	todayDay := time.Date(y, mo, dd, 0, 0, 0, 0, time.UTC)
+	yesterdayDay := todayDay.AddDate(0, 0, -1)
+	rows, err := st.ModelUsageByModel(ctx, yesterdayDay, todayDay)
+	if err != nil {
+		d.logf("hub model usage: %v", err)
+		return nil
+	}
+	var today, yesterday UsageTokens
+	todayModels := map[string]*UsageShare{}
+	yesterdayModels := map[string]*UsageShare{}
+	for _, r := range rows {
+		tok := UsageTokens{
+			Input:      r.InputTokens,
+			CacheWrite: r.CacheCreationInputTokens,
+			CacheRead:  r.CacheReadInputTokens,
+			Output:     r.OutputTokens,
+			Requests:   int(r.Calls),
+		}
+		day := r.Day.UTC()
+		if day.Equal(todayDay) {
+			today.plus(tok)
+			addUsageShare(todayModels, r.Model, tok)
+		} else if day.Equal(yesterdayDay) {
+			yesterday.plus(tok)
+			addUsageShare(yesterdayModels, r.Model, tok)
+		}
+	}
+	if today.Total() == 0 && today.Requests == 0 && yesterday.Total() == 0 && yesterday.Requests == 0 {
+		return nil
+	}
+	yTot := yesterday
+	return &UsageCard{
+		Today:           today,
+		Models:          sortUsageShares(todayModels),
+		Yesterday:       &yTot,
+		YesterdayModels: sortUsageShares(yesterdayModels),
+		Recent:          []int64{},
+	}
+}
+
 const yesterdayUsageCacheTTL = time.Minute
 
 type machineYesterdayUsage struct {

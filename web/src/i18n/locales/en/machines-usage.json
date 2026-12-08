@@ -37,6 +37,7 @@
   "clear_filters": "Clear filters",
   "personal_deepseek": "Personal DeepSeek",
   "company_deepseek": "Company DeepSeek",
+  "hub_bg": "Hub",
   "by_model": "By model",
   "by_launcher": "By launcher",
   "hit": "Hit {rate}",

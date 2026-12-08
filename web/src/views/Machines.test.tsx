@@ -5,6 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Machine, MachineMetrics } from "../lib/types";
+import type { UsageCard } from "../lib/tokens";
 import { chooseManager, resetManagerChoice } from "../lib/manager-choice";
 import { currentRoster, resetRoster, setRoster } from "../lib/managers";
 
@@ -27,7 +28,7 @@ const { Machines } = await import("./Machines");
 
 let replies: number[] = [];
 let posts: string[] = [];
-let metricsReplies: Record<string, MachineMetrics[] | number> = {};
+let metricsReplies: Record<string, MachineMetrics[] | { machines: MachineMetrics[]; hub_usage?: UsageCard } | number> = {};
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "Content-Type": "application/json" } });
 function hub(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const path = String(input).split("?")[0]!;
@@ -38,7 +39,8 @@ function hub(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   if (path !== "/api/v1/metrics") return Promise.resolve(json({ error: "not found" }, 404));
   const reply = metricsReplies[String(input)];
   const status = typeof reply === "number" ? reply : replies.length > 1 ? replies.shift()! : replies[0] ?? 200;
-  return Promise.resolve(status === 200 ? json({ machines: Array.isArray(reply) ? reply : [] }) : json({ error: "unavailable" }, status));
+  const payload = Array.isArray(reply) ? { machines: reply } : reply && typeof reply === "object" ? reply : { machines: [] };
+  return Promise.resolve(status === 200 ? json(payload) : json({ error: "unavailable" }, status));
 }
 
 let host: HTMLDivElement;
@@ -499,6 +501,45 @@ describe("Machines today's tokens", () => {
     // Collapse back to 4 rows.
     act(() => toggle.click());
     expect(modelRows()).toHaveLength(4);
+  });
+
+  it("includes hub_usage in Today's tokens total, sources, and model breakdown", async () => {
+    fake.machines = [{ id: "mac", name: "HK22PR246R", online: true }];
+    metricsReplies = {
+      "/api/v1/metrics": {
+        machines: [
+          {
+            machine_id: "mac",
+            online: true,
+            points: [],
+            usage: {
+              today: { in: 10_000_000, cache_read: 99_000_000, out: 1_000_000, req: 600 },
+              models: [{ name: "gemini-4-neon-high", in: 10_000_000, cache_read: 99_000_000, out: 1_000_000, req: 600 }],
+              per_minute: 0,
+              recent: [],
+            },
+          },
+        ],
+        hub_usage: {
+          today: { in: 300_000, cache_read: 180_000, out: 165_000, req: 280 },
+          models: [{ name: "deepseek-flash", in: 300_000, cache_read: 180_000, out: 165_000, req: 280 }],
+          yesterday: { in: 500_000, cache_read: 300_000, out: 200_000, req: 300 },
+          yesterday_models: [{ name: "deepseek-flash", in: 500_000, cache_read: 300_000, out: 200_000, req: 300 }],
+          per_minute: 0,
+          recent: [],
+        },
+      },
+    };
+    act(() => root.render(<Machines onToggleSidebar={() => {}} />));
+    await flush();
+    expect(rows()).toEqual(["HK22PR246R110M", "Hub 后台645K"]);
+    const dsRow = host.querySelector('[data-model="deepseek-flash"]');
+    expect(dsRow?.textContent).toContain("个人 DeepSeek");
+    expect(dsRow?.textContent).toContain("Hub 后台");
+    expect(dsRow?.textContent).toContain("645K");
+    const agyRow = host.querySelector('[data-model="gemini-4-neon-high"]');
+    expect(agyRow?.textContent).toContain("AGY Neon");
+    expect(agyRow?.textContent).not.toContain("Hub 后台");
   });
 });
 

@@ -417,7 +417,11 @@ func (d *Devices) metricsRoutes(mux *http.ServeMux) {
 		for i := range list {
 			list[i].Usage = d.usageCard(list[i].MachineID, now, loc, yesterday, yesterdayStored)
 		}
-		writeJSON(w, map[string]any{"machines": list, "step": 60})
+		resp := map[string]any{"machines": list, "step": 60}
+		if hubUsage := d.hubUsageCard(r.Context(), now); hubUsage != nil {
+			resp["hub_usage"] = hubUsage
+		}
+		writeJSON(w, resp)
 	})
 	mux.HandleFunc("GET /api/v1/machines/{id}/metrics", func(w http.ResponseWriter, r *http.Request) {
 		m := d.machineByID(r.PathValue("id"))

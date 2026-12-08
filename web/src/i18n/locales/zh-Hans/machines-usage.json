@@ -37,6 +37,7 @@
   "clear_filters": "清除筛选",
   "personal_deepseek": "个人 DeepSeek",
   "company_deepseek": "公司 DeepSeek",
+  "hub_bg": "Hub 后台",
   "by_model": "按模型",
   "by_launcher": "按启动器",
   "hit": "命中 {rate}",

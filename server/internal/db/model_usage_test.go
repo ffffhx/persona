@@ -44,3 +44,44 @@ func TestModelUsageAddsUpByDayAndPrunes(t *testing.T) {
 		t.Fatalf("%d rows after pruning, %v", rows, err)
 	}
 }
+
+func TestModelUsageByModel(t *testing.T) {
+	d, ctx := open(t), context.Background()
+	today := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	yesterday := today.AddDate(0, 0, -1)
+	older := today.AddDate(0, 0, -2)
+
+	for _, item := range []struct {
+		at   time.Time
+		call ModelCall
+	}{
+		{today, ModelCall{Purpose: "inbox.triage", Route: "api", Provider: "launcher.deepseek", Model: "deepseek-flash", InputTokens: 100, OutputTokens: 20, CacheReadInputTokens: 300}},
+		{today, ModelCall{Purpose: "kb.topics", Route: "api", Provider: "launcher.deepseek", Model: "deepseek-flash", InputTokens: 50, OutputTokens: 10, CacheCreationInputTokens: 40}},
+		{yesterday, ModelCall{Purpose: "inbox.triage", Route: "api", Provider: "launcher.deepseek", Model: "deepseek-flash", InputTokens: 200, OutputTokens: 30}},
+		{older, ModelCall{Purpose: "inbox.triage", Route: "api", Provider: "launcher.deepseek", Model: "deepseek-flash", InputTokens: 999}},
+	} {
+		if err := d.AddModelCall(ctx, item.at, item.call); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := d.ModelUsageByModel(ctx, yesterday, today)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("got %d rows: %+v", len(got), got)
+	}
+	byDay := map[string]ModelUsageModelRow{}
+	for _, r := range got {
+		byDay[r.Day.UTC().Format("2006-01-02")+"/"+r.Model] = r
+	}
+	tRow := byDay["2026-12-08/deepseek-flash"]
+	if tRow.Calls != 2 || tRow.InputTokens != 150 || tRow.OutputTokens != 30 || tRow.CacheReadInputTokens != 300 || tRow.CacheCreationInputTokens != 40 {
+		t.Fatalf("today row = %+v", tRow)
+	}
+	yRow := byDay["2026-12-07/deepseek-flash"]
+	if yRow.Calls != 1 || yRow.InputTokens != 200 || yRow.OutputTokens != 30 {
+		t.Fatalf("yesterday row = %+v", yRow)
+	}
+}
