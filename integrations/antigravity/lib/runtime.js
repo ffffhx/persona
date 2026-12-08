@@ -774,8 +774,13 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   }
 
   function historyOf(rawId) {
-    // Refresh cached items emitted before native failures used the shared API-error format or MCP tool normalization.
-    return `agy:${rawId}:full:api-errors:content-v2:step-ids-v2:mcp-tools`
+    // Refresh cached items emitted before native failures used the shared API-error format, MCP tool normalization,
+    // or silent intermediate retry filtering.
+    return `agy:${rawId}:full:api-errors:content-v2:step-ids-v2:mcp-tools:retry-errors`
+  }
+
+  function isSessionRunning(rawId, native = readConversationStates().get(rawId)) {
+    return activeTurns.has(toPersonaId(rawId)) || nativeWorking(native)
   }
 
   function cutMatches(cut, transcript) {
@@ -996,15 +1001,13 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   function syncTranscriptAppend(rawId) {
     const pid = toPersonaId(rawId)
     const bDir = brainDirOf(rawId)
-    const { steps, history } = transcriptOf(rawId)
-    const toSeq = steps.reduce((max, step, index) => {
-      const at = typeof step?.step_index === 'number' ? step.step_index : index
-      return Math.max(max, at + 1)
-    }, 0)
+    const native = readConversationStates().get(rawId)
+    const { steps, history } = transcriptOf(rawId, native || null)
+    const working = isSessionRunning(rawId, native)
+    const { items: allItems, toSeq } = stepsToItems(steps, { brainDir: bDir, full: false, clientMsgIdFor: clientMsgIdFor(rawId), working })
     const prevSeq = lastPushedSeq.get(pid) ?? 0
     const rewritten = lastPushedHistory.has(pid) && lastPushedHistory.get(pid) !== history
     if (rewritten || toSeq > prevSeq) {
-      const { items: allItems } = stepsToItems(steps, { brainDir: bDir, full: false, clientMsgIdFor: clientMsgIdFor(rawId) })
       const deltaItems = rewritten ? allItems : allItems.filter((it) => it.seq > prevSeq)
       lastPushedSeq.set(pid, toSeq)
       lastPushedHistory.set(pid, history)
@@ -1101,7 +1104,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
       const transcript = transcriptOf(rawId, native || null)
       if (!frozen.has(rawId) && !running && prefix !== PREFIX) void readNativeError(rawId, native, transcript)
       const { steps, history } = transcript
-      const parsed = stepsToItems(steps, { brainDir: brainDirOf(rawId), full: false, clientMsgIdFor: clientMsgIdFor(rawId) })
+      const parsed = stepsToItems(steps, { brainDir: brainDirOf(rawId), full: false, clientMsgIdFor: clientMsgIdFor(rawId), working: running })
       if (!lastPushedSeq.has(pid)) lastPushedSeq.set(pid, parsed.toSeq)
       if (!lastPushedHistory.has(pid)) lastPushedHistory.set(pid, history)
       let status = running ? 'working' : transcriptStatus(steps, native)
@@ -1167,9 +1170,15 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     const rawId = ownedId(params.session_id)
     await reconcileNativeCut(rawId)
     await readNativeError(rawId)
+    const native = readConversationStates().get(rawId)
     const bDir = brainDirOf(rawId)
-    const { steps, history } = transcriptOf(rawId)
-    const { items: allItems, toSeq } = stepsToItems(steps, { brainDir: bDir, full: false, clientMsgIdFor: clientMsgIdFor(rawId) })
+    const { steps, history } = transcriptOf(rawId, native || null)
+    const { items: allItems, toSeq } = stepsToItems(steps, {
+      brainDir: bDir,
+      full: false,
+      clientMsgIdFor: clientMsgIdFor(rawId),
+      working: isSessionRunning(rawId, native),
+    })
     return page(allItems, params, { history, toSeq })
   }
 
@@ -1177,8 +1186,14 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     const rawId = ownedId(sessionId)
     await reconcileNativeCut(rawId)
     await readNativeError(rawId)
-    const { steps, history } = transcriptOf(rawId)
-    const { toSeq } = stepsToItems(steps, { brainDir: brainDirOf(rawId), full: false, clientMsgIdFor: clientMsgIdFor(rawId) })
+    const native = readConversationStates().get(rawId)
+    const { steps, history } = transcriptOf(rawId, native || null)
+    const { toSeq } = stepsToItems(steps, {
+      brainDir: brainDirOf(rawId),
+      full: false,
+      clientMsgIdFor: clientMsgIdFor(rawId),
+      working: isSessionRunning(rawId, native),
+    })
     return { to_seq: toSeq, history }
   }
 
@@ -1186,9 +1201,15 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     const rawId = ownedId(params.session_id)
     await reconcileNativeCut(rawId)
     await readNativeError(rawId)
+    const native = readConversationStates().get(rawId)
     const bDir = brainDirOf(rawId)
-    const { steps } = transcriptOf(rawId)
-    const { items: fullItems } = stepsToItems(steps, { brainDir: bDir, full: true, clientMsgIdFor: clientMsgIdFor(rawId) })
+    const { steps } = transcriptOf(rawId, native || null)
+    const { items: fullItems } = stepsToItems(steps, {
+      brainDir: bDir,
+      full: true,
+      clientMsgIdFor: clientMsgIdFor(rawId),
+      working: isSessionRunning(rawId, native),
+    })
     const found = fullItems.find((it) => it.id === params.item_id)
     if (!found) throw new Error(`item ${params.item_id} not found`)
     return found

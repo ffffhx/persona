@@ -79,7 +79,7 @@ async function fixture(t, options = {}) {
   db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, not_fully_idle INTEGER, killed INTEGER, step_count INTEGER, title TEXT, workspace_uris TEXT, last_modified_time TEXT)')
   db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, 0, 0, ?, ?, ?, ?)')
     .run(RAW, 'CASCADE_RUN_STATUS_IDLE', snapshot.trajectory.steps.length, 'Error example', JSON.stringify([`file://${home}`]), new Date().toISOString())
-  const state = (count) => db.prepare('UPDATE conversation_summaries SET step_count = ?, last_modified_time = ? WHERE conversation_id = ?').run(count, new Date().toISOString(), RAW)
+  const state = (count, status = 'CASCADE_RUN_STATUS_IDLE') => db.prepare('UPDATE conversation_summaries SET status = ?, step_count = ?, last_modified_time = ? WHERE conversation_id = ?').run(status, count, new Date().toISOString(), RAW)
   const binary = join(home, 'agy')
   writeFileSync(binary, `#!/bin/sh\nexec '${process.execPath}' '${FAKE}' '${home}' "$@"\n`)
   chmodSync(binary, 0o700)
@@ -168,4 +168,52 @@ test('a rejected ACP prompt publishes its failure through the normal session row
   state(2)
   await refresh()
   assert.equal(row().turn_error, undefined)
+})
+
+test('live retry attempts stay silent while running and append cleanly on recovery or terminal failure', async (t) => {
+  const { node, row, items, write, state, refresh } = await fixture(t, { rpcError: 'unused' })
+  const a1 = { step_index: 1, source: 'SYSTEM', type: 'ERROR_MESSAGE', status: 'DONE', created_at: '2026-01-02T12:00:05Z', error: 'API error (attempt 1): request failed: write: broken pipe' }
+  const a2 = { step_index: 2, source: 'SYSTEM', type: 'ERROR_MESSAGE', status: 'DONE', created_at: '2026-01-02T12:00:10Z', error: 'API error (attempt 2): request failed: write: broken pipe' }
+  const ok = { step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-01-02T12:00:15Z', content: 'Recovered cleanly.' }
+
+  await node.peer.call('session.watch', { session_id: SESSION, watching: true })
+  const pushesBefore = node.all('session.items').length
+
+  // Turn is running and hits two transient retries: no error items are pushed and to_seq does not advance.
+  state(3, 'CASCADE_RUN_STATUS_RUNNING')
+  write([input, a1, a2])
+  await refresh()
+  assert.equal(row().status, 'working')
+  assert.equal(row().turn_error, undefined)
+  const during = await items()
+  assert.equal(during.to_seq, 1)
+  assert.deepEqual(during.items.map((it) => it.text), [input.content])
+  assert.equal(node.all('session.items').length, pushesBefore)
+
+  // Recovery appends only the planner response with no history rewrite.
+  write([input, a1, a2, ok])
+  state(4, 'CASCADE_RUN_STATUS_IDLE')
+  await until('recovered reply pushed', () => node.all('session.items').length > pushesBefore)
+  const recPush = node.all('session.items').at(-1)
+  assert.equal(recPush.from_seq, 1)
+  assert.equal(recPush.to_seq, 4)
+  assert.deepEqual(recPush.items.map((it) => it.text), ['Recovered cleanly.'])
+
+  // Next turn fails terminally after two retries: stays silent while running, then emits only attempt 2 once idle.
+  const u2 = { step_index: 4, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: '2026-01-02T12:01:00Z', content: 'Second turn.' }
+  const b1 = { step_index: 5, source: 'SYSTEM', type: 'ERROR_MESSAGE', status: 'DONE', created_at: '2026-01-02T12:01:05Z', error: 'API error (attempt 1): request failed: EOF' }
+  const b2 = { step_index: 6, source: 'SYSTEM', type: 'ERROR_MESSAGE', status: 'DONE', created_at: '2026-01-02T12:01:10Z', error: 'API error (attempt 2): request failed: EOF' }
+  state(7, 'CASCADE_RUN_STATUS_RUNNING')
+  write([input, a1, a2, ok, u2, b1, b2])
+  await until('second user input pushed', () => node.all('session.items').at(-1)?.to_seq === 5)
+  assert.deepEqual(node.all('session.items').at(-1).items.map((it) => it.text), ['Second turn.'])
+
+  const pushesBeforeIdle = node.all('session.items').length
+  state(7, 'CASCADE_RUN_STATUS_IDLE')
+  await until('terminal failure pushed once idle', () => node.all('session.items').length > pushesBeforeIdle)
+  const failPush = node.all('session.items').at(-1)
+  assert.equal(failPush.from_seq, 5)
+  assert.equal(failPush.to_seq, 7)
+  assert.deepEqual(failPush.items.map((it) => it.text), [`API Error: ${b2.error}`])
+  await until('row turn_error reflects final attempt', () => row()?.turn_error === b2.error)
 })

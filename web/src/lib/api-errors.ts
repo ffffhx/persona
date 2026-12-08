@@ -91,7 +91,7 @@ function explain(s: string, status?: number): [string, boolean | undefined] {
   }
   if (status === 429 || s.includes("rate limit") || s.includes("rate_limit")) return [t("lib-api-errors.rate_limited"), true];
   if (s.includes("timed out") || s.includes("timeout")) return [t("lib-api-errors.timeout"), true];
-  if (s.includes("connection")) return [t("lib-api-errors.no_connection"), true];
+  if (s.includes("connection") || s.includes("broken pipe") || /\beof\b/.test(s)) return [t("lib-api-errors.no_connection"), true];
   if (status === 400) return [t("lib-api-errors.bad_request"), false];
   if (status !== undefined && status >= 500 && status < 600) return [t("lib-api-errors.unavailable"), true];
   const temporary = s.includes("temporary") || s.includes("try again");

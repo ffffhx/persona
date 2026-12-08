@@ -146,10 +146,38 @@ export function cleanGenericOutput(content) {
   return content
 }
 
+const RETRY_ATTEMPT_RE = /^(?:API Error:\s*)?API error \(attempt \d+\):/i
+
+function isExplicitUserInput(step) {
+  return step?.type === 'USER_INPUT' && (!step.source || step.source === 'USER_EXPLICIT')
+}
+
+function isRetryAttemptError(step) {
+  if (step?.type !== 'ERROR_MESSAGE') return false
+  const text = String(step.error || step.content || '').trim()
+  return RETRY_ATTEMPT_RE.test(text)
+}
+
+/**
+ * Antigravity CLI writes an ERROR_MESSAGE step ("API error (attempt N): ...") for each failed retry attempt
+ * while a turn is still running. Omit superseded attempts and withhold trailing attempts while working so
+ * retries stay silent (matching agy itself) and never flash or rewrite chat items on recovery.
+ */
+function shouldSkipRetryAttempt(steps, index, working) {
+  if (!isRetryAttemptError(steps[index])) return false
+  for (let j = index + 1; j < steps.length; j++) {
+    const next = steps[j]
+    if (!next || typeof next !== 'object') continue
+    if (isExplicitUserInput(next)) return false
+    if (next.type === 'PLANNER_RESPONSE' || next.type === 'GENERIC' || next.type === 'ERROR_MESSAGE') return true
+  }
+  return Boolean(working)
+}
+
 /**
  * Parse a transcript.jsonl file (or array of parsed step objects) into Persona items.
  * @param {object[]} steps
- * @param {{ brainDir?: string, full?: boolean }} [opts]
+ * @param {{ brainDir?: string, full?: boolean, working?: boolean }} [opts]
  */
 export function stepsToItems(steps, opts = {}) {
   const items = []
@@ -162,6 +190,7 @@ export function stepsToItems(steps, opts = {}) {
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i]
     if (!step || typeof step !== 'object') continue
+    if (shouldSkipRetryAttempt(steps, i, opts.working)) continue
     const idx = typeof step.step_index === 'number' ? step.step_index : i
     const seq = idx + 1
     if (seq > maxSeq) maxSeq = seq

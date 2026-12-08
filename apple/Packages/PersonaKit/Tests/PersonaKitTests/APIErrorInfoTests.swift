@@ -28,6 +28,12 @@ struct APIErrorInfoTests {
         #expect(APIErrorInfo.parse("API Error: 429 rate_limit_error")?.transient == true)
         #expect(APIErrorInfo.parse("API Error: Request timed out.")?.reason == "The request timed out")
         #expect(APIErrorInfo.parse("API Error: 400 messages: text content blocks must be non-empty")?.transient == false)
+        let pipe = try #require(APIErrorInfo.parse(#"API Error: API error (attempt 8): request failed: Post "https://example.invalid": write tcp 127.0.0.1:57452->127.0.0.1:1082: write: broken pipe"#))
+        #expect(pipe.reason == "Can't reach the model service")
+        #expect(pipe.transient == true)
+        let eof = try #require(APIErrorInfo.parse(#"API Error: API error (attempt 8): request failed: Post "https://example.invalid": unexpected EOF"#))
+        #expect(eof.reason == "Can't reach the model service")
+        #expect(eof.transient == true)
     }
 
     @Test func ordinaryTextIsNotAnError() {

@@ -174,4 +174,42 @@ describe('antigravity transcript and tool mapping', () => {
     assert.equal(agyModeToPersona('accept-edits'), 'acceptEdits')
     assert.equal(cleanGenericOutput('Created At: 2026\nOutput:\nhello'), 'hello')
   })
+
+  it('suppresses intermediate agy retry attempts and keeps only terminal failures once idle', () => {
+    const user1 = { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: '2026-12-08T06:28:24Z', content: 'Check status' }
+    const attempt1 = { step_index: 1, source: 'SYSTEM', type: 'ERROR_MESSAGE', status: 'DONE', created_at: '2026-12-08T06:28:26Z', error: 'API error (attempt 1): request failed: write: broken pipe' }
+    const attempt2 = { step_index: 2, source: 'SYSTEM', type: 'ERROR_MESSAGE', status: 'DONE', created_at: '2026-12-08T06:28:34Z', error: 'API error (attempt 2): request failed: write: broken pipe' }
+    const reply = { step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-08T06:28:39Z', content: 'All good.' }
+    const user2 = { step_index: 3, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: '2026-12-08T06:29:00Z', content: 'Continue' }
+    const reply2 = { step_index: 4, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-08T06:29:05Z', content: 'Recovered.' }
+
+    // While working, trailing retry attempts stay silent and do not advance toSeq.
+    const duringRetry = stepsToItems([user1, attempt1, attempt2], { working: true })
+    assert.equal(duringRetry.items.length, 1)
+    assert.equal(duringRetry.toSeq, 1)
+    assert.equal(duringRetry.turnError, undefined)
+
+    // Once a planner response arrives, earlier retry attempts disappear completely without leaving raw error text.
+    const recovered = stepsToItems([user1, attempt1, attempt2, reply], { working: false })
+    assert.deepEqual(recovered.items.map((it) => it.text), ['Check status', 'All good.'])
+    assert.equal(recovered.toSeq, 4)
+    assert.equal(recovered.turnError, undefined)
+
+    // When all retries fail and the turn settles idle, emit only the final attempt once.
+    const terminal = stepsToItems([user1, attempt1, attempt2], { working: false })
+    assert.deepEqual(terminal.items.map((it) => it.text), ['Check status', `API Error: ${attempt2.error}`])
+    assert.equal(terminal.toSeq, 3)
+    assert.equal(terminal.turnError?.turn_error, attempt2.error)
+
+    // A historical failed turn followed by a new user prompt keeps only the final attempt of the failed turn.
+    const historicalFail = stepsToItems([user1, attempt1, attempt2, user2, reply2], { working: false })
+    assert.deepEqual(historicalFail.items.map((it) => it.text), ['Check status', `API Error: ${attempt2.error}`, 'Continue', 'Recovered.'])
+    assert.equal(historicalFail.turnError, undefined)
+
+    // Non-retry errors are preserved immediately and supersede earlier retry attempts.
+    const quota = { step_index: 2, source: 'SYSTEM', type: 'ERROR_MESSAGE', status: 'DONE', created_at: '2026-12-08T06:28:34Z', content: 'Quota exhausted.' }
+    const withQuota = stepsToItems([user1, attempt1, quota], { working: true })
+    assert.deepEqual(withQuota.items.map((it) => it.text), ['Check status', 'API Error: Quota exhausted.'])
+    assert.equal(withQuota.toSeq, 3)
+  })
 })

@@ -254,6 +254,19 @@ describe("turn errors", () => {
     // a reply that talks about being logged out is a reply
     expect(parseAPIError("Not logged in to GitHub, so I can't push")).toBeNull();
   });
+
+  it("classifies broken pipe and EOF transport errors as transient connection failures", () => {
+    const pipe = parseAPIError('API Error: API error (attempt 8): request failed: Post "https://example.invalid": write tcp 127.0.0.1:57452->127.0.0.1:1082: write: broken pipe');
+    expect(pipe).toMatchObject({ transient: true });
+    expect(pipe?.reason).toBe(parseAPIError("API Error: connection reset by peer")?.reason);
+
+    const eof = parseAPIError('API Error: API error (attempt 8): request failed: Post "https://example.invalid": unexpected EOF');
+    expect(eof).toMatchObject({ transient: true });
+    expect(eof?.reason).toBe(parseAPIError("API Error: connection reset by peer")?.reason);
+
+    // Do not match substrings like "thereof".
+    expect(parseAPIError("API Error: invalid syntax thereof")?.transient).toBeUndefined();
+  });
 });
 
 describe("providerName", () => {

@@ -53,7 +53,7 @@ public nonisolated struct APIErrorInfo: Hashable, Sendable {
         }
         if status == 429 || s.contains("rate limit") || s.contains("rate_limit") { return (String(localized: "Too many requests: rate limited"), true) }
         if s.contains("timed out") || s.contains("timeout") { return (String(localized: "The request timed out"), true) }
-        if s.contains("connection") { return (String(localized: "Can't reach the model service"), true) }
+        if s.contains("connection") || s.contains("broken pipe") || s.contains(/\beof\b/) { return (String(localized: "Can't reach the model service"), true) }
         if status == 400 { return (String(localized: "The request was refused: something is wrong with its parameters or context"), false) }
         if let status, (500..<600).contains(status) { return (String(localized: "The model service is unavailable right now"), true) }
         let temporary = s.contains("temporary") || s.contains("try again")
