@@ -1,17 +1,18 @@
 // Local rollout state for the physical Pro CLI store. The ledger contains identifiers
 // and evidence references only. Prompt text, command arguments and MCP secrets stay out.
-import { existsSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { RpcError } from '../../runtime-sdk/index.js'
+import { writeRuntimeSnapshot } from './pro-quota.js'
 
 export const uncertain = '需确认是否已执行'
 export function recoveryError() {
   return new RpcError(`Pro 连接已断，${uncertain}。请核对原作业、文件与外部回执。`, 'agy_recovery_required')
 }
 
-export function proSessions(dir, log) {
+export function proSessions(dir, log, checkDirectory) {
   const config = join(dir, '.persona-pro-slots.json')
   const ledger = join(dir, '.persona-pro-sessions.sqlite')
   if (!existsSync(config) && !existsSync(ledger)) return
@@ -32,8 +33,13 @@ export function proSessions(dir, log) {
   }
   // A malformed opt-in drains this profile while the companion keeps serving its other profiles.
   try { capacity() } catch (error) { lastCapacity = 0; log(`Pro slot configuration: ${error.message}`) }
+  checkDirectory()
+  const identity = statSync(dir, { bigint: true })
   const db = new DatabaseSync(ledger)
-  db.exec(`CREATE TABLE IF NOT EXISTS sessions (
+  db.exec('PRAGMA busy_timeout=3000')
+  db.exec(`CREATE TABLE IF NOT EXISTS quota_owner (slot INTEGER PRIMARY KEY, token TEXT NOT NULL, pid INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS quota_round (slot INTEGER PRIMARY KEY, id TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS sessions (
     raw TEXT PRIMARY KEY, address TEXT NOT NULL, cwd TEXT NOT NULL, assistant INTEGER NOT NULL, mcp TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS starts (
     request TEXT PRIMARY KEY, raw TEXT, cwd TEXT NOT NULL, generation TEXT NOT NULL, ready INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
@@ -86,14 +92,18 @@ export function proSessions(dir, log) {
   }
   return {
     epoch, reportedCapacity: () => lastCapacity, reserve, admit, rows, unresolved, active, tails, db,
-    publish(pid, models, sampledAt) {
-      if (!pid) return
-      const file = join(dir, '.persona-pro-runtime.json')
-      const temp = file + '.' + epoch
-      try {
-        writeFileSync(temp, JSON.stringify({ pid, active_sessions: active.size, models, sampled_at: sampledAt }), { mode: 0o600 })
-        renameSync(temp, file)
-      } catch (error) { log(`Pro runtime snapshot: ${error.message}`) }
+    publish(owner, pid, models, sampledAt, quota) {
+      checkDirectory()
+      const own = owner && db.prepare('SELECT token FROM quota_owner WHERE slot=1').get()?.token === owner
+      if (!own && (owner || !quota?.error)) return false
+      const runtime = own && pid ? { pid, models, sampled_at: sampledAt, active_sessions: active.size } : undefined
+      return writeRuntimeSnapshot(dir, identity, '.persona-pro-runtime.json', { runtime, quota }, 'Pro')
+    },
+    transaction(fn) {
+      checkDirectory()
+      db.exec('BEGIN IMMEDIATE')
+      try { const result = fn(); db.exec('COMMIT'); return result }
+      catch (err) { db.exec('ROLLBACK'); throw err }
     },
     remember(raw, address, cwd, assistant, mcp) {
       db.prepare('INSERT OR REPLACE INTO sessions VALUES(?,?,?,?,?)').run(raw, address, cwd, Number(assistant), JSON.stringify(mcp))

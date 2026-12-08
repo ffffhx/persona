@@ -40,6 +40,7 @@ if (command === 'models') {
 
 // The native conversation service: its port goes to the private log, as agy writes it.
 const service = createServer(async (req, res) => {
+  if (req.method !== 'POST' || !req.url.startsWith('/exa.language_server_pb.LanguageServerService/')) return res.writeHead(404).end()
   const chunks = []
   for await (const chunk of req) chunks.push(chunk)
   const params = JSON.parse(Buffer.concat(chunks).toString())
