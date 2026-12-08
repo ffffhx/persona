@@ -1237,7 +1237,7 @@ The owner comes first in every assistant conversation, the main chat and leader 
 What the system puts into a conversation (supervision messages, task notices, late `ask_user` answers, messages from
 other conversations) goes through one per-conversation queue (`assistant.relay`, "Managing its own conversations"):
 
-- **Owner present, system messages wait.** The owner is present in a conversation for 2 minutes after their last message
+- **Owner present, system messages wait.** The owner is present in a conversation for 30 seconds after their last message
   to it (`ownerPresentFor`); the time is taken from `session.user_spoke` and stored as `assistant.relay`'s `spoke`. While
   they are present nothing from the system is delivered there, whether the conversation is idle or not: a message that
   would have gone straight into an idle conversation is queued instead.

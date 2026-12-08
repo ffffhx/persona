@@ -23,7 +23,7 @@ import (
 var (
 	// ownerPresentFor is how long after the owner's last message in a conversation nothing from the system is
 	// delivered to it.
-	ownerPresentFor = 2 * time.Minute
+	ownerPresentFor = 30 * time.Second
 	// relayDecisionMax is the longest a message that waits on a decision is held for a present owner, counted from
 	// when it queued: the time a card stays on one rung (askHoldFor).
 	relayDecisionMax = 5 * time.Minute

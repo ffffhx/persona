@@ -22,7 +22,7 @@ import (
 
 // NotifyConfig is hub.json "notify". Zero values fall back to the defaults.
 type NotifyConfig struct {
-	// DoneDelaySeconds: how long a finished agent must stay finished (and unseen) before the push. Default 60.
+	// DoneDelaySeconds: how long a finished agent must stay finished (and unseen) before the push. Default 15.
 	DoneDelaySeconds int `json:"done_delay_seconds,omitempty"`
 	// LongTurnSeconds: turns at least this long count as "long" (NotifyPrefs.Done = "long"). Default 60.
 	LongTurnSeconds int `json:"long_turn_seconds,omitempty"`
@@ -33,7 +33,7 @@ type NotifyConfig struct {
 	LiveMetricsSeconds int `json:"live_metrics_seconds,omitempty"`
 }
 
-func (c NotifyConfig) doneDelay() time.Duration { return secondsOr(c.DoneDelaySeconds, 60) }
+func (c NotifyConfig) doneDelay() time.Duration { return secondsOr(c.DoneDelaySeconds, 15) }
 func (c NotifyConfig) longTurn() time.Duration  { return secondsOr(c.LongTurnSeconds, 60) }
 func (c NotifyConfig) liveMetrics() time.Duration {
 	return secondsOr(c.LiveMetricsSeconds, 60)

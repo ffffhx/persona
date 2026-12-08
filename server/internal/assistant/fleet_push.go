@@ -39,7 +39,7 @@ func msOr(ms int64, def time.Duration) time.Duration {
 	return def
 }
 
-func (t fleetTimings) doneDelay() time.Duration { return msOr(t.DoneDelayMS, 60*time.Second) }
+func (t fleetTimings) doneDelay() time.Duration { return msOr(t.DoneDelayMS, 15*time.Second) }
 func (t fleetTimings) longTurn() time.Duration  { return msOr(t.LongTurnMS, 60*time.Second) }
 func (t fleetTimings) backgroundHold() time.Duration {
 	return msOr(t.BackgroundHoldMS, 120*time.Minute)

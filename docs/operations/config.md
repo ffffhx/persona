@@ -322,7 +322,7 @@ The sections that are a manager's (whose assistant it is, `ai`, `agents`, `inbox
   This key stays in hub.json: the hub decides whether to start the built-in manager, before any manager is connected.
 - `assistant.persona_view` / `assistant.html_views`: no longer read (#5509). The assistant's cards, HTML ones included, are always on: replies use ```` ```persona-view ```` and HTML components may call `persona.reply` / `persona.open`, each client running HTML only once it passed its own security acceptance and showing fallback otherwise (`docs/assistant/assistant-views.md` ("Prompts")).
   A hub.json that still has either key works as before; the hub logs at start that they are ignored, and they can be removed.
-- `notify`: timing for "Done" pushes (`hub/notify.go`, omitted uses defaults): `done_delay_seconds` (how long after completion to wait for someone to look before pushing, default 60),
+- `notify`: timing for "Done" pushes (`hub/notify.go`, omitted uses defaults): `done_delay_seconds` (how long after completion to wait for someone to look before pushing, default 15),
   `long_turn_seconds` (how long a round must be to count as a "long task", default 60), `background_hold_minutes` (maximum wait for background tasks to finish, default 120),
   `live_metrics_seconds` (minimum interval between pushes to one device when only Live Activity numbers change, default 60; `docs/apple/live-activity.md` ("Push budget")).
   Each device's push preferences are set separately in the App (**Settings › Notifications**, stored in hub `devices.prefs`), not here.
