@@ -71,5 +71,9 @@
   "error_cron": "Write a cron expression, like 0 9 * * 1-5",
   "cron_example_work_hours": "Work hours, every 30 min",
   "cron_example_weekdays": "Weekdays at 9:00",
-  "cron_example_monthly": "1st of the month at 10:00"
+  "cron_example_monthly": "1st of the month at 10:00",
+  "catchup_wait": "Pending catch-up · Runs when the computer and model are ready, until {deadline}",
+  "status_pending_catchup": "Pending catch-up",
+  "status_caught_up": "Caught up",
+  "error_catchup_window": "Enter a whole number from 0 to 1440 for the catch-up window."
 }

@@ -3,6 +3,7 @@ package assistant
 import (
 	"cmp"
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -12,8 +13,8 @@ import (
 // A scheduled run waits for the main conversation to be ready (docs/assistant/onboarding.md 4.4 "Scheduled tasks"). A new hub has the
 // weekday morning briefing on, and with no computer yet (or one asleep, Claude Code missing or signed out, a key that is wrong)
 // every run failed and pushed "Scheduled task failed". Now a due run first looks at the readiness (no probe: nothing is spent,
-// the node's two questions are cached): when what the run needs is not there, it is skipped and recorded as such,
-// and nothing is pushed. The first run once it is ready again goes as usual, and the main conversation gets one line
+// the node's two questions are cached). An offline target can wait for the catch-up window;
+// a setup failure records a skip without pushing. The first run once it is ready again goes as usual, and the main conversation gets one line
 // saying the tasks run again (a feed item of kind notice, written before that run is sent).
 //
 // Only what the run needs counts: a follow-up going into a conversation on another computer does not wait on the
@@ -23,9 +24,11 @@ import (
 // before, and a failure is pushed and retried once.
 //
 // The wait is marked (and the notice written) only for a step the user has to set up or fix: a computer that is just
-// asleep or offline skips the run too, but its waking is not news, and the notice would say something untrue.
+// asleep or offline does not need the setup notice when it wakes.
 
-// errNotReady: the run was skipped because the computer or the model is not set up yet.
+// A known transient block before delivery permits requeueing the occurrence.
+var errTransientNotReady = errors.New("scheduled computer offline")
+
 var errNotReady = i18n.Err("assistant-schedule.not_ready_skipped")
 
 // feedNotice is a line the hub writes into a conversation (ref empty; body: {"text"}).
@@ -87,11 +90,18 @@ func transientStep(st ReadinessStep) bool {
 // gateRun is what a scheduled (not manual) run checks before it is sent: an error (errNotReady) when it is to be
 // skipped. Ready again after a skip, it writes the one-line notice into the main conversation first.
 func (s *Service) gateRun(ctx context.Context, t Task) error {
+	// The origin can be a different computer from the assistant's own.
+	if t.SessionID != "" && t.MachineID != "" {
+		if d, ok := s.device(ctx, t.MachineID); !ok || !d.Online && !d.Reachable {
+			return errTransientNotReady
+		}
+	}
 	r := s.readiness(ctx, false, readinessWaitGet)
 	if ok, st := s.readyFor(ctx, t, r); !ok {
-		if !transientStep(st) {
-			s.routinesWaiting(ctx, true)
+		if transientStep(st) {
+			return errTransientNotReady
 		}
+		s.routinesWaiting(ctx, true)
 		return errNotReady
 	}
 	if r.Mode == ReadinessFull && s.routinesWaiting(ctx, false) {

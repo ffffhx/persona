@@ -381,15 +381,24 @@ func TestASkipForALastRunWaitingOnTheUserIsPushedOnce(t *testing.T) {
 
 // A task from a conversation (SessionID) whose conversation fails keeps the new one as its own: the next failure
 // continues there instead of starting yet another one.
-func TestATaskFromAConversationFallsBackToItsOwn(t *testing.T) {
+func TestManualTaskWithGoneOriginFallsBackToItsOwn(t *testing.T) {
 	n := newFakeHub().withMachine()
 	h := newStorelessService(t, n)
 	setTasks(h, Task{ID: "f", Prompt: "接着看", Repeat: repeatInterval, EveryMinutes: 60, Enabled: true, MachineID: "gone", SessionID: "origin"})
-	first, _ := runNow(t, h, "f")
+	manualRun := func() proto.Session {
+		task, _ := taskByID(h, "f")
+		now := time.Now()
+		session, err := h.runTask(task, now, now, true, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return session
+	}
+	first := manualRun()
 	if first.SessionID == "" || first.SessionID == "origin" {
 		t.Fatalf("%+v", first)
 	}
-	again, _ := runNow(t, h, "f")
+	again := manualRun()
 	if again.SessionID != first.SessionID || n.lastSend(t)["resume_only"] != true {
 		t.Fatalf("the fallback conversation is continued: %+v", again)
 	}

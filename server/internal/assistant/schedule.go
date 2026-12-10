@@ -28,22 +28,30 @@ import (
 //   - daily: at a time on some weekdays (the morning briefing on weekdays at 09:00…), set up in the app or with schedule_routine;
 //   - interval: every N minutes (a 30-minute patrol), from schedule_followup's `every` or the app;
 //   - cron: on a 5-field cron expression in the user's time zone ("*/30 9-18 * * 1-5"), from either tool's `cron` or
-//     the app (schedule_cron.go). It runs as a daily one does: a time missed by more than 30 minutes is skipped.
+//     the app (schedule_cron.go). Recurring schedules use the latest eligible occurrence within their catch-up window.
 // A daily, interval or cron task may set Until. Once that time has passed, the scheduler turns the task off and records a
 // skipped run instead of running it. A one-off ignores Until.
 // A run goes into the conversation the task came from (SessionID), else into the task's own conversation
 // (RunSessionID: the first run starts it, later ones continue it so each run sees the ones before), with the task's
 // own launcher, permission mode and effort ("" = the assistant's defaults). A finished run pushes its answer like any agent turn
 // (Machine.notifyFinished). The list and the history of runs live in Postgres settings, so they outlive a hub
-// restart: a run is marked before it starts (no repeats), a once / interval task missed while the hub was down runs
-// once when it is back (and is told how late it is), a daily one missed by more than 30 minutes is skipped and the
-// skip shows in the history.
+// restart: a run is marked before it starts (no repeats), a missed one-off runs when the hub is back. A recurring occurrence can wait for its computer
+// until the earlier of its configured deadline and the next occurrence.
 //
 // Until 2026-10-31 routines and follow-ups were two lists; a follow-up vanished from the app the moment it started,
 // so a patrol re-scheduling itself at the end of each run was nowhere to be seen (or stopped) while a run was stuck
 // on an approval. loadSchedule moves the old lists over once, ids and times kept.
 
 type Task struct {
+	catchup bool // dispatch copy only; the claim has already been saved
+	// Absent in legacy settings and creation requests; an explicit zero disables catch-up.
+	CatchupWindowMinutes *int `json:"catchup_window_minutes,omitempty"`
+	// The single outstanding occurrence. A zero deadline means nothing is queued.
+	ScheduledFor    time.Time `json:"scheduled_for,omitzero"`
+	CatchupDeadline time.Time `json:"catchup_deadline,omitzero"`
+	// LastCatchupAt is persisted together with consuming the occurrence, before dispatch.
+	LastCatchupAt time.Time `json:"last_catchup_at,omitzero"`
+
 	TodoID       string                `json:"todo_id,omitempty"`
 	TodoProgress *scheduleTodoProgress `json:"todo_progress,omitempty"` // hub-owned, preserved across client edits
 	todoBefore   *scheduleTodoSnapshot
@@ -156,10 +164,27 @@ func disabledTransition(old Task, t *Task, now time.Time) {
 // earlier today for one the hub missed while it was down, and recorded "Persona was down and missed the time" (#3816).
 func rearm(old Task, t *Task, now time.Time) {
 	disabledTransition(old, t, now)
+	ruleChanged := old.Repeat != t.Repeat || old.Time != t.Time || !slices.Equal(old.Weekdays, t.Weekdays) ||
+		old.Cron != t.Cron || old.EveryMinutes != t.EveryMinutes || !old.At.Equal(t.At)
+	if !t.CatchupDeadline.IsZero() {
+		// A new rule cannot inherit an old occurrence. A window edit applies from
+		// the original due time and cannot revive an already expired occurrence.
+		deadline := t.ScheduledFor.Add(time.Duration(t.catchupWindowMinutes()) * time.Minute)
+		switch {
+		case !t.Enabled || ruleChanged || t.catchupWindowMinutes() == 0:
+			t.ended(runSkipped, i18n.T(i18n.Default, "assistant-schedule.catchup_cancelled"), t.ScheduledFor)
+			t.clearPendingCatchup()
+		case old.catchupWindowMinutes() != t.catchupWindowMinutes() && now.Before(t.CatchupDeadline):
+			if next := t.next(t.ScheduledFor, now.Location()); !next.IsZero() && next.Before(deadline) {
+				deadline = next
+			}
+			t.CatchupDeadline = deadline
+		}
+	}
 	if !t.calendar() || !t.Enabled {
 		return
 	}
-	if !old.Enabled || old.Repeat != t.Repeat || old.Time != t.Time || !slices.Equal(old.Weekdays, t.Weekdays) || old.Cron != t.Cron {
+	if !old.Enabled || ruleChanged {
 		// From the start of this minute: a task set at 10:05:20 for 10:05 (trying it out) still runs now.
 		t.ArmedAt = now.UTC().Truncate(time.Minute).Add(-time.Nanosecond)
 	}
@@ -172,8 +197,7 @@ const (
 	repeatCron     = "cron"
 )
 
-// calendar: the task runs at times of day (daily, cron), not some time after the last run. Such a run missed by more
-// than dailyCatchUp is skipped, and its message does not say how late it is.
+// calendar reports whether the schedule specifies local times of day.
 func (t Task) calendar() bool { return t.Repeat == repeatDaily || t.Repeat == repeatCron }
 
 // minEvery: an interval task runs at most this often (each run is a whole claude turn).
@@ -283,6 +307,8 @@ type Followup struct {
 
 // ScheduleRun is one entry of the history: a task that ran, failed to start, or was skipped.
 type ScheduleRun struct {
+	Catchup bool `json:"catchup,omitempty"` // the scheduler dispatched a previously missed occurrence
+
 	TodoProgress     *ScheduleTodoAssessment `json:"todo_progress,omitempty"`
 	ID               string                  `json:"id"`
 	Kind             string                  `json:"kind"`   // routine / followup (Task.kind)
@@ -1149,7 +1175,9 @@ func (s *Service) describeSchedule(ctx context.Context, space string) string {
 		if t.Inbox != inboxOff {
 			b.WriteString(", " + inboxModeText(t))
 		}
-		if t.LastStatus != "" {
+		if !t.CatchupDeadline.IsZero() {
+			fmt.Fprintf(&b, ", pending catch-up for %s until %s", t.ScheduledFor.In(loc).Format("01-02 15:04"), t.CatchupDeadline.In(loc).Format("01-02 15:04"))
+		} else if t.LastStatus != "" {
 			fmt.Fprintf(&b, ", last run %s %s", t.lastShown().In(loc).Format("01-02 15:04"), t.LastStatus)
 		}
 		if t.Repeat != repeatOnce && !t.Until.IsZero() {
@@ -1345,6 +1373,9 @@ var launcherName = lazyre.New(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 // checkTask validates what the app or a tool set and tidies it (weekdays sorted, every day = none); the messages
 // are for the app.
 func checkTask(t *Task, now time.Time) error {
+	if n := t.CatchupWindowMinutes; n != nil && (*n < 0 || *n > maxCatchupWindowMinutes) {
+		return i18n.Err("assistant-schedule.catchup_range")
+	}
 	t.Title, t.Prompt = strings.TrimSpace(t.Title), strings.TrimSpace(t.Prompt)
 	if t.Prompt == "" {
 		return i18n.Err("assistant-schedule.prompt_empty")
@@ -1571,8 +1602,9 @@ func (s *Service) nextDue(ctx context.Context, now time.Time) time.Time {
 	return next
 }
 
-// dailyCatchUp is how late a daily task still runs (the hub was down at its time); later it is skipped and recorded.
-const dailyCatchUp = 30 * time.Minute
+// Ordinary timer jitter is not a missed occurrence. The scheduler polls at least twice a minute.
+const scheduleGrace = time.Minute
+const catchupSpacing = 30 * time.Second
 
 type dueTask struct {
 	t   Task
@@ -1581,6 +1613,15 @@ type dueTask struct {
 
 func (s *Service) runDue(ctx context.Context, now time.Time) {
 	loc := s.location(ctx)
+	cfg := s.settings(ctx)
+	devices := s.devices(ctx)
+	offline := func(t Task) bool {
+		target := cfg.MachineID
+		if t.SessionID != "" && !t.FreshEachRun {
+			target = t.MachineID
+		}
+		return target != "" && !slices.ContainsFunc(devices, func(d Device) bool { return d.ID == target && (d.Online || d.Reachable) })
+	}
 	present := s.ownersPresent(now) // read before schedule.mu
 	sc, err := s.lockedSchedule(ctx)
 	if err != nil {
@@ -1600,14 +1641,25 @@ func (s *Service) runDue(ctx context.Context, now time.Time) {
 	var skipped []ScheduleRun
 	changed := false
 	tasks := slices.Clone(sc.tasks)
+	expired := i18n.T(s.lang(ctx), "assistant-schedule.catchup_expired")
+	var pending []int
+	var lastClaim time.Time
 	for i := range tasks {
 		t := &tasks[i]
+		if t.LastCatchupAt.After(lastClaim) {
+			lastClaim = t.LastCatchupAt
+		}
 		if !t.Enabled {
 			continue
 		}
-		// End time reached: turn it off and record a skip. Do not run, and do not move At.
+		// An older queued occurrence expires before this task's next normal occurrence is considered.
+		if !t.CatchupDeadline.IsZero() && !now.Before(t.CatchupDeadline) {
+			skipped = append(skipped, expiredCatchup(t, t.ScheduledFor, now, expired))
+			changed = true
+		}
 		if t.Repeat != repeatOnce && !t.Until.IsZero() && !now.Before(t.Until) {
 			reason := i18n.T(s.lang(ctx), "assistant-schedule.until")
+			t.clearPendingCatchup()
 			t.Enabled = false
 			t.DisabledAt = now.UTC()
 			t.started(now)
@@ -1617,93 +1669,72 @@ func (s *Service) runDue(ctx context.Context, now time.Time) {
 			changed = true
 			continue
 		}
-		switch t.Repeat {
-		case repeatDaily:
-			last := t.LastRun
-			switch {
-			case last.IsZero():
-				last = now.Add(-2 * time.Minute) // never ran: only the last couple of minutes (#664)
-			case now.Sub(last) > 36*time.Hour:
-				// The hub was down, or the task skips days: Friday's morning briefing is 72 hours before Monday's, a weekly one 168.
-				// Looking back only two minutes lost Monday's run (nothing run, nothing recorded) whenever the hub came
-				// up a few minutes late. Looking back a day treats it as any other day: run within the catch-up
-				// window, else skipped and recorded (#3397).
-				last = now.Add(-24 * time.Hour)
+		next := currentOccurrence(*t, now, loc)
+		if !next.IsZero() && !waits(t, next) {
+			if !t.CatchupDeadline.IsZero() {
+				skipped = append(skipped, expiredCatchup(t, t.ScheduledFor, now, expired))
 			}
-			if t.ArmedAt.After(last) {
-				last = t.ArmedAt // switched on or retimed since: a run due before that was not missed (#3816)
-			}
-			next := nextRun(*t, last, loc)
-			if next.IsZero() || next.After(now) {
-				continue
-			}
-			// One that never ran is only looked back for two minutes (above): waiting would lose its first run.
-			if !t.LastRun.IsZero() && waits(t, next) {
-				continue
-			}
-			t.started(now) // saved before it starts: a restart in between loses the run rather than repeating it
-			changed = true
-			if now.Sub(next) < dailyCatchUp {
-				due = append(due, dueTask{*t, next})
-			} else { // missed by a long hub outage: skip rather than send a stale morning briefing at noon
-				t.ended(runSkipped, i18n.T(s.lang(ctx), "assistant-schedule.missed"), now)
-				skipped = append(skipped, ScheduleRun{Kind: t.kind(), RefID: t.ID, Title: t.label(), Due: next.UTC(), At: now.UTC(),
-					Status: runSkipped, Error: t.LastError, of: now.UTC()})
-			}
-		case repeatCron:
-			rule, err := parseCron(t.Cron)
-			if err != nil {
-				continue // checkTask refuses it; one stored before a stricter check never runs
-			}
-			last := t.LastRun
-			switch {
-			case last.IsZero():
-				last = now.Add(-2 * time.Minute) // never ran: only the last couple of minutes, as a daily one
-			case now.Sub(last) > 36*time.Hour:
-				last = now.Add(-36 * time.Hour) // a monthly one ran a month ago: what is older than this is past catching up
-			}
-			if t.ArmedAt.After(last) {
-				last = t.ArmedAt // switched on or given another expression since: a time before that was not missed
-			}
-			next := rule.next(last, loc)
-			if next.IsZero() || next.After(now) {
-				continue
-			}
-			if !t.LastRun.IsZero() && waits(t, next) { // as a daily one
-				continue
-			}
-			// The times missed while the hub was down count once, as the latest of them: a run every 30 minutes
-			// back after an hour runs once now rather than skip.
-			for n := rule.next(next, loc); !n.IsZero() && !n.After(now); n = rule.next(n, loc) {
-				next = n
-			}
-			t.started(now) // saved before it starts, as a daily one
-			changed = true
-			if now.Sub(next) < dailyCatchUp {
-				due = append(due, dueTask{*t, next})
-			} else {
-				t.ended(runSkipped, i18n.T(s.lang(ctx), "assistant-schedule.missed"), now)
-				skipped = append(skipped, ScheduleRun{Kind: t.kind(), RefID: t.ID, Title: t.label(), Due: next.UTC(), At: now.UTC(),
-					Status: runSkipped, Error: t.LastError, of: now.UTC()})
-			}
-		case repeatOnce:
-			if t.At.After(now) || waits(t, t.At) {
-				continue
-			}
-			due = append(due, dueTask{*t, t.At})
-			t.started(now)
-			t.Enabled, changed = false, true
-		case repeatInterval:
-			if t.At.After(now) || waits(t, t.At) {
-				continue
-			}
-			due = append(due, dueTask{*t, t.At})
 			t.started(now)
 			changed = true
-			if t.At = t.At.Add(time.Duration(t.EveryMinutes) * time.Minute); !t.At.After(now) {
-				t.At = now.Add(time.Duration(t.EveryMinutes) * time.Minute).UTC() // missed several: once now, then on from here
+			switch t.Repeat {
+			case repeatOnce:
+				t.Enabled = false
+				due = append(due, dueTask{*t, next})
+				continue
+			case repeatInterval:
+				step := time.Duration(t.EveryMinutes) * time.Minute
+				t.At = t.At.Add(step)
+				if !t.At.After(now) {
+					t.At = now.Add(step).UTC()
+				}
+			}
+			late := now.Sub(next) > scheduleGrace
+			window := time.Duration(t.catchupWindowMinutes()) * time.Minute
+			deadline := next.Add(window)
+			if following := t.next(next, loc); !following.IsZero() && following.Before(deadline) {
+				deadline = following
+			}
+			switch {
+			case !now.Before(deadline) && (late || window > 0):
+				skipped = append(skipped, expiredCatchup(t, next, now, expired))
+			case window > 0 && (late || offline(*t)) && !s.isDisabledBackground(cfg, t.SessionID):
+				t.ScheduledFor, t.CatchupDeadline = next.UTC(), deadline.UTC()
+				t.ended("pending_catchup", "", now)
+			default:
+				due = append(due, dueTask{*t, next})
 			}
 		}
+		if !t.CatchupDeadline.IsZero() && !offline(*t) && !waits(t, t.ScheduledFor) {
+			pending = append(pending, i)
+		}
+	}
+	if len(pending) > 0 && !now.Before(lastClaim.Add(catchupSpacing)) {
+		// Try never-claimed occurrences in original due order. A launcher that keeps
+		// refusing before it starts work goes behind these, ordered by its last claim.
+		sort.Slice(pending, func(i, j int) bool {
+			a, b := tasks[pending[i]], tasks[pending[j]]
+			againA, againB := !a.LastCatchupAt.Before(a.ScheduledFor), !b.LastCatchupAt.Before(b.ScheduledFor)
+			if againA != againB {
+				return !againA
+			}
+			if againA && !a.LastCatchupAt.Equal(b.LastCatchupAt) {
+				return a.LastCatchupAt.Before(b.LastCatchupAt)
+			}
+			if a.ScheduledFor.Equal(b.ScheduledFor) {
+				return a.ID < b.ID
+			}
+			return a.ScheduledFor.Before(b.ScheduledFor)
+		})
+		t := &tasks[pending[0]]
+		when := t.ScheduledFor
+		t.clearPendingCatchup()
+		t.LastCatchupAt = now.UTC()
+		t.started(now)
+		t.ended("", "", now)
+		dispatch := *t
+		dispatch.catchup = true
+		due = append(due, dueTask{dispatch, when})
+		changed = true
 	}
 	sc.held = held
 	// A one-off that ran a day ago is only history now.
@@ -1757,7 +1788,11 @@ func (s *Service) recordRun(r ScheduleRun) string {
 	}
 	if i := sc.indexLocked(r.RefID); i >= 0 && (r.of.IsZero() || !sc.tasks[i].LastRun.After(r.of)) {
 		t := &sc.tasks[i]
-		t.ended(r.Status, r.Error, r.of)
+		status := r.Status
+		if r.Catchup && status == runOK {
+			status = "caught_up"
+		}
+		t.ended(status, r.Error, r.of)
 		if r.SessionID != "" {
 			t.LastSessionID = r.SessionID
 		}
@@ -1843,7 +1878,7 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 	defer cancel()
 	loc, kb := s.location(ctx), s.kbReady(ctx)
 	run := ScheduleRun{Kind: t.kind(), RefID: t.ID, Title: t.label(), Due: due.UTC(), At: time.Now().UTC(), Manual: manual, Status: runOK,
-		Retried: retried, of: now.UTC()}
+		Retried: retried, Catchup: t.catchup, of: now.UTC()}
 	if t.TodoID != "" && t.Repeat != repeatOnce {
 		run.TodoProgress = &ScheduleTodoAssessment{TodoID: t.TodoID, State: "pending"}
 	}
@@ -1878,7 +1913,13 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 		run.RunIfError = message
 	}
 	if !manual && t.Repeat != repeatOnce { // a one-off is never held back: skipped it would be lost (schedule_ready.go)
-		if err := s.gateRun(ctx, t); err != nil { // not set up yet: skipped, nothing pushed (schedule_ready.go)
+		if err := s.gateRun(ctx, t); err != nil {
+			if err == errTransientNotReady {
+				if !retried && s.deferUnstarted(ctx, t, due, now) {
+					return proto.Session{}, errNotReady
+				}
+				err = errNotReady
+			}
 			s.logf("task %s: the main conversation is not ready; skipped", t.ID)
 			return proto.Session{}, s.skipRun(run, err)
 		}
@@ -1917,13 +1958,18 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 	// retry: it goes on in the round's conversation, which has its earlier work, and its plans ask.
 	clean := t.SessionID == "" && !retried && t.grantEligible() && t.liveGrant() != nil
 	failedStart := func(err error) (proto.Session, error) {
+		// This refusal is issued before the launcher starts. An ambiguous transport error
+		// could mean the node accepted the task, so only this explicit refusal is replayable.
+		if !manual && !retried && refusedWith(err, proto.CodeAgyProfileBusy) && s.deferUnstarted(ctx, t, due, now) {
+			return proto.Session{}, err
+		}
 		run.Status, run.Error = runFailed, err.Error()
 		s.recordRun(run)
 		s.oneOffNotStarted(ctx, t, run, err)
 		return proto.Session{}, err
 	}
 	if t.SessionID != "" {
-		if m, ok := s.device(ctx, t.MachineID); ok {
+		if m, ok := s.device(ctx, t.MachineID); ok && (!run.Catchup || m.Online || m.Reachable) {
 			// A follow-up the assistant scheduled for itself is a turn of that conversation: it keeps the
 			// conversation's launcher like a message from the phone does. On the task's category launcher (Agents
 			// then) it moved the main conversation onto another one (plain claude, not logged in there) for good (#1518).
@@ -1942,10 +1988,15 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 				startRun(&m)
 				return proto.Session{MachineID: t.MachineID, SessionID: t.SessionID}, nil
 			}
-			if refusedWith(err, proto.CodeAgyProfileProtected) || refusedWith(err, proto.CodeAgyRecoveryRequired) || refusedWith(err, proto.CodeAgyProfileBusy) {
+			if run.Catchup || refusedWith(err, proto.CodeAgyProfileProtected) || refusedWith(err, proto.CodeAgyRecoveryRequired) || refusedWith(err, proto.CodeAgyProfileBusy) {
 				return failedStart(err)
 			}
 			s.logf("task %s into %s: %v; starting a new conversation", t.ID, t.SessionID, err)
+		} else if run.Catchup {
+			if s.deferUnstarted(ctx, t, due, now) {
+				return proto.Session{}, errNotReady
+			}
+			return proto.Session{}, s.skipRun(run, errNotReady)
 		}
 	}
 	here := s.settings(ctx).MachineID
@@ -1996,7 +2047,7 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 				startRun(&m)
 				return proto.Session{MachineID: t.RunMachineID, SessionID: t.RunSessionID}, nil
 			}
-			if refusedWith(err, proto.CodeAgyProfileProtected) || refusedWith(err, proto.CodeAgyRecoveryRequired) || refusedWith(err, proto.CodeAgyProfileBusy) {
+			if run.Catchup || refusedWith(err, proto.CodeAgyProfileProtected) || refusedWith(err, proto.CodeAgyRecoveryRequired) || refusedWith(err, proto.CodeAgyProfileBusy) {
 				return failedStart(err)
 			}
 			s.logf("task %s into its conversation %s: %v; starting a new one", t.ID, short(t.RunSessionID), err)
@@ -2060,7 +2111,7 @@ func (s *Service) resumeOwn(ctx context.Context, machine, sid string, params map
 // is told too, and not tried again. A repeating task runs again at its next time and has its streak notice (#4658);
 // Run now is answered in the app.
 func (s *Service) oneOffNotStarted(ctx context.Context, t Task, run ScheduleRun, cause error) {
-	retry := !run.Retried && !refusedWith(cause, proto.CodeAgyProfileProtected) && !refusedWith(cause, proto.CodeAgyRecoveryRequired)
+	retry := !run.Catchup && !run.Retried && !refusedWith(cause, proto.CodeAgyProfileProtected) && !refusedWith(cause, proto.CodeAgyRecoveryRequired)
 	if t.Facts || t.Report {
 		s.briefNotStarted(ctx, t, run, retry)
 		return
@@ -2248,7 +2299,7 @@ func (s *Service) watchScheduledRun(run ScheduleRun, t Task, m Device) {
 	} else if !streak { // the streak notice already said it failed, with this reason
 		s.push(ctx, Notification{Subtitle: m.Name, DeviceID: m.ID, SessionID: run.SessionID, Title: i18n.T(s.lang(ctx), "assistant-schedule.run_failed", i18n.Args{"name": name}), Body: text})
 	}
-	if run.Retried {
+	if run.Retried || run.Catchup {
 		return
 	}
 	if hasSession {
@@ -2707,6 +2758,10 @@ func (s *Service) tasksView(ctx context.Context, keep func(Task) bool) []Task {
 		if t.done() || (keep != nil && !keep(t)) {
 			continue
 		}
+		if t.Repeat != repeatOnce {
+			minutes := t.catchupWindowMinutes()
+			t.CatchupWindowMinutes = &minutes
+		}
 		t.NextRun = t.next(now, loc)
 		if t.Repeat == repeatCron {
 			if r, err := parseCron(t.Cron); err == nil {
@@ -2743,6 +2798,9 @@ func editTask(old, in Task, now time.Time) Task {
 	t := old
 	t.Title, t.Prompt, t.Repeat, t.Enabled = in.Title, in.Prompt, in.Repeat, in.Enabled
 	t.Time, t.Weekdays, t.EveryMinutes, t.Cron = in.Time, in.Weekdays, in.EveryMinutes, in.Cron
+	if in.CatchupWindowMinutes != nil {
+		t.CatchupWindowMinutes = in.CatchupWindowMinutes
+	}
 	t.PermissionMode = in.PermissionMode
 	t.Launcher, t.Model, t.Effort = "", "", ""
 	disabledTransition(old, &t, now)
@@ -2857,8 +2915,8 @@ func (s *Service) scheduleRoutes() {
 		}
 		// The end time does not depend on the task list. Read it before the lock, so a bad value never
 		// waits on the scheduler, and a settings read never holds that lock.
-		now := time.Now()
-		end, hasUntil, clearUntil, err := untilIn(raw["until"], now, s.location(r.Context()))
+		now := time.Now().In(s.location(r.Context()))
+		end, hasUntil, clearUntil, err := untilIn(raw["until"], now, now.Location())
 		if err != nil {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
@@ -3004,7 +3062,7 @@ func (s *Service) scheduleRoutes() {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
 		}
-		now := time.Now()
+		now := time.Now().In(s.location(r.Context()))
 		sc, err := s.lockedSchedule(r.Context())
 		if err != nil {
 			apierr.Write(w, http.StatusServiceUnavailable, err)
@@ -3093,6 +3151,11 @@ func (s *Service) runTaskRoute(w http.ResponseWriter, r *http.Request) {
 		// A manual run is admitted durably too, including repeating tasks: its result must own the latest
 		// status, and a storage outage must not dispatch work from an unpersisted run marker.
 		tasks[i].started(now)
+		// A manual start satisfies an outstanding occurrence on this task.
+		if !tasks[i].CatchupDeadline.IsZero() {
+			tasks[i].clearPendingCatchup()
+			tasks[i].ended("", "", now)
+		}
 		if t.Repeat == repeatOnce {
 			tasks[i].Enabled = false
 		}

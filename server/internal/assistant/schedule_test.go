@@ -210,7 +210,7 @@ func TestWeekdayTaskCatchesUpOnMonday(t *testing.T) {
 	setTasks(h,
 		Task{ID: "r", Title: "早报", Prompt: "x", Repeat: repeatDaily, Time: "09:00", Weekdays: []int{1, 2, 3, 4, 5}, Enabled: true, LastRun: friday},
 		Task{ID: "w", Title: "周报", Prompt: "y", Repeat: repeatDaily, Time: "09:00", Weekdays: []int{1}, Enabled: true, LastRun: monday.Add(-7 * 24 * time.Hour)},
-		Task{ID: "early", Title: "更早", Prompt: "z", Repeat: repeatDaily, Time: "08:00", Weekdays: []int{1, 2, 3, 4, 5}, Enabled: true, LastRun: friday.Add(-time.Hour)},
+		Task{ID: "early", CatchupWindowMinutes: new(30), Title: "更早", Prompt: "z", Repeat: repeatDaily, Time: "08:00", Weekdays: []int{1, 2, 3, 4, 5}, Enabled: true, LastRun: friday.Add(-time.Hour)},
 		Task{ID: "new", Title: "新建", Prompt: "n", Repeat: repeatDaily, Time: "09:00", Enabled: true})
 
 	at := monday.Add(5 * time.Minute)
@@ -1021,7 +1021,7 @@ func TestNoMissRecordedForARunBeforeTheTaskWasArmed(t *testing.T) {
 	retimed := later
 	retimed.Time = "10:20"
 	rearm(later, &retimed, wed(10, 0)) // moved to later today
-	down := Task{ID: "d", Title: "日报", Prompt: "w", Repeat: repeatDaily, Time: "09:00", Enabled: true, LastRun: wed(9, 0).Add(-24 * time.Hour)}
+	down := Task{ID: "d", CatchupWindowMinutes: new(30), Title: "日报", Prompt: "w", Repeat: repeatDaily, Time: "09:00", Enabled: true, LastRun: wed(9, 0).Add(-24 * time.Hour)}
 	setTasks(h, on, earlier, retimed, down)
 
 	h.runDue(context.Background(), wed(10, 1))

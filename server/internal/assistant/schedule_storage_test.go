@@ -195,6 +195,7 @@ func TestScheduleDueAdmissionWriteFailure(t *testing.T) {
 				At: now.Add(-time.Minute), EveryMinutes: 30, Time: "09:00", LastRun: now.Add(-24 * time.Hour)}
 			if repeat == "stale daily" {
 				task.Repeat, task.Time = repeatDaily, "08:00"
+				task.CatchupWindowMinutes = new(30)
 			}
 			// Include a completed task that cleanup would remove in the same batch.
 			tasks := []Task{task, {ID: "done", Repeat: repeatOnce, LastRun: now.Add(-48 * time.Hour)}}

@@ -96,5 +96,7 @@
   "cron_next": "接下来的运行时间（{zone}）",
   "cron_examples": "示例",
   "daily_hint_zone": "{days} {time}，按 {zone} 时区。",
-  "cron_hint_named": "分 时 日 月 周，按 {zone} 时区计算。日和周都写了时，满足其中一个就运行。"
+  "cron_hint_named": "分 时 日 月 周，按 {zone} 时区计算。日和周都写了时，满足其中一个就运行。",
+  "catchup_window": "补跑窗口（分钟）",
+  "catchup_hint": "从原定时间开始计算。填 0 可关闭自动补跑。"
 }

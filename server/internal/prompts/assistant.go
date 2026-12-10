@@ -175,9 +175,11 @@ type SnapshotCalendar struct {
 }
 
 type SnapshotFollowup struct {
-	At    time.Time // in the user's zone
-	Label string
-	Every string // "30 minutes" for a repeating one
+	At              time.Time // in the user's zone
+	Label           string
+	Every           string // "30 minutes" for a repeating one
+	LastStatus      string
+	CatchupDeadline time.Time
 }
 
 // SnapshotFollowing is one open inbox matter being followed: where it happens, who or what it waits on, the next step
@@ -212,6 +214,7 @@ type SnapshotRoutine struct {
 	Label, Rule         string
 	LastAt              time.Time // in the user's zone
 	LastStatus, LastWhy string
+	CatchupDeadline     time.Time
 }
 
 // SnapshotMiss is a scheduled run that failed or was skipped since yesterday evening, with why, in short (#4124): the
