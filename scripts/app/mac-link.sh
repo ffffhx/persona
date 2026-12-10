@@ -144,9 +144,16 @@ build() {
   mkdir -p "$APP/Contents/Helpers"
   lipo -create "${helpers[@]}" -output "$APP/Contents/Helpers/persona-link"
   lipo -create "${nodes[@]}" -output "$APP/Contents/Helpers/persona-node"
-  # Ad-hoc signatures keep local development self-contained; production signing is a separate authorized step.
+  # Ad-hoc signatures keep local development self-contained; when PERSONA_NODE_CODESIGN_IDENTITY is explicitly set,
+  # sign persona-node with that certificate so macOS privacy grants survive rebuilds.
+  local node_identity=${PERSONA_NODE_CODESIGN_IDENTITY:--}
+  local node_identifier=${PERSONA_NODE_CODESIGN_IDENTIFIER:-$ID.persona-node}
   codesign --force --sign - --identifier "$ID.helper" "$APP/Contents/Helpers/persona-link"
-  codesign --force --sign - --identifier "$ID.persona-node" "$APP/Contents/Helpers/persona-node"
+  if [ "$node_identity" != "-" ]; then
+    codesign --force --sign "$node_identity" --identifier "$node_identifier" --timestamp=none "$APP/Contents/Helpers/persona-node"
+  else
+    codesign --force --sign - --identifier "$node_identifier" "$APP/Contents/Helpers/persona-node"
+  fi
   # Persona Screen.app (docs/extensions/computer-use.md "Live screen video (#3954)") and Persona Input.app: their own
   # bundles own the Screen Recording and Accessibility permissions, not the PC App or the node. Kept by their sources
   # (above), so the permissions survive Link updates; or signed with this Mac's certificate when one is set.

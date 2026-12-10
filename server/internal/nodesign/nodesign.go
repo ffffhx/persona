@@ -26,8 +26,18 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 )
 
-// File is the setting in the data directory (~/.persona/node-signing.json). Without it builds run as they come.
+// File is the setting in the data directory (~/.persona/node-signing.json). Without it builds run as they come
+// unless configured via EnvIdentity.
 const File = "node-signing.json"
+
+const (
+	// EnvIdentity configures the signing certificate via environment variable when node-signing.json is absent.
+	EnvIdentity = "PERSONA_NODE_CODESIGN_IDENTITY"
+	// EnvLegacyIdentity is the fallback environment variable shared with build/install scripts.
+	EnvLegacyIdentity = "PERSONA_CODESIGN_IDENTITY"
+	// EnvIdentifier optionally overrides the default signing identifier when using EnvIdentity.
+	EnvIdentifier = "PERSONA_NODE_CODESIGN_IDENTIFIER"
+)
 
 // Config is that file.
 type Config struct {
@@ -117,7 +127,27 @@ func New(c Config, program string) *Signer {
 	return newSigner(c, program, runCodesign)
 }
 
-// FromFile is New with this computer's setting (Path).
+// LoadEnv reads signing configuration from PERSONA_NODE_CODESIGN_IDENTITY (or PERSONA_CODESIGN_IDENTITY)
+// and optional PERSONA_NODE_CODESIGN_IDENTIFIER. Empty environment returns zero Config and nil error.
+func LoadEnv() (Config, error) {
+	id := strings.TrimSpace(os.Getenv(EnvIdentity))
+	if id == "" {
+		id = strings.TrimSpace(os.Getenv(EnvLegacyIdentity))
+	}
+	if id == "" {
+		return Config{}, nil
+	}
+	c := Config{
+		Identity:   id,
+		Identifier: strings.TrimSpace(os.Getenv(EnvIdentifier)),
+	}
+	if err := c.check(); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", EnvIdentity, err)
+	}
+	return c, nil
+}
+
+// FromFile is New with this computer's setting (Path), falling back to LoadEnv when no file is present.
 func FromFile(program string) (*Signer, error) {
 	if runtime.GOOS != "darwin" {
 		return nil, nil
@@ -125,6 +155,12 @@ func FromFile(program string) (*Signer, error) {
 	c, err := Load(Path())
 	if err != nil {
 		return nil, err
+	}
+	if c.Identity == "" {
+		c, err = LoadEnv()
+		if err != nil {
+			return nil, err
+		}
 	}
 	return New(c, program), nil
 }

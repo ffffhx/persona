@@ -248,14 +248,17 @@ done
 # directory is kept between runs.
 CARGO_TARGET_DIR="${PERSONA_BRIDGE_TARGET:-$HOME/.cache/persona/iphone-bridge-target}" \
   native/iphone-bridge/release.sh "$OUT/bin" || echo "note: some persona-iphone-bridge builds failed; this release goes without them" >&2
-# adhoc_identifiers <dir>: the darwin builds in dir, signed ad hoc again under their program's identifier
-# (com.nwverse.personad, com.nwverse.persona-node, ...) in place of the a.out Go's linker always writes. Only the name
-# changes: an ad-hoc signature's designated requirement stays the build's cdhash, so keeping macOS privacy permissions
-# across updates takes a certificate on the node's Mac (docs/operations/mac-node-signing.md). Only on a Mac, which has
-# codesign; builds made elsewhere keep a.out.
-adhoc_identifiers() {
-  local f prog
+# sign_darwin_binaries <dir>: on macOS, sign darwin release binaries under fixed com.nwverse.<program> identifiers
+# before hashing and packing. Uses an explicitly configured certificate (PERSONA_NODE_CODESIGN_IDENTITY or
+# PERSONA_CODESIGN_IDENTITY) when supplied so public release bundles never accidentally embed a personal dev cert;
+# otherwise falls back gracefully to ad-hoc signing under the fixed identifier. No-op on Linux/non-Darwin hosts.
+sign_darwin_binaries() {
+  local f prog helper="scripts/deploy/mac-node-codesign.sh"
   [ "$(uname -s)" = Darwin ] && command -v codesign >/dev/null 2>&1 || return 0
+  if [ -x "$helper" ]; then
+    "$helper" sign "$1" --explicit-only --allow-adhoc-fallback
+    return 0
+  fi
   for f in "$1"/*-darwin-amd64 "$1"/*-darwin-arm64; do
     [ -f "$f" ] || continue
     prog=${f##*/}
@@ -265,7 +268,7 @@ adhoc_identifiers() {
   done
 }
 # Before anything hashes or packs them.
-adhoc_identifiers "$OUT/bin"
+sign_darwin_binaries "$OUT/bin"
 cleanup
 python3 scripts/persona_identity.py --render-installer scripts/deploy/install.sh "$OUT/install.sh" "$PERSONA_PUBLISH_URL/dl"
 
