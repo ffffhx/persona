@@ -62,5 +62,9 @@
   "error_cron": "请写一个 cron 表达式，比如 0 9 * * 1-5",
   "cron_example_work_hours": "工作时间每 30 分钟",
   "cron_example_weekdays": "工作日 9:00",
-  "cron_example_monthly": "每月 1 号 10:00"
+  "cron_example_monthly": "每月 1 号 10:00",
+  "catchup_wait": "待补跑 · 电脑和模型就绪后自动运行，截止{deadline}",
+  "status_pending_catchup": "待补跑",
+  "status_caught_up": "已补跑",
+  "error_catchup_window": "补跑窗口须为 0 到 1440 之间的整数"
 }

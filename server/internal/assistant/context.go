@@ -609,6 +609,7 @@ func (s *Service) snapshotSchedule(ctx context.Context, loc *time.Location, now 
 				r := prompts.SnapshotRoutine{Label: clip(t.label(), 30), Rule: ruleText(t, loc)}
 				if at := t.lastShown(); !at.IsZero() { // the outcome's own run, not one still starting (#10182)
 					r.LastAt, r.LastStatus = at.In(loc), t.LastStatus
+					r.CatchupDeadline = t.CatchupDeadline.In(loc)
 					if t.LastStatus == runFailed || t.LastStatus == runSkipped {
 						r.LastWhy = clip(oneLine(t.LastError), 60)
 					}
@@ -620,6 +621,8 @@ func (s *Service) snapshotSchedule(ctx context.Context, loc *time.Location, now 
 		f := prompts.SnapshotFollowup{At: t.At.In(loc), Label: clip(oneLine(t.label()), 30)}
 		if t.Repeat == repeatInterval {
 			f.Every = everyText(t.EveryMinutes)
+			f.LastStatus = t.LastStatus
+			f.CatchupDeadline = t.CatchupDeadline.In(loc)
 		}
 		follow = append(follow, f)
 	}

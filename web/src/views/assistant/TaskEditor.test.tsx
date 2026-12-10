@@ -97,6 +97,28 @@ describe("the scheduled task editor", () => {
     state_note: { text: "older note", revision: 1, updated_at: "2026-11-14T12:00:00Z" },
   });
 
+  it("saves zero from the catch-up field and rejects invalid values", async () => {
+    const task = { ...taskWithNote(), catchup_window_minutes: 240 };
+    const bodies: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "PUT") {
+        bodies.push(JSON.parse(String(init.body)));
+        return json({ task: { ...task, catchup_window_minutes: 0 } });
+      }
+      return json({ runs: [] });
+    }));
+    await open(task);
+    const field = dialog().querySelector<HTMLInputElement>('input[aria-label="补跑窗口（分钟）"]')!;
+    expect(field.value).toBe("240");
+    type(field, "1441");
+    expect(button("保存").disabled).toBe(true);
+    type(field, "0");
+    expect(button("保存").disabled).toBe(false);
+    await act(async () => button("保存").click());
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0].catchup_window_minutes).toBe(0);
+  });
+
   it("keeps a run's newer note when saving other fields after a failed Run now", async () => {
     const task = taskWithNote();
     const newerNote = { text: "newer note", revision: 2, updated_at: "2026-11-14T13:00:00Z" };

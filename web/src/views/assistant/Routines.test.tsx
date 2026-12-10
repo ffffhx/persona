@@ -74,6 +74,15 @@ describe("routine run history loading", () => {
     expect(marks.some((mark) => mark.classList.contains("bg-field") && mark.classList.contains("text-red"))).toBe(true);
   });
 
+  it("renders the pending deadline on the list and a recovered run in history", async () => {
+    const deadline = new Date(2026, 11, 10, 13, 30);
+    tasksReply = () => json({ tasks: [{ ...task, last_status: "pending_catchup", catchup_deadline: deadline.toISOString() }] });
+    runsReply = () => json({ runs: [{ ...run, catchup: true }] });
+    await render();
+    expect(host.textContent).toMatch(/待补跑.*13:30/);
+    expect(history().textContent).toContain("已补跑");
+  });
+
   it("shows a failed request's reason and retry while keeping the tasks visible", async () => {
     await render();
 

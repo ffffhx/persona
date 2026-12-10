@@ -355,8 +355,8 @@ function TaskRow({ task, now, chats, onOpen, onMenu, onToggle }: { task: Task; n
         )}
         {last && (
           <div className={cx("mt-0.5 flex items-center gap-1 text-[11.5px]", last.failed ? "text-red" : "text-ink-3")}>
-            <Icon name={last.failed ? "x" : "check"} size={11} stroke={2.4} className="shrink-0" />
-            <span className="truncate tabular-nums">{last.failed && task.last_error ? t("assistant-routines.last_failed", { text: last.text, error: task.last_error }) : last.text}</span>
+            <Icon name={last.failed ? "x" : task.last_status === "pending_catchup" ? "clock" : task.last_status === "skipped" ? "minus" : "check"} size={11} stroke={2.4} className="shrink-0" />
+            <span className="tabular-nums">{last.failed && task.last_error ? t("assistant-routines.last_failed", { text: last.text, error: task.last_error }) : last.text}</span>
           </div>
         )}
       </div>

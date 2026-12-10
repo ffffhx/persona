@@ -14,6 +14,27 @@ const iso = (d: Date) => d.toISOString();
 const task = (p: Partial<Task>): Task => ({ ...blankTask(), id: "t1", title: "早报", prompt: "给我早报", ...p });
 
 describe("words", () => {
+  it("shows a waiting deadline before the first run and labels a recovered cycle", () => {
+    expect(lastRunText(task({ last_status: "pending_catchup", catchup_deadline: iso(at(2, 13)) }), now)?.text).toMatch(/待补跑.*今天 13:00/);
+    expect(lastRunText(task({ last_status: "caught_up", last_run: iso(at(2, 10, 30)) }), now)?.text).toContain("已补跑");
+    expect(lastRunText(task({ last_status: "skipped", last_error: "超窗跳过", last_run: iso(at(2, 13)) }), now)?.text).toContain("已跳过 · 超窗跳过");
+  });
+
+  it("preserves explicit zero and validates the catch-up window", () => {
+    const original = task({});
+    expect(sameTask(original, { ...original, catchup_window_minutes: 240 })).toBe(true);
+    for (const minutes of [0, 120, 1440]) {
+      const draft = { ...original, catchup_window_minutes: minutes };
+      expect(sameTask(original, draft)).toBe(false);
+      expect(validateTask(draft, now)).toBeNull();
+      expect(taskBody(draft, original).catchup_window_minutes).toBe(minutes);
+      expect(taskBody(draft, draft)).not.toHaveProperty("catchup_window_minutes");
+    }
+    for (const minutes of [-1, 1441, 1.5, NaN]) {
+      expect(validateTask({ ...original, catchup_window_minutes: minutes }, now)).toContain("补跑窗口");
+    }
+  });
+
   it("says which days", () => {
     expect(repeatsLabel([])).toBe("每天");
     expect(repeatsLabel([1, 2, 3, 4, 5, 6, 7])).toBe("每天");
@@ -280,6 +301,7 @@ describe("lists", () => {
   it("says how a run went and groups runs by day", () => {
     const r = (p: Partial<Run>): Run => ({ id: "r", kind: "routine", ref_id: "t1", title: "早报", due: iso(at(2, 9)), at: iso(at(2, 9)), status: "ok", ...p });
     expect(runDetail(r({}))).toBe("准时");
+    expect(runDetail(r({ catchup: true }))).toBe("已补跑");
     expect(runDetail(r({ at: iso(new Date(at(2, 9).getTime() + 21_000)) }))).toBe("晚了 21 秒");
     expect(runDetail(r({ at: iso(at(2, 9, 3)) }))).toBe("晚了 3 分钟");
     expect(runDetail(r({ at: iso(at(2, 11)) }))).toBe("晚了 2 小时");

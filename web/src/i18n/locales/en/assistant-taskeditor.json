@@ -100,5 +100,7 @@
   "cron_next": "Next runs ({zone})",
   "cron_examples": "Examples",
   "daily_hint_zone": "{days} at {time}, in {zone} time.",
-  "cron_hint_named": "Minute, hour, day of month, month, day of week, in {zone} time. When both day fields are set, a day matching either runs."
+  "cron_hint_named": "Minute, hour, day of month, month, day of week, in {zone} time. When both day fields are set, a day matching either runs.",
+  "catchup_window": "Catch-up window (minutes)",
+  "catchup_hint": "Starts at the scheduled time. Enter 0 to disable catch-up."
 }

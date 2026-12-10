@@ -75,6 +75,9 @@ export interface Task {
   until?: string;
   created_by?: string;
   created_at?: string;
+  catchup_window_minutes?: number;
+  scheduled_for?: string;
+  catchup_deadline?: string;
   last_run?: string;
   last_session_id?: string;
   last_status?: string;
@@ -124,6 +127,7 @@ export interface Run {
   status: string;
   error?: string;
   manual?: boolean;
+  catchup?: boolean;
   machine_id?: string;
   session_id?: string;
 }
@@ -133,6 +137,8 @@ export const DAY_NAMES = t("lib-routines.day_names").split(",");
 export const WORKDAYS = [1, 2, 3, 4, 5];
 export const WEEKEND = [6, 7];
 export const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+export const DEFAULT_CATCHUP_MINUTES = 240;
+export const MAX_CATCHUP_MINUTES = 1440;
 export const MIN_EVERY = 5;
 export const MAX_EVERY = 7 * 24 * 60;
 /** Quick picks for "Interval". */
@@ -265,10 +271,16 @@ export function nextText(task: Task, now: Date): string {
 
 /** The last run in a few words, null when it never ran: "Last Today 09:03 · Ran". */
 export function lastRunText(task: Task, now: Date): { text: string; failed: boolean } | null {
+  if (task.last_status === "pending_catchup") {
+    const deadline = parseTime(task.catchup_deadline);
+    const text = deadline ? t("lib-routines.catchup_wait", { deadline: momentLabel(deadline, now) }) : runStatusWord({ status: task.last_status });
+    return { text, failed: false };
+  }
   const at = parseTime(task.last_run);
   if (!at) return null;
-  const word = task.last_status === "failed" ? t("lib-routines.status_failed") : task.last_status === "skipped" ? t("lib-routines.status_skipped") : t("lib-routines.status_ran");
-  return { text: t("lib-routines.last", { moment: momentLabel(at, now), status: word }), failed: task.last_status === "failed" };
+  const status = runStatusWord({ status: task.last_status || "ok" });
+  const text = t("lib-routines.last", { moment: momentLabel(at, now), status });
+  return { text: task.last_status === "skipped" && task.last_error ? `${text} · ${task.last_error}` : text, failed: task.last_status === "failed" };
 }
 
 // ── what a run starts claude with ───────────────────────
@@ -327,6 +339,8 @@ function pastUntil(d: Task, now: Date): string | null {
 export function validateTask(d: Task, now: Date): string | null {
   if (d.repeat !== "once" && !d.title.trim()) return t("lib-routines.error_title");
   if (!d.prompt.trim()) return t("lib-routines.error_prompt");
+  const window = d.catchup_window_minutes ?? DEFAULT_CATCHUP_MINUTES;
+  if (d.repeat !== "once" && (!Number.isInteger(window) || window < 0 || window > MAX_CATCHUP_MINUTES)) return t("lib-routines.error_catchup_window");
   switch (d.repeat) {
     case "daily":
       if (!HHMM.test(d.time ?? "")) return t("lib-routines.error_time");
@@ -360,6 +374,7 @@ export function sameTask(a: Task, b: Task): boolean {
   if ((a.push ?? "") !== (b.push ?? "")) return false;
   if ((a.inbox ?? "") !== (b.inbox ?? "")) return false;
   if (a.repeat !== "once" && (
+    (a.catchup_window_minutes ?? DEFAULT_CATCHUP_MINUTES) !== (b.catchup_window_minutes ?? DEFAULT_CATCHUP_MINUTES) ||
     !sameInstant(a.until, b.until) ||
     Boolean(a.fresh_each_run) !== Boolean(b.fresh_each_run) ||
     (a.state_note?.text ?? "") !== (b.state_note?.text ?? "")
@@ -409,6 +424,9 @@ export function taskBody(d: Task, saved?: Task | null): Record<string, unknown> 
     session_id: d.session_id ?? "",
     permission_mode: d.permission_mode ?? "",
   };
+  if (d.repeat !== "once" && d.catchup_window_minutes !== undefined && d.catchup_window_minutes !== saved?.catchup_window_minutes) {
+    body.catchup_window_minutes = d.catchup_window_minutes;
+  }
   const at = d.repeat === "daily" || d.repeat === "cron" ? null : parseTime(d.at);
   if (at) body.at = at.toISOString();
   const until = untilBody(d, saved);
@@ -559,7 +577,9 @@ export function upcoming(tasks: Task[], limit = 3): Upcoming[] {
 
 // ── runs ────────────────────────────────────────────────
 
-export function runStatusWord(r: Pick<Run, "status">): string {
+export function runStatusWord(r: Pick<Run, "status" | "catchup">): string {
+  if (r.status === "pending_catchup") return t("lib-routines.status_pending_catchup");
+  if (r.status === "caught_up" || (r.status === "ok" && r.catchup)) return t("lib-routines.status_caught_up");
   return r.status === "ok" ? t("lib-routines.status_ran") : r.status === "skipped" ? t("lib-routines.status_skipped") : t("lib-routines.status_failed");
 }
 
@@ -567,6 +587,7 @@ export function runStatusWord(r: Pick<Run, "status">): string {
 export function runDetail(r: Run): string {
   if (r.manual) return t("lib-routines.run_manual");
   if (r.status !== "ok") return r.error || runStatusWord(r);
+  if (r.catchup) return runStatusWord(r);
   const at = parseTime(r.at), due = parseTime(r.due);
   if (!at || !due) return runStatusWord(r);
   const late = (at.getTime() - due.getTime()) / 1000;

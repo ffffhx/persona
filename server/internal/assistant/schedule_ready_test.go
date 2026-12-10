@@ -185,7 +185,7 @@ func TestRoutineNotReadySkipsNeverPush(t *testing.T) {
 			}
 			checks := len(f.checked)
 			at := time.Date(2026, 11, 2, 9, 1, 0, 0, time.UTC)
-			setTasks(s, Task{ID: "morning", Title: "Morning brief", Prompt: "x", Repeat: repeatDaily, Time: "09:00", Enabled: true,
+			setTasks(s, Task{ID: "morning", CatchupWindowMinutes: new(0), Title: "Morning brief", Prompt: "x", Repeat: repeatDaily, Time: "09:00", Enabled: true,
 				LastRun: at.Add(-24 * time.Hour)})
 			for d := range 4 {
 				s.runDue(ctx, at.AddDate(0, 0, d))
@@ -226,7 +226,7 @@ func TestRoutineWaitsOnlyForWhatItNeeds(t *testing.T) {
 	at := time.Date(2026, 11, 2, 9, 1, 0, 0, time.UTC)
 	setTasks(s,
 		Task{ID: "fu", Title: "跟进", Prompt: "y", Repeat: repeatInterval, EveryMinutes: 30, At: at.Add(-30 * time.Second), Enabled: true, MachineID: "laptop", SessionID: "c1"},
-		Task{ID: "own", Title: "巡检", Prompt: "w", Repeat: repeatInterval, EveryMinutes: 30, At: at.Add(-30 * time.Second), Enabled: true})
+		Task{ID: "own", CatchupWindowMinutes: new(0), Title: "巡检", Prompt: "w", Repeat: repeatInterval, EveryMinutes: 30, At: at.Add(-30 * time.Second), Enabled: true})
 	s.runDue(ctx, at)
 	s.sched.inflight.Wait()
 	if r := lastRunOf(t, s, "fu"); r.Status != runOK || r.SessionID != "c1" {

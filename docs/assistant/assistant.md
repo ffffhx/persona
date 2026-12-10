@@ -723,7 +723,7 @@ A reply that names a picture by address (Markdown `![alt](https://…)`, often w
 
 - Models call ask_user **in parallel** with other tools (measured: ask_user and schedule_followup in the same millisecond), so ask_user can't be the sole "confirm before acting" gate;
   genuinely side-effecting tools (`lark_send`, `mail_send`) request approval themselves in hub.
-- Don't catch up very late scheduled tasks: after a morning of hub downtime, no noon morning briefing (skip if over 30 minutes late, record only).
+- Recurring tasks recover only the latest missed occurrence inside their configured catch-up window.
 - Scheduled tasks, follow-ups, and run history count as loaded only after successful database reads. Failures never fall back to the two default tasks; related APIs return 503, tools fail, the scheduler skips the round, and nothing is written;
   retry reading on the next call. Previously failure still marked loading complete, and the next save overwrote real tasks / follow-ups (review finding 2026-11-02, `TestScheduleReadFailureNeverOverwrites`).
 - Silent pushes are system-rate-limited and don't reach force-quit Apps; failed wakeups tell the model to ask the user to open the App.
@@ -1012,9 +1012,11 @@ removed from the list when the turn began, so an hour blocked on unanswered Bash
 Now one `Task` table (`assistant/schedule.go`, settings `assistant.tasks`), four `repeat` types. Model input retains its runtime role but carries persisted message-source metadata: `once` is `source.kind="followup"`, `daily` / `interval` / `cron` are `source.kind="patrol"`. The same source accompanies an existing-chat run, reuse of a task's own chat, and a new-chat fallback. Clients retain the legacy `injected` detail but exclude these messages from user bubbles and user-only navigation ([protocol.md](../protocol/protocol.md), "Message source").
 
 - `once`: one-shot follow-up, disabled after running and retained one day (hidden in App) to link "schedule the next one", then removed;
-- `daily`: daily / selected weekday time; over 30 minutes late skips with a record;
+- `daily`: daily / selected weekday time, with a configurable catch-up window;
 - `interval`: every N minutes (5 minutes–7 days), `at` is next run, advanced on original cadence; missed during downtime runs once on return, then counts from now.
-- `cron`: a standard 5-field cron expression (`minute hour day-of-month month day-of-week`, or `@hourly` / `@daily` / `@midnight` / `@weekly` / `@monthly` / `@yearly` / `@annually`) in `cron`, read in the user's time zone (`assistant/schedule_cron.go`, #4399). Runs like `daily`: the times missed during downtime count once, as the latest of them, which runs when it is under 30 minutes late and is skipped with a record otherwise.
+- `cron`: a standard 5-field cron expression (`minute hour day-of-month month day-of-week`, or `@hourly` / `@daily` / `@midnight` / `@weekly` / `@monthly` / `@yearly` / `@annually`) in `cron`, read in the user's time zone (`assistant/schedule_cron.go`, #4399). Runs like `daily`: the times missed during downtime count once, as the latest of them, which is eligible within the configured window.
+
+On hubs advertising `task_catchup`, a repeating task's `catchup_window_minutes` defaults to 240, accepts 0–1440, and survives edits by older clients. Zero disables automatic catch-up. A pending occurrence exposes `scheduled_for` and `catchup_deadline`. The scheduler consumes at most one queued occurrence per 30 seconds across the list. Run history retains the original `due` and marks a recovered run with `catchup: true`.
 
 **Cron expressions** are parsed by `github.com/robfig/cron/v3`; the hub adds the rest:
 

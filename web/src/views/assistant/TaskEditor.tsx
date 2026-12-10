@@ -9,7 +9,7 @@ import { conversationPage } from "../../lib/conversation-page";
 import { shownManager } from "../../lib/manager-choice";
 import { navigate } from "../../lib/router";
 import {
-  BYPASS, CRON_EXAMPLES, DAY_NAMES, everyLabel, fromLocalInput, grantKinds, INTERVALS, lastRunText, MAX_EVERY, MIN_EVERY, momentLabel, nextRun, normalizeDays,
+  BYPASS, CRON_EXAMPLES, DEFAULT_CATCHUP_MINUTES, MAX_CATCHUP_MINUTES, DAY_NAMES, everyLabel, fromLocalInput, grantKinds, INTERVALS, lastRunText, MAX_EVERY, MIN_EVERY, momentLabel, nextRun, normalizeDays,
   parseTime, PERMISSION_MODES, repeatsLabel, runDetail, runStatusWord, sameTask, taskBody, taskTitle, toLocalInput, untilLabel, validateTask,
   TASK_CRON_FEATURE, TASK_INBOX_FEATURE, TASK_PUSH_FEATURE, WEEKEND, withPush, withRepeat, WORKDAYS, type CronPreview, type GrantKind, type InboxMode, type Push, type Repeat, type Run, type Task,
 } from "../../lib/routines";
@@ -56,6 +56,7 @@ export function TaskEditor({
   const hasPush = useStore((s) => hubHas(s.features, TASK_PUSH_FEATURE)) || task.push === "asked";
   /** "When done, put it in the Inbox" shows when the hub takes it (task_inbox), or the task already has it. */
   const hasInbox = useStore((s) => hubHas(s.features, TASK_INBOX_FEATURE)) || !!task.inbox;
+  const hasCatchup = useStore((s) => hubHas(s.features, "task_catchup")) || task.catchup_window_minutes !== undefined;
   /** "Cron" shows when the hub runs cron tasks (task_cron), or the task already is one. */
   const hasCron = useStore((s) => hubHas(s.features, TASK_CRON_FEATURE)) || task.repeat === "cron";
 
@@ -260,6 +261,16 @@ export function TaskEditor({
               {draft.repeat === "daily" && <DailyWhen draft={draft} onChange={set} />}
               {draft.repeat === "interval" && <IntervalWhen minutes={draft.every_minutes ?? 0} onChange={(m) => set({ every_minutes: m })} />}
               {draft.repeat === "cron" && <CronWhen cron={draft.cron ?? ""} onChange={(cron) => set({ cron })} onProblem={setCronProblem} />}
+              {draft.repeat !== "once" && hasCatchup && (
+                <Field label={t("assistant-taskeditor.catchup_window")} note={t("assistant-taskeditor.catchup_hint")}>
+                  <input
+                    type="number" min={0} max={MAX_CATCHUP_MINUTES} step={1} inputMode="numeric"
+                    aria-label={t("assistant-taskeditor.catchup_window")} className={cx(inputClass.replace("w-full", "w-36"), "tabular-nums")}
+                    value={Number.isNaN(draft.catchup_window_minutes) ? "" : draft.catchup_window_minutes ?? DEFAULT_CATCHUP_MINUTES}
+                    onChange={(e) => set({ catchup_window_minutes: e.target.valueAsNumber })}
+                  />
+                </Field>
+              )}
               {draft.repeat !== "once" && <UntilWhen draft={draft} now={now} onChange={(until) => set({ until })} />}
             </div>
             <p className={HINT}>
@@ -553,10 +564,10 @@ function LinkRow({ icon, label, onClick, busy, disabled, chevron = true }: { ico
 /** One run in a task's history: when, how it went. */
 export function RunLine({ run, now, onOpen, showTitle }: { run: Run; now: Date; onOpen?: () => void; showTitle?: boolean }) {
   const at = parseTime(run.at);
-  const failed = run.status !== "ok" && run.status !== "skipped";
+  const failed = run.status === "failed";
   const body = (
     <>
-      <RunMark status={run.status} />
+      <RunMark status={run.status === "ok" && run.catchup ? "caught_up" : run.status} />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[13px] text-ink">{showTitle ? run.title : at ? momentLabel(at, now) : runStatusWord(run)}</span>
         <span className={cx("block truncate text-[11.5px]", failed ? "text-red" : "text-ink-3")}>
@@ -577,9 +588,11 @@ export function RunLine({ run, now, onOpen, showTitle }: { run: Run; now: Date; 
 }
 
 export function RunMark({ status }: { status: string }) {
-  if (status === "ok")
+  if (status === "pending_catchup")
+    return <span role="img" aria-label={runStatusWord({ status })}><Icon name="clock" size={18} className="text-ink-3" /></span>;
+  if (status === "ok" || status === "caught_up")
     return (
-      <span aria-label={t("assistant-taskeditor.status_ok")} role="img" className="flex size-[18px] shrink-0 items-center justify-center rounded-full bg-green-tint text-green">
+      <span aria-label={status === "ok" ? t("assistant-taskeditor.status_ok") : runStatusWord({ status })} role="img" className="flex size-[18px] shrink-0 items-center justify-center rounded-full bg-green-tint text-green">
         <Icon name="check" size={11} stroke={3} />
       </span>
     );

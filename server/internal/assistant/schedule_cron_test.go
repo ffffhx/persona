@@ -319,7 +319,7 @@ func TestSchedulerRunsCronTasks(t *testing.T) {
 	armed := at(11, 8, 0) // created Wednesday 08:00
 	setTasks(h,
 		Task{ID: "c", Title: "巡检", Prompt: "看看部署", Repeat: repeatCron, Cron: "*/30 9-18 * * 1-5", Enabled: true, ArmedAt: armed},
-		Task{ID: "m", Title: "月报", Prompt: "写月报", Repeat: repeatCron, Cron: "0 10 1 * *", Enabled: true, ArmedAt: armed},
+		Task{ID: "m", CatchupWindowMinutes: new(30), Title: "月报", Prompt: "写月报", Repeat: repeatCron, Cron: "0 10 1 * *", Enabled: true, ArmedAt: armed},
 		Task{ID: "r", Title: "早报", Prompt: "早报", Repeat: repeatDaily, Time: "09:00", Enabled: true, ArmedAt: armed})
 
 	if next := h.nextDue(context.Background(), at(11, 8, 10)); !next.Equal(at(11, 9, 0)) {
@@ -531,7 +531,11 @@ func TestCronInTheTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"cron `0 10 1 * *` (At 10:00, on day 1 of the month)", "Asia/Taipei (UTC+08:00)", "next runs 12-01 10:00 Tue, 01-01 10:00 Fri"} {
+	loc := mustZone(t, "Asia/Taipei")
+	first := cronNext("0 10 1 * *", time.Now(), loc)
+	second := cronNext("0 10 1 * *", first, loc)
+	nextPair := "next runs " + first.In(loc).Format("01-02 15:04 Mon") + ", " + second.In(loc).Format("01-02 15:04 Mon")
+	for _, want := range []string{"cron `0 10 1 * *` (At 10:00, on day 1 of the month)", "Asia/Taipei (UTC+08:00)", nextPair} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("the reply says %q: %s", want, out)
 		}
