@@ -52,6 +52,48 @@ func TestLoad(t *testing.T) {
 	}
 }
 
+func TestLoadEnv(t *testing.T) {
+	t.Setenv(EnvIdentity, "")
+	t.Setenv(EnvLegacyIdentity, "")
+	t.Setenv(EnvIdentifier, "")
+	if c, err := LoadEnv(); err != nil || c != (Config{}) {
+		t.Fatalf("empty env: %+v %v", c, err)
+	}
+
+	t.Setenv(EnvLegacyIdentity, "Apple Development: Fallback (TEAM123456)")
+	if c, err := LoadEnv(); err != nil || c != (Config{Identity: "Apple Development: Fallback (TEAM123456)"}) {
+		t.Fatalf("legacy env: %+v %v", c, err)
+	}
+
+	t.Setenv(EnvIdentity, " 0123456789ABCDEF0123456789abcdef01234567 ")
+	t.Setenv(EnvIdentifier, " com.persona.node ")
+	want := Config{Identity: "0123456789ABCDEF0123456789abcdef01234567", Identifier: "com.persona.node"}
+	if c, err := LoadEnv(); err != nil || c != want {
+		t.Fatalf("primary env: got %+v %v, want %+v", c, err, want)
+	}
+
+	t.Setenv(EnvIdentity, "-")
+	if _, err := LoadEnv(); err == nil || !strings.Contains(err.Error(), "ad hoc") {
+		t.Fatalf("ad-hoc env should fail: %v", err)
+	}
+}
+
+func TestFromFileFallsBackToEnv(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("darwin-only FromFile test")
+	}
+	t.Setenv("PERSONA_HOME", t.TempDir())
+	t.Setenv(EnvIdentity, "Apple Development: EnvUser (TEAM999999)")
+	t.Setenv(EnvIdentifier, "com.nwverse.persona-node")
+	s, err := FromFile("persona-node")
+	if err != nil || s == nil {
+		t.Fatalf("FromFile env fallback: %v %v", s, err)
+	}
+	if got := s.Requirement(); got != `identifier "com.nwverse.persona-node" and certificate leaf[subject.CN] = "Apple Development: EnvUser (TEAM999999)"` {
+		t.Fatalf("unexpected requirement: %s", got)
+	}
+}
+
 func TestNoSettingNoSigner(t *testing.T) {
 	if s := New(Config{}, "personad"); s != nil {
 		t.Fatal("a signer without a certificate")

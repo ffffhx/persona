@@ -532,6 +532,87 @@ fetch_checked() {
 	[ -s "$tmp/$1" ] || fail empty_binary "$archive"
 }
 
+# sign_darwin_installed <staged-path> <program>: on macOS, sign an installed Mach-O binary with a stable certificate
+# and fixed identifier (com.nwverse.<program>) before atomic rename so macOS TCC permissions survive updates.
+# Preserves any existing valid certificate-backed signature (e.g. official Developer ID releases), skips non-Mach-O
+# files, and falls back gracefully with a hint when no signing identity is available.
+sign_darwin_installed() {
+	_sd_path=$1
+	_sd_prog=$2
+	[ "$os" = darwin ] && command -v codesign >/dev/null 2>&1 || return 0
+	case "$_sd_prog" in
+	persona-node | personad | persona-link | persona-hub | persona-manager) ;;
+	*) return 0 ;;
+	esac
+	_sd_magic=$(od -An -tx1 -N4 "$_sd_path" 2>/dev/null | tr -d ' \n\r\t' | tr 'A-F' 'a-f')
+	case "$_sd_magic" in
+	cffaedfe | cefaedfe | feedfacf | feedface | cafebabe | bebafeca) ;;
+	*) return 0 ;;
+	esac
+	# Preserve already valid certificate-backed signatures (official release or pre-signed artifact).
+	_sd_dr=$(codesign -d -r - "$_sd_path" 2>&1 || true)
+	case "$_sd_dr" in
+	*"designated => identifier "*"certificate"*)
+		case "$_sd_dr" in
+		*"cdhash"*) ;;
+		*)
+			if codesign --verify --strict "$_sd_path" >/dev/null 2>&1; then
+				return 0
+			fi
+			;;
+		esac
+		;;
+	esac
+	_sd_id="${PERSONA_NODE_CODESIGN_IDENTITY:-${PERSONA_CODESIGN_IDENTITY:-}}"
+	_sd_ident="${PERSONA_NODE_CODESIGN_IDENTIFIER:-}"
+	if [ -z "$_sd_id" ] && [ -f "$STATE/node-signing.json" ]; then
+		_sd_id=$(sed -n 's/.*"identity"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$STATE/node-signing.json" | head -n 1)
+	fi
+	if [ -z "$_sd_ident" ] && [ -f "$STATE/node-signing.json" ]; then
+		case "$_sd_prog" in
+		persona-node | personad)
+			_sd_ident=$(sed -n 's/.*"identifier"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$STATE/node-signing.json" | head -n 1)
+			;;
+		esac
+	fi
+	if [ -z "$_sd_id" ] && [ "${PERSONA_NODE_CODESIGN_AUTO:-1}" != 0 ] && command -v security >/dev/null 2>&1; then
+		_sd_pref="${PERSONA_NODE_CODESIGN_LOCAL_CERT:-Persona Node Local Code Signing}"
+		_sd_list=$(if [ -n "${PERSONA_SIGNING_KEYCHAIN:-}" ]; then security find-identity -v -p codesigning "$PERSONA_SIGNING_KEYCHAIN" 2>/dev/null; else security find-identity -v -p codesigning 2>/dev/null; fi || true)
+		_sd_id=$(printf '%s\n' "$_sd_list" | awk -F'"' -v p="$_sd_pref" '$2 == p { print $2; exit }')
+		if [ -z "$_sd_id" ]; then
+			_sd_count=$(printf '%s\n' "$_sd_list" | awk -F'"' '/^[[:space:]]*[0-9]+\)[[:space:]]+[0-9A-Fa-f]{40}[[:space:]]+"/ { c++ } END { print c+0 }')
+			if [ "$_sd_count" -eq 1 ]; then
+				_sd_id=$(printf '%s\n' "$_sd_list" | awk -F'"' '/^[[:space:]]*[0-9]+\)[[:space:]]+[0-9A-Fa-f]{40}[[:space:]]+"/ { print $2; exit }')
+			fi
+		fi
+	fi
+	[ -n "$_sd_ident" ] || _sd_ident="com.nwverse.$_sd_prog"
+	if [ -z "$_sd_id" ] || [ "$_sd_id" = "-" ]; then
+		printf 'personad: note: %s installed without a local code signing certificate; set PERSONA_NODE_CODESIGN_IDENTITY or %s/node-signing.json to keep macOS privacy grants across updates\n' "$_sd_prog" "$STATE" >&2
+		return 0
+	fi
+	if [ -n "${PERSONA_SIGNING_KEYCHAIN:-}" ]; then
+		_sd_err=$(codesign --force --keychain "$PERSONA_SIGNING_KEYCHAIN" --sign "$_sd_id" --identifier "$_sd_ident" --timestamp=none "$_sd_path" 2>&1) || _sd_err="failed: $_sd_err"
+	else
+		_sd_err=$(codesign --force --sign "$_sd_id" --identifier "$_sd_ident" --timestamp=none "$_sd_path" 2>&1) || _sd_err="failed: $_sd_err"
+	fi
+	_sd_new_dr=$(codesign -d -r - "$_sd_path" 2>&1 || true)
+	case "$_sd_new_dr" in
+	*"designated => identifier \"$_sd_ident\""*)
+		case "$_sd_new_dr" in
+		*"cdhash"*) ;;
+		*)
+			if codesign --verify --strict "$_sd_path" >/dev/null 2>&1; then
+				return 0
+			fi
+			;;
+		esac
+		;;
+	esac
+	printf 'personad: note: could not sign %s with %s (%s); keeping original signature\n' "$_sd_prog" "$_sd_id" "${_sd_err:-DR check failed}" >&2
+	return 0
+}
+
 # place <name> <installed as>: puts $tmp/<name> (fetch_checked) in $DEST.
 place() {
 	prepare_state
@@ -539,6 +620,7 @@ place() {
 	# Copied beside the old one first, then renamed over it: the temporary directory can be another file system, and a
 	# resident node running $DEST/$2 must never find it missing or half written.
 	cp "$tmp/$1" "$DEST/.$2.new" && chmod 755 "$DEST/.$2.new" || fail write_failed "$DEST/.$2.new"
+	sign_darwin_installed "$DEST/.$2.new" "$2"
 	mv -f "$DEST/.$2.new" "$DEST/$2" || fail install_failed "$DEST/$2"
     compat_command "$2"
 }

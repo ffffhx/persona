@@ -162,14 +162,18 @@ for plat in "${PLATFORMS[@]}"; do
   GOOS=${plat%-*} GOARCH=${plat#*-} CGO_ENABLED=0 go build -tags "$TAGS" -trimpath -ldflags "$LDFLAGS" -o "bin/persona-node-$plat" ./cmd/persona-node
   GOOS=${plat%-*} GOARCH=${plat#*-} CGO_ENABLED=0 go build -tags "$TAGS" -trimpath -ldflags "$LDFLAGS" -o "bin/persona-link-$plat" ./cmd/persona-link
 done
-# adhoc_identifiers <dir>: the darwin builds in dir, signed ad hoc again under their program's identifier
-# (com.nwverse.personad, com.nwverse.persona-node, ...) in place of the a.out Go's linker always writes. Only the name
-# changes: an ad-hoc signature's designated requirement stays the build's cdhash, so keeping macOS privacy permissions
-# across updates takes a certificate on the node's Mac (docs/operations/mac-node-signing.md). Only on a Mac, which has
-# codesign; builds made elsewhere keep a.out.
-adhoc_identifiers() {
-  local f prog
+# sign_darwin_binaries <dir>: on macOS, sign darwin builds under fixed com.nwverse.<program> identifiers.
+# When a code signing certificate is available (via PERSONA_NODE_CODESIGN_IDENTITY, ~/.persona/node-signing.json,
+# the preferred local cert, or a unique keychain codesigning identity), its certificate-backed designated requirement
+# keeps macOS privacy permissions (TCC) across updates (docs/operations/mac-node-signing.md). Without a certificate,
+# falls back gracefully to ad-hoc signing under the fixed identifier; on Linux/non-Darwin hosts, this is a no-op.
+sign_darwin_binaries() {
+  local f prog helper="../scripts/deploy/mac-node-codesign.sh"
   [ "$(uname -s)" = Darwin ] && command -v codesign >/dev/null 2>&1 || return 0
+  if [ -x "$helper" ]; then
+    "$helper" sign "$1" --allow-adhoc-fallback
+    return 0
+  fi
   for f in "$1"/*-darwin-amd64 "$1"/*-darwin-arm64; do
     [ -f "$f" ] || continue
     prog=${f##*/}
@@ -178,7 +182,7 @@ adhoc_identifiers() {
       echo "note: $f keeps the Go linker's ad-hoc identifier a.out (codesign failed)" >&2
   done
 }
-adhoc_identifiers bin
+sign_darwin_binaries bin
 echo "built $VERSION"
 # The web client goes with the hub: built here with the binaries, uploaded after the hub restarts.
 if [[ " ${TARGETS[*]} " == *" $HUB "* ]]; then build_web; fi

@@ -112,9 +112,23 @@ runs; Persona Link builds it the same way each time, so its grant lasts until th
 
 ## Builds
 
-`scripts/deploy/deploy.sh` and `scripts/release/publish.sh`, run on a Mac, sign their darwin builds ad hoc again as
-`com.nwverse.<program>` instead of `a.out`. That gives the builds a readable name and nothing more: their DR is still the
-cdhash. Builds made elsewhere (the Docker image, Linux release workers) keep `a.out`.
+`scripts/deploy/deploy.sh`, `scripts/release/publish.sh`, and `scripts/deploy/install.sh` invoke stable macOS signing
+under fixed `com.nwverse.<program>` identifiers (`scripts/deploy/mac-node-codesign.sh`):
+
+- `scripts/deploy/deploy.sh` (on macOS) automatically uses `PERSONA_NODE_CODESIGN_IDENTITY`,
+  `PERSONA_CODESIGN_IDENTITY`, `~/.persona/node-signing.json`, a preferred local certificate
+  (`Persona Node Local Code Signing`), or a unique valid codesigning certificate in the login keychain, falling back
+  gracefully to ad-hoc `com.nwverse.<program>` with a hint when none is available. On Linux/CI hosts this is a no-op.
+- `scripts/release/publish.sh` (on macOS) signs with a certificate only when `PERSONA_NODE_CODESIGN_IDENTITY` or
+  `PERSONA_CODESIGN_IDENTITY` is explicitly provided (preventing accidental inclusion of personal dev certificates in
+  public release bundles), otherwise falling back to ad-hoc `com.nwverse.<program>`.
+- `scripts/deploy/install.sh` preserves already-signed official binaries and signs unsigned/ad-hoc Mach-O binaries on
+  macOS before atomic install when a certificate is configured or uniquely available.
+- `scripts/deploy/mac-node-codesign.sh` also works standalone for inspecting status (`status`), configuring
+  `~/.persona/node-signing.json` (`init-config`), creating a 10-year local self-signed certificate
+  (`create-local-cert`), or re-signing an existing binary atomically (`sign ~/.persona/bin/persona-node`).
+- Resident nodes also honor `PERSONA_NODE_CODESIGN_IDENTITY` (and optional `PERSONA_NODE_CODESIGN_IDENTIFIER`) as an
+  environment fallback when `~/.persona/node-signing.json` is not present.
 
 ## Official releases: options for the maintainers
 
