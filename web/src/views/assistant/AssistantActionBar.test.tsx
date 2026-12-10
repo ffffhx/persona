@@ -966,6 +966,29 @@ describe("Assistant 3-state status capsules (In progress / Needs you / Done)", (
     expect(entry("done").textContent).toBe(`${label.done}1`);
   });
 
+  it("renders Done rows newest completion first in both main dock and sidebar trays", async () => {
+    moreTodos = [
+      { id: "done-old", title: "Old Dec 8 task", origin: conversation, created_at: "2026-11-08T08:00:00Z", updated_at: "2026-11-08T09:00:00Z", done_at: "2026-11-08T09:00:00Z", done_by: "auto" },
+      { id: "done-mid", title: "Mid Dec 9 task", origin: conversation, created_at: "2026-11-09T08:00:00Z", updated_at: "2026-11-09T12:00:00Z", done_at: "2026-11-09T12:00:00Z", done_by: "auto" },
+      { id: "done-new", title: "Newest today task", origin: conversation, created_at: "2026-11-07T08:00:00Z", updated_at: "2026-11-10T08:25:00Z", done_at: "2026-11-10T08:25:00Z", done_by: "review", supervision: { supervisor: conversation, state: "accepted", updated_at: "2026-11-10T08:25:00Z", reviews: [{ at: "2026-11-10T08:25:00Z", verdict: "accepted" }] } },
+    ];
+    await act(async () => { await refreshTodos(); });
+    act(() => entry("done").click());
+    expect([...host.querySelectorAll<HTMLElement>("[data-done-row]")].map((r) => r.dataset.doneRow)).toEqual(["done-new", "done-mid", "done-old"]);
+
+    // Expanding the tray keeps newest-first ordering intact
+    const expandBtn = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("assistant-tasks.tray_expand")}"]`)!;
+    act(() => expandBtn.click());
+    expect(host.querySelector("section")?.hasAttribute("data-expanded")).toBe(true);
+    expect([...host.querySelectorAll<HTMLElement>("[data-done-row]")].map((r) => r.dataset.doneRow)).toEqual(["done-new", "done-mid", "done-old"]);
+
+    // Sidebar instance shares the exact same newest-first ordering
+    const { AssistantActionBar: SidebarActionBar } = await import("./TaskEntries");
+    act(() => root.render(<StrictMode><SidebarActionBar conversation={conversation} sidebar /></StrictMode>));
+    act(() => entry("done").click());
+    expect([...host.querySelectorAll<HTMLElement>("[data-done-row]")].map((r) => r.dataset.doneRow)).toEqual(["done-new", "done-mid", "done-old"]);
+  });
+
   it("counts a plan waiting for Start as one Needs you row, where Start is one click away", () => {
     const waiting: TaskPlan = { id: "tray-open-plan", conversation, state: "open", created_at: at, tasks: [{ title: "Diet card", prompt: "Build it", cwd: "/demo", machine: "demo" }, { title: "Fix the supervisor", prompt: "Fix it", cwd: "/demo", machine: "demo" }] };
     act(() => {

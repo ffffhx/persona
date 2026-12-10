@@ -88,6 +88,14 @@ describe("the task board (iOS TaskBoardSheet)", () => {
     expect(boardSections(rows, [])[0].rows.map((r) => r.todo.id)).toEqual(["created", "loaded"]);
   });
 
+  it("orders Done rows by newest done_at first even when an earlier-created task finished last", () => {
+    const rows = [
+      { todo: { ...todo("early-done", "2026-11-06T09:00:00Z"), done_at: "2026-11-06T10:00:00Z" }, status: "done" as const },
+      { todo: { ...todo("late-done", "2026-11-05T08:00:00Z"), done_at: "2026-11-06T12:00:00Z" }, status: "done" as const },
+    ];
+    expect(boardSections(rows, [])[0].rows.map((r) => r.todo.id)).toEqual(["late-done", "early-done"]);
+  });
+
   it("has no sections when the conversation has nothing", () => {
     expect(boardSections([], [])).toEqual([]);
   });

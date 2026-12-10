@@ -4,7 +4,7 @@ import { cardDismissed, cardFiled, cardSent, startFailure, type FeedItem, type T
 import { type TaskCardMetadata } from "./task-cards";
 import { sidebarTaskRows } from "./sidebar-task-groups";
 import { dockAgents, makeSessionLookup, openAsk, todoStatus, type SessionLookup, type Todo, type TodoStatus } from "./todos";
-import { byTime } from "./times";
+import { byTime, timeMs } from "./times";
 import { homeKey } from "./folded-rows";
 import type { Interaction, Session } from "./types";
 
@@ -126,6 +126,16 @@ export function assistantEntries(input: AssistantEntriesInput): AssistantEntries
     .sort((a, b) => byTime(a.created_at, b.created_at) || a.id.localeCompare(b.id))
     .map((plan) => ({ kind: "plan", key: `plan:${plan.id}`, plan }));
   const messages: NeedsYouItem[] = feed.filter((it) => messageWaits(it, input.deferred)).map((item) => ({ kind: "message", key: `message:${item.id}`, item }));
+
+  done.sort((a, b) => {
+    const at = (item: RunningItem) => item.kind !== "task" ? 0
+      : item.doneAt || timeMs(item.todo.updated_at) || timeMs(item.card.updated_at) || timeMs(item.todo.created_at);
+    const byDone = at(b) - at(a);
+    if (byDone) return byDone;
+    return a.kind === "task" && b.kind === "task"
+      ? byTime(b.todo.updated_at, a.todo.updated_at) || byTime(b.todo.created_at, a.todo.created_at)
+      : 0;
+  });
 
   return { needsYou: [...needsYou, ...plansWaiting, ...agentsAsking, ...messages], running: [...running, ...agentsRunning], done };
 

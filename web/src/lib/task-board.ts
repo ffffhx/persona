@@ -55,5 +55,10 @@ export function boardSections(rows: BoardRow[], agents: DockAgent[], now = Date.
   for (const r of newest) by.get(boardSectionOf(r))!.rows.push(r);
   for (const a of agents) by.get(a.state === "needs_you" ? "waiting" : "working")!.agents.push(a);
   by.get("parked")!.rows.sort((a, b) => compareWaitAge(a.todo, b.todo, now));
+  by.get("done")!.rows.sort((a, b) =>
+    byTime(b.todo.done_at || b.todo.updated_at || b.todo.created_at, a.todo.done_at || a.todo.updated_at || a.todo.created_at)
+    || byTime(b.todo.updated_at, a.todo.updated_at)
+    || byTime(b.todo.created_at, a.todo.created_at),
+  );
   return BOARD_ORDER.map((k) => by.get(k)!).filter((s) => s.rows.length > 0 || s.agents.length > 0);
 }

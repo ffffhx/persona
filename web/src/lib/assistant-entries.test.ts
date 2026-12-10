@@ -93,3 +93,69 @@ it("keeps the same task and session IDs in two manager domains separate", () => 
   expect(entries.needsYou).toEqual([]);
   expect(entries.done).toEqual([]);
 });
+
+describe("done ordering", () => {
+  const mk = (id: string, patch: Partial<Todo> = {}): Todo => ({
+    id,
+    title: `Task ${id}`,
+    origin: "main",
+    created_at: "2026-12-08T08:00:00Z",
+    updated_at: "2026-12-08T08:00:00Z",
+    done_by: "auto",
+    ...patch,
+  });
+
+  it("orders completed tasks newest completion first, preferring doneAt over created_at and falling back to updated_at", () => {
+    const todos: Todo[] = [
+      // Oldest completed (12-08), even if later touched via updated_at
+      mk("oldest-done", {
+        created_at: "2026-12-08T09:00:00Z",
+        done_at: "2026-12-08T10:00:00Z",
+        updated_at: "2026-12-10T01:00:00Z",
+      }),
+      // Created early (12-08) but finished most recently (12-10 11:45+08:00 = 03:45Z)
+      mk("early-created-latest-done", {
+        created_at: "2026-12-08T07:00:00Z",
+        done_at: "2026-12-10T11:45:00+08:00",
+        updated_at: "2026-12-10T11:45:00+08:00",
+      }),
+      // Created today (12-10) and finished earlier today (02:00Z)
+      mk("created-today-earlier-done", {
+        created_at: "2026-12-10T01:00:00Z",
+        done_at: "2026-12-10T02:00:00Z",
+        updated_at: "2026-12-10T02:00:00Z",
+      }),
+      // Unread task_results without done_at -> falls back to updated_at (03:00Z)
+      mk("unread-result-fallback", {
+        done_by: undefined,
+        created_at: "2026-12-09T01:00:00Z",
+        updated_at: "2026-12-10T03:00:00Z",
+        task_results: [{ id: "r1", text: "Finished output" }],
+      }),
+      // Middle done via supervision review at 12-09 12:00Z
+      mk("middle-review-done", {
+        created_at: "2026-12-09T08:00:00Z",
+        done_at: "2026-12-09T11:00:00Z",
+        updated_at: "2026-12-09T12:00:00Z",
+        supervision: { supervisor: "main", state: "accepted", updated_at: "2026-12-09T12:00:00Z", reviews: [{ at: "2026-12-09T12:00:00Z", verdict: "accepted" }] },
+      }),
+    ];
+    const entries = assistantEntries({
+      conversation: "main",
+      main: "main",
+      todos,
+      sessions: [],
+      interactions: [],
+      plans: {},
+      feed: [],
+      now: Date.parse("2026-12-10T04:00:00Z"),
+    });
+    expect(entries.done.map((r) => r.key)).toEqual([
+      "task:early-created-latest-done",
+      "task:unread-result-fallback",
+      "task:created-today-earlier-done",
+      "task:middle-review-done",
+      "task:oldest-done",
+    ]);
+  });
+});
