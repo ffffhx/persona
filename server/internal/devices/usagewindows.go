@@ -383,6 +383,11 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 		})
 		acct.Sources, acct.Machines = uniqueSorted(sources), uniqueSorted(machines)
 		acct.Ref, acct.Origin = firstOf(members, func(m proto.UsageAccount) string { return m.Ref }), firstOf(members, func(m proto.UsageAccount) string { return m.Origin })
+		if acct.Probe != nil && acct.Probe.MissedSleepAt != nil && !missedSleepActive(acct.SampledAt, acct.Probe.MissedSleepAt) {
+			p := *acct.Probe
+			p.MissedSleepAt = nil
+			acct.Probe = &p
+		}
 		acct.ID = usageAccountID(acct)
 		gateway := len(newest.Sources) > 0 && !newest.Local
 		after := accountStaleAfter(acct, gateway)
@@ -658,7 +663,7 @@ func readAgyQuotaBalances(personaHome string, now time.Time) []proto.UsageAccoun
 		until := m.ReportedAt.Add(usageHubMaxAge)
 		for i := start; i < len(out); i++ {
 			a := &out[i]
-			if !strings.HasPrefix(a.Probe.Reason, "agy_protection") && !strings.HasPrefix(a.Probe.Reason, "agy_profile_") {
+			if !strings.HasPrefix(a.Probe.Reason, "agy_protection") && !strings.HasPrefix(a.Probe.Reason, "agy_profile_") && missedSleepActive(a.SampledAt, m.MissedSleepAt) {
 				a.Probe.MissedSleepAt = m.MissedSleepAt
 			}
 			if a.SampledAt.IsZero() && a.Probe.At == nil {
@@ -667,6 +672,15 @@ func readAgyQuotaBalances(personaHome string, now time.Time) []proto.UsageAccoun
 		}
 	}
 	return out
+}
+
+// missedSleepActive reports whether a missed-sleep timestamp is still newer than
+// the account's latest successful sample.
+func missedSleepActive(sampledAt time.Time, missed *time.Time) bool {
+	if missed == nil || missed.IsZero() {
+		return false
+	}
+	return sampledAt.IsZero() || missed.After(sampledAt)
 }
 
 func (c reportedWindows) liveWindows(now time.Time) []proto.UsageWindow {

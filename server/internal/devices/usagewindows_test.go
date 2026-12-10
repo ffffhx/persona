@@ -408,20 +408,20 @@ func TestReporterProbeSurvivesSnapshotAndMerge(t *testing.T) {
 		t.Fatal(got)
 	}
 	for _, a := range got {
-		if a.Probe == nil || a.Probe.At == nil || a.Probe.MissedSleepAt == nil || a.Probe.MissedSleepAt.Minute() != 38 {
+		if a.Probe == nil || a.Probe.At == nil {
 			t.Fatal(a)
 		}
 		switch a.Name {
 		case "AGY Pro":
-			if a.Stale || !a.StaleAt.Equal(now.Add(30*time.Minute)) || a.Probe.Reason != "" {
+			if a.Stale || !a.StaleAt.Equal(now.Add(30*time.Minute)) || a.Probe.Reason != "" || a.Probe.MissedSleepAt != nil {
 				t.Fatal(a)
 			}
 		case "AGY Ultra":
-			if !a.Stale || a.Probe.Reason != "invalid_grant" || !a.Probe.At.After(a.SampledAt) {
+			if !a.Stale || a.Probe.Reason != "invalid_grant" || !a.Probe.At.After(a.SampledAt) || a.Probe.MissedSleepAt == nil || a.Probe.MissedSleepAt.Minute() != 38 {
 				t.Fatal(a)
 			}
 		case "DeepSeek":
-			if a.Stale || !a.SampledAt.IsZero() || a.Balance != nil || a.Probe.Reason != "unknown_stage" {
+			if a.Stale || !a.SampledAt.IsZero() || a.Balance != nil || a.Probe.Reason != "unknown_stage" || a.Probe.MissedSleepAt == nil || a.Probe.MissedSleepAt.Minute() != 38 {
 				t.Fatal(a)
 			}
 		default:
@@ -545,5 +545,64 @@ func TestReporterHalfHourScheduleRetainsExhaustedWeeklyWindow(t *testing.T) {
 				t.Fatalf("schedule=%d age=%v: %+v", schedule, age, got)
 			}
 		}
+	}
+}
+
+func TestMissedSleepHiddenOnceNewerSampleArrives(t *testing.T) {
+	now := time.Date(2026, 12, 10, 3, 10, 0, 0, time.UTC)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "extensions", "data", "agyquota")
+	if err := os.MkdirAll(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// 02:54Z == 10:54 +08:00; 03:08Z == 11:08 +08:00; 02:24Z == 10:24 +08:00.
+	const payload = `{"machines":{"mac":{"reported_at":"2026-12-10T03:08:05Z","missed_sleep_at":"2026-12-10T02:54:11Z",
+		"accounts":[
+			{"id":"pro","name":"Pro","updated_at":"2026-12-10T03:08:00Z","windows":[{"minutes":10080,"used":0,"resets_at":"2026-12-17T03:08:02Z"}],"probe":{"at":"2026-12-10T03:08:00Z","refresh_seconds":900}},
+			{"id":"ultra","name":"Ultra","updated_at":"2026-12-10T02:24:00Z","windows":[{"minutes":10080,"used":12,"resets_at":"2026-12-14T03:49:22Z"}],"probe":{"at":"2026-12-10T02:24:00Z","refresh_seconds":900}}
+		],
+		"codex_accounts":[
+			{"id":"codex-local","name":"Codex Prolite","updated_at":"2026-12-10T02:54:11Z","windows":[{"minutes":10080,"used":77,"resets_at":"2026-12-10T07:40:43Z"}],"probe":{"at":"2026-12-10T02:54:11Z","refresh_seconds":300}}
+		],
+		"balances":[
+			{"id":"deepseek","name":"DeepSeek","total":"59.05","currency":"CNY","available":true,"updated_at":"2026-12-10T03:08:00Z","probe":{"at":"2026-12-10T03:08:00Z","refresh_seconds":1800}}
+		]}}}`
+	if err := os.WriteFile(filepath.Join(path, "snapshot.json"), []byte(payload), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got := mergeUsageAccounts(readAgyQuotaBalances(dir, now), now)
+	if len(got) != 4 {
+		t.Fatalf("expected 4 accounts, got %+v", got)
+	}
+	for _, a := range got {
+		switch a.Name {
+		case "AGY Pro", "Codex Prolite", "DeepSeek":
+			if a.Probe == nil || a.Probe.MissedSleepAt != nil {
+				t.Fatalf("%s sampled at %s should not retain missed_sleep_at: %+v", a.Name, a.SampledAt, a.Probe)
+			}
+		case "AGY Ultra":
+			if a.Probe == nil || a.Probe.MissedSleepAt == nil || a.Probe.MissedSleepAt.Minute() != 54 {
+				t.Fatalf("AGY Ultra still at 10:24 should retain 10:54 missed_sleep_at: %+v", a.Probe)
+			}
+		default:
+			t.Fatalf("unexpected account: %+v", a)
+		}
+	}
+
+	// Merging a newer node sample with an older reporter snapshot clears the stale missed_sleep_at without mutating the input probe.
+	missed := time.Date(2026, 12, 10, 2, 54, 11, 0, time.UTC)
+	olderAt := time.Date(2026, 12, 10, 2, 24, 0, 0, time.UTC)
+	newerAt := time.Date(2026, 12, 10, 3, 8, 5, 0, time.UTC)
+	reset := time.Date(2026, 12, 10, 7, 40, 43, 0, time.UTC)
+	w := uw("7d", 10080, 77, reset)
+	staleReport := local("codex", "Codex Prolite", olderAt, w)
+	staleReport.Probe = &proto.UsageProbe{At: &olderAt, RefreshSeconds: 300, MissedSleepAt: &missed}
+	freshNode := local("codex", "Codex Prolite", newerAt, w)
+	merged := mergeUsageAccounts([]proto.UsageAccount{staleReport, freshNode}, now)
+	if len(merged) != 1 || merged[0].Probe == nil || merged[0].Probe.MissedSleepAt != nil {
+		t.Fatalf("merged newer sample should clear stale missed_sleep_at: %+v", merged)
+	}
+	if staleReport.Probe.MissedSleepAt == nil {
+		t.Fatalf("mergeUsageAccounts mutated caller's Probe pointer")
 	}
 }

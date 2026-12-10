@@ -392,3 +392,39 @@ it("shows the original 7d clock after a partial 5h refresh and decodes legacy De
     expect(html).not.toMatch(/timeout|超时|已过期/);
   }
 });
+
+it("hides an older missed-sleep notice once a newer sample succeeds, while keeping it for unsampled cards", () => {
+  const sampledOld = new Date(2026, 11, 10, 10, 24).toISOString();
+  const missedAt = new Date(2026, 11, 10, 10, 54).toISOString();
+  const sampledNew = new Date(2026, 11, 10, 11, 8).toISOString();
+  const now = new Date(2026, 11, 10, 11, 8, 6).getTime();
+
+  const refreshed = account("Codex Prolite", 0, 77, {
+    sampled_at: sampledNew,
+    probe: { at: sampledNew, refresh_seconds: 300, missed_sleep_at: missedAt },
+    windows: [{ label: "7d", window_minutes: 10080, used_percent: 77, sampled_at: sampledNew }],
+  });
+  const exact = account("DeepSeek", 0, 0, {
+    sampled_at: missedAt,
+    windows: [],
+    balance: { available: true, total: "59.05", currency: "CNY" },
+    probe: { at: missedAt, refresh_seconds: 1800, missed_sleep_at: missedAt },
+  });
+  const stillOld = account("AGY Pro", 0, 0, {
+    sampled_at: sampledOld,
+    stale: true,
+    probe: { at: sampledOld, refresh_seconds: 900, missed_sleep_at: missedAt },
+    windows: [{ label: "5h", window_minutes: 300, used_percent: 0, sampled_at: sampledOld }],
+  });
+
+  for (const View of [UsageBars, UsagePopover]) {
+    const refreshedHtml = renderToStaticMarkup(<View accounts={[refreshed, exact]} now={now} />);
+    expect(refreshedHtml).toContain("上次采样 11:08");
+    expect(refreshedHtml).toContain("上次采样 10:54");
+    expect(refreshedHtml).not.toContain("机器睡眠中");
+
+    const oldHtml = renderToStaticMarkup(<View accounts={[stillOld]} now={now} />);
+    expect(oldHtml).toContain("上次采样 10:24");
+    expect(oldHtml).toContain("10:54 机器睡眠中，错过该轮采样");
+  }
+});

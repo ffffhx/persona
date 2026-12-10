@@ -43,14 +43,15 @@ export function probeText(a: UsageAccount, now: number, sample = a.sampled_at, s
   }
   if (stale && sampled > 0) parts.push(tr("usage.probe_expired"));
   const missed = Date.parse(p.missed_sleep_at ?? "");
+  const activeMissed = missed > 0 && !(sampled > 0 && sampled >= missed) ? missed : NaN;
   const attempt = Date.parse(p.at ?? "");
-  const failed = p.reason && !(attempt < sampled) && !(missed > (attempt || 0));
+  const failed = p.reason && !(attempt < sampled) && !(activeMissed > (attempt || 0));
   if (failed) {
     if (p.at) parts.push(tr("usage.probe_failure", { time: clock(p.at) }));
     parts.push(tr(probeReasons[p.reason!] ?? "usage.probe_error"));
   }
-  if (stale && !failed && !(missed > sampled)) parts.push(tr("usage.probe_waiting"));
-  if (missed > 0) parts.push(tr("usage.probe_sleep", { time: clock(p.missed_sleep_at!) }));
+  if (stale && !failed && !(activeMissed > sampled)) parts.push(tr("usage.probe_waiting"));
+  if (activeMissed > 0) parts.push(tr("usage.probe_sleep", { time: clock(p.missed_sleep_at!) }));
   return parts.join(" · ") || tr("usage.probe_unknown");
 }
 
