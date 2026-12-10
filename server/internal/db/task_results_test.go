@@ -203,3 +203,58 @@ func TestTaskResultEmptyCloseAndAskRounds(t *testing.T) {
 		}
 	}
 }
+
+func TestReadAcceptanceHistoryOnlyMarksExactResult(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+	epoch := time.Now().UTC().Truncate(time.Second)
+	for _, id := range []string{"x", "y"} {
+		if err := d.CreateTodo(ctx, TodoRow{ID: id, Title: id, CreatedAt: epoch, UpdatedAt: epoch}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	book := map[string]map[string]string{}
+	round := epoch.Add(time.Minute).Format(time.RFC3339Nano)
+	for _, id := range []string{"x", "y"} {
+		book[id] = map[string]string{"asked_at": round, "reason": "same words", "outcome": "done"}
+	}
+	if err := d.PutSetting(ctx, "assistant.acceptance", book); err != nil {
+		t.Fatal(err)
+	}
+	newRound := epoch.Add(time.Hour).Format(time.RFC3339Nano)
+	book["x"]["asked_at"] = newRound
+	if err := d.PutSetting(ctx, "assistant.acceptance", book); err != nil {
+		t.Fatal(err)
+	}
+	book["x"]["history_read_at"] = newRound
+	// A failure in the second write must roll back the first as well.
+	if _, err := d.pool.Exec(ctx, `ALTER TABLE task_result_reads ADD CONSTRAINT deny_history_fixture CHECK (todo_id <> 'x')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.ReadAcceptanceHistory(ctx, book, map[string]string{"x": newRound}); err == nil {
+		t.Fatal("injected read failure succeeded")
+	}
+	var stored map[string]map[string]string
+	if _, err := d.Setting(ctx, "assistant.acceptance", &stored); err != nil || stored["x"]["history_read_at"] != "" {
+		t.Fatalf("partial read marker: %v %v", stored, err)
+	}
+	if _, err := d.pool.Exec(ctx, `ALTER TABLE task_result_reads DROP CONSTRAINT deny_history_fixture`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := d.ReadAcceptanceHistory(ctx, book, map[string]string{"x": newRound}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	observed, err := d.CurrentTaskResults(ctx, []string{"x", "y"})
+	if err != nil || len(observed["x"]) != 2 || len(observed["y"]) != 1 {
+		t.Fatal(observed, err)
+	}
+	for id, rs := range observed {
+		for _, r := range rs {
+			if r.Seen != (id == "x" && r.AskRound == newRound) {
+				t.Fatalf("unexpected read: %s %+v", id, r)
+			}
+		}
+	}
+}

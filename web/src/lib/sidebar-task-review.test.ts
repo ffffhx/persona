@@ -94,3 +94,13 @@ it("R2-8 preserves omitted result evidence only for a partial snapshot of the sa
   expect(mergeTodoSnapshot([prior], {todos:[{...renamed,reopened_at:now}]}, "M")[0].task_results).toBeUndefined();
   expect(mergeTodoSnapshot([prior], {todos:[renamed],complete_managers:["M"]}, "M")[0].task_results).toBeUndefined();
 });
+
+it("folds only the historical conclusion round, preserving independent results and decisions", () => {
+  const history = { done_at: now, done_by: "review", conclusion_hidden_round: old };
+  const notice = { id: "old", ask_round: old, text: "Completed work" };
+  expect(placement(history).group).toBe("hidden");
+  expect(placement({ ...history, task_results: [notice] }).group).toBe("hidden");
+  expect(placement({ ...history, task_results: [notice, { id: "other", text: "Separate result" }] }).rule).toBe("R07");
+  expect(placement({ ...history, task_results: [{ ...notice, ask_round: now }] }).rule).toBe("R07");
+  expect(placement({ ...history, done_at: null, supervision: { state: "needs_user", supervisor: "main", updated_at: now } }).group).toBe("needs");
+});

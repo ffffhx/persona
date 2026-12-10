@@ -2,7 +2,11 @@ package db
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // TaskResult carries the immutable rendered item identity even after its agent is released.
@@ -61,4 +65,32 @@ func (d *DB) ReadTaskResult(ctx context.Context, todo, id string) (bool, error) 
 		receipt AS (INSERT INTO task_result_reads(todo_id,result_id) SELECT * FROM target ON CONFLICT DO NOTHING)
 		SELECT EXISTS(SELECT FROM target)`, todo, id).Scan(&found)
 	return found, err
+}
+
+// ReadAcceptanceHistory commits the notification's read marker and the exact
+// round's task-detail receipt together. Other results on that task stay unread.
+func (d *DB) ReadAcceptanceHistory(ctx context.Context, book any, rounds map[string]string) error {
+	if d.sets == HubSet {
+		return errors.New("acceptance history requires manager storage")
+	}
+	raw, err := json.Marshal(book)
+	if err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		// A nonempty history batch always operates on an existing manager book.
+		tag, err := tx.Exec(ctx, `UPDATE settings SET value=$1,updated_at=now() WHERE key='assistant.acceptance'`, raw)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return errors.New("acceptance book missing")
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO task_result_reads(todo_id,result_id)
+			SELECT r.todo_id,r.id FROM jsonb_each_text($1::jsonb) picked
+			JOIN task_results r ON r.todo_id=picked.key AND r.ask_round=picked.value
+			JOIN todos t ON t.id=r.todo_id AND r.epoch=coalesce(t.reopened_at,t.created_at)
+			WHERE trim(r.body)<>'' ON CONFLICT DO NOTHING`, rounds)
+		return err
+	})
 }

@@ -15,5 +15,15 @@
   "empty_done": "没有已完成的任务",
   "clear": "清除",
   "clear_one": "清除「{title}」",
-  "clear_all": "清除全部"
+  "clear_all": "清除全部",
+  "history": "历史只读结论",
+  "history_scope": "仅列出至少 {days} 天前的只读结论。待决策和需要实际验收的卡片仍需单独处理。",
+  "history_counts": "已完成 {done} 条 · 无法完成 {cannot} 条",
+  "history_folded": "{days} 天及更早的结论（{n} 条）",
+  "history_done": "已完成",
+  "history_cannot": "无法完成",
+  "history_confirm": "确认已看 {n} 条",
+  "history_result": "已看 {marked} 条，已变化或已处理 {skipped} 条。",
+  "history_empty": "没有待查看的历史结论。",
+  "history_limit": "共有 {total} 条，本次处理前 {n} 条。"
 }

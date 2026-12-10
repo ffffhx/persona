@@ -15,5 +15,15 @@
   "empty_done": "完了したタスクはありません",
   "clear": "クリア",
   "clear_one": "「{title}」をクリア",
-  "clear_all": "すべてクリア"
+  "clear_all": "すべてクリア",
+  "history": "過去の結果通知",
+  "history_scope": "{days} 日以上前の閲覧のみの結果です。判断や検収が必要な項目は個別に確認してください。",
+  "history_counts": "完了 {done} 件・完了できず {cannot} 件",
+  "history_folded": "{days} 日以上前の結果（{n} 件）",
+  "history_done": "完了",
+  "history_cannot": "完了できず",
+  "history_confirm": "{n} 件を既読にする",
+  "history_result": "既読 {marked} 件、変更済みまたは対応済み {skipped} 件。",
+  "history_empty": "既読にする過去の結果はありません。",
+  "history_limit": "全 {total} 件のうち、先頭の {n} 件が対象です。"
 }

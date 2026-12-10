@@ -43,6 +43,9 @@ func (s *Service) acceptLoop(ctx context.Context) {
 	}
 }
 
+// Protect the owner from a burst when the bot comes back after an outage.
+const acceptOtherRetriesPerSweep = 3
+
 // retryAcceptance posts the card of each ask still waiting for one (acceptCardDue, one its supervisor passed included,
 // #9253), under the round's key, so a try that landed unseen is not posted twice. The round guards are a reminder's: an
 // ask whose todo is gone or ended without the hub's auto-judge, that is from before its latest reopen, or whose
@@ -53,35 +56,56 @@ func (s *Service) retryAcceptance(now time.Time) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	b := &s.accept
+	if !b.retryMu.TryLock() {
+		return
+	}
+	defer b.retryMu.Unlock()
 	b.mu.Lock()
 	if !s.loadAcceptLocked(ctx) {
 		b.mu.Unlock()
 		return
 	}
-	var due []string
-	seen := map[string]time.Time{} // each due ask's AskedAt: the round the sweep judges
+	type retry struct {
+		id                string
+		askedAt, failedAt time.Time
+		decision          bool
+	}
+	var due []retry
 	for id, a := range b.asks {
 		if acceptCardDue(a) {
-			due = append(due, id)
-			seen[id] = a.AskedAt
+			due = append(due, retry{id, a.AskedAt, a.RetryFailedAt, decideAsk(a)})
 		}
 	}
 	b.mu.Unlock()
 	if len(due) == 0 {
 		return // nothing waits: the bot's status is not even asked for
 	}
-	slices.Sort(due)
+	sort.Slice(due, func(i, j int) bool {
+		a, b := due[i], due[j]
+		if a.decision != b.decision {
+			return a.decision
+		}
+		if !a.failedAt.Equal(b.failedAt) {
+			return a.failedAt.Before(b.failedAt)
+		}
+		if !a.askedAt.Equal(b.askedAt) {
+			return a.askedAt.Before(b.askedAt)
+		}
+		return a.id < b.id
+	})
 	st, stErr := s.feishuStatus(ctx)
 	quiet := s.quietModeOn(ctx)
 	quietHolds := func(a *acceptAsk) bool { return quiet && !decideAsk(a) } // as quietHoldsAsk, read once for the sweep
-	for _, id := range due {
+	nonDecisionAttempts := 0
+	for _, next := range due {
+		id := next.id
 		t, ok := s.todoNow(id)
 		if f := s.acceptSweepHook; f != nil {
 			f(id)
 		}
 		b.mu.Lock()
 		a := b.asks[id]
-		if !acceptCardDue(a) || !a.AskedAt.Equal(seen[id]) {
+		if !acceptCardDue(a) || !a.AskedAt.Equal(next.askedAt) {
 			// Gone, passed, or a new round asked while the book was unlocked (the todo read is from before it).
 			b.mu.Unlock()
 			continue
@@ -114,11 +138,24 @@ func (s *Service) retryAcceptance(now time.Time) {
 			b.mu.Unlock()
 			continue
 		}
+		if !decideAsk(a) {
+			if nonDecisionAttempts >= acceptOtherRetriesPerSweep {
+				b.mu.Unlock()
+				continue
+			}
+			nonDecisionAttempts++
+		}
 		cp := *a
 		b.mu.Unlock()
 		mid, err := s.botPostKeyed(ctx, "", s.acceptCard(ctx, t, cp, false), askSummary(s.botLang(ctx), &cp), acceptCardKey(id, cp.AskedAt))
 		if err != nil {
-			s.logf("task %s: acceptance: %v (tried again on the next tick)", id, err)
+			s.logf("task %s: acceptance: %v (eligible again on a later tick)", id, err)
+			b.mu.Lock()
+			if cur := b.asks[id]; acceptCardDue(cur) && cur.AskedAt.Equal(cp.AskedAt) {
+				cur.RetryFailedAt = now.UTC()
+				s.saveAcceptLocked(ctx)
+			}
+			b.mu.Unlock()
 			continue
 		}
 		b.mu.Lock()
@@ -143,6 +180,15 @@ func (s *Service) retryAcceptance(now time.Time) {
 	}
 }
 
+// Space stand-alone morning reminders across the book. The briefing and the
+// board still expose all outstanding verification tasks.
+const acceptReminderGap = 2 * time.Hour
+
+func morningReminderDue(a *acceptAsk, today time.Time) bool {
+	return a != nil && a.MessageID != "" && !a.Conclusion && a.AcceptedAt.IsZero() &&
+		a.AskedAt.Before(today) && a.RemindedAt.Before(today) && a.ReminderAttemptAt.Before(today)
+}
+
 func (s *Service) remindAcceptance(now time.Time) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -159,14 +205,21 @@ func (s *Service) remindAcceptance(now time.Time) {
 		b.mu.Unlock()
 		return
 	}
-	var due []string
-	seen := map[string]time.Time{} // each due card's AskedAt: the round the sweep judges
+	type candidate struct {
+		id                    string
+		askedAt, waitingSince time.Time
+	}
+	var due []candidate
 	for id, a := range b.asks {
 		// A card again only for an ask that has a card; a card-less one (NoCard) is listed by the briefing and the board,
 		// and so is a conclusion: it was pushed once, and the next pushes are the briefing's (#1226).
-		if a.MessageID != "" && !a.Conclusion && a.AcceptedAt.IsZero() && a.AskedAt.Before(today) && a.RemindedAt.Before(today) {
-			due = append(due, id)
-			seen[id] = a.AskedAt
+		if now.Sub(a.ReminderAttemptAt) < acceptReminderGap {
+			b.mu.Unlock()
+			return
+		}
+		if morningReminderDue(a, today) {
+			waitingSince := maxTime(a.AskedAt, maxTime(a.RemindedAt, a.ReminderAttemptAt))
+			due = append(due, candidate{id, a.AskedAt, waitingSince})
 		}
 	}
 	b.mu.Unlock()
@@ -181,15 +234,22 @@ func (s *Service) remindAcceptance(now time.Time) {
 		s.logf("acceptance reminders: low-distraction mode, %d left to the briefing without a card", len(due))
 		return
 	}
-	slices.Sort(due)
-	for _, id := range due {
+	sort.Slice(due, func(i, j int) bool {
+		a, b := due[i], due[j]
+		if a.waitingSince.Equal(b.waitingSince) {
+			return a.id < b.id
+		}
+		return a.waitingSince.Before(b.waitingSince)
+	})
+	for _, next := range due {
+		id := next.id
 		t, ok := s.todoNow(id)
 		if f := s.acceptSweepHook; f != nil {
 			f(id)
 		}
 		b.mu.Lock()
 		a := b.asks[id]
-		if a == nil || !a.AskedAt.Equal(seen[id]) {
+		if !morningReminderDue(a, today) || !a.AskedAt.Equal(next.askedAt) {
 			// Gone, or a new round asked while the book was unlocked (the todo read is from before it): not this card.
 			b.mu.Unlock()
 			continue
@@ -203,22 +263,41 @@ func (s *Service) remindAcceptance(now time.Time) {
 			s.boardChanged()
 			continue
 		}
+		// Reserve before sending. A lost response, a concurrent sweep or a restart
+		// must not produce another stand-alone reminder for the same day.
+		for _, other := range b.asks {
+			if now.Sub(other.ReminderAttemptAt) < acceptReminderGap {
+				b.mu.Unlock()
+				return
+			}
+		}
+		prev := a.ReminderAttemptAt
+		a.ReminderAttemptAt = now.UTC()
+		if err := s.saveAcceptErrLocked(ctx); err != nil {
+			a.ReminderAttemptAt = prev
+			b.mu.Unlock()
+			s.logf("task %s: reserve acceptance reminder: %v", id, err)
+			return
+		}
 		cp := *a
 		b.mu.Unlock()
-		mid, err := s.botPost(ctx, "", s.acceptCard(ctx, t, cp, true), cp.Changed)
+		key := acceptCardKey("reminder:"+today.Format("2006-01-02")+":"+id, cp.AskedAt)
+		mid, err := s.botPostKeyed(ctx, "", s.acceptCard(ctx, t, cp, true), cp.Changed, key)
 		if err != nil {
 			s.logf("task %s: acceptance reminder: %v", id, err)
 			return
 		}
 		b.mu.Lock()
 		var done *acceptAsk
-		if a := b.asks[id]; a != nil {
+		if a := b.asks[id]; a != nil && a.AskedAt.Equal(cp.AskedAt) {
 			a.RemindedAt = now.UTC()
 			a.Messages = append(a.Messages, mid)
 			if !a.AcceptedAt.IsZero() {
 				cp := *a // passed while the reminder went out: that card says so too
 				done = &cp
 			}
+		} else if a != nil {
+			a.Earlier = lastOf(append(slices.Clone(a.Earlier), mid), acceptEarlierMost)
 		}
 		s.saveAcceptLocked(ctx)
 		b.mu.Unlock()
@@ -227,6 +306,7 @@ func (s *Service) remindAcceptance(now time.Time) {
 				s.logf("task %s: acceptance card: %v", id, err)
 			}
 		}
+		return // at most one stand-alone reminder per sweep
 	}
 }
 
@@ -273,6 +353,7 @@ func (s *Service) snapshotUnaccepted(ctx context.Context, loc *time.Location) ([
 	}
 	b.mu.Unlock()
 	sort.Slice(list, func(i, j int) bool { return list[i].a.AskedAt.Before(list[j].a.AskedAt) })
+	now := time.Now()
 	var out []prompts.SnapshotAccept
 	var ended []ask
 	total := 0
@@ -284,7 +365,7 @@ func (s *Service) snapshotUnaccepted(ctx context.Context, loc *time.Location) ([
 		if !ok {
 			continue
 		}
-		if !x.a.RecheckAt.IsZero() || ownerDecisionReturned(t.Supervision) {
+		if !x.a.RecheckAt.IsZero() || ownerDecisionReturned(t.Supervision) || hiddenConclusion(&x.a, t, now) {
 			continue // back with the supervisor: keep the stored facts, but do not present them to the owner again
 		}
 		if acceptAskEnded(&x.a, t) || acceptAskStale(&x.a, t) {

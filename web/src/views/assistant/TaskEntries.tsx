@@ -19,6 +19,7 @@ import { Button, cx, IconButton } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { interactionKicker } from "../../lib/row-line";
 import { retryResultReads } from "../../lib/task-result-read";
+import { AcceptanceHistory } from "./AcceptanceHistory";
 import { ParkedTaskRow } from "./ParkedTaskRow";
 import { StatusMark } from "../../ui/StatusMark";
 import { cardLine } from "../chat/dock";
@@ -245,6 +246,9 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
             <IconButton icon="x" label={t("ui-atoms.close")} onClick={() => setTray(null)} />
           </div>
           <div data-tray-list className="min-h-0 grow overflow-y-auto overscroll-contain">
+          {main === conversation && (tray === "needs" || tray === "done") && <div className="px-3 py-1">
+            <AcceptanceHistory manager={manager} />
+          </div>}
           {tray === "running" && <div className="divide-y divide-line">
             {entries.running.map(item => item.kind === "task"
               ? item.reason === "external" ? <ParkedTaskRow key={item.key} todo={item.todo} countsOpen={item.countsOpen} />

@@ -23,8 +23,10 @@ import (
 const acceptanceKey = "assistant.acceptance"
 
 type acceptAsk struct {
-	MessageID string   `json:"message_id"`         // the first card ("" while none went out, see NoCard)
-	Messages  []string `json:"messages,omitempty"` // every card asking it (the first and the reminders)
+	// HistoryReadAt acknowledges only this notification, independently of task verification.
+	HistoryReadAt time.Time `json:"history_read_at,omitzero"`
+	MessageID     string    `json:"message_id"`         // the first card ("" while none went out, see NoCard)
+	Messages      []string  `json:"messages,omitempty"` // every card asking it (the first and the reminders)
 	// Earlier are the cards of the task's rounds before this one (#4853): dead, so a press or a reply on one is answered
 	// "already handled" and never accepts this round or reaches the chat.
 	Earlier    []string  `json:"earlier,omitempty"`
@@ -35,7 +37,11 @@ type acceptAsk struct {
 	How        string    `json:"how"`
 	AskedAt    time.Time `json:"asked_at"`
 	RemindedAt time.Time `json:"reminded_at,omitzero"`
-	AcceptedAt time.Time `json:"accepted_at,omitzero"`
+	// Last attempt to send a stand-alone reminder, reserved durably before transport.
+	ReminderAttemptAt time.Time `json:"reminder_attempt_at,omitzero"`
+	// A failed initial-card retry yields to new candidates on the next sweep.
+	RetryFailedAt time.Time `json:"retry_failed_at,omitzero"`
+	AcceptedAt    time.Time `json:"accepted_at,omitzero"`
 	// BySupervisor: passed by the task's supervisor, whose task_review accepted it having checked the evidence, not by
 	// the owner (supervisorVerified, #3240).
 	BySupervisor bool `json:"by_supervisor,omitempty"`
@@ -49,10 +55,12 @@ type acceptAsk struct {
 	// card says the verdict, one sentence of why and one link instead of the three lines. Outcome is the verdict
 	// (outcomeDone, outcomeCannot, outcomeDecide; "" reads as done: a deployed task's ask says that on top of its three
 	// lines), Reason the sentence, Recommend the option a decision recommends, which "OK" takes.
-	Conclusion bool   `json:"conclusion,omitempty"`
-	Outcome    string `json:"outcome,omitempty"`
-	Reason     string `json:"reason,omitempty"`
-	Recommend  string `json:"recommend,omitempty"`
+	Conclusion bool `json:"conclusion,omitempty"`
+	// DecisionKey identifies the owner-facing inputs of a needs_user review, including its requested deadline.
+	DecisionKey string `json:"decision_key,omitempty"`
+	Outcome     string `json:"outcome,omitempty"`
+	Reason      string `json:"reason,omitempty"`
+	Recommend   string `json:"recommend,omitempty"`
 	// Deadline: a decision's deadline (#3127, decision_deadline.go); zero: none. Past it unanswered, a Reversible one
 	// takes Recommend by default (ByDefault), one that is not is reminded once and keeps waiting; DueAt is when the
 	// deadline was handled either way.
@@ -112,14 +120,16 @@ func acceptCardKey(id string, asked time.Time) string {
 // settles the work, not the telling: the card is how the owner hears of it, so it still goes out, saying the supervisor
 // checked it (#9253). The owner's own pass, or a decision settled, leaves nothing to tell.
 func acceptCardDue(a *acceptAsk) bool {
-	return a != nil && !a.AskedAt.IsZero() && a.MessageID == "" && !a.NoCard && (a.AcceptedAt.IsZero() || a.BySupervisor) &&
+	return a != nil && a.HistoryReadAt.IsZero() && !a.AskedAt.IsZero() && a.MessageID == "" && !a.NoCard && (a.AcceptedAt.IsZero() || a.BySupervisor) &&
 		a.RecheckAt.IsZero()
 }
 
 type acceptBook struct {
-	mu     sync.Mutex
-	loaded bool
-	asks   map[string]*acceptAsk // by todo id
+	retryMu sync.Mutex // at most one pending-card retry sweep in flight
+	reviews cardLocks  // serialize review and delivery for the same task
+	mu      sync.Mutex
+	loaded  bool
+	asks    map[string]*acceptAsk // by todo id
 }
 
 // loadAcceptLocked reads the asks once and reports whether they are in memory; s.accept.mu is held. A failed read

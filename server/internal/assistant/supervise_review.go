@@ -107,7 +107,10 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return "", err
 	}
-	t, ok := s.todoNow(strings.TrimSpace(a.TodoID))
+	id := strings.TrimSpace(a.TodoID)
+	s.accept.reviews.acquire(id)
+	defer s.accept.reviews.release(id)
+	t, ok := s.todoNow(id)
 	if !ok {
 		return "", fmt.Errorf("no task %q", a.TodoID)
 	}
@@ -161,6 +164,18 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	over, refused, parks := false, false, 0
 	var waiting *OwnerWait // accepted while the work stopped on the owner's decision: refused, nothing written (#1277)
 	judgedDone := false    // it was waiting for review: the judge had found it done
+	// A retry of the current decision keeps its card, default deadline and dismissal. A
+	// supervisor hand-back or an owner response explicitly opens a fresh decision round.
+	var delivery decisionDelivery
+	var decisionKey string
+	var sameDecision bool
+	if decided {
+		delivery = decisionDelivery{
+			Decision: decision, Link: s.conclusionLink(ctx, t, conclusionInput{Link: a.Link, Note: note, Checks: checks}),
+			Deadline: normalizedReviewDeadline(a.Deadline, deadline), Reversible: !deadline.IsZero() && a.Reversible != nil && *a.Reversible, CanWait: a.CanWait,
+		}
+		decisionKey = delivery.key()
+	}
 	var criteriaErr error
 	var v Supervision
 	if ledger {
@@ -199,6 +214,21 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 					park.Count = max(1, prev.Parks) + 1
 				}
 			}
+			if verdict == reviewNeedsUser && v.State == reviewNeedsUser && !ownerDecisionReturned(v) && len(v.Reviews) > 0 {
+				prev := &v.Reviews[len(v.Reviews)-1]
+				old, found := s.askCopy(id)
+				if found && decisionOpen(&old, t) && old.RecheckAt.IsZero() && prev.Verdict == reviewNeedsUser &&
+					prev.OwnerResponse == "" && !old.AskedAt.Before(prev.At) && delivery.matches(old, *prev, decisionKey) {
+					sameDecision = true
+					if prev.Note == note && slices.Equal(prev.Checks, checks) {
+						return false
+					}
+					// New internal evidence can amend the active review without resetting the owner's clock.
+					prev.Note, prev.Checks = note, checks
+					v.applyChecks(checks, time.Now().UTC(), "supervisor:"+self)
+					return true
+				}
+			}
 			r := TaskReview{At: time.Now().UTC(), Verdict: verdict, Checks: checks, Note: note, UserCheck: a.UserCheck}
 			v.applyChecks(checks, r.At, "supervisor:"+self)
 			if verdict == reviewNeedsUser {
@@ -235,6 +265,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	}
 	if criteriaErr != nil {
 		return "", criteriaErr
+	}
+	if sameDecision {
+		return fmt.Sprintf("Task %s already has this decision round. Its card and deadline still stand; do not ask or push it again.", id), nil
 	}
 	if refused {
 		return "", reworkOverError(t.ID)
@@ -357,6 +390,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		return fmt.Sprintf("Task %s is accepted and closed; its agent is closed once it stays still. Tell the user the result in a line or two "+
 			"if they are waiting for it, and hand out or schedule anything that follows (deploy, TestFlight, closing an issue).", t.ID) + against, nil
 	case reviewNeedsUser:
+		conclusion.DecisionKey = decisionKey
 		conclusion.Outcome, conclusion.Reason, conclusion.Recommend, conclusion.Decision = outcomeDecide, decision.Reason, decision.Recommend, decision
 		reversible := false
 		switch {

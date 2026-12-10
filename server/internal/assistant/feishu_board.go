@@ -394,13 +394,14 @@ func (s *Service) acceptanceRounds(ctx context.Context, includeReturned bool) []
 		}
 	}
 	b.mu.Unlock()
+	now := time.Now()
 	var out []awaitingAccept
 	for id, a := range asks {
 		t, ok := s.todoNow(id)
 		if !ok || acceptAskEnded(&a, t) || acceptAskStale(&a, t) {
 			continue
 		}
-		if !includeReturned && (!a.RecheckAt.IsZero() || ownerDecisionReturned(t.Supervision)) {
+		if !includeReturned && (!a.RecheckAt.IsZero() || ownerDecisionReturned(t.Supervision) || hiddenConclusion(&a, t, now)) {
 			continue
 		}
 		out = append(out, awaitingAccept{todo: id, title: t.Title, machine: a.MachineID, session: a.SessionID, since: a.AskedAt, ask: a})

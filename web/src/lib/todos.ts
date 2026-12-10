@@ -47,6 +47,8 @@ export interface TaskResult {
 export interface PRFacts { url: string; state: "open" | "merged" | "closed"; draft: boolean; review: "required" | "approved" | "changes_requested" | "pending"; checks: "failure" | "pending" | "success" | "none"; conflicts: boolean; checked_at: string }
 
 export interface Todo {
+  /** Read or aged-out informational conclusion, identified by its exact ask round on the hub. */
+  conclusion_hidden_round?: string;
   task_results?: TaskResult[];
   cancelled_at?: string;
   id: string;

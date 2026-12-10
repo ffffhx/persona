@@ -110,8 +110,11 @@ export function taskPlacement(t: Todo, sessions: Session[], asks: Interaction[],
   const incomplete = remedying || queued || freshDispatch || !delivered && prs.some(p => p.checks === "pending") || state === "rework" || ["not_done", "waiting", "undelivered"].includes(check || "")
     || held || t.kind === "concern" && !final || agents.some(s => s.background_waiting || usageLimitAgent(s, now)
       || s.work?.phase === "blocked" && s.work.on !== "user");
-  const results = t.task_results ?? [];
-  const legacy = !results.length && (delivered || [...agents, ...retired].some(s => current(s.work?.turn_at) && !needsOwner(s) && !s.turn_error &&
+  const allResults = t.task_results ?? [];
+  const results = t.conclusion_hidden_round
+    ? allResults.filter(result => result.ask_round !== t.conclusion_hidden_round)
+    : allResults;
+  const legacy = !allResults.length && (delivered && !t.conclusion_hidden_round || [...agents, ...retired].some(s => current(s.work?.turn_at) && !needsOwner(s) && !s.turn_error &&
     (s.work?.phase === "done" || s.work?.just_finished || stateOf(s) === "unread") && !!(s.last_text || s.work?.line)));
   const u = results.some(r => !r.seen && !r.legacy) ? "unread" : legacy || results.some(r => !r.seen && r.legacy) ? "unresolved" : results.length ? "seen" : "none";
   const signature = doneSignature(t, agents, retired);

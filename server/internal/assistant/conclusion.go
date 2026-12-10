@@ -186,6 +186,7 @@ func liveText(l i18n.Lang, st todoStage) string {
 
 // conclusionInput is what a review says of a task's result, for its conclusion card.
 type conclusionInput struct {
+	DecisionKey string
 	AutoChecked bool   // the Hub closed the task after checking its acceptance criteria
 	Outcome     string // outcomeDone, outcomeCannot or outcomeDecide
 	Reason      string // one sentence of why (the review's note when it gave none)
@@ -213,6 +214,13 @@ type conclusionInput struct {
 // work asks to be verified this round gets no second card for a done one: that "Please verify" card says the verdict on
 // top (a decision still asks, as its own card).
 func (s *Service) askConclusion(ctx context.Context, t Todo, in conclusionInput) bool {
+	l := s.botLang(ctx)
+	note, _, _ := strings.Cut(strings.TrimSpace(in.Note), "\n")
+	a := acceptAsk{Conclusion: true, Outcome: in.Outcome, Reason: clip(oneLine(cmp.Or(strings.TrimSpace(in.Reason), note)), 120),
+		Recommend: clip(oneLine(in.Recommend), 120), Link: s.conclusionLink(ctx, t, in), AskedAt: time.Now().UTC(), DecisionKey: in.DecisionKey}
+	if a.Reason == "" && in.Outcome == outcomeDone {
+		a.Reason = i18n.T(l, "assistant-reports.verdict_done_default")
+	}
 	b := &s.accept
 	b.mu.Lock()
 	if !s.loadAcceptLocked(ctx) {
@@ -221,7 +229,8 @@ func (s *Service) askConclusion(ctx context.Context, t Todo, in conclusionInput)
 	}
 	var earlier []string
 	if old := b.asks[t.ID]; old != nil {
-		if in.Outcome != outcomeDecide && (old.AskedAt.IsZero() || !old.Conclusion && !acceptAskStale(old, t)) {
+		sameTerminal := old.Conclusion && old.Outcome == a.Outcome && old.Reason == a.Reason && old.Link == a.Link && old.BySupervisor == in.Verified
+		if in.Outcome != outcomeDecide && (old.AskedAt.IsZero() || !acceptAskStale(old, t) && (!old.Conclusion || sameTerminal)) {
 			// A "Please verify" card is going out, or is up for this round: it is this conclusion. A decision is not: it
 			// stands in for a "Please verify" still being written, which then gives way (postAsk, #3804).
 			b.mu.Unlock()
@@ -231,10 +240,7 @@ func (s *Service) askConclusion(ctx context.Context, t Todo, in conclusionInput)
 	}
 	b.asks[t.ID] = &acceptAsk{Earlier: earlier} // claimed, as askAcceptance does
 	b.mu.Unlock()
-	l := s.botLang(ctx)
-	note, _, _ := strings.Cut(strings.TrimSpace(in.Note), "\n")
-	a := acceptAsk{Conclusion: true, Outcome: in.Outcome, Reason: clip(oneLine(cmp.Or(strings.TrimSpace(in.Reason), note)), 120),
-		Recommend: clip(oneLine(in.Recommend), 120), Link: s.conclusionLink(ctx, t, in), AskedAt: time.Now().UTC(), Earlier: earlier}
+	a.Earlier = earlier
 	if in.Outcome == outcomeDecide && a.Recommend != "" {
 		a.Deadline, a.Reversible = in.Deadline, in.Reversible
 	}
@@ -245,9 +251,6 @@ func (s *Service) askConclusion(ctx context.Context, t Todo, in conclusionInput)
 		if a.ForBriefing {
 			a.RaisedBy = in.RaisedBy
 		}
-	}
-	if a.Reason == "" && in.Outcome == outcomeDone {
-		a.Reason = i18n.T(l, "assistant-reports.verdict_done_default")
 	}
 	if in.Verified && in.Outcome != outcomeDecide {
 		a.AcceptedAt, a.BySupervisor = a.AskedAt, true

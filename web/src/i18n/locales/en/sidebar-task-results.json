@@ -15,5 +15,15 @@
   "empty_done": "No completed tasks",
   "clear": "Clear",
   "clear_one": "Clear \"{title}\"",
-  "clear_all": "Clear all"
+  "clear_all": "Clear all",
+  "history": "Historical notices",
+  "history_scope": "Read-only conclusions at least {days} days old. Decisions and verification requests stay pending.",
+  "history_counts": "Completed: {done} · Could not complete: {cannot}",
+  "history_folded": "{days}+ days old ({n})",
+  "history_done": "Completed",
+  "history_cannot": "Could not complete",
+  "history_confirm": "Mark {n} as read",
+  "history_result": "Marked as read: {marked}. Changed or already handled: {skipped}.",
+  "history_empty": "No historical notices to mark as read.",
+  "history_limit": "Showing the first {n} of {total} notices."
 }

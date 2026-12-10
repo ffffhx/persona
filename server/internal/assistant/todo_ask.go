@@ -65,7 +65,8 @@ const (
 // does not know it never reads), and, while it is open and nobody works on it, why (`orphaned`, tasks_orphan.go); on
 // the routes, its view (todo_view_routes.go).
 type listedTodo struct {
-	TaskResults *[]db.TaskResult `json:"task_results,omitempty"`
+	ConclusionHiddenRound string           `json:"conclusion_hidden_round,omitempty"`
+	TaskResults           *[]db.TaskResult `json:"task_results,omitempty"`
 	Todo
 	Ask            *todoAsk                   `json:"ask,omitempty"`
 	DecisionReview *decisionReview            `json:"decision_review,omitempty"`

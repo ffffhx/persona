@@ -320,6 +320,8 @@ var Routes = []string{
 	"PUT /api/v1/todos/{id}/restored", // Restore on an inactive to-do, and Someday and back (todo_marks.go, #10226)
 	"PUT /api/v1/todos/{id}/someday",
 	"DELETE /api/v1/todos/{id}/someday",
+	"GET /api/v1/acceptance/history",
+	"POST /api/v1/acceptance/history/read",
 	"POST /api/v1/todos/{id}/accept",
 	"POST /api/v1/todos/{id}/decision-dismiss",
 	"POST /api/v1/todos/{id}/decision-undo-dismiss",

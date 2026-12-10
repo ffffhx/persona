@@ -52,6 +52,7 @@ func (s *Service) listedTodosOf(ctx context.Context, briefs bool, ids map[string
 		}
 	}
 	s.todos.mu.RUnlock()
+	s.annotateHiddenConclusions(ctx, list, time.Now())
 	if err := s.listTaskResults(ctx, list); err != nil {
 		return nil, err
 	}
