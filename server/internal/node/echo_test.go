@@ -481,3 +481,24 @@ func TestEchoForgetsASendThatFailed(t *testing.T) {
 		t.Fatal("a send that went out is not expected")
 	}
 }
+
+func TestEchoIgnoresToolResultImages(t *testing.T) {
+	ts := time.Date(2026, 12, 13, 15, 46, 0, 0, time.UTC)
+	toolItems := []proto.Item{
+		{ID: "3@h#0", Seq: 3, TS: ts, Role: "user", Kind: proto.KindToolResult, ToolUseID: "call_2@h_0", Text: "Generated"},
+		{ID: "3@h#img0", Seq: 3, TS: ts, Role: "user", Kind: proto.KindImage, ToolUseID: "call_2@h_0", Image: &proto.Image{Mime: "image/jpeg", Lazy: true}},
+	}
+	if got := echoLines(toolItems); len(got) != 0 {
+		t.Fatalf("tool result image must not produce a user echo line: %+v", got)
+	}
+	rec := &echoRecord{ClientMsgID: "img-only", Images: 1}
+	if echoFits(rec, toolItems) {
+		t.Fatal("tool result image must not match an image-only user send")
+	}
+	userImg := []proto.Item{
+		{ID: "4@h#img0", Seq: 4, TS: ts, Role: "user", Kind: proto.KindImage, Image: &proto.Image{Mime: "image/png", Lazy: true}},
+	}
+	if got := echoLines(userImg); len(got) != 1 || !echoFits(rec, got[0].items) {
+		t.Fatalf("genuine user image should still match an image-only send: %+v", got)
+	}
+}

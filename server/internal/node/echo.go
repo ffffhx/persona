@@ -315,7 +315,7 @@ func echoLines(items []proto.Item) []echoLine {
 			}
 		}
 		for _, it := range ln.items {
-			if it.Role == "user" && (it.Kind == proto.KindText || it.Kind == proto.KindImage) ||
+			if it.Role == "user" && (it.Kind == proto.KindText || (it.Kind == proto.KindImage && it.ToolUseID == "")) ||
 				it.Role == "system" && it.Kind == proto.KindNotice && it.Text == transcript.CompactNotice {
 				return false
 			}
@@ -423,7 +423,7 @@ func echoFits(r *echoRecord, line []proto.Item) bool {
 				first = f[0]
 			}
 			words, user = append(words, echoWords(it.Text)...), true
-		case it.Role == "user" && it.Kind == proto.KindImage:
+		case it.Role == "user" && it.Kind == proto.KindImage && it.ToolUseID == "":
 			user = true
 		case it.Role == "system" && it.Kind == proto.KindNotice:
 			notice = true

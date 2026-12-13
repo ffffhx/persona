@@ -17,6 +17,7 @@ import { nativeErrorStep } from './errors.js'
 import {
   agyModeToPersona,
   cleanUserText,
+  findStepImage,
   LABEL,
   mapToolCall,
   mapToolInput,
@@ -24,6 +25,7 @@ import {
   nativeWorking,
   personaModeToAgy,
   PREFIX,
+  readStepImage,
   readTranscript,
   RUNTIME,
   stepsToItems,
@@ -164,7 +166,7 @@ export function createAgyRuntime(options = {}) {
       for (const store of [legacy, ...profiles.values()]) store.driver.watchChanged(id, false, options)
     },
   }
-  for (const method of ['items', 'item', 'send', 'interrupt', 'rename', 'close', 'modes', 'rewind']) {
+  for (const method of ['items', 'item', 'image', 'send', 'interrupt', 'rename', 'close', 'modes', 'rewind']) {
     driver[method] = (p) => session(p.session_id)[method](p)
   }
 
@@ -954,8 +956,8 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
 
   function historyOf(rawId) {
     // Refresh cached items emitted before native failures used the shared API-error format, MCP tool normalization,
-    // or silent intermediate retry filtering.
-    return `agy:${rawId}:full:api-errors:content-v2:step-ids-v2:mcp-tools:retry-errors`
+    // silent intermediate retry filtering, or structured tool/user media image placeholders.
+    return `agy:${rawId}:full:api-errors:content-v2:step-ids-v2:mcp-tools:retry-errors:media-images`
   }
 
   function isSessionRunning(rawId, native = readConversationStates().get(rawId)) {
@@ -1392,6 +1394,19 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     const found = fullItems.find((it) => it.id === params.item_id)
     if (!found) throw new Error(`item ${params.item_id} not found`)
     return found
+  }
+
+  async function image(params) {
+    const rawId = ownedId(params.session_id)
+    const itemId = typeof params.item_id === 'string' ? params.item_id : ''
+    if (!itemId) throw new RpcError(`no image ${itemId}`, 'not_found')
+    await reconcileNativeCut(rawId)
+    const native = readConversationStates().get(rawId)
+    const { steps } = transcriptOf(rawId, native || null)
+    const media = findStepImage(steps, itemId, { working: isSessionRunning(rawId, native) })
+    const resolved = media ? readStepImage(media) : null
+    if (!resolved) throw new RpcError(`no image ${itemId}`, 'not_found')
+    return resolved
   }
 
   function mcpServersFor(pid, isAsst) {
@@ -1977,7 +1992,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     sharedPro: Boolean(pro),
     hasSession,
     isNew,
-    driver: { listSessions, items, cursor, item, send, interrupt, start, rename, close, modes, models, check, rewind, watchChanged },
+    driver: { listSessions, items, cursor, item, image, send, interrupt, start, rename, close, modes, models, check, rewind, watchChanged },
     idle,
     stop,
   }

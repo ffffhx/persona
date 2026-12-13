@@ -2,8 +2,75 @@ import { MCP_SERVER_NAMES, SNAPSHOT_RE, SNAPSHOT_END_RE } from '../../runtime-sd
 // Mapping between Antigravity CLI (agy) transcripts / ACP updates and Persona runtime items.
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { basename, join } from 'node:path'
+import { basename, isAbsolute, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { appToolName, clipInput, light, snippet } from '../../runtime-sdk/index.js'
+
+const MAX_IMAGE_BYTES = Math.floor((64 * 1024 * 1024 - 1024) * 3 / 4)
+const DATA_IMAGE_RE = /^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i
+const ATTACHED_IMAGES_RE = /<attached_images>[\s\S]*?<\/attached_images>/i
+
+function mediaMime(m) {
+  if (!m || typeof m !== 'object') return ''
+  if (typeof m.mime_type === 'string' && m.mime_type.startsWith('image/')) return m.mime_type
+  const dataUri = typeof m.uri === 'string' ? DATA_IMAGE_RE.exec(m.uri.trim()) : null
+  return dataUri ? dataUri[1].toLowerCase() : ''
+}
+
+function imagePlaceholder(m) {
+  const mime = mediaMime(m)
+  if (!mime) return null
+  const hasData = typeof m.data === 'string' && m.data.trim().length > 0
+  const hasUri = typeof m.uri === 'string' && m.uri.trim().length > 0
+  if (!hasData && !hasUri) return null
+  return { mime, data: '', lazy: true }
+}
+
+function mediaFilePath(uri) {
+  if (typeof uri !== 'string') return ''
+  const trimmed = uri.trim()
+  if (!trimmed) return ''
+  if (trimmed.startsWith('file://')) {
+    try {
+      return fileURLToPath(trimmed)
+    } catch {
+      try {
+        return decodeURIComponent(trimmed.slice('file://'.length))
+      } catch {
+        return ''
+      }
+    }
+  }
+  if (isAbsolute(trimmed) || /^[a-zA-Z]:[\\/]/.test(trimmed)) return trimmed
+  return ''
+}
+
+export function readStepImage(media) {
+  const mime = mediaMime(media)
+  if (!mime) return null
+  if (typeof media.data === 'string' && media.data.trim()) {
+    const data = media.data.replace(/\s+/g, '')
+    if (Math.floor((data.length * 3) / 4) > MAX_IMAGE_BYTES) return null
+    return { mime, data }
+  }
+  if (typeof media.uri !== 'string') return null
+  const trimmed = media.uri.trim()
+  const dataUri = DATA_IMAGE_RE.exec(trimmed)
+  if (dataUri) {
+    const data = dataUri[2].replace(/\s+/g, '')
+    if (Math.floor((data.length * 3) / 4) > MAX_IMAGE_BYTES) return null
+    return { mime, data }
+  }
+  const filePath = mediaFilePath(trimmed)
+  if (!filePath) return null
+  try {
+    const st = statSync(filePath)
+    if (!st.isFile() || st.size <= 0 || st.size > MAX_IMAGE_BYTES) return null
+    return { mime, data: readFileSync(filePath).toString('base64') }
+  } catch {
+    return null
+  }
+}
 
 export const RUNTIME = 'agy'
 export const LABEL = 'Antigravity'
@@ -206,10 +273,27 @@ export function stepsToItems(steps, opts = {}) {
         turnError = undefined
         afterWork = false
         const text = cleanUserText(step.content)
-        if (!text) break
+        const media = Array.isArray(step.media) && !ATTACHED_IMAGES_RE.test(text) ? step.media : []
+        const hasImages = media.some((m) => imagePlaceholder(m))
+        if (!text && !hasImages) break
         const msgId = (typeof step.client_msg_id === 'string' && step.client_msg_id) || opts.clientMsgIdFor?.(idx, text)
-        const item = { id: `${line}#0`, seq, role: 'user', kind: 'text', text, ts, ...(msgId ? { client_msg_id: msgId } : {}) }
-        items.push(opts.full ? item : light(item))
+        if (text) {
+          const item = { id: `${line}#0`, seq, role: 'user', kind: 'text', text, ts, ...(msgId ? { client_msg_id: msgId } : {}) }
+          items.push(opts.full ? item : light(item))
+        }
+        media.forEach((m, mi) => {
+          const image = imagePlaceholder(m)
+          if (!image) return
+          items.push({
+            id: `${line}#img${mi}`,
+            seq,
+            role: 'user',
+            kind: 'image',
+            image,
+            ts,
+            ...(msgId ? { client_msg_id: msgId } : {}),
+          })
+        })
         break
       }
       case 'PLANNER_RESPONSE': {
@@ -246,6 +330,20 @@ export function stepsToItems(steps, opts = {}) {
           }
           items.push(opts.full ? item : light(item))
         }
+        if (Array.isArray(step.media)) {
+          step.media.forEach((m, mi) => {
+            const image = imagePlaceholder(m)
+            if (!image) return
+            items.push({
+              id: `${line}#img${mi}`,
+              seq,
+              role: 'assistant',
+              kind: 'image',
+              image,
+              ts,
+            })
+          })
+        }
         break
       }
       case 'GENERIC': {
@@ -276,17 +374,17 @@ export function stepsToItems(steps, opts = {}) {
         items.push(opts.full ? resItem : light(resItem))
         if (Array.isArray(step.media)) {
           step.media.forEach((m, mi) => {
-            if (m && typeof m.mime_type === 'string' && m.mime_type.startsWith('image/')) {
-              items.push({
-                id: `${line}#img${mi}`,
-                seq,
-                role: 'user',
-                kind: 'image',
-                mime: m.mime_type,
-                lazy: true,
-                ts,
-              })
-            }
+            const image = imagePlaceholder(m)
+            if (!image) return
+            items.push({
+              id: `${line}#img${mi}`,
+              seq,
+              role: 'user',
+              kind: 'image',
+              tool_use_id: callId,
+              image,
+              ts,
+            })
           })
         }
         break
@@ -305,6 +403,34 @@ export function stepsToItems(steps, opts = {}) {
   }
 
   return { items, toSeq: maxSeq, lastText, turnError }
+}
+
+export function findStepImage(steps, itemId, opts = {}) {
+  if (typeof itemId !== 'string') return null
+  const hash = itemId.lastIndexOf('#img')
+  if (hash <= 0) return null
+  const targetLine = itemId.slice(0, hash)
+  const mi = Number(itemId.slice(hash + 4))
+  if (!Number.isInteger(mi) || mi < 0) return null
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i]
+    if (!step || typeof step !== 'object') continue
+    if (shouldSkipRetryAttempt(steps, i, opts.working)) continue
+    const idx = typeof step.step_index === 'number' ? step.step_index : i
+    const seq = idx + 1
+    const identity = step[STEP_IDENTITY] ?? stepIdentity(step)
+    const line = identity ? `${seq}@${identity}` : String(seq)
+    if (line !== targetLine) continue
+    if (step.type === 'USER_INPUT') {
+      if (step.source && step.source !== 'USER_EXPLICIT') continue
+      if (ATTACHED_IMAGES_RE.test(cleanUserText(step.content))) continue
+    } else if (step.type !== 'GENERIC' && step.type !== 'PLANNER_RESPONSE') {
+      continue
+    }
+    const m = Array.isArray(step.media) ? step.media[mi] : null
+    if (imagePlaceholder(m)) return m
+  }
+  return null
 }
 
 const transcriptCache = new Map()

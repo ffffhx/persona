@@ -108,3 +108,39 @@ func TestFoldWithoutImages(t *testing.T) {
 		t.Fatalf("%s", b)
 	}
 }
+
+// Antigravity tool steps carry lazy image placeholders (no inline data or pixel dimensions) paired with their call id.
+// FoldWork must keep them inside one fold and preserve every distinct generated image alongside Read's reference image.
+func TestViewedImagesLazyRuntimeMedia(t *testing.T) {
+	ts := time.Date(2026, 12, 13, 15, 46, 14, 0, time.UTC)
+	lazy := func(mime string) *proto.Image { return &proto.Image{Mime: mime, Lazy: true} }
+	page := []proto.Item{
+		{ID: "2@a#0", Seq: 2, TS: ts, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "call_2@a_0", ToolName: "Read", ToolInput: json.RawMessage(`{"file_path":"/work/char_ref.jpg"}`)},
+		{ID: "3@b#0", Seq: 3, TS: ts.Add(2 * time.Second), Role: "user", Kind: proto.KindToolResult, ToolUseID: "call_2@a_0", Text: "Showing binary file"},
+		{ID: "3@b#img0", Seq: 3, TS: ts.Add(2 * time.Second), Role: "user", Kind: proto.KindImage, ToolUseID: "call_2@a_0", Image: lazy("image/jpeg")},
+		{ID: "4@c#0", Seq: 4, TS: ts.Add(2 * time.Second), Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "call_4@c_0", ToolName: "generate_image", ToolInput: json.RawMessage(`{"ImageName":"scene_03"}`)},
+		{ID: "5@d#0", Seq: 5, TS: ts.Add(10 * time.Second), Role: "user", Kind: proto.KindToolResult, ToolUseID: "call_4@c_0", Text: "Generated"},
+		{ID: "5@d#img0", Seq: 5, TS: ts.Add(10 * time.Second), Role: "user", Kind: proto.KindImage, ToolUseID: "call_4@c_0", Image: lazy("image/jpeg")},
+		{ID: "6@e#0", Seq: 6, TS: ts.Add(20 * time.Second), Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "call_6@e_0", ToolName: "generate_image", ToolInput: json.RawMessage(`{"ImageName":"scene_03_v2"}`)},
+		{ID: "7@f#0", Seq: 7, TS: ts.Add(28 * time.Second), Role: "user", Kind: proto.KindToolResult, ToolUseID: "call_6@e_0", Text: "Generated v2"},
+		{ID: "7@f#img0", Seq: 7, TS: ts.Add(28 * time.Second), Role: "user", Kind: proto.KindImage, ToolUseID: "call_6@e_0", Image: lazy("image/jpeg")},
+		{ID: "8@g#0", Seq: 8, TS: ts.Add(45 * time.Second), Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "call_8@g_0", ToolName: "generate_image", ToolInput: json.RawMessage(`{"ImageName":"scene_03_v3"}`)},
+	}
+	got := FoldWork(page)
+	if len(got) != 2 || got[0].Kind != proto.KindFold || got[1].Kind != proto.KindToolUse {
+		t.Fatalf("expected one fold + running generate_image, got %+v", got)
+	}
+	imgs := got[0].Fold.Images
+	if len(imgs) != 3 {
+		t.Fatalf("expected 3 folded images (ref + 2 generated), got %+v", imgs)
+	}
+	if imgs[0].ItemID != "3@b#img0" || imgs[0].Source != "read" || imgs[0].Path != "/work/char_ref.jpg" || imgs[0].Mime != "image/jpeg" {
+		t.Fatalf("unexpected ref image: %+v", imgs[0])
+	}
+	if imgs[1].ItemID != "5@d#img0" || imgs[1].Tool != "generate_image" || imgs[1].Source != "tool" || imgs[1].Mime != "image/jpeg" {
+		t.Fatalf("unexpected gen1 image: %+v", imgs[1])
+	}
+	if imgs[2].ItemID != "7@f#img0" || imgs[2].Tool != "generate_image" || imgs[2].Source != "tool" || imgs[2].Mime != "image/jpeg" {
+		t.Fatalf("unexpected gen2 image: %+v", imgs[2])
+	}
+}
