@@ -117,11 +117,12 @@ type runtimeConn struct {
 
 	mu sync.Mutex
 	// drop ends the connection (RuntimeHost.serve's); nil in tests that make connections by hand.
-	drop     func()
-	hello    runtimeHello
-	ready    bool            // runtime.hello arrived
-	sessions []proto.Session // its last runtime.sessions
-	watched  map[string]bool // sessions this connection was asked to watch, including an attempt still pending
+	drop           func()
+	hello          runtimeHello
+	ready          bool            // runtime.hello arrived
+	sessionsListed bool            // initial runtime.sessions list arrived
+	sessions       []proto.Session // its last runtime.sessions
+	watched        map[string]bool // sessions this connection was asked to watch, including an attempt still pending
 	// watchTokens identifies the current attempt for each watched session. The counter is per connection and is never
 	// reset while it can have an RPC outstanding, so a late error cannot clear a newer attempt or a later hub watch.
 	watchTokens    map[string]uint64

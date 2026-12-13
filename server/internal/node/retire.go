@@ -77,6 +77,9 @@ func (n *Node) retire(ctx context.Context, id string, closeTerminal, afterExit b
 // caller holds; done false when there is no such shell. Its stop cause stays as it was.
 func (n *Node) closeExited(ctx context.Context, id string) (bool, error) {
 	if !validID(id) {
+		if runtimeIDRe.MatchString(id) {
+			return false, nil
+		}
 		return false, fmt.Errorf("invalid session id %q", id)
 	}
 	if err := n.switchingRefusal(id); err != nil {
@@ -115,18 +118,17 @@ func (n *Node) stop(ctx context.Context, id string, retire bool) (stopped bool, 
 func (n *Node) stopWithCause(ctx context.Context, id string, retire bool, cause proto.StopCause) (stopped bool, err error) {
 	release := n.recovery.lock(id)
 	defer release()
-	if cause == proto.StopUser {
-		if err := n.saveStopCause(ctx, id, proto.StopUser); err != nil {
-			return false, err
-		}
-		defer n.state.stopped(id, cause)
-	}
 	unlock, a, ok, err := n.stoppable(id, retire)
 	if err != nil || !ok {
 		return false, err
 	}
 	defer unlock()
-	if cause != proto.StopUser {
+	if cause == proto.StopUser {
+		if err := n.saveStopCause(ctx, id, proto.StopUser); err != nil {
+			return false, err
+		}
+		defer n.state.stopped(id, cause)
+	} else {
 		n.state.stopped(id, proto.StopUnknown) // An unconfirmed/failed automatic stop never grants recovery.
 	}
 	stopped, err = n.quitAgent(ctx, id, a.PaneID)
@@ -139,14 +141,45 @@ func (n *Node) stopWithCause(ctx context.Context, id string, retire bool, cause 
 // stoppable checks that session id's agent may be stopped now (retire: only a still one) and holds its typing lock
 // (unlock releases it) when ok; ok false with no error when it is not running.
 func (n *Node) stoppable(id string, retire bool) (unlock func(), a host.Agent, ok bool, err error) {
-	if !validID(id) {
-		return nil, a, false, fmt.Errorf("invalid session id %q", id)
-	}
 	no := func(code, why string) (func(), host.Agent, bool, error) {
 		if retire {
 			code = notRetirable // what hubs before #4754 know
 		}
 		return nil, a, false, refusal(code, why, nil)
+	}
+	if !validID(id) {
+		if !runtimeIDRe.MatchString(id) {
+			return nil, a, false, fmt.Errorf("invalid session id %q", id)
+		}
+		// session.stop and session.retire are dispatched before runtimeFor (node.go), so a live or known runtime
+		// session with a non-hex id (agy-ultra-*, agy-pro-*, agy-*, opencode-*, etc.) must be classified here rather
+		// than rejected as invalid session id.
+		if h, _, known := n.runtimes.belongs(id); h != nil || known {
+			if n.isAssistantSession(id) || n.runtimeAssistant(id) {
+				return no(notRetirable, "assistant conversations are not stopped")
+			}
+			return no(noTerminal, "this session belongs to another tool")
+		}
+		// A runtime's session (agy-ultra-<uuid>, agy-pro-<uuid>, agy-<uuid>, etc.) that no runtime lists any more
+		// reaches here. Fail closed while a matching runtime has connected without pushing its initial
+		// runtime.sessions list yet; otherwise nothing runs it on this computer, so it is not running. A running
+		// pane row of another work agent (cursor, etc.) has running=true and is still refused.
+		if _, running := n.agent(id); !running {
+			if n.isAssistantSession(id) || n.runtimeAssistant(id) {
+				return no(notRetirable, "assistant conversations are not stopped")
+			}
+			if n.restarting(id) {
+				return no(notRetirable, "still starting")
+			}
+			if r := n.starts.get(id); r != nil && r.ended.IsZero() {
+				return no(notRetirable, "still starting")
+			}
+			if label, pending := n.pendingRuntimeForStop(id); pending {
+				return nil, a, false, errRuntimeAway(label)
+			}
+			return nil, a, false, nil
+		}
+		return nil, a, false, fmt.Errorf("invalid session id %q", id)
 	}
 	_, terminalOnly := n.terminalOnly(id)
 	switch h, _, known := n.runtimes.belongs(id); {
@@ -462,4 +495,19 @@ func (n *Node) newTab(ctx context.Context, launch host.Launcher, cwd, ws, tabNam
 	markPersonaTab(ctx, launch, created.Pane, id)
 	n.agentTerminalOpened(launch, created.Pane) // finished_close.go
 	return created, nil
+}
+
+// pendingRuntimeForStop reports whether a connected ready runtime matching id's "<runtime>-" prefix has not pushed its
+// initial runtime.sessions list yet, so stop fails closed with runtime_away instead of assuming the session is gone.
+func (n *Node) pendingRuntimeForStop(id string) (string, bool) {
+	if n.runtimes == nil {
+		return "", false
+	}
+	if label, pending := n.runtimes.unlistedRuntimeByPrefix(id); pending {
+		return label, true
+	}
+	if n.runtimes.hasListedRuntimePrefix(id) {
+		return "", false
+	}
+	return "", false
 }

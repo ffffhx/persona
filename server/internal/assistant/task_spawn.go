@@ -88,6 +88,9 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 		stopCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer stop()
 		stopErr := s.call(stopCtx, mid, deviceSessionStop, map[string]any{"session_id": sid}, nil)
+		if isNoTerminalStopError(stopErr) {
+			stopErr = s.call(stopCtx, mid, "session.close", map[string]any{"session_id": sid}, nil)
+		}
 		return "", fmt.Errorf("child %s/%s was not linked: %w; stop result: %v; tell your supervisor", mid, sid, err, stopErr)
 	}
 	t, ok = s.ensureSupervisor(startCtx, t.ID)

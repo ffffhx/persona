@@ -118,12 +118,24 @@ func (n *Node) putPendingSwitch(id string, ps *proto.PendingSwitch) {
 // without a launcher.
 func (n *Node) launcherModes(ctx context.Context, id, launcher, from, model, mode, effort string) (handled bool, err error) {
 	launcher, from = strings.TrimSpace(launcher), strings.TrimSpace(from)
-	if !validID(id) {
+	if !validID(id) && !runtimeIDRe.MatchString(id) {
 		return true, fmt.Errorf("invalid session id %q", id)
 	}
 	// What the request changes must not be overwritten by the hub's copy of the record still on its way (#5510).
 	if err := n.state.loaded(ctx); err != nil {
 		return true, err
+	}
+	if h, _, known := n.runtimes.belongs(id); n.runtimeAssistant(id) || h != nil || known {
+		return n.checkRuntimeModesLauncher(id, launcher, from, model, mode, effort)
+	}
+	if !validID(id) {
+		if _, ok := n.terminalOnly(id); ok {
+			return true, switchUnsupported("another agent runs in this terminal")
+		}
+		if a, live := n.agent(id); live {
+			return true, switchUnsupported(a.Agent + " runs in this terminal")
+		}
+		return true, n.noPaneForModes(id)
 	}
 	ps := proto.PendingSwitch{Launcher: launcher, Model: strings.TrimSpace(model), Effort: effort}
 	// The checks run a login shell, ask the hub for a provider's secrets, read the launcher's models: not while holding
@@ -270,6 +282,27 @@ func (n *Node) planSwitch(ctx context.Context, id string, ps proto.PendingSwitch
 	return &switchPlan{a: a, h: h, ref: ref, cwd: cwd, forward: forward}, nil
 }
 
+// checkRuntimeModesLauncher validates a session.modes request carrying launcher for a runtime-owned session
+// (including runtime-backed assistant conversations and scoped IDs like agy-ultra-* / agy-pro-*). Echoing the session's
+// own launcher lets mode/effort/model updates fall through to normal runtime dispatch; picking another launcher is
+// refused as switch_unsupported instead of invalid session id.
+func (n *Node) checkRuntimeModesLauncher(id, launcher, from, model, mode, effort string) (handled bool, err error) {
+	own := ""
+	if name, known := n.ownLauncher(id); known {
+		own = name
+	}
+	if current := cmp.Or(own, from); current != "" && launcher != current {
+		if n.isAssistantSession(id) || n.runtimeAssistant(id) {
+			return true, switchUnsupported("an assistant conversation switches in its own chip")
+		}
+		return true, switchUnsupported("a runtime runs this session")
+	}
+	if own != "" && from != "" && from != own {
+		return true, refusal(proto.CodeSwitchStale, fmt.Sprintf("the session runs on launcher %s now, not %s", own, from), nil)
+	}
+	return model == "" && mode == "" && effort == "", nil
+}
+
 // switchSession checks that session id is one a switch can restart: a Claude Code Agent running in a pane of a
 // terminal host that can say what runs in it and start an agent there. It returns the agent, its host and its pane.
 // engine: a switch to the other engine (engine_switch.go), for which a Codex Agent running in such a pane passes too,
@@ -279,7 +312,7 @@ func (n *Node) planSwitch(ctx context.Context, id string, ps proto.PendingSwitch
 func (n *Node) switchSession(ctx context.Context, id string, engine bool) (host.Agent, host.Host, host.PaneRef, error) {
 	var a host.Agent
 	var ref host.PaneRef
-	if !validID(id) {
+	if !validID(id) && !runtimeIDRe.MatchString(id) {
 		return a, nil, ref, fmt.Errorf("invalid session id %q", id)
 	}
 	unsupported := switchUnsupported
