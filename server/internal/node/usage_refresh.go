@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,12 +29,84 @@ func roundFailure(code string) proto.UsageRound {
 		Errors: []proto.UsageIssue{{Source: "reporter", Stage: "start", Code: code}}}
 }
 
+func regularFile(path string) bool {
+	if path == "" {
+		return false
+	}
+	st, err := os.Stat(path)
+	return err == nil && st.Mode().IsRegular()
+}
+
+func hasQuotaReporterConfig(dir string) bool {
+	if cfg := strings.TrimSpace(os.Getenv("AGY_QUOTA_REPORTER_CONFIG")); cfg != "" {
+		return regularFile(cfg)
+	}
+	return regularFile(filepath.Join(dir, "agy-quota-reporter.json"))
+}
+
+// resolveQuotaReporterScript locates agy-quota-reporter.mjs in order:
+// 1. Explicit PERSONA_AGY_QUOTA_REPORTER override.
+// 2. Installed script at <node dir>/bin/agy-quota-reporter.mjs.
+// 3. Repo checkout fallback (integrations/antigravity/agy-quota-reporter.mjs) when
+//    the machine has configured agy-quota-reporter.json (so unconfigured machines
+//    stay unavailable instead of advertising a broken refresh button).
+func resolveQuotaReporterScript(dir string) string {
+	if override := strings.TrimSpace(os.Getenv("PERSONA_AGY_QUOTA_REPORTER")); override != "" {
+		if regularFile(override) {
+			return override
+		}
+		return ""
+	}
+	installed := filepath.Join(dir, "bin", "agy-quota-reporter.mjs")
+	if regularFile(installed) {
+		return installed
+	}
+	if !hasQuotaReporterConfig(dir) {
+		return ""
+	}
+	var roots []string
+	if exe, err := os.Executable(); err == nil {
+		if real, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = real
+		}
+		roots = append(roots, filepath.Dir(exe))
+	}
+	if wd, err := os.Getwd(); err == nil {
+		roots = append(roots, wd)
+	}
+	seen := map[string]bool{}
+	for _, start := range roots {
+		cur := start
+		for range 5 {
+			if cur == "" || seen[cur] {
+				break
+			}
+			seen[cur] = true
+			for _, rel := range []string{
+				filepath.Join("integrations", "antigravity", "agy-quota-reporter.mjs"),
+				"agy-quota-reporter.mjs",
+			} {
+				cand := filepath.Join(cur, rel)
+				if regularFile(cand) {
+					return cand
+				}
+			}
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				break
+			}
+			cur = parent
+		}
+	}
+	return ""
+}
+
 func (n *Node) usageRefresh(start bool) proto.UsageRound {
-	script := filepath.Join(n.dir, "bin", "agy-quota-reporter.mjs")
 	if runtime.GOOS != "darwin" || n.usageWin.off.Load() {
 		return proto.UsageRound{Status: "unavailable"}
 	}
-	if st, err := os.Stat(script); err != nil || !st.Mode().IsRegular() {
+	script := resolveQuotaReporterScript(n.dir)
+	if script == "" {
 		return proto.UsageRound{Status: "unavailable"}
 	}
 	r := &n.usageWin.refresh

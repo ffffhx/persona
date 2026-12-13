@@ -79,6 +79,7 @@ You run a small hub on an always-on machine; your devices talk only to it, and i
 - **Your own setup:** one command from the [website](https://personaside.com/#start) installs the hub, then scan a QR code. See [Getting started](docs/operations/getting-started.md).
 - **HarmonyOS 7 phones and foldables:** [build the native ArkUI client from source](harmony/README.md) (API 26).
 - **From source:** [config](docs/operations/config.md) · [deploy](docs/server/server.md) · [contributing](CONTRIBUTING.md) · [Agent guide](CLAUDE.md)
+- **Fork quick start (`ffffhx/persona`):** clone `https://github.com/ffffhx/persona.git`, build & start the Hub and Node (macOS compiles and runs with automatic ad-hoc signing fallback when no Apple Developer certificate is present), and optionally enable standard Antigravity CLI (`agy`) or Codex — see [Fork quick start](docs/operations/getting-started.md#fork-quick-start-ffffhxpersona).
 
 ## Docs
 

@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
-import { api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
 import { useUsageWindows } from "../lib/usage-windows";
 import { UsageBars } from "./UsageBars";
 import { UsageRefresh } from "./UsageRefresh";
@@ -95,6 +95,35 @@ it("backs off idle polling from 5s to 60s and still polls on visibility restore"
     expect(gets).toBe(3);
   } finally {
     act(() => root.unmount());
+    vi.useRealTimers();
+  }
+});
+
+it("hides cleanly when reporter is unavailable or unauthorized (403/404) without persistent errors", async () => {
+  vi.useFakeTimers();
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    vi.mocked(api).mockResolvedValueOnce({ round: { status: "unavailable" } });
+    await act(async () => root.render(<UsageRefresh />));
+    expect(host.textContent).toBe("");
+    expect(host.querySelector("button")).toBeNull();
+    act(() => root.unmount());
+
+    const root2 = createRoot(host);
+    vi.mocked(api).mockRejectedValueOnce(new ApiError(403, "forbidden", {}));
+    await act(async () => root2.render(<UsageRefresh />));
+    expect(host.textContent).toBe("");
+    expect(host.querySelector("button")).toBeNull();
+    act(() => root2.unmount());
+
+    const root3 = createRoot(host);
+    vi.mocked(api).mockRejectedValueOnce(new Error("offline"));
+    await act(async () => root3.render(<UsageRefresh />));
+    expect(host.textContent).toBe("");
+    expect(host.querySelector("button")).toBeNull();
+    act(() => root3.unmount());
+  } finally {
     vi.useRealTimers();
   }
 });

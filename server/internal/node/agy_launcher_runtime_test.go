@@ -489,3 +489,44 @@ func TestAgyProtectionReachesNodeCaller(t *testing.T) {
 		t.Fatalf("unexpected follow-up calls: %v", rt.calls)
 	}
 }
+
+func TestAgyStandardSingleLauncherFallback(t *testing.T) {
+	withShellLaunchers(t)
+	n, _ := runtimeNode(t)
+	hello := map[string]any{
+		"runtime":  "agy",
+		"name":     "Antigravity",
+		"agent":    "agy",
+		"version":  "0.2.0",
+		"launcher": "agy",
+		"launchers": []map[string]any{{
+			"name":                 "agy",
+			"agent":                "agy",
+			"assistant":            true,
+			"agy_profile_protocol": 1,
+			"env":                  map[string]string{"HOME": n.home},
+		}},
+		"caps": map[string]any{"start": true, "check": true},
+	}
+	rt := dialRuntime(t, n, hello)
+	rt.answer = func(method string, _ json.RawMessage) (any, error) {
+		switch method {
+		case "session.start":
+			return map[string]any{"session": proto.Session{SessionID: "agy-11111111-2222-3333-4444-555555555555", Status: proto.StatusIdle, Cwd: n.home}}, nil
+		case "launchers.check":
+			return proto.LauncherCheck{OK: true, Agent: "agy"}, nil
+		}
+		return map[string]any{}, nil
+	}
+	if _, err := nodeCall(t, n, "session.start", map[string]any{"launcher": "agy", "cwd": n.home}); err != nil {
+		t.Fatalf("standard agy start failed: %v", err)
+	}
+	starts := rt.got("session.start")
+	var req struct {
+		Launcher string            `json:"launcher"`
+		Env      map[string]string `json:"env"`
+	}
+	if len(starts) != 1 || json.Unmarshal(starts[0], &req) != nil || req.Launcher != "agy" || req.Env["HOME"] != n.home {
+		t.Fatalf("unexpected standard agy start payload: %+v (%s)", req, string(starts[0]))
+	}
+}

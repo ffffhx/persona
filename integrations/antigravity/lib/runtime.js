@@ -89,25 +89,74 @@ function inConfigTree(path, root) {
   }
 }
 
+// Resolve the standard (non-Herdr) Antigravity CLI config directory from env overrides or ~/.gemini/antigravity-cli.
+export function resolveStandardAgyDir(home = homedir(), env = process.env) {
+  const direct = (env.ANTIGRAVITY_CLI_CONFIG_DIR || env.ANTIGRAVITY_CLI_HOME || '').trim()
+  if (direct) return direct
+  const agyHome = (env.ANTIGRAVITY_HOME || '').trim()
+  if (agyHome) {
+    const nested = join(agyHome, 'antigravity-cli')
+    if (existsSync(nested)) return nested
+    const geminiNested = join(agyHome, '.gemini', 'antigravity-cli')
+    if (existsSync(geminiNested)) return geminiNested
+    return agyHome
+  }
+  return join(home, '.gemini', 'antigravity-cli')
+}
+
 // Profiles share the runtime socket and updates. Each owns its ACP process, model catalog and transcripts.
+// When Herdr's multi-profile directory (~/.config/herdr-app/data/antigravity-profiles) is absent and a standard
+// Antigravity CLI directory (ANTIGRAVITY_HOME / ANTIGRAVITY_CLI_HOME / ANTIGRAVITY_CLI_CONFIG_DIR / ~/.gemini/antigravity-cli)
+// is present, fall back automatically to single-profile standard mode so official AGY CLI users work out of the box.
 export function createAgyRuntime(options = {}) {
   const home = options.home || homedir()
-  const root = join(home, '.config', 'herdr-app', 'data', 'antigravity-profiles')
+  const envSource = options.env || (options.home ? {} : process.env)
+  const herdrHome = options.herdrHome
+    || (!options.home && envSource.HERDR_APP_HOME)
+    || join((!options.home && envSource.XDG_CONFIG_HOME) || join(home, '.config'), 'herdr-app')
+  const root = join(herdrHome, 'data', 'antigravity-profiles')
   const log = options.log || ((m) => console.error(m))
   const legacyDir = join(home, '.gemini', 'antigravity-cli')
+  const hasHerdrProfiles = existsSync(root)
+  const explicitStandardEnv = Boolean(
+    (envSource.ANTIGRAVITY_CLI_CONFIG_DIR || '').trim()
+    || (envSource.ANTIGRAVITY_CLI_HOME || '').trim()
+    || (envSource.ANTIGRAVITY_HOME || '').trim(),
+  )
+  const standardDir = resolveStandardAgyDir(home, envSource)
+  const standardMode = options.mode === 'standard'
+    || (!options.agyDir && !hasHerdrProfiles && (explicitStandardEnv || existsSync(standardDir)))
+
   const profiles = new Map()
-  const launchers = ['agy', 'agy-pro', 'agy-ultra'].map((name) => ({
-    name, agent: RUNTIME, assistant: true, agy_profile_protocol: 1, models: [],
-    env: { HOME: join(root, name === 'agy-ultra' ? 'ultra' : 'pro', 'home') },
-  }))
+  const launchers = standardMode
+    ? [{
+        name: 'agy', agent: RUNTIME, assistant: true, agy_profile_protocol: 1, models: [],
+        env: { HOME: normalize(home) },
+      }]
+    : ['agy', 'agy-pro', 'agy-ultra'].map((name) => ({
+        name, agent: RUNTIME, assistant: true, agy_profile_protocol: 1, models: [],
+        env: { HOME: join(root, name === 'agy-ultra' ? 'ultra' : 'pro', 'home') },
+      }))
   const [alias, pro, ultra] = launchers
   function selected(params) {
+    if (standardMode) {
+      const def = alias
+      const profileHome = params.env?.HOME ?? def.env.HOME
+      if (typeof profileHome !== 'string') throw new RpcError('Missing Antigravity profile HOME', 'invalid_params')
+      const resolvedHome = normalize(profileHome)
+      if (params.launcher === 'agy' && resolvedHome !== def.env.HOME) {
+        throw new RpcError('Antigravity launcher HOME conflicts with its profile', 'invalid_params')
+      }
+      const profile = profiles.get(resolvedHome)
+      if (!profile) throw new RpcError('Unknown Antigravity profile HOME', 'invalid_params')
+      return profile.driver
+    }
     const def = launchers.find((l) => l.name === (params.launcher || 'agy'))
     const profileHome = params.env?.HOME ?? def?.env.HOME
     if (typeof profileHome !== 'string') throw new RpcError('Missing Antigravity profile HOME', 'invalid_params')
-    const home = normalize(profileHome)
-    if (def && home !== def.env.HOME) throw new RpcError('Antigravity launcher HOME conflicts with its profile', 'invalid_params')
-    const profile = profiles.get(home)
+    const profileRoot = normalize(profileHome)
+    if (def && profileRoot !== def.env.HOME) throw new RpcError('Antigravity launcher HOME conflicts with its profile', 'invalid_params')
+    const profile = profiles.get(profileRoot)
     if (!profile) throw new RpcError('Unknown Antigravity profile HOME', 'invalid_params')
     return profile.driver
   }
@@ -115,6 +164,7 @@ export function createAgyRuntime(options = {}) {
   // issued them for Pro. Ultra always issued scoped IDs, but its evidence still vetoes a collision.
   const historicalPro = new Set() // prefer the old ID in inventory once a client has resumed through it
   function bareOwner(raw) {
+    if (standardMode) return profiles.get(alias.env.HOME)
     const proStore = profiles.get(pro.env.HOME)
     const hostHas = legacy.hasSession(raw)
     const proHas = proStore.hasSession(raw)
@@ -123,6 +173,11 @@ export function createAgyRuntime(options = {}) {
     return proStore
   }
   function session(id) {
+    if (standardMode) {
+      const match = /^agy-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.exec(id)
+      if (!match) throw new RpcError('Invalid Antigravity session ID', 'not_found')
+      return profiles.get(alias.env.HOME).driver
+    }
     const match = /^agy-(?:(pro|ultra)-)?([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.exec(id)
     if (!match) throw new RpcError('Invalid Antigravity session ID', 'not_found')
     const [, profile, raw] = match
@@ -136,6 +191,9 @@ export function createAgyRuntime(options = {}) {
   }
   const driver = {
     async listSessions() {
+      if (standardMode) {
+        return profiles.get(alias.env.HOME).driver.listSessions()
+      }
       const proStore = profiles.get(pro.env.HOME)
       const [hostRows, proRows, ultraRows] = await Promise.all(
         [legacy, proStore, profiles.get(ultra.env.HOME)].map((p) => p.driver.listSessions()))
@@ -163,7 +221,8 @@ export function createAgyRuntime(options = {}) {
     watchChanged(id, watching, options) {
       if (watching) return session(id).watchChanged(id, true, options)
       // Ownership can change while watched. Release the timer in its original driver.
-      for (const store of [legacy, ...profiles.values()]) store.driver.watchChanged(id, false, options)
+      const stores = standardMode ? [...profiles.values()] : [legacy, ...profiles.values()]
+      for (const store of stores) store.driver.watchChanged(id, false, options)
     },
   }
   for (const method of ['items', 'item', 'image', 'send', 'interrupt', 'rename', 'close', 'modes', 'rewind']) {
@@ -199,44 +258,57 @@ export function createAgyRuntime(options = {}) {
     ...(update ? { package: { name: update.name, hash: update.hash }, onUpdate: (offer) => void takeUpdate(offer) } : {}),
     retryMs: options.retryMs,
   })
-  for (const def of [pro, ultra]) {
-    const profileHome = def.env.HOME
-    const agyDir = (def === pro && options.agyDir) || join(profileHome, '.gemini', 'antigravity-cli')
-    const path = physicalPath(agyDir)
-    const hostConfig = dirname(legacyDir)
-    if (inConfigTree(agyDir, hostConfig) || inConfigTree(path, hostConfig) || inConfigTree(path, legacyDir)) {
-      throw new Error('Antigravity profile cannot use the legacy host CLI directory')
-    }
-    if (def === pro && (inConfigTree(path, ultra.env.HOME) ||
-        inConfigTree(path, join(ultra.env.HOME, '.gemini', 'antigravity-cli')))) {
-      throw new Error('Antigravity profiles must use distinct CLI directories')
-    }
-    const env = { HOME: profileHome, ANTIGRAVITY_CLI_CONFIG_DIR: path, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' }
-    const profile = createProfile(options, rt, def.name, env, def.name + '-', (catalog) => {
-      Object.assign(def, catalog)
-      if (def === pro) Object.assign(alias, catalog)
+  let legacy
+  if (standardMode) {
+    const profileHome = alias.env.HOME
+    const path = physicalPath(standardDir)
+    const env = { HOME: profileHome, ANTIGRAVITY_CLI_CONFIG_DIR: path, ANTIGRAVITY_CLI_HOME: path }
+    const profile = createProfile(options, rt, 'agy', env, PREFIX, (catalog) => {
+      Object.assign(alias, catalog)
       rt.launchersChanged(launchers)
     }, () => { if (want) void maybeExit() }, (id) => session(id) === profile.driver)
-    if (def === pro && profile.sharedPro) {
-      pro.agy_shared_sessions = true
-      alias.agy_shared_sessions = true
-    }
     profiles.set(profileHome, profile)
+  } else {
+    for (const def of [pro, ultra]) {
+      const profileHome = def.env.HOME
+      const agyDir = (def === pro && options.agyDir) || join(profileHome, '.gemini', 'antigravity-cli')
+      const path = physicalPath(agyDir)
+      const hostConfig = dirname(legacyDir)
+      if (inConfigTree(agyDir, hostConfig) || inConfigTree(path, hostConfig) || inConfigTree(path, legacyDir)) {
+        throw new Error('Antigravity profile cannot use the legacy host CLI directory')
+      }
+      if (def === pro && (inConfigTree(path, ultra.env.HOME) ||
+          inConfigTree(path, join(ultra.env.HOME, '.gemini', 'antigravity-cli')))) {
+        throw new Error('Antigravity profiles must use distinct CLI directories')
+      }
+      const env = { HOME: profileHome, ANTIGRAVITY_CLI_CONFIG_DIR: path, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' }
+      const profile = createProfile(options, rt, def.name, env, def.name + '-', (catalog) => {
+        Object.assign(def, catalog)
+        if (def === pro) Object.assign(alias, catalog)
+        rt.launchersChanged(launchers)
+      }, () => { if (want) void maybeExit() }, (id) => session(id) === profile.driver)
+      if (def === pro && profile.sharedPro) {
+        pro.agy_shared_sessions = true
+        alias.agy_shared_sessions = true
+      }
+      profiles.set(profileHome, profile)
+    }
+
+    // Legacy IDs can resume only in the original store. This driver is never offered for starts or probes.
+    legacy = createProfile(options, rt, 'agy', { HOME: home, ANTIGRAVITY_CLI_CONFIG_DIR: legacyDir },
+      PREFIX, () => {}, () => { if (want) void maybeExit() })
   }
 
-  // Legacy IDs can resume only in the original store. This driver is never offered for starts or probes.
-  const legacy = createProfile(options, rt, 'agy', { HOME: home, ANTIGRAVITY_CLI_CONFIG_DIR: legacyDir },
-    PREFIX, () => {}, () => { if (want) void maybeExit() })
-
   function idle() {
-    return legacy.idle() && [...profiles.values()].every((p) => p.idle())
+    return (!legacy || legacy.idle()) && [...profiles.values()].every((p) => p.idle())
   }
   function stop() {
     stopped = true
     clearInterval(idleTimer)
     clearInterval(catalogTimer)
     rt.stop()
-    return Promise.all([legacy, ...profiles.values()].map((p) => p.stop()))
+    const stores = legacy ? [legacy, ...profiles.values()] : [...profiles.values()]
+    return Promise.all(stores.map((p) => p.stop()))
   }
   async function maybeExit() {
     if (!want || !update?.exit || stopped || exiting || !idle()) return

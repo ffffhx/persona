@@ -19,7 +19,8 @@ func TestDistBudget(t *testing.T) {
 	// Holding .persona-agy.lock with O_CLOEXEC in a wrapper prevents child/daemon FD inheritance across restarts (1,014 bytes).
 	// Classifying bare generic HTTP 400 errors as upstream_invalid_argument in integrations/antigravity/lib/errors.js adds 977 compressed bytes.
 	// Implementing session.image and structured tool/user media image mapping in integrations/antigravity adds 1,076 compressed bytes.
-	const budget = 166_373 + 3_195 + 477 + 5_109 + 124 + 56 + 3_991 + 2_191 + 1_014 + 977 + 1_076
+	// Standard Antigravity CLI fallback (decoupling from herdr-app profiles) in integrations/antigravity/lib/runtime.js adds 758 compressed bytes.
+	const budget = 166_373 + 3_195 + 477 + 5_109 + 124 + 56 + 3_991 + 2_191 + 1_014 + 977 + 1_076 + 758
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
