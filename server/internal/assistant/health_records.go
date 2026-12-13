@@ -79,6 +79,9 @@ func (s *Service) healthRecordRoutes() {
 }
 
 func (s *Service) healthTabEnabledChecked(ctx context.Context) (bool, error) {
+	if s == nil || s.store == nil {
+		return true, nil
+	}
 	st := s.store()
 	if st == nil {
 		return true, nil
@@ -104,6 +107,9 @@ func (s *Service) healthTabEnabled(ctx context.Context) bool {
 }
 
 func (s *Service) healthRecordsEnabled(ctx context.Context) bool {
+	if s == nil || s.store == nil {
+		return false
+	}
 	if _, ok := s.store().(healthRecordStore); !ok {
 		return false
 	}
@@ -120,6 +126,10 @@ func (s *Service) healthRecordsTools(ctx context.Context) []proto.Tool {
 func (s *Service) requireHealthStore(w http.ResponseWriter, r *http.Request) healthRecordStore {
 	if !fullRole(r) {
 		apierr.Write(w, http.StatusForbidden, errors.New("only a device with full access may access private health records"))
+		return nil
+	}
+	if s == nil || s.store == nil {
+		apierr.WriteCode(w, http.StatusServiceUnavailable, "not_supported", errors.New("health archive requires a database"))
 		return nil
 	}
 	st, ok := s.store().(healthRecordStore)
@@ -144,7 +154,10 @@ func (s *Service) putHealthSettings(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusForbidden, errors.New("only a device with full access may change health settings"))
 		return
 	}
-	st := s.store()
+	var st Store
+	if s != nil && s.store != nil {
+		st = s.store()
+	}
 	if st == nil {
 		apierr.Write(w, http.StatusServiceUnavailable, errors.New("health settings require a database"))
 		return
@@ -983,6 +996,9 @@ func (s *Service) toolHealth(ctx context.Context, machine, self, name string, ar
 	}
 	if !s.healthTabEnabled(ctx) {
 		return "", errors.New("health archive is disabled")
+	}
+	if s == nil || s.store == nil {
+		return "", errors.New("health archive requires a database")
 	}
 	st, ok := s.store().(healthRecordStore)
 	if !ok || st == nil {
