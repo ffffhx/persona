@@ -1,4 +1,6 @@
 {
+  "tags_label": "Tags",
+  "tags_note": "One tag per line. Up to 16 tags, 64 characters each.",
   "continuity": "Run continuity",
   "fresh_each_run": "Start a new chat for each run",
   "state_note": "Task state note",

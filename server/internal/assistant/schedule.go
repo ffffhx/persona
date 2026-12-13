@@ -61,11 +61,12 @@ type Task struct {
 	StateNote    *TaskStateNote `json:"state_note,omitempty"`
 	stateRunKey  string
 
-	WorkoutID string `json:"workout_id,omitempty"`
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	Prompt    string `json:"prompt"`
-	Repeat    string `json:"repeat"` // once / daily / interval / cron
+	WorkoutID string   `json:"workout_id,omitempty"`
+	ID        string   `json:"id"`
+	Title     string   `json:"title"`
+	Tags      []string `json:"tags"`
+	Prompt    string   `json:"prompt"`
+	Repeat    string   `json:"repeat"` // once / daily / interval / cron
 	// At is the task's next run.
 	At           time.Time `json:"at,omitempty"`
 	Time         string    `json:"time,omitempty"`     // daily: "HH:MM" in the user's time zone
@@ -766,6 +767,7 @@ func (s *Service) toolScheduleFollowup(ctx context.Context, machine, sessionID s
 		Cron            string          `json:"cron"`
 		Prompt          string          `json:"prompt"`
 		Title           string          `json:"title"`
+		Tags            *[]string       `json:"tags"`
 		NewConversation bool            `json:"new_conversation"`
 		Push            *string         `json:"push"`  // left out: a new follow-up pushes every run, one rescheduled keeps its push
 		Inbox           *string         `json:"inbox"` // left out: a new follow-up puts nothing in the Inbox, one rescheduled keeps its setting
@@ -838,17 +840,24 @@ func (s *Service) toolScheduleFollowup(ctx context.Context, machine, sessionID s
 	if at.Before(now.Add(-time.Minute)) {
 		return "", fmt.Errorf("%s is in the past", at.In(loc).Format("2006-01-02 15:04"))
 	}
+	var tags []string
+	if a.Tags != nil {
+		var err error
+		if tags, err = normalizeTaskTags(*a.Tags); err != nil {
+			return "", err
+		}
+	}
 	needsOwn := hasTaskModel(a.Launcher, a.Model, a.Effort)
 	// A one-off ignores until, even a bad one. An interval task takes it; scheduleOwn applies it when this run is
 	// rescheduling its own task (including a one-off this call turns into an interval).
-	if out, id, ok, err := s.scheduleOwn(ctx, sessionID, a.Title, a.Prompt, prompt, a.At, at, every, rule, push, inbox, a.FreshEachRun, a.Until, a.Launcher, a.Model, a.Effort, a.TodoID); ok || err != nil {
+	if out, id, ok, err := s.scheduleOwn(ctx, sessionID, a.Title, a.Tags, a.Prompt, prompt, a.At, at, every, rule, push, inbox, a.FreshEachRun, a.Until, a.Launcher, a.Model, a.Effort, a.TodoID); ok || err != nil {
 		if err == nil && id != "" {
 			err = s.setTaskModel(ctx, id, a.Launcher, a.Model, a.Effort)
 		}
 		return out, err
 	}
 	space, _ := s.selfSpace(ctx, sessionID) // not listed: the assistant's own, as before the health space
-	t := Task{ID: "fu_" + randomHex(4), Title: strings.TrimSpace(a.Title), Prompt: prompt, Repeat: repeatOnce, At: at.UTC(), Enabled: true,
+	t := Task{ID: "fu_" + randomHex(4), Title: strings.TrimSpace(a.Title), Tags: tags, Prompt: prompt, Repeat: repeatOnce, At: at.UTC(), Enabled: true,
 		MachineID: machine, Space: space, CreatedBy: "assistant", CreatedAt: now.UTC()}
 	if every > 0 || rule.spec != nil {
 		if rule.spec != nil {
@@ -921,7 +930,7 @@ func (s *Service) toolScheduleFollowup(ctx context.Context, machine, sessionID s
 // repeats stays as it is (a changed prompt is taken). A task deleted while its run was going stays deleted: the run is
 // told so, nothing is scheduled (#4792), unless this conversation deleted it itself (#9090). A one-off given a cron rule (`cron`, zero spec for none) runs on it from now on. ok is false when this conversation's latest run isn't one of the task's
 // (rawPrompt is what was asked, before stripScheduleHeader), or the title and prompt are another task's.
-func (s *Service) scheduleOwn(ctx context.Context, sessionID, title, rawPrompt, prompt, atArg string, at time.Time, every int, cron cronRule, push, inbox *string, freshEachRun *bool, untilRaw json.RawMessage, launcher, model, effort, todoID *string) (string, string, bool, error) {
+func (s *Service) scheduleOwn(ctx context.Context, sessionID, title string, tags *[]string, rawPrompt, prompt, atArg string, at time.Time, every int, cron cronRule, push, inbox *string, freshEachRun *bool, untilRaw json.RawMessage, launcher, model, effort, todoID *string) (string, string, bool, error) {
 	if sessionID == "" {
 		return "", "", false, nil
 	}
@@ -981,6 +990,14 @@ func (s *Service) scheduleOwn(ctx context.Context, sessionID, title, rawPrompt, 
 	t := &tasks[i]
 	if title = strings.TrimSpace(title); title != "" {
 		t.Title = title
+	}
+	if tags != nil {
+		normalized, err := normalizeTaskTags(*tags)
+		if err != nil {
+			sc.mu.Unlock()
+			return "", id, true, err
+		}
+		t.Tags = normalized
 	}
 	t.Prompt = prompt
 	if push != nil { // left out: it keeps its push
@@ -1207,6 +1224,7 @@ func (s *Service) toolScheduleRoutine(ctx context.Context, machine, self string,
 		FreshEachRun *bool           `json:"fresh_each_run"`
 		ID           string          `json:"id"`
 		Title        string          `json:"title"`
+		Tags         *[]string       `json:"tags"`
 		Prompt       string          `json:"prompt"`
 		Time         string          `json:"time"`
 		Weekdays     []int           `json:"weekdays"`
@@ -1300,6 +1318,14 @@ func (s *Service) toolScheduleRoutine(ctx context.Context, machine, self string,
 	if a.Title != "" {
 		t.Title = strings.TrimSpace(a.Title)
 	}
+	if a.Tags != nil {
+		normalized, err := normalizeTaskTags(*a.Tags)
+		if err != nil {
+			sc.mu.Unlock()
+			return "", err
+		}
+		t.Tags = normalized
+	}
 	if a.Prompt != "" {
 		t.Prompt = stripScheduleHeader(a.Prompt)
 	}
@@ -1382,6 +1408,10 @@ var launcherName = lazyre.New(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 // checkTask validates what the app or a tool set and tidies it (weekdays sorted, every day = none); the messages
 // are for the app.
 func checkTask(t *Task, now time.Time) error {
+	var err error
+	if t.Tags, err = normalizeTaskTags(t.Tags); err != nil {
+		return err
+	}
 	if n := t.CatchupWindowMinutes; n != nil && (*n < 0 || *n > maxCatchupWindowMinutes) {
 		return i18n.Err("assistant-schedule.catchup_range")
 	}
@@ -2755,7 +2785,7 @@ func (s *Service) taskViews(ctx context.Context) []TaskView {
 		if t.Repeat == repeatInterval || t.Repeat == repeatCron {
 			at = t.next(now, loc)
 		}
-		out = append(out, TaskView{ID: t.ID, Label: t.label(), Repeat: t.Repeat, Enabled: t.Enabled, At: at, EveryMinutes: t.EveryMinutes,
+		out = append(out, TaskView{ID: t.ID, Tags: slices.Clone(t.Tags), Label: t.label(), Repeat: t.Repeat, Enabled: t.Enabled, At: at, EveryMinutes: t.EveryMinutes,
 			MachineID: t.MachineID, RunMachineID: t.RunMachineID, RunSessionID: t.RunSessionID, Push: t.Push})
 	}
 	return out
@@ -2776,6 +2806,7 @@ func (s *Service) tasksView(ctx context.Context, keep func(Task) bool) []Task {
 		if t.done() || (keep != nil && !keep(t)) {
 			continue
 		}
+		t.Tags = append([]string{}, t.Tags...)
 		if t.Repeat != repeatOnce {
 			minutes := t.catchupWindowMinutes()
 			t.CatchupWindowMinutes = &minutes
@@ -2814,7 +2845,7 @@ func (s *Service) taskView(ctx context.Context, id string) (Task, bool) {
 // body has them. A missing Until unmarshals as zero and would wipe a stored end time; null clears it.
 func editTask(old, in Task, now time.Time) Task {
 	t := old
-	t.Title, t.Prompt, t.Repeat, t.Enabled = in.Title, in.Prompt, in.Repeat, in.Enabled
+	t.Title, t.Tags, t.Prompt, t.Repeat, t.Enabled = in.Title, slices.Clone(in.Tags), in.Prompt, in.Repeat, in.Enabled
 	t.Time, t.Weekdays, t.EveryMinutes, t.Cron = in.Time, in.Weekdays, in.EveryMinutes, in.Cron
 	if in.CatchupWindowMinutes != nil {
 		t.CatchupWindowMinutes = in.CatchupWindowMinutes
@@ -2847,7 +2878,7 @@ func (s *Service) scheduleRoutes() {
 			apierr.Write(w, http.StatusServiceUnavailable, err)
 			return
 		}
-		apierr.WriteJSON(w, map[string]any{"tasks": s.tasksView(i18n.With(r.Context(), s.requestLang(r)), nil)})
+		apierr.WriteJSON(w, map[string]any{"tasks": s.tasksView(i18n.With(r.Context(), s.requestLang(r)), taskTagFilter(r.URL.Query().Get("tag")))})
 	})
 	// A cron expression checked before it is saved: what it is in words and when it runs next, in the user's time zone;
 	// 400 with what is wrong.
@@ -2966,6 +2997,9 @@ func (s *Service) scheduleRoutes() {
 			sc.mu.Unlock()
 			apierr.Write(w, 400, err)
 			return
+		}
+		if _, has := raw["tags"]; !has {
+			in.Tags = sc.tasks[i].Tags
 		}
 		if _, has := raw["cron"]; !has && sc.tasks[i].Repeat == repeatCron {
 			// An app that does not know cron tasks keeps the task's rule (an older iOS app reads one as a one-off,
@@ -3101,6 +3135,9 @@ func (s *Service) scheduleRoutes() {
 				prev = Task{ID: "rt_" + randomHex(4), CreatedAt: now.UTC()}
 			}
 			rt.Repeat, rt.Launcher, rt.Model, rt.PermissionMode, rt.Effort, rt.SessionID = repeatDaily, prev.Launcher, prev.Model, prev.PermissionMode, prev.Effort, prev.SessionID
+			if rt.Tags == nil {
+				rt.Tags = prev.Tags
+			}
 			t := editTask(prev, rt, now)
 			if err := checkTask(&t, now); err != nil {
 				sc.mu.Unlock()

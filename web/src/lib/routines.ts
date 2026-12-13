@@ -41,6 +41,7 @@ export interface CronPreview {
 }
 
 export interface Task {
+  tags?: string[];
   id: string;
   title: string;
   prompt: string;
@@ -368,6 +369,7 @@ export function validateTask(d: Task, now: Date): string | null {
 /** Whether two versions differ in anything the user edits (the hub's own fields and, outside its rule, the fields
  *  another rule uses don't count). */
 export function sameTask(a: Task, b: Task): boolean {
+  if (JSON.stringify(a.tags ?? []) !== JSON.stringify(b.tags ?? [])) return false;
   if (a.title.trim() !== b.title.trim() || a.prompt.trim() !== b.prompt.trim() || a.repeat !== b.repeat || a.enabled !== b.enabled) return false;
   if ((a.session_id ?? "") !== (b.session_id ?? "")) return false;
   if ((a.permission_mode ?? "") !== (b.permission_mode ?? "")) return false;
@@ -413,6 +415,7 @@ function untilBody(d: Task, saved?: Task | null): string | null | undefined {
 export function taskBody(d: Task, saved?: Task | null): Record<string, unknown> {
   const body: Record<string, unknown> = {
     title: d.title.trim(),
+    ...(d.tags !== undefined ? { tags: d.tags } : {}),
     prompt: d.prompt.trim(),
     repeat: d.repeat,
     enabled: d.enabled,

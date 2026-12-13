@@ -1,4 +1,6 @@
 {
+  "tags_label": "タグ",
+  "tags_note": "1行に1つ。最大16個、各64文字まで。",
   "continuity": "実行の引き継ぎ",
   "fresh_each_run": "実行ごとに新しいチャットを開始",
   "state_note": "タスクの状態メモ",

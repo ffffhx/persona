@@ -17,6 +17,7 @@ For approved work advancing a supervised to-do, pass its explicit `todo_id`; thi
       "type": "string",
       "description": "to change an existing routine"
     },
+    "tags": { "type": "array", "items": { "type": "string", "maxLength": 64 }, "maxItems": 16, "description": "Labels, trimmed and deduplicated in order. Omit to keep existing tags; [] clears them." },
     "title": {
       "type": "string",
       "description": "short name shown in the app, e.g. 早报"

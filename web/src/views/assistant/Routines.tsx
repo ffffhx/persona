@@ -3,6 +3,7 @@
 // with its rule in words, next and last run, what it runs with and an on/off switch; what comes next and the history
 // of runs beside them. A row opens the editor; "New" starts from a template or blank.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Chip } from "../inbox/InboxParts";
 import { api, ApiError, enc, errorText } from "../../lib/api";
 import { conversationPage } from "../../lib/conversation-page";
 import { shownManager, useChosenManager } from "../../lib/manager-choice";
@@ -50,6 +51,7 @@ export function Routines({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   const [runsError, setRunsError] = useState("");
   const [editing, setEditing] = useState<Task | null>(null);
   const [allRuns, setAllRuns] = useState(false);
+  const [tag, setTag] = useState("");
   const [rowMenu, setRowMenu] = useState<{ task: Task; at: MenuAt } | null>(null);
   const menu = useMenu();
   // A touch screen sends no right click (iOS Safari has no contextmenu on long press): the footer names it only where it exists.
@@ -150,7 +152,9 @@ export function Routines({ onToggleSidebar }: { onToggleSidebar: () => void }) {
     { key: "blank", label: t("assistant-routines.blank"), icon: "pencil" as IconName, onSelect: () => setEditing(blankTask()) },
   ];
 
-  const { repeating, oneOff } = splitTasks(tasks ?? []);
+  const tags = [...new Set((tasks ?? []).flatMap((task) => task.tags ?? []))];
+  const activeTag = tags.includes(tag) ? tag : "";
+  const { repeating, oneOff } = splitTasks((tasks ?? []).filter((task) => !activeTag || task.tags?.includes(activeTag)));
   // each task's conversations (#2824): the sidebar folds them into "Automatic", here they are under their task
   const titles = useMemo(() => new Map((assistant?.conversations ?? []).map((c) => [c.session_id, c.title])), [assistant?.conversations]);
   // the user's own (the main one, one the hub says the user opened) are never a task's, even if a run went into them
@@ -178,6 +182,15 @@ export function Routines({ onToggleSidebar }: { onToggleSidebar: () => void }) {
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex max-w-[1120px] flex-col gap-6 px-4 py-6 sm:px-8 lg:flex-row lg:items-start">
           <div className="min-w-0 flex-1">
+            {tags.length > 0 && (
+              <div role="group" aria-label={t("assistant-routines.filter_tags")} className="mb-4 flex flex-wrap gap-2">
+                {["", ...tags].map((value) => (
+                  <Chip key={value} on={activeTag === value} onClick={() => setTag(value)} title={value || undefined}>
+                    {value || t("assistant-routines.all_tags")}
+                  </Chip>
+                ))}
+              </div>
+            )}
             {tasks === null && !error && (
               <div className="flex justify-center py-16">
                 <Loading />
@@ -337,6 +350,9 @@ function TaskRow({ task, now, chats, onOpen, onMenu, onToggle }: { task: Task; n
           <span className="truncate text-[13.5px] font-medium text-ink">{taskTitle(task)}</span>
           {task.created_by === "assistant" && task.repeat !== "once" && <Pill tone="accent">{t("assistant-routines.created_by_persona")}</Pill>}
         </div>
+        {(task.tags?.length ?? 0) > 0 && <div className="mt-1 flex flex-wrap gap-1">
+          {(task.tags ?? []).map((tVal) => <Pill key={tVal} tone="accent" wrap className="max-w-full break-all">{tVal}</Pill>)}
+        </div>}
         <div className="mt-0.5 truncate text-[12px] text-ink-2">
           {ruleText(task)}
           {/* "Push when done" on the rule's line, not as a pill: two pills squeezed the title away on a phone */}

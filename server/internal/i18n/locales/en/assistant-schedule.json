@@ -1,4 +1,6 @@
 {
+  "tag_too_long": "A tag can have at most 64 characters.",
+  "too_many_tags": "A task can have at most 16 tags.",
   "followup": "Follow-up",
   "morning": "Morning brief",
   "evening": "Evening review",

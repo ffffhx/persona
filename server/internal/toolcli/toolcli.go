@@ -109,6 +109,10 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 		return commandLine(ctx, args[1:], stdin, stdout, stderr)
 	}
 	out := failer{name: "personad tool", stderr: stderr}
+	args, tags, tagErr := routineTagArgs(args)
+	if tagErr != nil {
+		return out.fail(exitUsage, tagErr.Error(), 0)
+	}
 	var toolArgs json.RawMessage = json.RawMessage(`{}`)
 	switch {
 	case len(args) == 0 || args[0] == "":
@@ -125,6 +129,14 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 		toolArgs = b
 	case len(args) == 2:
 		toolArgs = json.RawMessage(args[1])
+	}
+	if tags != nil {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(toolArgs, &fields); err != nil || fields == nil {
+			return out.fail(exitUsage, "arguments must be a JSON object", 0)
+		}
+		fields["tags"], _ = json.Marshal(tags)
+		toolArgs, _ = json.Marshal(fields)
 	}
 	if mistake := argsMistake(toolArgs); mistake != "" {
 		return out.fail(exitUsage, mistake, 0)

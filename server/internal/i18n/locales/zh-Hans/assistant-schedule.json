@@ -1,4 +1,6 @@
 {
+  "tag_too_long": "每个标签最多 64 个字符。",
+  "too_many_tags": "每个任务最多 16 个标签。",
   "followup": "定时跟进",
   "morning": "早报",
   "evening": "晚间回顾",

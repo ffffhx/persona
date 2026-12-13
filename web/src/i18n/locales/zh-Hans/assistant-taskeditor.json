@@ -1,4 +1,6 @@
 {
+  "tags_label": "标签",
+  "tags_note": "每行一个标签，最多 16 个，每个最多 64 个字符。",
   "continuity": "跨轮运行",
   "fresh_each_run": "每次运行都新建对话",
   "state_note": "任务状态笔记",

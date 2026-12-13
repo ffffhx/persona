@@ -34,6 +34,7 @@ For approved recurring work advancing a supervised to-do, pass its explicit `tod
       "type": "string",
       "description": "short label shown in the app"
     },
+    "tags": { "type": "array", "items": { "type": "string", "maxLength": 64 }, "maxItems": 16, "description": "Labels, trimmed and deduplicated in order. Omit to keep existing tags; [] clears them." },
     "new_conversation": {
       "type": "boolean",
       "description": "start a fresh conversation instead of continuing this one"
