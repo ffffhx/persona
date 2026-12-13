@@ -22,6 +22,7 @@ export class AgyAcpClient extends EventEmitter {
     this.log = options.log || (() => {})
     this.onPermissionRequest = options.onPermissionRequest || null
     this.proc = null
+    this.procPid = null
     this.readyPromise = null
     this.nextId = 1
     this.pending = new Map()
@@ -65,17 +66,33 @@ export class AgyAcpClient extends EventEmitter {
     let bin = this.bin
     let args = [...this.args, '--log-file', nativeLog]
     if (this.profileDir) {
-      // exec preserves the open flock in agy itself, even when the companion dies.
-      // The losing process exits before it can initialize or open the account.
+      // Hold the flock in a small wrapper with O_CLOEXEC instead of inheriting it across exec:
+      // agy's MCP servers and background tools (e.g. bytedcli, op daemon) must never inherit
+      // .persona-agy.lock, or an orphaned child would wedge profile ownership across restarts.
+      // The wrapper still outlives a killed companion until agy itself exits, and runs in its own
+      // process group so _kill's SIGKILL escalation terminates both wrapper and agy together.
       this.ownerToken = randomUUID()
       args = ['-c', ownerExec, this.profileDir, String(identity.dev), String(identity.ino), this.recordQuotaOwner ? this.ownerToken : '', bin, ...args, '--process-per-session=false']
       bin = 'python3'
     }
     const child = spawn(bin, args, {
-      stdio: ['pipe', 'pipe', 'pipe'],
+      stdio: this.profileDir ? ['pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'],
+      detached: Boolean(this.profileDir),
       env: { ...process.env, PATH: `${extraPath}:${process.env.PATH || ''}`, ...this.env },
     })
     this.proc = child
+    this.procPid = this.profileDir ? null : child.pid
+    const innerPidReady = this.profileDir ? new Promise((resolve) => {
+      let buf = ''
+      const pipe = child.stdio[3]
+      if (!pipe) return resolve(null)
+      pipe.on('data', (chunk) => { buf += String(chunk) })
+      pipe.once('error', () => resolve(null))
+      pipe.once('end', () => {
+        const parsed = Number(buf.trim())
+        resolve(Number.isInteger(parsed) && parsed > 0 ? parsed : null)
+      })
+    }) : Promise.resolve(child.pid)
     this.nativeLogs.set(child, { directory, file: nativeLog })
     this.loadedSessions.clear()
     // A missing binary ('exit' never comes then) or a failed kill: without a listener the companion would crash.
@@ -134,10 +151,18 @@ export class AgyAcpClient extends EventEmitter {
       if (this._forget(child, err)) void this._kill(child)
       throw err
     }
+    const innerPid = await innerPidReady
+    if (this.proc === child && this.profileDir) this.procPid = innerPid || child.pid
     this.canLoad = Boolean(init?.agentCapabilities?.loadSession)
     this.agentVersion = init?.agentInfo?.version || ''
-    if (this.profileDir && this.proc === child) this.emit('ready', child.pid)
+    if (this.profileDir && this.proc === child) this.emit('ready', this.pid)
     return init
+  }
+
+  /** Actual agy PID: for profile-locked clients this is the inner agy process, not the lock wrapper. */
+  get pid() {
+    if (!this.proc) return null
+    return this.profileDir ? this.procPid : this.proc.pid
   }
 
   /**
@@ -148,6 +173,7 @@ export class AgyAcpClient extends EventEmitter {
     if (this.proc !== child) return false
     const loaded = [...this.loadedSessions.keys()]
     this.proc = null
+    this.procPid = null
     this.readyPromise = null
     this.loadedSessions.clear()
     if (this.profileDir) this.emit('disconnect', loaded)
@@ -167,9 +193,27 @@ export class AgyAcpClient extends EventEmitter {
     // No pid: the spawn failed, there is nothing to signal.
     if (!child.pid || child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
     const gone = new Promise((resolve) => {
+      let hardTimer
       const timer = setTimeout(() => {
         if (child.exitCode !== null || child.signalCode !== null) return
         this.log(`agy acp did not exit ${this.killGraceMs}ms after SIGTERM, killing it`)
+        if (this.profileDir) {
+          // Ask the lock wrapper to SIGKILL agy and reap it before releasing .persona-agy.lock.
+          try {
+            child.kill('SIGUSR1')
+          } catch {}
+          hardTimer = setTimeout(() => {
+            if (child.exitCode !== null || child.signalCode !== null) return
+            try {
+              process.kill(-child.pid, 'SIGKILL')
+            } catch {}
+            try {
+              child.kill('SIGKILL')
+            } catch {}
+          }, 1_000)
+          hardTimer.unref?.()
+          return
+        }
         try {
           child.kill('SIGKILL')
         } catch {}
@@ -177,6 +221,7 @@ export class AgyAcpClient extends EventEmitter {
       timer.unref?.()
       child.once('exit', () => {
         clearTimeout(timer)
+        clearTimeout(hardTimer)
         resolve()
       })
       try {
@@ -461,16 +506,50 @@ export class AgyAcpClient extends EventEmitter {
 }
 
 const ownerExec = `
-import fcntl, os, sqlite3, sys
+import fcntl, os, signal, sqlite3, subprocess, sys
+os.set_inheritable(3, False)
 directory = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
 st = os.fstat(directory)
 if (st.st_dev, st.st_ino) != (int(sys.argv[2]), int(sys.argv[3])): sys.exit(73)
 lock = os.open('.persona-agy.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+os.set_inheritable(lock, False)
 try:
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 except BlockingIOError:
     sys.exit(73)
-# Serialize the ownership change with snapshot publication before the new ACP starts.
+proc = None
+pending_signal = None
+def forward(signum, _frame):
+    global pending_signal
+    target = signal.SIGKILL if signum == signal.SIGUSR1 else signum
+    if proc is not None:
+        if proc.poll() is None:
+            try:
+                proc.send_signal(target)
+            except ProcessLookupError:
+                pass
+    else:
+        pending_signal = target
+for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGUSR1):
+    signal.signal(sig, forward)
+if pending_signal is not None:
+    os.close(directory)
+    os.close(lock)
+    os.close(3)
+    sig = pending_signal
+    if sig != signal.SIGKILL:
+        signal.signal(sig, signal.SIG_DFL)
+    os.kill(os.getpid(), sig)
+try:
+    proc = subprocess.Popen(sys.argv[5:], close_fds=True)
+except OSError as err:
+    os.close(directory)
+    os.close(lock)
+    os.close(3)
+    sys.stderr.write(f'{err}\\n')
+    sys.stderr.flush()
+    sys.exit(127 if isinstance(err, FileNotFoundError) else 126)
+# Serialize the ownership change with snapshot publication before reporting the PID to the companion.
 if sys.argv[4]:
     cwd = os.open('.', os.O_RDONLY)
     os.fchdir(directory)
@@ -478,13 +557,41 @@ if sys.argv[4]:
     with db:
         db.execute('BEGIN IMMEDIATE')
         fcntl.flock(directory, fcntl.LOCK_EX)
-        db.execute('INSERT OR REPLACE INTO quota_owner VALUES (1,?,?)', (sys.argv[4], os.getpid()))
+        db.execute('INSERT OR REPLACE INTO quota_owner VALUES (1,?,?)', (sys.argv[4], proc.pid))
     db.close()
     os.fchdir(cwd)
     os.close(cwd)
 os.close(directory)
-os.set_inheritable(lock, True)
-os.execvp(sys.argv[5], sys.argv[5:])
+try:
+    os.write(3, f'{proc.pid}\\n'.encode())
+except OSError:
+    pass
+os.close(3)
+devnull = os.open(os.devnull, os.O_RDWR)
+for fd in (0, 1, 2):
+    os.dup2(devnull, fd)
+if devnull > 2:
+    os.close(devnull)
+if pending_signal is not None and proc.poll() is None:
+    sig = pending_signal
+    pending_signal = None
+    try:
+        proc.send_signal(sig)
+    except ProcessLookupError:
+        pass
+while True:
+    try:
+        rc = proc.wait()
+        break
+    except InterruptedError:
+        continue
+os.close(lock)
+if rc < 0:
+    sig = -rc
+    if sig != signal.SIGKILL:
+        signal.signal(sig, signal.SIG_DFL)
+    os.kill(os.getpid(), sig)
+sys.exit(rc)
 `
 
 function unconfirmedOwner(message) {

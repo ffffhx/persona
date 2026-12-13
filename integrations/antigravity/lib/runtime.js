@@ -426,17 +426,17 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   const catalogAbort = new AbortController()
   let stopped = false
   function publishUltraSnapshot(owner, quota) {
-    const pid = owner ? owner.pid : acp.proc?.pid
+    const pid = owner ? owner.pid : acp.pid
     const token = owner ? owner.token : acp.ownerToken
-    if (!pid || !token || acp.proc?.pid !== pid || acp.ownerToken !== token) return false
+    if (!pid || !token || acp.pid !== pid || acp.ownerToken !== token) return false
     const identity = checkUltraDirectory()
     const runtime = { pid, models: catalog, sampled_at: catalogAt, active_sessions: activeTurns.size }
     return writeRuntimeSnapshot(agyDir, identity, '.persona-ultra-runtime.json', { runtime, quota }, 'Ultra')
   }
   function publishSnapshot() {
-    if (!acp.proc?.pid) return
+    if (!acp.pid) return
     if (pro) {
-      try { pro.transaction(() => pro.publish(acp.ownerToken, acp.proc.pid, catalog, catalogAt)) }
+      try { pro.transaction(() => pro.publish(acp.ownerToken, acp.pid, catalog, catalogAt)) }
       catch { log('Pro runtime snapshot unavailable') }
     } else if (isUltra) {
       try { publishUltraSnapshot() }
@@ -449,17 +449,17 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     async prepare() { checkQuotaStore(); await acp.ensureStarted(); return acp.ownerToken },
     fetchQuota: guard => withAcp(() => acp.nativeRequest('RetrieveUserQuotaSummary', { request: {}, forceRefresh: true },
       () => { checkQuotaStore(); guard() })),
-    publish: (owner, result) => pro.publish(owner, acp.proc?.pid, catalog, catalogAt, result),
+    publish: (owner, result) => pro.publish(owner, acp.pid, catalog, catalogAt, result),
     log,
   })
   const ultraQuota = isUltra && watchUltraQuotaRequests(agyDir, {
     checkDirectory: () => checkUltraDirectory(),
     isReady: () => Boolean(acp.proc || acp.readyPromise),
-    currentOwner: () => (acp.proc?.pid && acp.ownerToken ? { pid: acp.proc.pid, token: acp.ownerToken } : null),
+    currentOwner: () => (acp.pid && acp.ownerToken ? { pid: acp.pid, token: acp.ownerToken } : null),
     async prepare() {
       checkUltraQuotaStore()
       if (acp.readyPromise) await acp.readyPromise
-      return acp.proc?.pid && acp.ownerToken ? { pid: acp.proc.pid, token: acp.ownerToken } : null
+      return acp.pid && acp.ownerToken ? { pid: acp.pid, token: acp.ownerToken } : null
     },
     fetchQuota: guard => withAcp(() => {
       checkUltraQuotaStore()

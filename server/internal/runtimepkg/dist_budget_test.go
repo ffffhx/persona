@@ -16,7 +16,8 @@ func TestDistBudget(t *testing.T) {
 	// Cold recovery of idle Pro sessions, including their recorded activity time, adds 124 bytes.
 	// Checking admission against the target Pro session adds 56 bytes.
 	// The live Pro/Ultra quota sampler, snapshot writer, and silent retry-attempt filtering add 6,182 compressed bytes.
-	const budget = 166_373 + 3_195 + 477 + 5_109 + 124 + 56 + 3_991 + 2_191
+	// Holding .persona-agy.lock with O_CLOEXEC in a wrapper prevents child/daemon FD inheritance across restarts (1,014 bytes).
+	const budget = 166_373 + 3_195 + 477 + 5_109 + 124 + 56 + 3_991 + 2_191 + 1_014
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

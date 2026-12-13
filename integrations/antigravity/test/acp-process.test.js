@@ -176,4 +176,102 @@ describe('agy acp process lifecycle', () => {
       assert.deepEqual(pids(), [stale, fresh])
     })
   }
+
+  it('profile flock is not inherited by detached children spawned by agy', TIMEOUT, async (t) => {
+    const profileDir = mkdtempSync(join(tmpdir(), 'agy-lock-orphan-'))
+    const orphanFile = join(profileDir, 'orphan.pid')
+    let orphanPid = 0
+    t.after(() => {
+      if (orphanPid) {
+        try {
+          process.kill(orphanPid, 'SIGKILL')
+        } catch {}
+      }
+      rmSync(profileDir, { recursive: true, force: true })
+    })
+
+    const first = new AgyAcpClient({
+      bin: process.execPath,
+      args: [FAKE, join(profileDir, 'pids1'), 'spawn-orphan', orphanFile],
+      profileDir,
+      recordQuotaOwner: false,
+      profileLabel: 'Ultra',
+      log: () => {},
+    })
+    t.after(() => first.stop())
+    await first.ensureStarted()
+    await waitFor(() => existsSync(orphanFile) && Number(readFileSync(orphanFile, 'utf8')) > 0, 3000, 'orphan pid')
+    orphanPid = Number(readFileSync(orphanFile, 'utf8'))
+    assert.equal(alive(orphanPid), true)
+
+    // While first agy is alive, a competing companion must still be rejected by the flock.
+    const competing = new AgyAcpClient({
+      bin: process.execPath,
+      args: [FAKE, join(profileDir, 'pids-competing'), 'ok'],
+      profileDir,
+      recordQuotaOwner: false,
+      profileLabel: 'Ultra',
+      log: () => {},
+    })
+    t.after(() => competing.stop())
+    await assert.rejects(competing.ensureStarted(), (err) => err.code === 'AGY_OWNER_UNCONFIRMED')
+
+    // Stop the first agy while its detached child stays alive as an orphan.
+    await first.stop()
+    assert.equal(alive(orphanPid), true, 'detached child must still be running after agy exits')
+
+    // A replacement companion must acquire .persona-agy.lock cleanly despite the surviving orphan.
+    const second = new AgyAcpClient({
+      bin: process.execPath,
+      args: [FAKE, join(profileDir, 'pids2'), 'ok'],
+      profileDir,
+      recordQuotaOwner: false,
+      profileLabel: 'Ultra',
+      log: () => {},
+    })
+    t.after(() => second.stop())
+    await second.ensureStarted()
+    assert.deepEqual(await second.listSessions(), [])
+  })
+
+  it('profile-locked stop() kills both wrapper and an agy that ignores SIGTERM', TIMEOUT, async (t) => {
+    const profileDir = mkdtempSync(join(tmpdir(), 'agy-lock-kill-'))
+    const pidFile = join(profileDir, 'pids')
+    const grace = 300
+    const client = new AgyAcpClient({
+      bin: process.execPath,
+      args: [FAKE, pidFile, 'ignore-term'],
+      profileDir,
+      recordQuotaOwner: false,
+      profileLabel: 'Ultra',
+      killGraceMs: grace,
+      log: () => {},
+    })
+    t.after(() => {
+      client.stop()
+      rmSync(profileDir, { recursive: true, force: true })
+    })
+    await client.ensureStarted()
+    const wrapperPid = client.proc.pid
+    const innerPid = Number(readFileSync(pidFile, 'utf8').trim())
+    assert.notEqual(innerPid, wrapperPid)
+    assert.equal(alive(wrapperPid), true)
+    assert.equal(alive(innerPid), true)
+
+    await client.stop()
+    assert.equal(alive(wrapperPid), false, 'lock wrapper must exit')
+    assert.equal(alive(innerPid), false, 'inner agy ignoring SIGTERM must also be killed')
+
+    const next = new AgyAcpClient({
+      bin: process.execPath,
+      args: [FAKE, join(profileDir, 'pids-next'), 'ok'],
+      profileDir,
+      recordQuotaOwner: false,
+      profileLabel: 'Ultra',
+      log: () => {},
+    })
+    t.after(() => next.stop())
+    await next.ensureStarted()
+    assert.deepEqual(await next.listSessions(), [])
+  })
 })

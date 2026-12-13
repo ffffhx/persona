@@ -6,6 +6,8 @@
 //   close-stdin        like ok, but session/list closes stdin (writes to it fail with EPIPE) and says so on stderr
 //   silent-once        while the marker file is missing (it creates it): never answers, ignores SIGTERM; ok afterwards
 //   fail-once          while the marker file is missing (it creates it): answers initialize with an error; ok afterwards
+//   spawn-orphan       like ok, but spawns a detached long-lived child process and writes its PID to marker
+import { spawn } from 'node:child_process'
 import { appendFileSync, closeSync, existsSync, writeFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 
@@ -19,6 +21,14 @@ if ((mode === 'silent-once' || mode === 'fail-once') && marker && !existsSync(ma
 }
 const silent = mode === 'silent-once' && first
 const stubborn = mode === 'ignore-term' || silent
+if (mode === 'spawn-orphan' && marker) {
+  const orphan = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1 << 30)'], {
+    detached: true,
+    stdio: 'ignore',
+  })
+  orphan.unref()
+  writeFileSync(marker, String(orphan.pid))
+}
 if (stubborn) {
   process.on('SIGTERM', () => {})
   setInterval(() => {}, 1 << 30)
