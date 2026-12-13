@@ -31,17 +31,30 @@ for (const width of [390, 1280]) {
     });
     try {
       await act(async () => root.render(<Card />));
-      const button = () => Array.from(host.querySelectorAll("button")).find(b => ["立即刷新", "采样中"].includes(b.textContent!))!;
+      const button = () => Array.from(host.querySelectorAll("button")).find(b => b.textContent === "立即刷新" || b.getAttribute("aria-label") === "采样中")!;
       expect(button().disabled).toBe(true); // a different device already started it
+      expect(button().getAttribute("aria-busy")).toBe("true");
+      expect(button().textContent).toBe("");
+      expect(button().querySelector(".busy-motion")).not.toBeNull();
       button().click();
       expect(posts).toBe(0);
       state = "idle";
       await act(async () => { await vi.advanceTimersByTimeAsync(750); });
+      expect(button().disabled).toBe(false);
+      expect(button().getAttribute("aria-busy")).toBeNull();
+      expect(button().textContent).toBe("立即刷新");
+      expect(button().querySelector(".busy-motion")).toBeNull();
       await act(async () => { button().click(); button().click(); });
-      expect(button().textContent).toBe("采样中");
+      expect(button().disabled).toBe(true);
+      expect(button().getAttribute("aria-busy")).toBe("true");
+      expect(button().getAttribute("aria-label")).toBe("采样中");
+      expect(button().textContent).toBe("");
+      expect(button().querySelector(".busy-motion")).not.toBeNull();
       expect(posts).toBe(1);
       state = "success";
       await act(async () => { await vi.advanceTimersByTimeAsync(750); });
+      expect(button().textContent).toBe("立即刷新");
+      expect(button().querySelector(".busy-motion")).toBeNull();
       expect(host.textContent).toContain("采样成功");
       expect(host.textContent).toContain("7.50");
       await act(async () => button().click());

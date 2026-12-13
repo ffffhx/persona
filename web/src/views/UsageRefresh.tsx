@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { formatDate, t as tr } from "../i18n";
 import { api, ApiError } from "../lib/api";
 import { applyReporterAccounts, type UsageAccount } from "../lib/usage-windows";
+import { Spinner } from "../ui/atoms";
 
 type Issue = { source: string; stage: string; code: string };
 type Round = { status: "idle" | "running" | "success" | "failed" | "unavailable"; finished_at?: string; errors?: Issue[] };
@@ -67,8 +68,17 @@ export function UsageRefresh() {
   const when = round.finished_at && formatDate(round.finished_at, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
   return (
     <div className="px-3 pb-2 text-xs text-ink-3" aria-live="polite">
-      <button type="button" className="touch-hit rounded-control px-2 py-2 font-medium text-accent-ink disabled:text-ink-3" disabled={busy}
-        onClick={() => start.current()}>{tr(busy ? "usage.refresh_busy" : "usage.refresh")}</button>
+      <button
+        type="button"
+        className="touch-hit inline-flex min-h-8 items-center justify-center rounded-control px-2 py-2 align-middle font-medium text-accent-ink disabled:text-ink-3"
+        disabled={busy}
+        aria-busy={busy || undefined}
+        aria-label={busy ? tr("usage.refresh_busy") : undefined}
+        title={busy ? tr("usage.refresh_busy") : undefined}
+        onClick={() => start.current()}
+      >
+        {busy ? <Spinner size={12} /> : tr("usage.refresh")}
+      </button>
       {round.status === "success" && <span>{tr("usage.refresh_ok", { time: when || "" })}</span>}
       {round.status === "unavailable" && <span>{tr("usage.refresh_unavailable")}</span>}
       {round.status === "failed" && <details><summary className="cursor-pointer">{tr("usage.refresh_failed")} {when}</summary>
