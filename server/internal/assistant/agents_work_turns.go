@@ -456,8 +456,12 @@ func triageRules(c proto.Session, loc *time.Location, l i18n.Lang) (w *proto.Wor
 			return &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitTransient, Line: workT(l, "transient_retrying"),
 				Wait: clip(oneLine(e), 200)}, "rule", false
 		}
-		return &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitUser, Line: clip(oneLine(workT(l, "model_error", i18n.Args{"error": e})), 60),
-			Questions: []proto.Question{{Question: workT(l, "model_error_ask", i18n.Args{"error": clip(oneLine(e), 300)}), Header: workT(l, "header_model"),
+		line, ask := "model_error", "model_error_ask"
+		if upstreamInvalidArgument(c) { // the service's bare 400: no tier continues it, the apps offer another model or Retry
+			line, ask = "upstream_invalid_argument_stopped", "upstream_invalid_argument_ask"
+		}
+		return &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitUser, Line: clip(oneLine(workT(l, line, i18n.Args{"error": e})), 60),
+			Questions: []proto.Question{{Question: workT(l, ask, i18n.Args{"error": clip(oneLine(e), 300)}), Header: workT(l, "header_model"),
 				Options: []proto.QuestionOption{{Label: answerLabel(l, answerHandled)}, {Label: answerLabel(l, answerSkip)}}}}}, "rule", false
 	}
 	if n := runningInBackground(c); n > 0 {
@@ -528,6 +532,9 @@ func runningInBackground(c proto.Session) int {
 func turnErrorTransient(c proto.Session) bool {
 	if sessionTurnErrorCode(c) == proto.TurnErrorModelFallbackUnavailable {
 		return false
+	}
+	if upstreamInvalidArgument(c) {
+		return false // transient to its runtime, but the manager never continues it by itself (turn_error_upstream.go)
 	}
 	switch c.TurnErrorKind {
 	case proto.TurnErrorTransient:

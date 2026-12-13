@@ -377,6 +377,11 @@ func sessionTurnErrorCode(c proto.Session) string {
 	if c.TurnErrorKind == proto.TurnErrorUsageLimit {
 		return proto.TurnErrorRateLimited
 	}
+	// Preserve the runtime's own upstream_invalid_argument over whatever the words of a 400 suggest: the runtime saw
+	// no cause in the service's answer (turn_error_upstream.go).
+	if upstreamInvalidArgument(c) {
+		return proto.TurnErrorUpstreamInvalidArgument
+	}
 	if f := c.ModelFallback; f != nil && f.Subtype == "model_refusal_fallback" && f.FallbackModel != "" {
 		if c.TurnErrorCode == proto.TurnErrorModelFallbackUnavailable ||
 			c.TurnErrorKind != proto.TurnErrorTransient && fallbackModelMissing.MatchString(c.TurnError) &&

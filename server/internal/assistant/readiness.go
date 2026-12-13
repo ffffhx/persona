@@ -581,7 +581,12 @@ func (s *Service) readinessModel(ctx context.Context, lang i18n.Lang, d Device, 
 	}
 	if newest != nil {
 		code := newest.code
-		if code == "" {
+		if code == proto.TurnErrorUpstreamInvalidArgument {
+			// The service refused one request with its bare 400: nothing about the model's setup.
+			// A 400's words say nothing more about it either.
+			code = ""
+		}
+		if code == "" && newest.code != proto.TurnErrorUpstreamInvalidArgument {
 			code = turnErrorCode(newest.text)
 		}
 		if code != "" {

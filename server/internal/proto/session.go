@@ -517,6 +517,14 @@ const (
 	// TurnErrorToolSearchUnsupported: the gateway refused Claude Code's on-demand tool loading (tool search, #10365). The
 	// node now starts that launcher and model with every tool loaded, so a retry works: not the user's to fix.
 	TurnErrorToolSearchUnsupported = "tool_search_unsupported"
+	// TurnErrorUpstreamInvalidArgument: the model service answered the turn with its bare generic HTTP 400 ("Request
+	// contains an invalid argument." and nothing naming a cause: no reason, no field violation, no other words), after
+	// which none of the turn's planned tool calls ran. The runtime sets it with TurnErrorKind transient: it is nothing
+	// the user set up wrong, and the same conversation usually goes on when asked again. The code wins over the
+	// permanent words of a 400; readiness ignores it and it never selects a backup launcher. No tier continues it by
+	// itself: the turn stops and the apps offer switching the model and retrying (docs/assistant/agent-work.md
+	// "Upstream invalid argument").
+	TurnErrorUpstreamInvalidArgument = "upstream_invalid_argument"
 )
 
 // Codes a call refuses with when the assistant's conversation cannot start on a machine (docs/assistant/onboarding.md 4.6, 5.2):

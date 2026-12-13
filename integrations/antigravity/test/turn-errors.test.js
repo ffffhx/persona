@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
-import { nativeErrorStep } from '../lib/errors.js'
+import { nativeErrorStep, streamedErrorInfo } from '../lib/errors.js'
 import { stepsToItems } from '../lib/map.js'
 import { createAgyRuntime } from '../lib/runtime.js'
 
@@ -52,6 +52,74 @@ test('ordinary rate limits and malformed metadata keep their native error withou
   assert.equal(nativeErrorStep({ type: 'CORTEX_STEP_TYPE_USER_INPUT' }, 0), null)
   assert.equal(nativeErrorStep({ type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE' }, 0), null)
   assert.equal(nativeErrorStep({ ...error, status: 'CORTEX_STEP_STATUS_CANCELLED' }, 0), null)
+})
+
+test('a bare generic 400 is a transient upstream_invalid_argument and nothing else is', () => {
+  const INVALID_MEDIA_TEXT = 'INVALID_ARGUMENT (code 400): Request contains an invalid argument.'
+  const TRANSIENT_401 = 'UNAUTHENTICATED (code 401): Request had invalid authentication credentials.'
+  const invalidMedia = {
+    type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE', status: 'CORTEX_STEP_STATUS_DONE', metadata: { createdAt: AT },
+    errorMessage: { error: {
+      userErrorMessage: 'Agent execution terminated due to error.',
+      modelErrorMessage: INVALID_MEDIA_TEXT,
+      shortError: INVALID_MEDIA_TEXT,
+      errorCode: 400,
+      details: JSON.stringify({ error: { code: 400, message: 'Request contains an invalid argument.', details: [{ reason: 'INVALID_MEDIA' }] } }),
+    } },
+  }
+  const bare = (err, recover) => nativeErrorStep({
+    type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE', status: 'CORTEX_STEP_STATUS_DONE', metadata: { createdAt: AT },
+    errorMessage: { error: { userErrorMessage: 'Agent execution terminated due to error.', modelErrorMessage: INVALID_MEDIA_TEXT,
+      shortError: INVALID_MEDIA_TEXT, errorCode: 400, ...err } },
+  }, 4, recover)?.turn_error
+  const transient = { turn_error: INVALID_MEDIA_TEXT, turn_error_kind: 'transient', turn_error_code: 'upstream_invalid_argument' }
+  const realDetails = JSON.stringify({ error: { code: 400, message: 'Request contains an invalid argument.', status: 'INVALID_ARGUMENT' } })
+  assert.deepEqual(bare({ details: realDetails }), transient)
+  assert.deepEqual(bare({}), transient)
+  assert.deepEqual(bare({ details: JSON.stringify({ error: { code: 400, status: 'INVALID_ARGUMENT', details: [] } }) }), transient)
+  assert.deepEqual(bare({ details: JSON.stringify({ error: { code: 400, details: [{ '@type': 'type.googleapis.com/google.rpc.BadRequest', fieldViolations: [] }] } }) }), transient)
+  assert.deepEqual(bare({ userErrorMessage: undefined, modelErrorMessage: undefined, shortError: 'Request contains an invalid argument.' }),
+    { ...transient, turn_error: 'Request contains an invalid argument.' })
+  assert.deepEqual(bare({ details: realDetails }, { recover: true, tools: ['run_command', 'call_mcp_tool'] }),
+    { ...transient, turn_error: `${INVALID_MEDIA_TEXT} (not run: run_command, call_mcp_tool)` })
+  assert.deepEqual(bare({}, { recover: true, tools: [] }), transient)
+  assert.deepEqual(bare({}, { tools: ['run_command'] }), transient)
+  assert.deepEqual(streamedErrorInfo(`\n⚠ ${INVALID_MEDIA_TEXT}\n`), transient)
+
+  const user = (text) => ({ turn_error: text, turn_error_kind: 'user' })
+  for (const details of [
+    [{ reason: 'INVALID_MEDIA' }],
+    [{ '@type': 'type.googleapis.com/google.rpc.BadRequest', fieldViolations: [{ field: 'contents[3]', description: 'bad' }] }],
+    [{ fieldViolations: {} }],
+    ['not an object'],
+  ]) {
+    const got = bare({ details: JSON.stringify({ error: { code: 400, message: 'Request contains an invalid argument.', details } }) })
+    assert.equal(got.turn_error_code, undefined, JSON.stringify(details))
+    assert.equal(got.turn_error_kind, 'user', JSON.stringify(details))
+  }
+  assert.deepEqual(bare({ details: JSON.stringify({ error: { code: 400, message: 'The input token count exceeds the maximum.' } }) }),
+    user(INVALID_MEDIA_TEXT))
+  for (const text of [
+    'INVALID_ARGUMENT (code 400): Request contains an invalid argument. The input token count exceeds the maximum number of tokens allowed.',
+    'INVALID_ARGUMENT (code 400): Unable to process input image.',
+    'INVALID_ARGUMENT (code 400): Request contains an invalid argument: context window exceeded.',
+    'FAILED_PRECONDITION (code 400): Request contains an invalid argument.',
+    'INVALID_ARGUMENT (code 400): API key not valid. Please pass a valid API key.',
+    'INVALID_ARGUMENT (code 400): Request was cancelled by the user.',
+  ]) {
+    assert.deepEqual(bare({ shortError: text, modelErrorMessage: text }), user(text), text)
+    assert.equal(streamedErrorInfo(`⚠ ${text}`)?.turn_error_code, undefined, text)
+  }
+  assert.deepEqual(bare({ errorCode: 401, shortError: TRANSIENT_401, modelErrorMessage: TRANSIENT_401 }), { turn_error: TRANSIENT_401 })
+  assert.deepEqual(bare({ errorCode: 403 }), user(INVALID_MEDIA_TEXT))
+  assert.deepEqual(bare({ errorCode: 429 }), { turn_error: INVALID_MEDIA_TEXT, turn_error_code: 'rate_limited' })
+  assert.deepEqual(bare({ errorCode: 500 }), { turn_error: INVALID_MEDIA_TEXT })
+  assert.equal(streamedErrorInfo('⚠ INVALID_ARGUMENT (code 403): Request contains an invalid argument.')?.turn_error_code, undefined)
+  const quota = JSON.stringify({ error: { details: [{ reason: 'QUOTA_EXHAUSTED', metadata: { quotaResetTimeStamp: RESET } }] } })
+  assert.equal(bare({ details: quota }).turn_error_kind, 'usage_limit')
+  assert.equal(nativeErrorStep({ ...invalidMedia, status: 'CORTEX_STEP_STATUS_CANCELLED',
+    errorMessage: { error: { shortError: INVALID_MEDIA_TEXT, errorCode: 400 } } }, 0), null)
+  assert.deepEqual(nativeErrorStep(invalidMedia, 3).turn_error, { turn_error: `${INVALID_MEDIA_TEXT} (INVALID_MEDIA)`, turn_error_kind: 'user' })
 })
 
 async function fixture(t, options = {}) {

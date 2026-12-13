@@ -310,7 +310,7 @@ export function ErrorBanner({ line, assistant, launcher, limit, fix, exhausted, 
       at={line.item.ts}
       fix={f}
       exhausted={shownExhausted}
-      onRetry={onRetry && (f ? f.action === "retry" : shownExhausted || retryable(line.info)) ? onRetry : undefined}
+      onRetry={onRetry && (f ? f.action === "retry" || f.retry : shownExhausted || retryable(line.info)) ? onRetry : undefined}
       onEditLastMessage={!assistant && line.info.code === "safeguards" ? onEditLastMessage : undefined}
       onDismiss={onDismiss}
     />
@@ -356,7 +356,7 @@ function APIErrorCard({ info, count, at, onRetry, onEditLastMessage, fix, onDism
         <>
           {fix && fix.action !== "retry" && (
             <Button tone="primary" size="sm" className="touch-hit" onClick={() => runAction(fix.action, { launcher: fix.launcher, onHelp: () => {}, onPickModel: fix.onPickModel })}>
-              {t("chat-lines.fix_it")}
+              {fix.label || t("chat-lines.fix_it")}
             </Button>
           )}
           {fix?.back && (

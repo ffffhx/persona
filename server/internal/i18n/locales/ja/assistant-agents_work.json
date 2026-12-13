@@ -16,6 +16,8 @@
   "answer_not_now": "今はしない",
   "answer_ok": "OK、そのとおりに",
   "transient_retrying": "モデルサービスの一時的なエラー。自動で再試行します",
+  "upstream_invalid_argument_stopped": "モデルサービスがリクエストを拒否したため停止しました：{error}",
+  "upstream_invalid_argument_ask": "モデルサービスが前のリクエストを汎用エラーで拒否し、予定していたツール呼び出しはまだ実行されていません：{error}。チャットでモデルを切り替えるか、再試行してください。",
   "model_error": "モデルサービスのエラー：{error}",
   "model_error_ask": "モデルサービスのエラーです。対応が必要です：{error}",
   "header_model": "モデルサービス",

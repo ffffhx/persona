@@ -16,6 +16,8 @@
   "answer_not_now": "先不",
   "answer_ok": "好，按你说的做",
   "transient_retrying": "模型服务暂时出错，自动重试",
+  "upstream_invalid_argument_stopped": "模型服务拒绝了这次请求，已停下：{error}",
+  "upstream_invalid_argument_ask": "模型服务以通用错误拒绝了上一个请求，计划中的工具调用尚未执行：{error}。可以在对话里换个模型或重试。",
   "model_error": "模型服务出错：{error}",
   "model_error_ask": "模型服务出错，需要你处理：{error}",
   "header_model": "模型服务",

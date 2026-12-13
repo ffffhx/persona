@@ -16,6 +16,8 @@
   "answer_not_now": "Not now",
   "answer_ok": "OK, go ahead",
   "transient_retrying": "Model service hiccup, retrying automatically",
+  "upstream_invalid_argument_stopped": "The model service refused the request, stopped: {error}",
+  "upstream_invalid_argument_ask": "The model service refused the last request with a generic error before any planned tool call ran: {error}. Switch the model or retry in the chat.",
   "model_error": "Model service error: {error}",
   "model_error_ask": "Model service error, needs you: {error}",
   "header_model": "Model API",
