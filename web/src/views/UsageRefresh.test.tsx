@@ -70,3 +70,31 @@ for (const width of [390, 1280]) {
     }
   });
 }
+
+it("backs off idle polling from 5s to 60s and still polls on visibility restore", async () => {
+  vi.useFakeTimers();
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  let gets = 0;
+  const at = new Date().toISOString();
+  vi.mocked(api).mockImplementation(async (path, init) => {
+    if (path === "/usage/windows") return { accounts: [] };
+    if (String(path).startsWith("/usage/refresh") && init?.method !== "POST") gets++;
+    return { round: { status: "idle", finished_at: at }, version: "v1" };
+  });
+  try {
+    await act(async () => root.render(<UsageRefresh />));
+    expect(gets).toBe(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(gets).toBe(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(54_000); });
+    expect(gets).toBe(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(gets).toBe(2);
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(gets).toBe(3);
+  } finally {
+    act(() => root.unmount());
+    vi.useRealTimers();
+  }
+});

@@ -89,3 +89,62 @@ func TestQuietPatrolEndingWithToolCalls(t *testing.T) {
 		t.Error("a patrol that only called notify_user would be mirrored to channels a second time")
 	}
 }
+
+// AGY runtimes do not emit Claude/Codex turn_duration items. Once an AGY session completes normally after
+// finishing its tool calls with no text, a push: "asked" patrol stays quiet instead of false-pushing.
+func TestQuietPatrolToolOnlyAgyWithoutTurnDuration(t *testing.T) {
+	asked := taskMessageSource(Task{SessionID: "lead1", Title: "Patrol", Repeat: repeatInterval, Push: pushAsked})
+	patrol := proto.Item{Role: "user", Kind: proto.KindText, Text: prompts.MessageSourceText("Check the pending work", asked)}
+	check := []proto.Item{
+		{Role: "assistant", Kind: proto.KindToolUse, ToolName: "Bash", ToolUseID: "tu1"},
+		{Role: "user", Kind: proto.KindToolResult, ToolUseID: "tu1", Text: "0 open MRs"},
+	}
+	agySess := proto.Session{SessionID: "agy-pro-lead1", Agent: "agy", SourceKind: proto.SourceRuntime, SourceInstanceID: "agy-pro"}
+	claudeSess := proto.Session{SessionID: "lead1", Agent: "claude"}
+
+	if !quietTurnItemsForSession(append([]proto.Item{patrol}, check...), agySess) {
+		t.Error("AGY completed tool-only patrol without turn_duration should be quiet")
+	}
+	if quietTurnItemsForSession(append([]proto.Item{patrol}, check...), claudeSess) {
+		t.Error("Claude tool-only patrol without turn_duration must still wait for turn_duration")
+	}
+	// Pending tool_use without tool_result is not a completed tool-only turn.
+	if quietTurnItemsForSession([]proto.Item{patrol, check[0]}, agySess) {
+		t.Error("AGY patrol with unfinished tool_use should not be quiet")
+	}
+	// Empty turn with no tool calls or text still pushes.
+	if quietTurnItemsForSession([]proto.Item{patrol}, agySess) {
+		t.Error("AGY empty patrol turn should not be quiet")
+	}
+	// Absorbed user question still pushes.
+	withUser := append(append([]proto.Item{patrol}, check...), proto.Item{Role: "user", Kind: proto.KindText, Text: "有进展吗？", Queued: true})
+	if quietTurnItemsForSession(withUser, agySess) {
+		t.Error("AGY tool-only patrol that absorbed user text should not be quiet")
+	}
+
+	// End-to-end patrol check on an AGY session without turn_duration.
+	e := newPatrolEnv(t)
+	e.sess.Agent = "agy"
+	e.sess.SourceKind = proto.SourceRuntime
+	e.sess.SourceInstanceID = "agy-pro"
+	e.ft.sessions("mac", e.sess)
+	e.ft.f.mu.Lock()
+	e.ft.f.sessions["mac"] = []proto.Session{e.sess}
+	e.ft.f.mu.Unlock()
+	e.run()
+	e.working()
+	e.done([]proto.Item{
+		e.patrolInput(),
+		{Role: "assistant", Kind: proto.KindToolUse, ToolName: "Bash", ToolUseID: "tu1"},
+		{Role: "user", Kind: proto.KindToolResult, ToolUseID: "tu1", Text: "0 open MRs"},
+	}, "")
+	e.ft.f.mu.Lock()
+	e.ft.f.sessions["mac"] = []proto.Session{e.sess}
+	e.ft.f.mu.Unlock()
+	if n := e.pushes(1); n != 0 {
+		t.Errorf("AGY tool-only patrol without turn_duration: %d completion notifications, want 0", n)
+	}
+	if e.mirrored() {
+		t.Error("AGY tool-only patrol without turn_duration would be mirrored to channels")
+	}
+}

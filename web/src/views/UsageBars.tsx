@@ -78,7 +78,19 @@ const probeReasons: Readonly<Record<string, string>> = {
   key_unavailable: "usage.probe_key",
   dns: "usage.probe_dns",
   not_logged_in: "usage.probe_not_logged_in",
+  waiting_pro_quota: "usage.probe_waiting_pro_quota",
+  companion_quota_failed: "usage.probe_companion_quota_failed",
+  token_expired: "usage.probe_token_expired",
+  unverified: "usage.probe_unverified",
 };
+
+/** Dot colour when an account has no quota windows: never green on missing/failed/not-ready states. */
+export function emptyWindowDotClass(a: UsageAccount): string {
+  const r = a.probe?.reason;
+  if (!r && !a.problem) return a.stale ? "bg-orange" : "bg-ink-3";
+  if (r && (protectionReasons[r] || r === "waiting_pro_quota" || r === "unverified")) return "bg-ink-3";
+  return "bg-red";
+}
 
 const EMPTY_UNCONNECTED: readonly UnconnectedProvider[] = [];
 const EMPTY_COMPANY: readonly CompanyQuotaEntry[] = [];
@@ -123,11 +135,11 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, company =
             );
           }
           const wins = sidebarWindows(a);
-          const dotTone = wins.length ? remainingTone(Math.min(...wins.map((w) => remainingPercent(w.used_percent)))) : "green";
+          const dotClass = wins.length ? TONE_BG[remainingTone(Math.min(...wins.map((w) => remainingPercent(w.used_percent))))] : emptyWindowDotClass(a);
           return (
             <span key={a.id} data-usage-account={a.id} className={rowClass} title={title || undefined}>
               <span className="flex items-center gap-1.5">
-                <span aria-hidden className={cx("h-2 w-2 shrink-0 rounded-full", TONE_BG[dotTone])} />
+                <span aria-hidden className={cx("h-2 w-2 shrink-0 rounded-full", dotClass)} />
                 <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium leading-tight text-ink">{a.name}</span>
               </span>
               {statusEl}

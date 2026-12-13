@@ -386,8 +386,17 @@ type schedule struct {
 	// what the user or another conversation deleted (scheduleOwn, #9090). Kept for runWatchTimeout, in memory only:
 	// after a hub restart a deletion is taken as the user's, as before.
 	deletedBy map[string]taskDeletion
+	// catchupAway tracks bounded backoff retries when a catch-up run hits a transient runtime_away
+	// refusal right after wake (for example while an AGY companion is still reconnecting). In memory only.
+	catchupAway map[string]catchupAwayState
 	// limitWait: tests' wait before retrying a run a usage limit stopped (nil: until the reset, limitRetryWait).
 	limitWait func(reset, now time.Time) time.Duration
+}
+
+type catchupAwayState struct {
+	due      time.Time
+	attempts int
+	retryAt  time.Time
 }
 
 // taskDeletion is who deleted a task: the conversation (session id) whose tool did, at that time.
@@ -1654,6 +1663,7 @@ func (s *Service) runDue(ctx context.Context, now time.Time) {
 		}
 		// An older queued occurrence expires before this task's next normal occurrence is considered.
 		if !t.CatchupDeadline.IsZero() && !now.Before(t.CatchupDeadline) {
+			delete(sc.catchupAway, t.ID)
 			skipped = append(skipped, expiredCatchup(t, t.ScheduledFor, now, expired))
 			changed = true
 		}
@@ -1704,7 +1714,7 @@ func (s *Service) runDue(ctx context.Context, now time.Time) {
 				due = append(due, dueTask{*t, next})
 			}
 		}
-		if !t.CatchupDeadline.IsZero() && !offline(*t) && !waits(t, t.ScheduledFor) {
+		if !t.CatchupDeadline.IsZero() && !offline(*t) && !waits(t, t.ScheduledFor) && !sc.catchupAwayWaitingLocked(t.ID, t.ScheduledFor, now) {
 			pending = append(pending, i)
 		}
 	}
@@ -1958,11 +1968,18 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 	// retry: it goes on in the round's conversation, which has its earlier work, and its plans ask.
 	clean := t.SessionID == "" && !retried && t.grantEligible() && t.liveGrant() != nil
 	failedStart := func(err error) (proto.Session, error) {
-		// This refusal is issued before the launcher starts. An ambiguous transport error
-		// could mean the node accepted the task, so only this explicit refusal is replayable.
-		if !manual && !retried && refusedWith(err, proto.CodeAgyProfileBusy) && s.deferUnstarted(ctx, t, due, now) {
-			return proto.Session{}, err
+		// These refusals are issued before the launcher starts. An ambiguous transport error
+		// could mean the node accepted the task, so only explicit pre-admission refusals are replayable.
+		if !manual && !retried {
+			if refusedWith(err, proto.CodeAgyProfileBusy) && s.deferUnstarted(ctx, t, due, now) {
+				return proto.Session{}, err
+			}
+			if run.Catchup && refusedWith(err, codeRuntimeAway) && s.deferCatchupRuntimeAway(ctx, t, due, now) {
+				s.logf("task %s catch-up hit %s; deferred for retry within catch-up window", t.ID, codeRuntimeAway)
+				return proto.Session{}, err
+			}
 		}
+		s.clearCatchupAway(t.ID)
 		run.Status, run.Error = runFailed, err.Error()
 		s.recordRun(run)
 		s.oneOffNotStarted(ctx, t, run, err)
@@ -2231,6 +2248,7 @@ const runRetryDelay = 3 * time.Minute
 func (s *Service) startScheduledRun(run ScheduleRun, t Task, m *Device) {
 	s.sched.mu.Lock()
 	delete(s.sched.waitTold, t.ID) // it runs again: a later wait on the user is news again
+	delete(s.sched.catchupAway, t.ID)
 	s.sched.mu.Unlock()
 	if t.Facts || t.Report {
 		s.briefSent(t.ID, run.SessionID, run.Retried)

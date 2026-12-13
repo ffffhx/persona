@@ -217,3 +217,108 @@ func TestMisfireSparseExpiredOccurrence(t *testing.T) {
 		})
 	}
 }
+
+func TestMisfireCatchupRuntimeAwayDefersAndRecovers(t *testing.T) {
+	s, f, _ := scheduleStorageFixture(t)
+	ctx := t.Context()
+	at := time.Date(2026, 12, 10, 8, 0, 0, 0, s.location(ctx))
+	task := misfireTask("agy-patrol", at)
+	task.RunMachineID, task.RunSessionID, task.RunLauncher = "server", "agy-pro-sess-1", "claude"
+	f.mu.Lock()
+	f.known["agy-pro-sess-1"] = true
+	f.mu.Unlock()
+	f.setSessions("server", proto.Session{SessionID: "agy-pro-sess-1", Status: proto.StatusIdle})
+	setTasks(s, task)
+	setMisfireOnline(f, false)
+	s.runDue(ctx, at)
+	s.sched.inflight.Wait()
+
+	setMisfireOnline(f, true)
+	f.nodes = map[string]nodeAnswer{DeviceAssistantSend: func(machine string, p json.RawMessage) (any, error) {
+		return nil, &rpc.Error{Code: codeRuntimeAway, Message: "AGY companion reconnecting"}
+	}}
+	wake := at.Add(45 * time.Minute)
+	s.runDue(ctx, wake)
+	s.sched.inflight.Wait()
+
+	row, _ := taskByID(s, task.ID)
+	_, runs := scheduleState(s)
+	if row.LastStatus != "pending_catchup" || !row.ScheduledFor.Equal(at) || row.CatchupDeadline.IsZero() {
+		t.Fatalf("transient runtime_away should keep catch-up pending: %+v", row)
+	}
+	for _, run := range runs {
+		if run.RefID == task.ID {
+			t.Fatalf("transient runtime_away should not record a permanent failure: %+v", run)
+		}
+	}
+
+	// Companion reconnects before the next catch-up retry tick.
+	f.mu.Lock()
+	delete(f.nodes, DeviceAssistantSend)
+	f.mu.Unlock()
+	s.runDue(ctx, wake.Add(catchupSpacing))
+	s.sched.inflight.Wait()
+
+	row, _ = taskByID(s, task.ID)
+	r := lastRunOf(t, s, task.ID)
+	if row.LastStatus != "caught_up" || !row.CatchupDeadline.IsZero() || !r.Catchup || r.Status != runOK {
+		t.Fatalf("recovered catch-up: row=%+v run=%+v", row, r)
+	}
+}
+
+func TestMisfireCatchupRuntimeAwayBackoffAndBound(t *testing.T) {
+	s, f, _ := scheduleStorageFixture(t)
+	ctx := t.Context()
+	at := time.Date(2026, 12, 10, 8, 0, 0, 0, s.location(ctx))
+	task := misfireTask("agy-down", at)
+	task.RunMachineID, task.RunSessionID, task.RunLauncher = "server", "agy-pro-sess-down", "claude"
+	setTasks(s, task)
+	setMisfireOnline(f, false)
+	s.runDue(ctx, at)
+	s.sched.inflight.Wait()
+
+	setMisfireOnline(f, true)
+	f.nodes = map[string]nodeAnswer{DeviceAssistantSend: func(machine string, p json.RawMessage) (any, error) {
+		return nil, &rpc.Error{Code: codeRuntimeAway, Message: "AGY companion offline"}
+	}}
+
+	cursor := at.Add(30 * time.Minute)
+	// Attempt 1 (deferred, backoff 30s)
+	s.runDue(ctx, cursor)
+	s.sched.inflight.Wait()
+	if calls := scheduleSendCount(f); calls != 1 {
+		t.Fatalf("attempt 1 calls=%d, want 1", calls)
+	}
+
+	// Attempt 2 at +30s (deferred, backoff 60s)
+	cursor = cursor.Add(catchupSpacing)
+	s.runDue(ctx, cursor)
+	s.sched.inflight.Wait()
+	if calls := scheduleSendCount(f); calls != 2 {
+		t.Fatalf("attempt 2 calls=%d, want 2", calls)
+	}
+
+	// Only +30s later: still inside 60s backoff, must not fire yet.
+	s.runDue(ctx, cursor.Add(catchupSpacing))
+	s.sched.inflight.Wait()
+	if calls := scheduleSendCount(f); calls != 2 {
+		t.Fatalf("during 60s backoff calls=%d, want 2", calls)
+	}
+
+	// Attempt 3 at +60s (deferred, backoff 120s), Attempt 4 at +120s (deferred, backoff 240s),
+	// Attempt 5 at +240s exceeds max deferrals and records permanent failure.
+	for i, step := range []time.Duration{2 * catchupSpacing, 4 * catchupSpacing, 8 * catchupSpacing} {
+		cursor = cursor.Add(step)
+		s.runDue(ctx, cursor)
+		s.sched.inflight.Wait()
+		if calls := scheduleSendCount(f); calls != 3+i {
+			t.Fatalf("attempt %d calls=%d, want %d", 3+i, calls, 3+i)
+		}
+	}
+
+	row, _ := taskByID(s, task.ID)
+	r := lastRunOf(t, s, task.ID)
+	if row.LastStatus != runFailed || !row.CatchupDeadline.IsZero() || r.Status != runFailed {
+		t.Fatalf("after exhausting bounded retries: row=%+v run=%+v", row, r)
+	}
+}

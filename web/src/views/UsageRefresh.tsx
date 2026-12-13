@@ -8,6 +8,9 @@ type Issue = { source: string; stage: string; code: string };
 type Round = { status: "idle" | "running" | "success" | "failed" | "unavailable"; finished_at?: string; errors?: Issue[] };
 type Reply = { round: Round; accounts?: UsageAccount[]; version?: string };
 
+const ACTIVE_POLL_MS = 750;
+const IDLE_POLL_MS = 60_000;
+
 export function stageName(stage?: string) {
   const stages: Record<string, string> = { key: "usage.stage_key", hub: "usage.stage_hub", upstream: "usage.stage_request", parse: "usage.stage_parse",
     report: "usage.stage_report", start: "usage.stage_start", sample: "usage.stage_sample" };
@@ -30,6 +33,7 @@ export function UsageRefresh() {
         posting = active = true;
         setRound({ status: "running" });
       }
+      let supported = true;
       try {
         const query = version ? `?seen=${encodeURIComponent(version)}` : "";
         const r = await api<Reply>(`/usage/refresh${query}`, { method: post ? "POST" : "GET" });
@@ -41,12 +45,16 @@ export function UsageRefresh() {
       } catch (err) {
         if (mine !== sequence) return;
         active = false;
-        if (err instanceof ApiError && err.status === 404) setRound(undefined);
-        else setRound({ status: "failed", errors: [{ source: "Hub", stage: "hub", code: err instanceof ApiError ? `HTTP_${err.status}` : "NETWORK" }] });
+        if (err instanceof ApiError && err.status === 404) {
+          supported = false;
+          setRound(undefined);
+        } else {
+          setRound({ status: "failed", errors: [{ source: "Hub", stage: "hub", code: err instanceof ApiError ? `HTTP_${err.status}` : "NETWORK" }] });
+        }
       } finally {
         if (mine === sequence) {
           posting = false;
-          if (!document.hidden) timer = setTimeout(() => void read(), active ? 750 : 5000);
+          if (!document.hidden && supported) timer = setTimeout(() => void read(), active ? ACTIVE_POLL_MS : IDLE_POLL_MS);
         }
       }
     };

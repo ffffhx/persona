@@ -304,6 +304,10 @@ describe("reporter probe outcomes", () => {
     ["network", "网络错误"],
     ["rate_limit", "限流（429）"],
     ["not_logged_in", "未登录"],
+    ["waiting_pro_quota", "等待 Pro 额度样本"],
+    ["companion_quota_failed", "伴随进程采样失败"],
+    ["token_expired", "登录令牌已过期"],
+    ["unverified", "待核实凭据"],
   ])("shows the attempt time and result in both views (%s)", (reason, label) => {
     const a = account("agy", 15, 25, {
       sampled_at: iso(-H),
@@ -318,12 +322,30 @@ describe("reporter probe outcomes", () => {
       expect(html).toContain("已过期");
     }
   });
-  it("keeps a failed first attempt visible without inventing a sample or a balance", () => {
+  it("keeps a failed first attempt visible without inventing a sample, a balance, or a green dot", () => {
     const a = account("ds", 0, 0, { windows: [], sampled_at: "0001-01-01T00:00:00Z", probe: { at: iso(0), reason: "network", refresh_seconds: 300 } });
-    const html = renderToStaticMarkup(<UsageBars accounts={[a]} now={NOW} />);
-    expect(html).toContain("网络错误");
-    expect(html).not.toContain("progressbar");
-    expect(html).not.toContain("0001");
+    for (const View of [UsageBars, UsagePopover]) {
+      const html = renderToStaticMarkup(<View accounts={[a]} now={NOW} />);
+      expect(html).toContain("网络错误");
+      expect(html).not.toContain("progressbar");
+      expect(html).not.toContain("0001");
+      expect(html).not.toContain("bg-green");
+      expect(html).toContain("bg-red");
+    }
+  });
+  it("renders a neutral dot instead of green when empty windows are waiting or unverified", () => {
+    for (const reason of ["waiting_pro_quota", "unverified", "agy_profile_protected"]) {
+      const a = account("pro", 0, 0, {
+        windows: [],
+        sampled_at: "0001-01-01T00:00:00Z",
+        probe: { at: iso(0), reason, refresh_seconds: 900 },
+      });
+      for (const View of [UsageBars, UsagePopover]) {
+        const html = renderToStaticMarkup(<View accounts={[a]} now={NOW} />);
+        expect(html).not.toContain("bg-green");
+        expect(html).toContain("bg-ink-3");
+      }
+    }
   });
 });
 

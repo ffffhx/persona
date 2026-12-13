@@ -8,7 +8,7 @@ import { getState, useStore } from "../lib/store";
 import { balanceTone, liveAccounts, formatBalanceAmount, pace, planNote, remainingPercent, remainingTone, resetLabel, sampleAge, sourceNames, windowKey, type PaceState, type RemainingTone, type UnconnectedProvider, type UsageAccount, type UsageBalance, type UsageWindow } from "../lib/usage-windows";
 import { cx, EASE } from "../ui/atoms";
 import { stageName } from "./UsageRefresh";
-import { Meter, probeText, windowProbeText, remainingTextClass } from "./UsageBars";
+import { emptyWindowDotClass, Meter, probeText, windowProbeText, remainingTextClass } from "./UsageBars";
 
 const PACE_BADGE: Record<PaceState, string> = {
   over: "text-orange",
@@ -85,10 +85,10 @@ function connectPrompt(p: UnconnectedProvider): string {
   return tr("usage.connect_prompt_other", { name: p.title, id: p.id });
 }
 
-function accountDotTone(a: UsageAccount): RemainingTone {
-  if (!a.windows.length && a.balance) return balanceTone(a.balance);
-  if (!a.windows.length) return a.stale ? "orange" : "green";
-  return remainingTone(Math.min(...a.windows.map((w) => remainingPercent(w.used_percent))));
+function accountDotClass(a: UsageAccount): string {
+  if (!a.windows.length && a.balance) return DOT_BG[balanceTone(a.balance)];
+  if (!a.windows.length) return emptyWindowDotClass(a);
+  return DOT_BG[remainingTone(Math.min(...a.windows.map((w) => remainingPercent(w.used_percent))))];
 }
 
 /** Every live account, window by window, plus company-funded launchers and active providers without usage data yet. */
@@ -194,7 +194,7 @@ function AccountSection({ a, now, sharedHost }: { a: UsageAccount; now: number; 
   const plan = planNote(a);
   const problem = problemText(a);
   const status = probeText(a, now);
-  const dotTone = accountDotTone(a);
+  const dotClass = accountDotClass(a);
   const balanceOnly = !a.windows.length && Boolean(a.balance);
   return (
     <section
@@ -206,7 +206,7 @@ function AccountSection({ a, now, sharedHost }: { a: UsageAccount; now: number; 
     >
       <header className="flex flex-col gap-1">
         <div className="flex items-center gap-2">
-          <span aria-hidden className={cx("h-2 w-2 shrink-0 rounded-full", DOT_BG[dotTone])} />
+          <span aria-hidden className={cx("h-2 w-2 shrink-0 rounded-full", dotClass)} />
           <h3 className="min-w-0 truncate text-[12.5px] font-medium text-ink">{a.name}</h3>
           {plan && (
             <span
