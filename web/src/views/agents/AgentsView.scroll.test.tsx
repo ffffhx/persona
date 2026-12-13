@@ -182,6 +182,22 @@ describe("AgentsView scroll pinning", () => {
     expect(scrollTopValue).toBe(1965);
     expect(scrollTopWrites).toBe(0);
 
+    // Sending a message while unpinned -> must NOT jump to bottom or hide JumpPill.
+    const box = host.querySelector<HTMLTextAreaElement>("textarea")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "Follow-up while reading");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const sendBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => !b.disabled && b.closest("form"));
+    if (sendBtn) {
+      await act(async () => sendBtn.click());
+      await flush();
+      await flushRaf();
+      expect(scrollTopValue).toBe(1965);
+      expect(scrollTopWrites).toBe(0);
+      expect(jumpPill()).not.toBeNull();
+    }
+
     // Click pill -> jumps to bottom & re-pins.
     await act(async () => jumpPill()!.click());
     await flushRaf();

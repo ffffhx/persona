@@ -494,4 +494,58 @@ describe("useStickToBottom shared state machine", () => {
     expect(api.atEnd.current).toBe(false);
     expect(api.away).toBe(true);
   });
+
+  it("prevents shrink-clamp visual shift via bottom cushion when composer shrinks near bottom while unpinned, and clears on growth or toEnd", async () => {
+    await act(async () => root.render(<Harness resetKey="chat-cushion" />));
+    const sc = host.querySelector<HTMLDivElement>('[data-testid="scroller"]')!;
+    let baseScrollHeight = 2500;
+    Object.defineProperty(sc, "scrollHeight", {
+      configurable: true,
+      get: () => baseScrollHeight + (parseFloat(sc.style.paddingBottom) || 0),
+    });
+    Object.defineProperty(sc, "clientHeight", { configurable: true, get: () => clientHeightValue });
+    Object.defineProperty(sc, "scrollTop", {
+      configurable: true,
+      get: () => scrollTopValue,
+      set: (v: number) => {
+        const max = Math.max(0, sc.scrollHeight - clientHeightValue);
+        scrollTopValue = Math.max(0, Math.min(max, v));
+      },
+    });
+    act(() => api.setScroll(sc, 2000));
+
+    // Scroll up 45 px from bottom (gap = 45, unpinned).
+    await act(async () => {
+      sc.dispatchEvent(new WheelEvent("wheel", { deltaY: -45, bubbles: true }));
+      scrollTopValue = 1955;
+      sc.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    expect(api.atEnd.current).toBe(false);
+    expect(api.away).toBe(true);
+
+    // Composer shrinks by 105 px -> clientHeight grows 500 -> 605, browser clamps scrollTop 1955 -> 1895.
+    clientHeightValue = 605;
+    scrollTopValue = 1895;
+    await act(async () => {
+      for (const cb of resizeCallbacks) cb([]);
+    });
+    // Cushion of 60 px keeps scrollTop strictly at 1955 (0 px visual shift).
+    expect(sc.style.paddingBottom).toBe("60px");
+    expect(scrollTopValue).toBe(1955);
+    expect(api.away).toBe(true);
+
+    // Content grows by +40 px -> cushion shrinks 60 -> 20 px, scrollTop stays 1955.
+    baseScrollHeight = 2540;
+    await act(async () => {
+      for (const cb of resizeCallbacks) cb([]);
+    });
+    expect(sc.style.paddingBottom).toBe("20px");
+    expect(scrollTopValue).toBe(1955);
+
+    // Clicking Jump to bottom clears cushion immediately and scrolls to true bottom (2540 - 605 = 1935).
+    await act(async () => api.toEnd());
+    expect(sc.style.paddingBottom).toBe("");
+    expect(scrollTopValue).toBe(1935);
+    expect(api.atEnd.current).toBe(true);
+  });
 });

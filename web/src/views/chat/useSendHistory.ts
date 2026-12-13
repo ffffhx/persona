@@ -45,7 +45,7 @@ export function useSendHistory(o: {
       const length = splitSkillDraft(text).text.length;
       setCaret(length);
       requestAnimationFrame(() => {
-        input.current?.focus();
+        input.current?.focus({ preventScroll: true });
         input.current?.setSelectionRange(length, length);
       });
     },
@@ -112,7 +112,7 @@ export function useSendHistory(o: {
     },
     closeSearch: () => {
       setSearching(false);
-      requestAnimationFrame(() => input.current?.focus());
+      requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
     },
   };
 }

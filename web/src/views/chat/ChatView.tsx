@@ -838,7 +838,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
   const readingScope = kept.current.scope;
   const persistReadingPlace = useCallback((el: HTMLDivElement) => {
     if (kept.current.place || first.current) return;
-    const gap = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
+    const gap = Math.max(0, el.scrollHeight - (parseFloat(el.style.paddingBottom) || 0) - el.scrollTop - el.clientHeight);
     const top = el.getBoundingClientRect().top;
     let line: string | undefined;
     let offset = 0;
@@ -861,6 +861,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
   const {
     scroller,
     scrollEl,
+    keepPlace,
     beginEarlier,
     scrollByUser,
     scrollRef,
@@ -1073,6 +1074,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
       before.current.h = el.scrollHeight;
       before.current.top = el.scrollTop;
     }
+    if (!atEnd.current && !gliding.current) keepPlace(el);
     if (atEnd.current && !gliding.current) {
       if (readerAlreadyLeft(el)) return;
       if (first.current || snapNext.current || (interactionsChanged && !before.current && !landing.current && !anchor.current)) {
@@ -1082,7 +1084,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
         if (tr.items.length || earlier.stretches.length || el.scrollHeight > el.clientHeight) first.current = false;
       } else followLater();
     }
-  }, [mid, sid, tr.items, tr.loading, tr.firstRead, earlier.stretches, oldestKey, pending, outbox, tr.streaming, interactions.length, scroller, atEnd, gliding, finishBefore, tryRestoreKept, land, stopFollow, followLater, readerAlreadyLeft, setScroll, syncPosition]);
+  }, [mid, sid, tr.items, tr.loading, tr.firstRead, earlier.stretches, oldestKey, pending, outbox, tr.streaming, interactions.length, scroller, atEnd, gliding, finishBefore, tryRestoreKept, land, stopFollow, followLater, readerAlreadyLeft, keepPlace, setScroll, syncPosition]);
 
   useEffect(() => {
     const sc = scroller.current;
@@ -1197,9 +1199,9 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
       if (busyForSend.current) setIdleSends([]);
       else setIdleSends((list) => [...list.filter((x) => x.id !== id), { id, text: out.text }]);
       setPending((ps) => [...ps.filter((x) => x.id !== id), p]);
-      // Every own send (including quote replies) returns to the newest end and cancels any pending reading-place restore.
-      snapNext.current = true;
-      follow(true);
+      // Keep an unpinned reader's viewport strictly stationary; only snap to bottom when already pinned at the end.
+      const sc = scroller.current;
+      if (atEnd.current && (!sc || !readerAlreadyLeft(sc))) snapNext.current = true;
       const key = outboxKey(mid, sid);
       const launcher = assistant ? pickedLauncher(conversationKey(mid, sid)) : undefined;
       const model = assistant ? pickedModel(conversationKey(mid, sid)) : undefined;
@@ -1278,7 +1280,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `failed` reads only stable setters and these
-    [mid, sid, session, assistant, follow, inPage],
+    [mid, sid, session, assistant, atEnd, readerAlreadyLeft, scroller, inPage],
   );
 
   /** Keeps a message that did not go as a failed bubble where it was sent, with why, "Retry" and "Delete", the box empty

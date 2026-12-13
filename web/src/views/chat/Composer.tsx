@@ -278,7 +278,8 @@ export const Composer = memo(function Composer({
   sendNow.current = async (text) => (disabled || blocked || loadingDraft ? false : onSend({ text, images: [] }));
   const canTake = useRef(!disabled);
   canTake.current = !disabled && !blocked;
-  const handle = useMemo<ComposerHandle>(() => ({ key: draftKey, send: (text) => sendNow.current(text), focus: () => input.current?.focus({ preventScroll: true }), ready: () => canTake.current }), [draftKey]);
+  const focusInput = useCallback(() => input.current?.focus({ preventScroll: true }), []);
+  const handle = useMemo<ComposerHandle>(() => ({ key: draftKey, send: (text) => sendNow.current(text), focus: focusInput, ready: () => canTake.current }), [draftKey, focusInput]);
   useEffect(() => registerComposer(handle), [handle]);
 
   const quote = quotes.length > 0;
@@ -320,8 +321,8 @@ export const Composer = memo(function Composer({
     releaseAttachments(attsNow.current);
     setAtts([]);
     // not on a touch screen alone: there the focus brings the keyboard up over the conversation just opened
-    if (autoFocus && hasFinePointer()) setTimeout(() => input.current?.focus({ preventScroll: true }), 0);
-  }, [draftKey, autoFocus]);
+    if (autoFocus && hasFinePointer()) setTimeout(focusInput, 0);
+  }, [draftKey, autoFocus, focusInput]);
 
   // "Quote" / "Edit" / a queued message pulled back / an edited picture, from the chat (lib/drafts.ts)
   const draftNow = useRef(draft);
@@ -344,13 +345,13 @@ export const Composer = memo(function Composer({
             return;
           }
           appendImage(fromDraftImage(e.image, uuid(), e.edited));
-          input.current?.focus({ preventScroll: true });
+          focusInput();
           return;
         }
         if (e.type === "quote") {
           // the input keeps what is typed; the bar shows the quote, a new one in place of the last
           addQuote(draftKey, { text: e.text.trim(), from: e.from, ts: e.ts, task: e.task }, false);
-          requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
+          requestAnimationFrame(focusInput);
           return;
         }
         // other words in place of an edit's (Edit as new, a rewind's message): no longer an edit
@@ -548,7 +549,7 @@ export const Composer = memo(function Composer({
     attsNow.current = [];
     setAtts([]);
     edit.cancel();
-    requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
+    requestAnimationFrame(focusInput);
   };
   // what ↑ and Esc Esc may start an edit from (lib/edit-last-key.ts); the page's dialogs are looked up only for those keys
   const editBox = (): EditLastBox => ({
@@ -568,7 +569,7 @@ export const Composer = memo(function Composer({
     const caret = at + lead.length + text.length;
     setCaret(caret);
     requestAnimationFrame(() => {
-      input.current?.focus({ preventScroll: true });
+      focusInput();
       input.current?.setSelectionRange(caret, caret);
     });
   };
@@ -590,7 +591,7 @@ export const Composer = memo(function Composer({
         addContext(draftKey, { ...newContext("workspace", w.title, w.url, w.text), attrs: w.attrs });
       }
       if (!at) {
-        requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
+        requestAnimationFrame(focusInput);
         return;
       }
       const out = replaceToken(draft, at, "");
@@ -604,7 +605,7 @@ export const Composer = memo(function Composer({
     setDraft(out.text);
     setCaret(out.caret);
     requestAnimationFrame(() => {
-      input.current?.focus({ preventScroll: true });
+      focusInput();
       input.current?.setSelectionRange(out.caret, out.caret);
     });
   };
@@ -622,16 +623,16 @@ export const Composer = memo(function Composer({
     if (p.action === "attach") {
       fileInput.current?.click();
       // from the +, the caret goes back to the box as after any other pick (the dialog hands the focus back to it)
-      if (!at && hasFinePointer()) requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
+      if (!at && hasFinePointer()) requestAnimationFrame(focusInput);
     } else {
       planMode?.toggle();
-      requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
+      requestAnimationFrame(focusInput);
     }
   };
   const closePlus = useCallback((refocus: boolean) => {
     setPlusOpen(false);
-    if (refocus) input.current?.focus({ preventScroll: true });
-  }, []);
+    if (refocus) focusInput();
+  }, [focusInput]);
   const togglePlus = () => {
     if (plusOpen) return setPlusOpen(false);
     setPlusOpen(true);
@@ -765,7 +766,7 @@ export const Composer = memo(function Composer({
     // a precise pointer and if the focus has not gone elsewhere: on a touch screen it would raise the keyboard and fold
     // the waiting cards (dock.ts).
     const at = document.activeElement;
-    if (hasFinePointer() && (!at || at === document.body || box.current?.contains(at))) input.current?.focus({ preventScroll: true });
+    if (hasFinePointer() && (!at || at === document.body || box.current?.contains(at))) focusInput();
     // picked contexts ride in front as <persona-context> tags (docs/protocol/protocol.md "Tags in messages"), the quote as `> ` lines,
     // files after the words as <persona-file> tags, the words as typed (with none, a line saying to look at them)
     const said = !text.trim() && !sent.length && sentFiles.length ? t("chat-composer.see_files") : text;
@@ -817,7 +818,7 @@ export const Composer = memo(function Composer({
     }
     setDraft(c.text);
     setDismissed(true);
-    input.current?.focus({ preventScroll: true });
+    focusInput();
   };
 
   const slashProps = { rows, active, onHover: setActive, onPick: pick, onClose: closeSlash, query, source: mention, machineId, within: box };
@@ -899,14 +900,14 @@ export const Composer = memo(function Composer({
           </div>
         )}
         <ContextChips draftKey={draftKey} />
-        <ForwardBars draftKey={draftKey} onRemove={() => input.current?.focus()} />
+        <ForwardBars draftKey={draftKey} onRemove={focusInput} />
         {quote && (
           <QuoteBars
             draftKey={draftKey}
             quotes={quotes}
             onRemove={(id) => {
               removeQuote(draftKey, id);
-              input.current?.focus();
+              focusInput();
             }}
           />
         )}

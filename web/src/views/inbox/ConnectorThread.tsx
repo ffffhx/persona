@@ -436,12 +436,12 @@ function ChatThread({ id, page, older, onOlder, onReach, onSend }: {
   };
 
   const handleSend = useCallback(async (text: string, reply?: ThreadMessage) => {
-    snapNext.current = true;
-    pin.follow(true);
+    const el = pin.scroller.current;
+    if (pin.atEnd.current && (!el || !pin.readerAlreadyLeft(el))) snapNext.current = true;
     const ok = await onSend(text, reply);
     if (!ok) snapNext.current = false;
     return ok;
-  }, [onSend, pin.follow]);
+  }, [onSend, pin.atEnd, pin.readerAlreadyLeft, pin.scroller]);
 
   const jump = async (to: string) => {
     const found = await onReach(to);
