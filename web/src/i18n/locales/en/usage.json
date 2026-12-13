@@ -62,7 +62,6 @@
   "refresh_busy": "Sampling…",
   "refresh_ok": "Sampled at {time}",
   "refresh_failed": "Sampling failed",
-  "refresh_unavailable": "Reporter unavailable",
   "probe_detail": "Error details",
   "probe_protected": "Sampling paused during protection",
   "probe_awaiting": "Waiting for confirmation",

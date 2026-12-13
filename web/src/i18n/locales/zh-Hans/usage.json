@@ -62,7 +62,6 @@
   "refresh_busy": "采样中",
   "refresh_ok": "{time} 采样成功",
   "refresh_failed": "采样失败",
-  "refresh_unavailable": "采样机未连接或未安装 reporter",
   "probe_detail": "错误详情",
   "probe_protected": "保护期内，已暂停采样",
   "probe_awaiting": "保护期已到，等待确认",

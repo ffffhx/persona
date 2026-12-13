@@ -62,7 +62,6 @@
   "refresh_busy": "取得中",
   "refresh_ok": "{time} に取得しました",
   "refresh_failed": "取得に失敗",
-  "refresh_unavailable": "レポーターに接続できません",
   "probe_detail": "エラーの詳細",
   "probe_protected": "保護期間中のため取得を停止しています",
   "probe_awaiting": "保護期間終了、確認待ち",

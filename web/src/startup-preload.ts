@@ -443,7 +443,9 @@ export async function brotliCopies(dir: string, files: string[]): Promise<{ file
 // 2026-12-13 (feat/upstream-cherrypick-pack-20261213): cherry-pick upstream 104a1f745b (bare 400 Switch model / Retry
 // card + lib-readiness i18n), fb2fa58d9a (@direction composer mentions, lazy chunk), and 4a88709fb3 (routine tags):
 // ja 487,998 B (en 484,859 B, zh-Hans 485,728 B; +370 B over 487,628 B); raise to ja + ~102 B.
-export const FIRST_SCREEN_BUDGET = 488_100;
+// 2026-12-14 (wave-1 merge: no-scroll-on-send + upstream P0/P1 WS subprotocol auth & standalone /compact fold):
+// ja 488,227 B (en 485,088 B, zh-Hans 485,957 B; +229 B over 487,998 B); raise to ja + ~73 B.
+export const FIRST_SCREEN_BUDGET = 488_300;
 // The hash in a built file's name: the 8 characters of Rollup's [hash] (url-safe base64) between "-" and the
 // extension, as vite.config.ts names every chunk and asset ("assets/[name]-[hash].js", "[name]-[hash][extname]").
 const NAME_HASH = /-([A-Za-z0-9_-]{8})\.[^./]+$/;
