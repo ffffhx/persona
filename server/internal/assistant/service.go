@@ -224,35 +224,35 @@ type Service struct {
 	approvals        approvalBook // approval_clarify.go: clarified prepared approvals and their result delivery
 	// minutesMu is held while confirmed action items of meeting minutes become to-dos (kb_minutes.go): one
 	// confirmation at a time reads and records what the others made.
-	minutesMu  sync.Mutex
-	attend     attendState       // meeting_feed.go: feeding the meetings Persona attends, and their turns
-	room       roomState         // meeting_room_tools.go: the meetings' rooms, their asks and sources
-	meetLive   meetingLiveEvents // meeting_events.go: the meeting_live events, at most one a second per recording
-	justMe     justMeBook        // meeting_justme.go: the Just me turns
-	meetLocks  meetingLocks      // meeting_followup.go: one creation at a time per recording
-	live       contextState      // context.go
-	todos      todoBook          // todos.go
-	work       workBook          // agents_work.go: the Agents business
-	reply      replyBook         // agents_reply.go: the reminders of questions left unanswered
-	chans      channelsBook      // channels.go
-	fbot       feishuBook        // feishu.go
-	tposts     threadPoster      // feishu_thread_posts.go: what a todo tells its chat thread
-	tevents    todoEvents        // todo_events.go: what the extensions are told of the todos
-	tpush      todosPush         // todos.go: the {"type":"todos"} waiting for the rest of its write
+	minutesMu       sync.Mutex
+	attend          attendState        // meeting_feed.go: feeding the meetings Persona attends, and their turns
+	room            roomState          // meeting_room_tools.go: the meetings' rooms, their asks and sources
+	meetLive        meetingLiveEvents  // meeting_events.go: the meeting_live events, at most one a second per recording
+	justMe          justMeBook         // meeting_justme.go: the Just me turns
+	meetLocks       meetingLocks       // meeting_followup.go: one creation at a time per recording
+	live            contextState       // context.go
+	todos           todoBook           // todos.go
+	work            workBook           // agents_work.go: the Agents business
+	reply           replyBook          // agents_reply.go: the reminders of questions left unanswered
+	chans           channelsBook       // channels.go
+	fbot            feishuBook         // feishu.go
+	tposts          threadPoster       // feishu_thread_posts.go: what a todo tells its chat thread
+	tevents         todoEvents         // todo_events.go: what the extensions are told of the todos
+	tpush           todosPush          // todos.go: the {"type":"todos"} waiting for the rest of its write
 	directions      directionBook      // directions.go: the leaders' records and what the extensions were told of them
 	leaderDecisions leaderDecisionBook // leader_decision_main.go: leader decision relays and dedup against conversation_send
-	lreports   leaderReportBook  // leader_reports.go: what the leaders' tasks were reported as
-	dtree      directionTreeBook // direction_tree.go: the direction tree the apps were last told of
-	tview      todoViewBook      // todo_view_push.go: what the apps were told each to-do is filed under
-	offers     routeBook         // route.go: the directions offered for New chats
-	standing   standingBoard     // feishu_board.go: the standing "waiting for you" card
-	workbench  workbenchState    // feishu_workbench_pin.go: the pinned workbench
-	companions companionState    // feishu_companions.go: the notices for a companion bot
-	kb         kbState           // kb.go
-	inbox      inboxBook         // inbox_book.go
-	board      boardBook         // workspace_board.go: the workspace board
-	viewEvents viewNotifications // views.go: only coalesced notifications; contents are stored first
-	viewMemo   viewMemo          // views.go: encoded cards for the feed snapshot, checked against the database
+	lreports        leaderReportBook   // leader_reports.go: what the leaders' tasks were reported as
+	dtree           directionTreeBook  // direction_tree.go: the direction tree the apps were last told of
+	tview           todoViewBook       // todo_view_push.go: what the apps were told each to-do is filed under
+	offers          routeBook          // route.go: the directions offered for New chats
+	standing        standingBoard      // feishu_board.go: the standing "waiting for you" card
+	workbench       workbenchState     // feishu_workbench_pin.go: the pinned workbench
+	companions      companionState     // feishu_companions.go: the notices for a companion bot
+	kb              kbState            // kb.go
+	inbox           inboxBook          // inbox_book.go
+	board           boardBook          // workspace_board.go: the workspace board
+	viewEvents      viewNotifications  // views.go: only coalesced notifications; contents are stored first
+	viewMemo        viewMemo           // views.go: encoded cards for the feed snapshot, checked against the database
 
 	devs          Devices // the computers (devices.go); nil: no fleet
 	mcpWaitMu     sync.Mutex
@@ -348,6 +348,7 @@ func New(o Options) *Service {
 	s.startRoutes()
 	s.skillRoutes()
 	s.workoutRoutes()
+	s.healthRecordRoutes()
 	s.scheduleRoutes()
 	s.scheduleGrantRoutes()
 	s.placeRoutes()

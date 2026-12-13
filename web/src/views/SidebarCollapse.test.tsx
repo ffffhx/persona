@@ -16,6 +16,7 @@ import type { AssistantInfo, Session } from "../lib/types";
 import { checkBinding, eventChord, getBindings, matchShortcut } from "../lib/shortcuts";
 import { useShortcuts } from "../lib/use-shortcuts";
 import { initI18n } from "../i18n";
+import { resetHealthSettingForTest } from "../lib/workspace-board-setting";
 import { NavGrid, Sidebar, SidebarRail, useNavPages } from "./Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -40,6 +41,7 @@ const withAgent = async () => {
 
 beforeEach(() => {
   localStorage.clear();
+  resetHealthSettingForTest();
   setSidebarCollapsed(false);
   vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response("{}", { headers: { "Content-Type": "application/json" } }))));
   history.replaceState(null, "", "/");
@@ -52,6 +54,7 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   reset();
+  resetHealthSettingForTest();
   vi.unstubAllGlobals();
 });
 
@@ -71,7 +74,7 @@ describe("folding the whole sidebar", () => {
     act(() => root.render(<SidebarRail route={{ name: "settings" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
     const links = [...host.querySelectorAll("nav a")].map((a) => a.getAttribute("aria-label"));
-    expect(links).toEqual(expect.arrayContaining(["Persona", "总览", "收件箱", "定时任务", "知识库", "机器", "设置"]));
+    expect(links).toEqual(expect.arrayContaining(["Persona", "总览", "健康", "收件箱", "定时任务", "知识库", "机器", "设置"]));
     expect(host.querySelector('a[aria-label="设置"]')!.getAttribute("aria-current")).toBe("page");
     expect(host.textContent).toBe(""); // icons only: no labels, no numbers
     const open = button("展开侧边栏")!;
@@ -131,11 +134,11 @@ describe("the focus across a fold (web usability audit item 23)", () => {
 
 describe("localized page names in the drawer and desktop sidebar (#3579)", { timeout: 30_000 }, () => {
   const locales = [
-    { lang: "en", full: ["Overview", "Inbox", "Scheduled tasks", "Knowledge", "Machines"], short: ["Home", "Inbox", "Tasks", "KB", "Hosts"] },
-    { lang: "ja", full: ["概要", "受信トレイ", "定期タスク", "ナレッジ", "マシン"], short: ["概要", "受信", "定期", "ナレッジ", "マシン"] },
-    { lang: "zh-Hans", full: ["总览", "收件箱", "定时任务", "知识库", "机器"], short: ["总览", "收件箱", "定时任务", "知识库", "机器"] },
+    { lang: "en", full: ["Overview", "Health", "Inbox", "Scheduled tasks", "Knowledge", "Machines"], short: ["Home", "Health", "Inbox", "Tasks", "KB", "Hosts"] },
+    { lang: "ja", full: ["概要", "ヘルスケア", "受信トレイ", "定期タスク", "ナレッジ", "マシン"], short: ["概要", "健康", "受信", "定期", "ナレッジ", "マシン"] },
+    { lang: "zh-Hans", full: ["总览", "健康", "收件箱", "定时任务", "知识库", "机器"], short: ["总览", "健康", "收件箱", "定时任务", "知识库", "机器"] },
   ] as const;
-  const paths = ["/overview", "/inbox", "/routines", "/kb", "/machines"];
+  const paths = ["/overview", "/health", "/inbox", "/routines", "/kb", "/machines"];
   const pageLink = (path: string) => host.querySelector<HTMLAnchorElement>(`a[href="${path}"]`)!;
   function DrawerPages() {
     const { pages } = useNavPages();
@@ -155,7 +158,6 @@ describe("localized page names in the drawer and desktop sidebar (#3579)", { tim
       expect(link.getAttribute("aria-label")).toBe(full[i]);
       expect(link.getAttribute("aria-current")).toBe(i === 0 ? "page" : null);
     });
-    expect(host.querySelector('a[href="/health"]')).toBeNull();
   });
 
   it.each(locales)("keeps full names in desktop rows and the icon rail in $lang", async ({ lang, full }) => {
@@ -163,7 +165,9 @@ describe("localized page names in the drawer and desktop sidebar (#3579)", { tim
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
     paths.forEach((path, i) => expect(pageLink(path).textContent).toBe(full[i]));
-    expect(host.querySelector('a[href="/health"]')).toBeNull();
+    // Health sits directly below Overview in NAV_PAGES order
+    const hrefs = [...host.querySelectorAll<HTMLAnchorElement>("[data-sidebar-rows] a")].map((a) => a.getAttribute("href"));
+    expect(hrefs.indexOf("/health")).toBe(hrefs.indexOf("/overview") + 1);
 
     act(() => root.render(<SidebarRail route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
@@ -174,6 +178,16 @@ describe("localized page names in the drawer and desktop sidebar (#3579)", { tim
       expect(link.getAttribute("aria-label")).toBe(full[i]);
       expect(link.getAttribute("aria-current")).toBe(i === 0 ? "page" : null);
     });
+  });
+
+  it("hides Health from the sidebar when the hub switch is turned off", async () => {
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      const path = new URL(url, "http://x").pathname;
+      const body = path === "/api/v1/health/settings" ? { enabled: false, can_write: true } : {};
+      return Promise.resolve(new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } }));
+    }));
+    act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    await flush();
     expect(host.querySelector('a[href="/health"]')).toBeNull();
   });
 });

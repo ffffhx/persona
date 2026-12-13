@@ -47,7 +47,8 @@ const (
 
 // meetingTurnTools are the hub's tools a meeting turn may call: they only read.
 var meetingTurnTools = []string{"kb_search", "kb_list", "kb_get", "todo_list", "todo_get", "todo_repositories_get", "agents_list", "agent_read",
-	"conversations_list", "conversation_read", "machines_list", "list_followups"}
+	"conversations_list", "conversation_read", "machines_list", "list_followups",
+	"health_profile_get", "health_event_list", "health_summary"}
 
 // meetingTurn is one session's mark.
 type meetingTurn struct {

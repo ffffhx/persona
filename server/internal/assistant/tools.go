@@ -46,7 +46,8 @@ func (s *Service) Tools(ctx context.Context) []proto.Tool {
 	if s.urgentOn(ctx) {
 		tools = append(tools, toolsNamed([]string{"urgent_call"})...)
 	}
-	return append(tools, s.knowledgeFolderTools(ctx)...)
+	tools = append(tools, s.knowledgeFolderTools(ctx)...)
+	return append(tools, s.healthRecordsTools(ctx)...)
 }
 
 // toolsNamed are the MCP tools of these names, as prompts/mcp has them.
@@ -179,6 +180,8 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		return s.toolLeaderProgress(ctx, self, args)
 	case "concern_report":
 		return s.toolConcernReport(ctx, machine, self, args) // concerns.go
+	case "health_profile_get", "health_profile_update", "health_event_add", "health_event_list", "health_report_add", "health_summary":
+		return s.toolHealth(ctx, machine, self, name, args)
 	case knowledgeSearchTool, knowledgeReadTool:
 		_, guest, err := s.guestOf(ctx, machine, self)
 		if err != nil || guest || s.isWorkMachine(machine) || isOutwardReader(ctx) {

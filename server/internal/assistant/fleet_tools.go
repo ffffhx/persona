@@ -160,7 +160,7 @@ func (s *Service) sessionMCPToolsChecked(ctx context.Context, machine, session s
 		return []proto.Tool{}, nil
 	}
 	tools := guestTools(s.mcpTools(ctx, assistant), allowed)
-	return slices.DeleteFunc(tools, func(t proto.Tool) bool { return isKnowledgeFolderTool(t.Name) }), nil
+	return slices.DeleteFunc(tools, func(t proto.Tool) bool { return isKnowledgeFolderTool(t.Name) || isHealthRecordTool(t.Name) }), nil
 }
 
 // guestRefuses refuses a guest conversation's call of a tool it was not given (and any call of one the hub cannot
@@ -173,7 +173,7 @@ func (s *Service) guestRefuses(ctx context.Context, machine, session, name strin
 		return proto.TextResult("tool unavailable for the moment: "+name, true), true
 	case !guest && guestHint:
 		return proto.TextResult("unknown tool "+name, true), true
-	case guest && (isKnowledgeFolderTool(name) || !slices.Contains(allowed, name)):
+	case guest && (isKnowledgeFolderTool(name) || isHealthRecordTool(name) || !slices.Contains(allowed, name)):
 		return proto.TextResult("unknown tool "+name, true), true
 	}
 	return proto.ToolResult{}, false

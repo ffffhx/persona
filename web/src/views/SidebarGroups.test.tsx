@@ -60,6 +60,6 @@ describe("sidebar groups", () => {
     expect(headings().filter((h) => h === "页面" || h === "生活")).toEqual(["页面", "生活"]);
     expect(linksUnder("生活")).toEqual(["定时任务", "知识库"]);
     expect(linksUnder("页面")).not.toContain("知识库");
-    expect(linksUnder("页面")).not.toContain("健康");
+    expect(linksUnder("页面")).toContain("健康");
   });
 });

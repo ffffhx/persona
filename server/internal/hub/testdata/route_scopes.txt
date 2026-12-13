@@ -71,6 +71,8 @@ extensions.call:{id} /api/v1/extensions/{id}/
 -                    DELETE /api/v1/extensions/{id}/-/handoff-rules/{rule}
 -                    DELETE /api/v1/extensions/{id}/-/secrets/{name}
 -                    DELETE /api/v1/extensions/{id}/-/{$}
+-                    DELETE /api/v1/health/events/{id}
+-                    DELETE /api/v1/health/reports/{id}
 -                    DELETE /api/v1/imessage/data
 inbox.write          DELETE /api/v1/inbox/mutes/{id}
 inbox.write          DELETE /api/v1/inbox/policies/{id}
@@ -200,6 +202,12 @@ assistant.start_defaults GET /api/v1/assistant/worker-presets
 -                    GET /api/v1/extensions/{id}/-/{$}
 -                    GET /api/v1/fleet
 -                    GET /api/v1/health
+-                    GET /api/v1/health/events
+-                    GET /api/v1/health/export
+-                    GET /api/v1/health/metrics/series
+-                    GET /api/v1/health/profile
+-                    GET /api/v1/health/reports
+-                    GET /api/v1/health/settings
 -                    GET /api/v1/hub/update
 -                    GET /api/v1/hub/update/backups
 -                    GET /api/v1/hub/update/history
@@ -477,6 +485,9 @@ assistant.ask        POST /api/v1/assistant/conversations/{id}/stop
 -                    POST /api/v1/extensions/{id}/-/ui/{ui}
 -                    POST /api/v1/extensions/{id}/-/upgrade
 -                    POST /api/v1/extensions/{id}/-/widget/{ui}
+-                    POST /api/v1/health/events
+-                    POST /api/v1/health/import
+-                    POST /api/v1/health/reports
 -                    POST /api/v1/hub/update
 -                    POST /api/v1/hub/update/backups/{id}/apply
 -                    POST /api/v1/hub/update/check
@@ -680,6 +691,10 @@ assistant.start_defaults PUT /api/v1/assistant/start-defaults
 -                    PUT /api/v1/extensions/{id}/-/enabled
 -                    PUT /api/v1/extensions/{id}/-/sandbox
 -                    PUT /api/v1/extensions/{id}/-/secrets/{name}
+-                    PUT /api/v1/health/events/{id}
+-                    PUT /api/v1/health/profile
+-                    PUT /api/v1/health/reports/{id}
+-                    PUT /api/v1/health/settings
 -                    PUT /api/v1/hub/update/settings
 -                    PUT /api/v1/imessage/settings
 inbox.write          PUT /api/v1/inbox/folders

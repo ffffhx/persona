@@ -3,7 +3,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "./api";
 import { resetManagerChoice, settleRosterDefault } from "./manager-choice";
-import { getWorkspaceBoardSetting, refreshWorkspaceBoardSetting, resetWorkspaceBoardSettingForTest, setWorkspaceBoardEnabled } from "./workspace-board-setting";
+import {
+  getHealthSetting,
+  getWorkspaceBoardSetting,
+  refreshHealthSetting,
+  refreshWorkspaceBoardSetting,
+  resetHealthSettingForTest,
+  resetWorkspaceBoardSettingForTest,
+  setHealthEnabled,
+  setWorkspaceBoardEnabled,
+} from "./workspace-board-setting";
 
 // the hub's pushes, by type, as the switch's module listens for them
 const pushes = vi.hoisted(() => new Map<string, (msg: Record<string, unknown>) => void>());
@@ -34,12 +43,14 @@ const settle = () => new Promise((r) => setTimeout(r, 0));
 
 beforeEach(() => {
   resetWorkspaceBoardSettingForTest();
+  resetHealthSettingForTest();
   vi.stubGlobal("localStorage", { getItem: () => "mock-token", setItem: () => {}, removeItem: () => {} });
 });
 
 afterEach(() => {
   vi.unstubAllGlobals();
   resetWorkspaceBoardSettingForTest();
+  resetHealthSettingForTest();
 });
 
 describe("workspace board switch: an older answer does not put back an old value", () => {
@@ -204,5 +215,40 @@ describe("workspace board switch: a push after a read that failed", () => {
     await settled();
     expect(held).toHaveLength(1);
     expect(getWorkspaceBoardSetting()).toEqual({ enabled: true, canWrite: false });
+  });
+});
+
+describe("health tab switch: defaults on when unset or 404, syncs via PUT and health_settings push", () => {
+  afterEach(() => resetManagerChoice());
+
+  it("defaults enabled to true when unset or on 404, and toggles off via PUT /health/settings", async () => {
+    const reqs: { url: string; method: string; body?: unknown }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      reqs.push({ url, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      if (url.includes("/health/settings") && init?.method === "PUT") {
+        return new Response(JSON.stringify({ enabled: false, can_write: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ can_write: true }), { status: 200 });
+    }));
+
+    await refreshHealthSetting();
+    expect(getHealthSetting()).toEqual({ enabled: true, canWrite: true });
+
+    await setHealthEnabled(false);
+    expect(getHealthSetting()).toEqual({ enabled: false, canWrite: true });
+    expect(reqs.some((r) => r.url.includes("/health/settings") && r.method === "PUT")).toBe(true);
+  });
+
+  it("shows on 404 (older hub) and applies health_settings WS pushes from the default manager", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "Not Found" }), { status: 404 })));
+    await refreshHealthSetting();
+    expect(getHealthSetting()).toMatchObject({ enabled: true, canWrite: false });
+    expect((getHealthSetting().error as ApiError).status).toBe(404);
+
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ enabled: false, can_write: true }), { status: 200 })));
+    settleRosterDefault();
+    await settle();
+    pushes.get("health_settings")!({ type: "health_settings", enabled: false });
+    expect(getHealthSetting().enabled).toBe(false);
   });
 });
