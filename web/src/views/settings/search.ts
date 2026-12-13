@@ -43,6 +43,7 @@ export const SEARCH_INDEX: SearchGroup[] = [
   { tab: "general", group: t("settings.start_page"), anchor: "start-page" },
   { tab: "general", group: t("settings.start_page_open_on"), hint: t("settings.start_page_main"), anchor: "open-on" },
   { tab: "general", group: t("settings.sidebar_pages"), anchor: "sidebar-pages" },
+  { tab: "general", group: t("health.setting_label"), hint: t("health.title"), anchor: "health-tab" },
   // General › Translation (its language and what it translates show once it is on)
   { tab: "general", group: t("settings-nav.tab_translate"), anchor: "settings-translation" },
   { tab: "general", group: t("settings-translationsettings.auto"), anchor: "translate-auto" },

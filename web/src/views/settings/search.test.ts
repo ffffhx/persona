@@ -16,6 +16,7 @@ const PAGES = [
   "./AgentOpenSetting.tsx",
   "./TerminalModeSetting.tsx",
   "./SidebarPages.tsx",
+  "./HealthGroup.tsx",
   "./AssistantSettings.tsx",
   "./AgentAutoNaming.tsx",
   "./TaskTrust.tsx",

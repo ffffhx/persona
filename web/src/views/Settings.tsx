@@ -31,6 +31,7 @@ import { useInboxSourcesShown } from "../lib/subscriptions";
 import { ModelConfiguration } from "./settings/ModelConfiguration";
 import { AgentSettings } from "./settings/AgentSettings";
 import { SidebarPagesGroup } from "./settings/SidebarPages";
+import { HealthGroup } from "./settings/HealthGroup";
 import { StartPageGroup } from "./settings/StartPage";
 import { AgentGroup } from "./settings/AgentGroup";
 import { AssistantSettings } from "./settings/AssistantSettings";
@@ -649,6 +650,7 @@ function General({ onModel }: { onModel: () => void }) {
       <DesktopSettings />
       <StartPageGroup />
       <SidebarPagesGroup />
+      <HealthGroup />
 
       <section id="settings-translation" className="scroll-mt-4">
         <TranslationSettings onConfigure={onModel} />

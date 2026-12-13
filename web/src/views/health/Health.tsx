@@ -18,9 +18,9 @@ import { Icon, type IconName } from "../../ui/icons";
 import { ChatView } from "../chat/ChatView";
 import { Composer, type Outgoing } from "../chat/Composer";
 import { conversationTitle, newestFirst } from "../assistant/conversations";
+import { HealthRecords } from "./HealthRecords";
 import { HealthReports } from "./HealthReports";
 import { REPORT_FILES, startHealthConversation, uploadReports } from "./reports";
-import { healthEntry } from "./entry";
 import { Empty, SectionTitle } from "../assistant/parts";
 import { t } from "../../i18n";
 
@@ -71,20 +71,7 @@ function useHealthConversations() {
 export function Health({ sid, fresh, onToggleSidebar }: { sid?: string; fresh?: boolean; onToggleSidebar: () => void }) {
   if (sid) return <HealthConversation sid={sid} onToggleSidebar={onToggleSidebar} />;
   if (fresh) return <HealthHome onToggleSidebar={onToggleSidebar} />;
-  return <HealthResume />;
-}
-
-/** `/health`, the sidebar's Health (#4329): back to the latest conversation, as Codex does, else the new conversation
- *  page. Either replaces this address, so Back skips it. */
-function HealthResume() {
-  const { list, error } = useHealthConversations();
-  const entry = healthEntry(list, error);
-  const to = entry.kind === "open" ? entry.sid : entry.kind;
-  useEffect(() => {
-    if (to === "wait") return;
-    navigate(to === "new" ? { name: "health", fresh: true } : { name: "health", sid: to }, true);
-  }, [to]);
-  return <div className="flex h-full items-center justify-center"><Loading /></div>;
+  return <HealthRecords onToggleSidebar={onToggleSidebar} />;
 }
 
 /** A health conversation's header (#4329): New opens the new conversation page, the clock the space's past conversations. */
@@ -182,6 +169,9 @@ function HealthHome({ onToggleSidebar }: { onToggleSidebar: () => void }) {
           <Icon name="heart" size={14} className="text-accent-ink" />
           {t("health.title")}
         </h1>
+        <Button size="sm" tone="secondary" icon="activity" onClick={() => navigate({ name: "health" })}>
+          {t("health.back_to_records")}
+        </Button>
         <IconButton icon="retry" label={t("health.refresh")} onClick={() => void reload()} />
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto">

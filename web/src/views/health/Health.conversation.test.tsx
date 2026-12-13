@@ -130,26 +130,20 @@ describe("a health conversation", () => {
   });
 });
 
-// Entering Health (#4329): back in the latest conversation, as Codex does; the new conversation page when there is none;
-// New in a conversation's header opens that page.
+// Entering Health: /health opens the private health records workspace (with a button to open health chat /health/new),
+// while /health/<sid> and /health/new preserve health conversations and the chat composer home.
 describe("entering Health", () => {
   const conv = (session_id: string, updated_at: string) => ({ session_id, updated_at, title: session_id, space: "health" });
 
   beforeEach(() => history.replaceState(null, "", "/health"));
 
-  it("opens the latest health conversation, in place of /health", async () => {
-    const before = history.length;
-    hub.answers.push(() => Promise.resolve({ machine_id: "mac", conversations: [conv("old", "2026-11-01T08:00:00Z"), conv("latest", "2026-11-11T08:00:00Z")] }));
+  it("renders the health records workspace at /health and links to /health/new for health chat", async () => {
     act(() => root.render(<Health onToggleSidebar={() => {}} />));
     await flush();
-    expect(location.pathname).toBe("/health/latest");
-    expect(history.length).toBe(before); // replaced: Back does not come back to /health and bounce
-  });
-
-  it("opens the new conversation page when the space has none", async () => {
-    hub.answers.push(listed);
-    act(() => root.render(<Health onToggleSidebar={() => {}} />));
-    await flush();
+    expect(host.querySelector('[data-testid="health-records-page"]')).not.toBeNull();
+    expect(location.pathname).toBe("/health");
+    const chatBtn = host.querySelector<HTMLButtonElement>('[data-testid="health-open-chat"]')!;
+    await act(async () => chatBtn.click());
     expect(location.pathname).toBe("/health/new");
   });
 

@@ -43,6 +43,8 @@ type AssistantClaudeMD struct {
 	// UrgentCall: the owner turned urgent calls on (docs/assistant/urgent-call.md): when to call and the "what counts
 	// as urgent" rules. nil adds nothing.
 	UrgentCall *UrgentCall
+	// HealthRecords: the private Health archive store is available and enabled, exposing health_* tools.
+	HealthRecords bool
 }
 
 // UrgentCall is the urgent-call section of the assistant's instructions.
