@@ -95,7 +95,11 @@ func (h *Hub) fileThumb(w http.ResponseWriter, r *http.Request, m *Machine) {
 		return
 	}
 	w.Header().Set("ETag", fmt.Sprintf("%q", out.ETag))
-	w.Header().Set("Cache-Control", "private, max-age=86400")
+	thumbCache := "private, max-age=86400"
+	if signedURLOf(r.Context()) {
+		thumbCache = signedNoStoreHeader
+	}
+	w.Header().Set("Cache-Control", thumbCache)
 	if out.NotModified {
 		w.WriteHeader(http.StatusNotModified)
 		return

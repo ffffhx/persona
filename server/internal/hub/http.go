@@ -216,7 +216,17 @@ func (h *Hub) auth(next http.Handler) http.Handler {
 			limited = false // the member that passed it on keeps the count (peer_http.go memberForward)
 		}
 		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if tok == "" {
+		wsSubTok, r2, hasWSSubTok := extractWSSubprotocolToken(r)
+		if hasWSSubTok {
+			r = r2
+			if tok == "" {
+				tok = wsSubTok
+			}
+		}
+		signedAuth := false
+		if tok == "" && hasQueryParam(r.URL.RawQuery, urlSignParam) {
+			signedAuth = true
+		} else if tok == "" && !hasWSSubTok {
 			tok = r.URL.Query().Get("token")
 		}
 		// An extension's token that fails counts in a bucket of its own, which gates extensions' tokens only: never the
@@ -242,7 +252,14 @@ func (h *Hub) auth(next http.Handler) http.Handler {
 		}
 		var p principal
 		var ok, sure bool
-		if ext {
+		if signedAuth {
+			var err error
+			if p, ok, err = h.verifySignedURL(r); err != nil {
+				retryAfter(w, 5*time.Second)
+				h.securityError(w, r, http.StatusServiceUnavailable, codeTokenStoreUnavailable, 0)
+				return
+			}
+		} else if ext {
 			p, ok, p.extOpens, p.extScope, sure = h.authorizeExtension(r.Context(), tok, r)
 		} else {
 			var err error
@@ -339,15 +356,25 @@ func (h *Hub) auth(next http.Handler) http.Handler {
 			writeErr(w, http.StatusForbidden, errors.New(msg))
 			return
 		}
-		r = r.WithContext(context.WithValue(r.Context(), principalKey{}, p))
+		ctx := context.WithValue(r.Context(), principalKey{}, p)
+		if signedAuth {
+			ctx = context.WithValue(ctx, signedURLKey{}, true)
+		}
+		r = r.WithContext(ctx)
 		if p.PairHash != "" && r.URL.Path == "/api/v1/ws" {
 			ctx, cancel := h.pairContext(r.Context(), p)
 			defer cancel()
 			r = r.WithContext(ctx)
 		}
 		// API answers are live data: without this the phone's URLCache kept a copy of every page it pulled (megabytes,
-		// never read again). Images and media that may be cached set their own Cache-Control.
-		w.Header().Set("Cache-Control", "no-store")
+		// never read again). Images and media that may be cached set their own Cache-Control, unless authenticated by a
+		// short-lived signed URL.
+		if signedAuth {
+			w.Header().Set("Cache-Control", signedNoStoreHeader)
+			w = &signedNoStoreWriter{ResponseWriter: w}
+		} else {
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		h.observeClientRequest(next, w, r, p)
 	})
 }
@@ -649,7 +676,11 @@ func (h *Hub) sessionImage(w http.ResponseWriter, r *http.Request, m *Machine) {
 	if img.Mime != "" {
 		w.Header().Set("Content-Type", img.Mime)
 	}
-	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	imgCache := "private, max-age=31536000, immutable"
+	if signedURLOf(r.Context()) {
+		imgCache = signedNoStoreHeader
+	}
+	w.Header().Set("Cache-Control", imgCache)
 	_, _ = w.Write(data)
 }
 
@@ -664,7 +695,11 @@ func (h *Hub) sessionVisualization(w http.ResponseWriter, r *http.Request, m *Ma
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	vizCache := "private, max-age=31536000, immutable"
+	if signedURLOf(r.Context()) {
+		vizCache = signedNoStoreHeader
+	}
+	w.Header().Set("Cache-Control", vizCache)
 	_, _ = w.Write([]byte(html))
 }
 
@@ -1330,7 +1365,7 @@ func (h *Hub) serveWS(w http.ResponseWriter, r *http.Request) {
 	h.mu.Unlock()
 	defer h.wsHandlers.Done()
 	upgrade := &wsUpgrade{ResponseWriter: w}
-	conn, err := websocket.Accept(upgrade, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	conn, err := websocket.Accept(upgrade, r, &websocket.AcceptOptions{InsecureSkipVerify: true, Subprotocols: []string{wsAuthSubprotocol}})
 	if err != nil {
 		return
 	}

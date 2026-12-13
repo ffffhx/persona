@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -129,6 +130,22 @@ func httpParams(req assistantwire.HTTPRequest) any {
 	}
 }
 
+func relayQuery(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	parts := strings.Split(raw, "&")
+	kept := parts[:0]
+	for _, part := range parts {
+		key, _, _ := strings.Cut(part, "=")
+		if decoded, err := url.QueryUnescape(key); err == nil && (decoded == "token" || decoded == urlSignParam) {
+			continue
+		}
+		kept = append(kept, part)
+	}
+	return strings.Join(kept, "&")
+}
+
 func (h *Hub) relayHTTP(w http.ResponseWriter, r *http.Request, id string, send, admin bool) {
 	body, err := readRelayed(w, r)
 	if err != nil {
@@ -136,7 +153,7 @@ func (h *Hub) relayHTTP(w http.ResponseWriter, r *http.Request, id string, send,
 		return
 	}
 	defer memtrim.AfterLarge(len(body)) // a large upload's buffers go back to the system after it
-	req := assistantwire.HTTPRequest{Method: r.Method, Path: r.URL.EscapedPath(), Query: r.URL.RawQuery, Header: map[string][]string{}, Body: body}
+	req := assistantwire.HTTPRequest{Method: r.Method, Path: r.URL.EscapedPath(), Query: relayQuery(r.URL.RawQuery), Header: map[string][]string{}, Body: body}
 	for k, v := range r.Header {
 		if !hopHeaders[k] && k != "Authorization" && k != "Cookie" { // the hub's credentials stay with the hub
 			req.Header[k] = v
@@ -227,6 +244,9 @@ func (h *Hub) relayHTTP(w http.ResponseWriter, r *http.Request, id string, send,
 		if !hopHeaders[http.CanonicalHeaderKey(k)] {
 			w.Header()[http.CanonicalHeaderKey(k)] = v
 		}
+	}
+	if signedURLOf(r.Context()) {
+		w.Header().Set("Cache-Control", signedNoStoreHeader)
 	}
 	if res.Status >= http.StatusBadRequest && strings.HasPrefix(r.URL.Path, "/api/v1/machines/") && strings.HasSuffix(r.URL.Path, "/deploy") {
 		res.Body = localizedDeploymentError(h.requestLang(r), res.Body)

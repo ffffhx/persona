@@ -55,8 +55,9 @@ type principal struct {
 	extHash string
 	extAt   time.Time
 	// extOpens, extScope: an extension's token opens the request's route (the manager said), else the scope it lacks.
-	extOpens bool
-	extScope string
+	extOpens         bool
+	extScope         string
+	registeredDevice bool
 }
 
 type principalKey struct{}
@@ -182,7 +183,7 @@ func (h *Hub) lookupToken(ctx context.Context, tok string) (principal, bool, err
 		}
 		c = cachedToken{at: time.Now(), used: time.Now()}
 		if dt != nil {
-			c.p = &principal{ID: dt.ID, Name: dt.Name, Role: dt.Role, Kind: dt.Kind, Machine: dt.MachineID}
+			c.p = &principal{ID: dt.ID, Name: dt.Name, Role: dt.Role, Kind: dt.Kind, Machine: dt.MachineID, registeredDevice: true}
 		}
 		t.mu.Lock()
 		if c.p != nil && t.isRevoked(c.p.ID) {
@@ -315,6 +316,7 @@ func (h *Hub) picksFreeText(id string, r proto.Resolution) bool {
 }
 
 func (h *Hub) tokenRoutes(api *http.ServeMux) {
+	api.HandleFunc("POST /api/v1/auth/url-sign", h.handleURLSign)
 	// Trade the caller's credential for a device token. kind "watch" gets an answer-only one; kind "link" a
 	// persona-link credential for the link machine named in "machine" (link.go). A browser signing in again names its
 	// earlier credential in "replaces", and that one is revoked once the new one is made, when it is a web one: a
@@ -490,6 +492,7 @@ func (h *Hub) revoked(id string) {
 	}
 	// Registration holds h.mu while checking t.mu; release t.mu before taking h.mu.
 	t.mu.Unlock()
+	h.invalidateSignedDevice(id)
 	h.mu.Lock()
 	for deviceID, r := range h.phoneTools {
 		if deviceID == id || r.CredentialID == id {

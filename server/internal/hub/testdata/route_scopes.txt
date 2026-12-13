@@ -445,6 +445,7 @@ assistant.ask        POST /api/v1/assistant/conversations/{id}/stop
 -                    POST /api/v1/auth/password/finish
 -                    POST /api/v1/auth/password/start
 -                    POST /api/v1/auth/tokens
+-                    POST /api/v1/auth/url-sign
 -                    POST /api/v1/bots/feishu/pair
 -                    POST /api/v1/bots/feishu/test
 -                    POST /api/v1/channels/{id}/bind
