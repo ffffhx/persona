@@ -6,6 +6,8 @@
 package quota
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -186,7 +188,7 @@ func Do(ctx context.Context, client *http.Client, base, key string, r Request) (
 		return Response{}, err
 	}
 	for k, v := range r.Headers {
-		if strings.EqualFold(k, "host") {
+		if ignoredRequestHeader(k) {
 			continue
 		}
 		req.Header.Set(k, put(v))
@@ -198,7 +200,7 @@ func Do(ctx context.Context, client *http.Client, base, key string, r Request) (
 	c := *client
 	origin := target.Scheme + "://" + strings.ToLower(target.Host)
 	c.CheckRedirect = func(next *http.Request, via []*http.Request) error {
-		if next.URL.Scheme+"://"+strings.ToLower(next.URL.Host) != origin {
+		if next.URL.Scheme+"://"+strings.ToLower(next.URL.Host) != origin || next.URL.User != nil {
 			return errors.New("网关把请求转到了别的地址，没有跟过去")
 		}
 		if len(via) >= 5 {
@@ -211,21 +213,84 @@ func Do(ctx context.Context, client *http.Client, base, key string, r Request) (
 		return Response{}, errors.New(takeKey(err.Error(), key))
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, ResponseBodyMost+1))
+	data, decompressed, err := readResponseBody(resp, key)
 	if err != nil {
 		return Response{}, err
 	}
-	if len(data) > ResponseBodyMost {
-		return Response{}, errors.New("网关的回答太大")
-	}
 	out := Response{Status: resp.StatusCode, Headers: map[string][]string{}}
 	for k, vs := range resp.Header {
+		if decompressed && (strings.EqualFold(k, "Content-Encoding") || strings.EqualFold(k, "Content-Length")) {
+			continue
+		}
 		for _, v := range vs {
 			out.Headers[k] = append(out.Headers[k], takeKey(v, key))
 		}
 	}
 	out.Body = takeKey(string(data), key)
 	return out, nil
+}
+
+// ignoredRequestHeader reports plugin-supplied headers that must not be forwarded because they override routing
+// (Host), disable transparent gzip decoding or negotiate uninspectable encodings (Accept-Encoding), or allow
+// partial-response slicing around key redaction (Range / If-Range).
+func ignoredRequestHeader(name string) bool {
+	return strings.EqualFold(name, "host") ||
+		strings.EqualFold(name, "accept-encoding") ||
+		strings.EqualFold(name, "range") ||
+		strings.EqualFold(name, "if-range")
+}
+
+func responseEncodings(h http.Header) []string {
+	var out []string
+	for _, raw := range h.Values("Content-Encoding") {
+		for _, part := range strings.Split(raw, ",") {
+			enc := strings.ToLower(strings.TrimSpace(part))
+			if enc == "" || enc == "identity" {
+				continue
+			}
+			out = append(out, enc)
+		}
+	}
+	return out
+}
+
+func readResponseBody(resp *http.Response, key string) ([]byte, bool, error) {
+	encodings := responseEncodings(resp.Header)
+	if len(encodings) == 1 && (encodings[0] == "gzip" || encodings[0] == "x-gzip") {
+		var first [1]byte
+		n, err := io.ReadFull(resp.Body, first[:])
+		if n == 0 && err == io.EOF {
+			return nil, true, nil
+		}
+		if err != nil {
+			return nil, false, errors.New(takeKey(err.Error(), key))
+		}
+		src := io.MultiReader(bytes.NewReader(first[:n]), resp.Body)
+		gz, err := gzip.NewReader(io.LimitReader(src, ResponseBodyMost+(1<<20)))
+		if err != nil {
+			return nil, false, errors.New(takeKey(err.Error(), key))
+		}
+		defer gz.Close()
+		data, err := io.ReadAll(io.LimitReader(gz, ResponseBodyMost+1))
+		if err != nil {
+			return nil, false, errors.New(takeKey(err.Error(), key))
+		}
+		if len(data) > ResponseBodyMost {
+			return nil, false, errors.New("网关的回答太大")
+		}
+		return data, true, nil
+	}
+	if len(encodings) > 0 && key != "" {
+		return nil, false, errors.New(takeKey(fmt.Sprintf("unsupported response content-encoding %q", strings.Join(encodings, ", ")), key))
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, ResponseBodyMost+1))
+	if err != nil {
+		return nil, false, errors.New(takeKey(err.Error(), key))
+	}
+	if len(data) > ResponseBodyMost {
+		return nil, false, errors.New("网关的回答太大")
+	}
+	return data, false, nil
 }
 
 // takeKey replaces key in s with KeyPlaceholder, both as written and as escaped in a URL: a key in the query of a
