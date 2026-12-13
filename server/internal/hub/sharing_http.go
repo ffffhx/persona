@@ -237,6 +237,7 @@ func (h *Hub) forwardShareManagement(w http.ResponseWriter, r *http.Request) {
 func (h *Hub) shareRelay(w http.ResponseWriter, r *http.Request, id string, c devicewire.Caller, a *devicewire.ShareAuthority, body []byte, public bool) {
 	query := r.URL.Query()
 	query.Del("token")
+	query.Del(urlSignParam)
 	query.Del("manager")
 	req := assistantwire.HTTPRequest{Method: r.Method, Path: r.URL.EscapedPath(), Query: query.Encode(), Body: body, Caller: &c, ShareAuthority: a, Header: map[string][]string{"Content-Type": {"application/json"}, assistantwire.RoleHeader: {c.Kind}, "Accept-Language": {string(h.requestLang(r))}}}
 	if c.Kind == "admin" {
