@@ -576,12 +576,15 @@ export const Composer = memo(function Composer({
   // A row of the + / @ panel: a session goes with the message as a quote, not as text (PromptItems.quote), a workspace as
   // a context the hub fills in; a file as `@path `. In place of the typed @ token (`at`), or at the caret from the +.
   const pickRow = (r: MentionRow, at: MentionToken | null) => {
-    if (r.kind === "session" || r.kind === "workspace" || r.kind === "skill") {
+    if (r.kind === "session" || r.kind === "workspace" || r.kind === "skill" || r.kind === "direction") {
       if (r.kind === "session") {
         const q = sessionQuote(r.session);
         addContext(draftKey, newContext("context", q.title, q.url, q.text));
       } else if (r.kind === "skill") {
         addContext(draftKey, skillContext(r.skill));
+      } else if (r.kind === "direction") {
+        const d = r.toContext();
+        addContext(draftKey, { ...newContext(d.kind, d.title, d.url, d.text), attrs: d.attrs });
       } else {
         const w = workspaceContext(r.workspace, (id) => machineWithHub(id, getState().machines));
         addContext(draftKey, { ...newContext("workspace", w.title, w.url, w.text), attrs: w.attrs });
@@ -819,7 +822,7 @@ export const Composer = memo(function Composer({
 
   const slashProps = { rows, active, onHover: setActive, onPick: pick, onClose: closeSlash, query, source: mention, machineId, within: box };
   const commandPalette = () => <SlashPalette {...slashProps} active={Math.min(active, Math.max(rows.length - 1, 0))} />;
-  const MentionPanel = mention?.skills ? AssistantComposerPanel : ComposerPanel;
+  const MentionPanel = mention?.skills || mention?.directions ? AssistantComposerPanel : ComposerPanel;
   return (
     <div
       ref={box}

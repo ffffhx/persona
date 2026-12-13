@@ -5,10 +5,11 @@
 // PromptComposer.swift): files this chat's tools touched and the session's folder (a query with a slash browses that folder
 // on the session's computer: `src/` lists src), the hub's workspaces in the Persona assistant, other sessions. Picking a
 // folder keeps browsing, a file types `@path `, a workspace or a session becomes a context chip (Composer.tsx).
-import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type Ref } from "react";
+import { Fragment, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type Ref } from "react";
 import { api, enc } from "../../lib/api";
 import { BUSY_MOTION } from "../../lib/busy-motion";
 import type { FsListing } from "../../lib/files";
+import type { ContextRef } from "../../lib/links";
 import { browseTarget, byPrefix, displayTitle, nameMatches, otherSessions, relPath, sessionDetail, workspaceDetail, workspaceMatches, workspaceTitle } from "../../lib/mentions";
 import { machineWithHub } from "../../lib/mesh";
 import { modeTitle } from "../../lib/session-actions";
@@ -30,6 +31,8 @@ export interface MentionSource {
   files: () => string[];
   /** Offer the hub's workspaces (GET /workspaces): the Persona assistant, which works on any computer. */
   workspaces?: boolean;
+  /** Offer directions from this chat's Assistant, or the current Assistant when true. */
+  directions?: string | true;
   /** Execution catalog. Ordinary Agents use session-owned facts; environment changes invalidate visible rows. */
   skills?: SkillSource;
 }
@@ -37,6 +40,7 @@ export interface MentionSource {
 export type MentionRow =
   | { kind: "skill"; id: string; skill: MentionSkill }
   | { kind: "file"; id: string; name: string; detail: string; insert: string; dir: boolean }
+  | { kind: "direction"; id: string; name: string; detail: string; toContext: () => Pick<ContextRef, "kind" | "title" | "url" | "text" | "attrs"> }
   | { kind: "workspace"; id: string; name: string; detail: string; workspace: Workspace }
   | { kind: "session"; id: string; name: string; detail: string; session: Session };
 
@@ -52,6 +56,7 @@ export interface ComposerPanelHandle {
 
 type Entry = { kind: "action"; action: PanelAction; label: string; icon: IconName; hint?: string; checked?: boolean } | { kind: "row"; row: MentionRow };
 type PanelSkills = { rows: (query: string) => MentionRow[]; loading: boolean };
+type PanelDirections = { rows: (query: string) => MentionRow[] };
 
 const NO_SESSIONS: Record<string, Session[]> = {};
 const NO_MACHINES: Machine[] = [];
@@ -61,7 +66,7 @@ const EMPTY_PER_GROUP = 3;
 
 /** The rows for what is typed; the folder listings come from the session's computer (`/fs`), read once per folder while
  *  the panel is open. */
-export function useMentionRows(query: string, source: MentionSource | undefined, machineId: string | undefined, skills?: PanelSkills): { rows: MentionRow[]; loading: boolean } {
+export function useMentionRows(query: string, source: MentionSource | undefined, machineId: string | undefined, skills?: PanelSkills, directions?: PanelDirections): { rows: MentionRow[]; loading: boolean } {
   const sessions = useStore((s) => (source ? s.sessions : NO_SESSIONS));
   const machines = useStore((s) => (source ? s.machines : NO_MACHINES));
   const workspaces = useWorkspaces(Boolean(source?.workspaces));
@@ -128,6 +133,9 @@ export function useMentionRows(query: string, source: MentionSource | undefined,
     for (const e of [...byPrefix(top.filter((x) => x.dir), (x) => x.name, q), ...byPrefix(top.filter((x) => !x.dir), (x) => x.name, q)].slice(0, 12)) {
       out.push({ kind: "file", id: `top:${e.name}`, name: e.dir ? `${e.name}/` : e.name, detail: e.dir ? t("chat-composerpanel.folder") : t("chat-composerpanel.session_dir"), insert: `@${e.name}${e.dir ? "/" : " "}`, dir: e.dir });
     }
+    if (directions) {
+      out.push(...directions.rows(query));
+    }
     if (source.workspaces) {
       const name = (id: string) => machineWithHub(id, machines);
       for (const w of workspaceMatches(workspaces ?? [], q, name)) {
@@ -140,7 +148,7 @@ export function useMentionRows(query: string, source: MentionSource | undefined,
     // A large skill inventory must not crowd the existing resource groups out of the empty panel.
     return (q.trim() ? out : firstOfEach(out)).slice(0, MAX_ROWS);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query, source, listing, sessions, cwd, files, workspaces, machines, skills?.rows]);
+  }, [query, source, listing, sessions, cwd, files, workspaces, machines, skills?.rows, directions?.rows]);
 
   return { rows, loading: Boolean((loading && !listing) || (source?.workspaces && workspaces === null) || skills?.loading) };
 }
@@ -183,6 +191,7 @@ export function ComposerPanel({
   onClose,
   handle,
   skills,
+  directions,
 }: {
   /** "plus": opened from the + with its own search box; "at": a typed @, filtered by `query`. */
   from: "plus" | "at";
@@ -201,13 +210,14 @@ export function ComposerPanel({
     row: (skill: MentionSkill, common: ComponentProps<"button">) => ReactNode;
     status?: ReactNode;
   };
+  directions?: PanelDirections;
 }) {
   const [search, setSearch] = useState("");
   const q = from === "plus" ? search : query;
-  const searchLabel = t("chat-composerpanel.search");
+  const searchLabel = t(source?.directions ? "chat-composerpanel.search_assistant" : "chat-composerpanel.search");
   const browsing = Boolean(source && browseTarget(q, source.cwd));
   const empty = !q.trim();
-  const { rows, loading } = useMentionRows(q, source, machineId, skills);
+  const { rows, loading } = useMentionRows(q, source, machineId, skills, directions);
 
   const entries = useMemo<Entry[]>(() => {
     const actions: Extract<Entry, { kind: "action" }>[] = [];
@@ -305,12 +315,21 @@ export function ComposerPanel({
     }
     const r = e.row;
     if (r.kind === "skill") return skills?.row(r.skill, common);
-    return (
+    const prev = i > 0 ? entries[i - 1] : undefined;
+    const showDirectionHeading = r.kind === "direction" && !(prev?.kind === "row" && prev.row.kind === "direction");
+    const button = (
       <button key={r.id} {...common} title={r.detail ? `${r.name} · ${r.detail}` : r.name} className="relative z-10 flex h-[44px] w-full items-center gap-2 rounded-[8px] px-[10px] text-left text-[14px] text-ink">
-        <Icon name={r.kind === "session" ? "chat" : r.kind === "workspace" || r.dir ? "folder" : "file"} size={16} className="shrink-0 text-ink-3" />
+        <Icon name={r.kind === "session" || r.kind === "direction" ? "chat" : r.kind === "workspace" || r.dir ? "folder" : "file"} size={16} className="shrink-0 text-ink-3" />
         <span className="min-w-0 truncate">{r.name}</span>
         {r.detail && <span className="ml-auto max-w-[min(240px,50%)] shrink-0 truncate pl-2 text-[12px] text-ink-3">{r.detail}</span>}
       </button>
+    );
+    if (!showDirectionHeading) return button;
+    return (
+      <Fragment key={r.id}>
+        <div data-composer-panel-heading className="flex h-6 items-center px-[10px] text-[12px] font-medium text-ink-3">{t("chat-composerpanel.directions")}</div>
+        {button}
+      </Fragment>
     );
   };
 

@@ -238,7 +238,7 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
   const fine = useFinePointer();
   const pendingScroll = useRef<HTMLDivElement>(null);
   const selectedLauncher = usePickedLauncher(NEW_CONVERSATION);
-  const mention = useMemo<MentionSource>(() => ({ self: "persona-new", files: () => [], workspaces: true,
+  const mention = useMemo<MentionSource>(() => ({ self: "persona-new", files: () => [], workspaces: true, directions: manager || true,
     skills: { manager, launcher: selectedLauncher, environment: assistant?.launcher ?? "" },
   }), [manager, selectedLauncher, assistant?.launcher]);
   const persona = usePersona();

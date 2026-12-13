@@ -363,8 +363,14 @@ export function getContexts(key: string): ContextRef[] {
 export function addContext(key: string, ref: ContextRef) {
   if (conversationKeyDeleted(key)) return;
   const cur = getContexts(key);
-  // the same passage of the same page once
-  if (cur.some((c) => ref.kind === "skill" ? c.kind === "skill" && c.attrs?.ref === ref.attrs?.ref : c.url === ref.url && c.text === ref.text && c.kind === ref.kind)) return;
+  // the same passage of the same page once; a direction reference and its linked session keep distinct identities
+  if (cur.some((c) => {
+    if (ref.kind === "skill") return c.kind === "skill" && c.attrs?.ref === ref.attrs?.ref;
+    if (ref.kind === "context" && (c.attrs?.direction_id || ref.attrs?.direction_id)) {
+      return c.kind === ref.kind && c.url === ref.url && c.attrs?.direction_id === ref.attrs?.direction_id;
+    }
+    return c.url === ref.url && c.text === ref.text && c.kind === ref.kind;
+  })) return;
   pending.set(key, [...cur, ref]);
   emitContexts();
 }

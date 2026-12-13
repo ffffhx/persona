@@ -153,6 +153,11 @@ export function useDirectionNames(key: string): ReadonlyMap<string, string> {
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
+/** Reads the cached direction names without issuing any network request (used by lazy composer mentions). */
+export function useCachedDirectionNames(): ReadonlyMap<string, string> {
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+
 /** The direction name of one conversation, or undefined when it leads none (or the names are not in yet): what its page's
  *  header calls a leader conversation, as the sidebar's row does. Reads what the tree or the sidebar asked for, asks for
  *  nothing itself. */
