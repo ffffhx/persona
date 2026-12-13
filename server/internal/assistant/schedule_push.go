@@ -132,7 +132,7 @@ func (s *Service) quietTaskTurn(ctx context.Context, machine, session string) bo
 	if !known {
 		return false // which conversation is the main one is not known: mirrored as ever
 	}
-	return ok && assistantwire.QuietTaskFinish(sess, main)
+	return ok && quietTaskFinish(sess, main)
 }
 
 // quietScheduledInput: sess's turn that just ended normally was started by an asked scheduled input and carries
@@ -143,11 +143,11 @@ func (s *Service) quietScheduledInput(ctx context.Context, machine string, sess 
 		return false
 	}
 	main, known := s.knownMain(ctx)
-	if !known || !assistantwire.QuietTaskFinish(sess, main) {
+	if !known || !quietTaskFinish(sess, main) {
 		return false
 	}
 	items, read := s.lastTurnItems(ctx, machine, sess.SessionID)
-	if !read || !quietTurnItems(items) {
+	if !read || !quietTurnItemsForSession(items, sess) {
 		return false // an old or unavailable node cannot prove this answer belongs to a quiet input
 	}
 	// A completion callback may run after another turn started: the items read must be of the session the caller
@@ -184,6 +184,29 @@ func (s *Service) askedTaskPostsInto(ctx context.Context, session string) bool {
 //   - a wake by a background task this turn did not start (one the user started earlier, a loop, a peer) is
 //     the user's result, not the patrol's. A wake by a task the turn launched stays the patrol's.
 func quietTurnItems(items []proto.Item) bool {
+	return quietTurnItemsWith(items, false)
+}
+
+func quietTurnItemsForSession(items []proto.Item, sess proto.Session) bool {
+	return quietTurnItemsWith(items, sessionOmitsTurnDuration(sess))
+}
+
+func quietTaskFinish(sess proto.Session, main string) bool {
+	if assistantwire.QuietTaskFinish(sess, main) {
+		return true
+	}
+	return sessionOmitsTurnDuration(sess) && (main == "" || sess.SessionID != main) && assistantwire.NormalFinish(sess)
+}
+
+func sessionOmitsTurnDuration(sess proto.Session) bool {
+	if sess.Agent == "agy" || sess.Agent == "antigravity" {
+		return true
+	}
+	return sess.SourceKind == proto.SourceRuntime &&
+		(sess.SourceInstanceID == "agy" || strings.HasPrefix(sess.SourceInstanceID, "agy-"))
+}
+
+func quietTurnItemsWith(items []proto.Item, allowToolOnlyWithoutDuration bool) bool {
 	start := -1
 	for i := len(items) - 1; i >= 0; i-- {
 		if it := items[i]; it.Role == "user" && it.Kind == proto.KindText && !it.Queued && !it.Wake && strings.TrimSpace(it.Text) != "" {
@@ -194,7 +217,9 @@ func quietTurnItems(items []proto.Item) bool {
 	if start < 0 || !askedScheduledSource(prompts.ItemSource(items[start])) {
 		return false
 	}
-	answered, worked := false, false
+	answered, worked, completedTool := false, false, false
+	var pendingTools map[string]struct{}
+	untrackedPending := 0
 	for i := start + 1; i < len(items); i++ {
 		it := items[i]
 		switch {
@@ -210,11 +235,29 @@ func quietTurnItems(items []proto.Item) bool {
 			answered = true
 		case it.Role == "assistant" && it.Kind == proto.KindToolUse:
 			worked = true
+			if it.ToolUseID != "" {
+				if pendingTools == nil {
+					pendingTools = map[string]struct{}{}
+				}
+				pendingTools[it.ToolUseID] = struct{}{}
+			} else {
+				untrackedPending++
+			}
+		case it.Kind == proto.KindToolResult:
+			completedTool = true
+			if it.ToolUseID != "" {
+				delete(pendingTools, it.ToolUseID)
+			} else if untrackedPending > 0 {
+				untrackedPending--
+			}
 		case it.Kind == turnDurationKind && worked:
 			answered = true
 		}
 	}
-	return answered
+	if answered {
+		return true
+	}
+	return allowToolOnlyWithoutDuration && worked && completedTool && len(pendingTools) == 0 && untrackedPending == 0
 }
 
 // turnDurationKind is the item kind of a turn's end as the transcript readers write it (transcript.go and codex.go:

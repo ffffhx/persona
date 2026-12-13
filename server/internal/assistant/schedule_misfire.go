@@ -71,9 +71,50 @@ func expiredCatchup(t *Task, due, now time.Time, reason string) ScheduleRun {
 	return ScheduleRun{Kind: t.kind(), RefID: t.ID, Title: t.label(), Due: due.UTC(), At: now.UTC(), Status: runSkipped, Error: reason, of: t.LastRun}
 }
 
+const (
+	codeRuntimeAway               = "runtime_away"
+	catchupRuntimeAwayMaxAttempts = 4
+)
+
+func catchupRuntimeAwayBackoff(attempt int) time.Duration {
+	if attempt <= 1 {
+		return catchupSpacing
+	}
+	shift := min(attempt-1, 3)
+	return catchupSpacing << shift
+}
+
+func (sc *schedule) catchupAwayWaitingLocked(id string, due, now time.Time) bool {
+	st, ok := sc.catchupAway[id]
+	if !ok {
+		return false
+	}
+	if !st.due.Equal(due) {
+		delete(sc.catchupAway, id)
+		return false
+	}
+	return now.Before(st.retryAt)
+}
+
+func (s *Service) clearCatchupAway(id string) {
+	s.sched.mu.Lock()
+	delete(s.sched.catchupAway, id)
+	s.sched.mu.Unlock()
+}
+
 // deferUnstarted covers the race where connectivity changes after runDue took its snapshot,
 // or a busy launcher explicitly refused admission. An accepted or ambiguous send never enters here.
 func (s *Service) deferUnstarted(ctx context.Context, original Task, due, admitted time.Time) bool {
+	return s.deferUnstartedWithBackoff(ctx, original, due, admitted, false)
+}
+
+// deferCatchupRuntimeAway re-queues a catch-up occurrence when a runtime is momentarily away
+// right after machine wake, using bounded exponential backoff within CatchupDeadline.
+func (s *Service) deferCatchupRuntimeAway(ctx context.Context, original Task, due, admitted time.Time) bool {
+	return s.deferUnstartedWithBackoff(ctx, original, due, admitted, true)
+}
+
+func (s *Service) deferUnstartedWithBackoff(ctx context.Context, original Task, due, admitted time.Time, runtimeAway bool) bool {
 	loc := s.location(ctx)
 	sc, err := s.lockedSchedule(ctx)
 	if err != nil {
@@ -96,14 +137,41 @@ func (s *Service) deferUnstarted(ctx context.Context, original Task, due, admitt
 		end = next
 	}
 	if !admitted.Before(end) {
+		delete(sc.catchupAway, t.ID)
 		sc.mu.Unlock()
 		return false
+	}
+	var awayState catchupAwayState
+	if runtimeAway {
+		prev := sc.catchupAway[t.ID]
+		attempts := 1
+		if prev.due.Equal(due) {
+			attempts = prev.attempts + 1
+		}
+		if attempts > catchupRuntimeAwayMaxAttempts {
+			delete(sc.catchupAway, t.ID)
+			sc.mu.Unlock()
+			return false
+		}
+		retryAt := admitted.Add(catchupRuntimeAwayBackoff(attempts)).UTC()
+		if !retryAt.Before(end) {
+			delete(sc.catchupAway, t.ID)
+			sc.mu.Unlock()
+			return false
+		}
+		awayState = catchupAwayState{due: due.UTC(), attempts: attempts, retryAt: retryAt}
 	}
 	t.CatchupDeadline, t.ScheduledFor = end.UTC(), due.UTC()
 	t.ended("pending_catchup", "", admitted)
 	tasks := slices.Clone(sc.tasks)
 	tasks[i] = t
 	err = s.saveLocked(sc, tasks)
+	if err == nil && runtimeAway {
+		if sc.catchupAway == nil {
+			sc.catchupAway = map[string]catchupAwayState{}
+		}
+		sc.catchupAway[t.ID] = awayState
+	}
 	sc.mu.Unlock()
 	if err != nil {
 		return false

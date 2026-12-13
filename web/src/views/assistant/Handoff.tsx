@@ -66,7 +66,7 @@ export interface PlannedHandoff {
 
 export function taskHandoffs(todo: Todo | undefined, planned: PlannedHandoff | undefined, wake: HandoffWake, plans: Record<string, TaskPlan>, loaded = true, pending = false): Handoff[] {
   const baseKey = (todo?.id ?? planned?.todoId) ? `todo:${todo?.id ?? planned?.todoId}` : (planned?.key ?? "task");
-  const started = (todo?.agents ?? []).filter((a) => !a.start_error);
+  const started = (todo?.agents ?? []).filter((a) => !a.start_error && !a.released_at);
   const at = (a: { linked_at: string }) => Date.parse(a.linked_at) || 0;
   const first = Math.min(...started.map(at));
   const shown = started.filter((a) => at(a) - first <= SAME_HANDOFF_MS);

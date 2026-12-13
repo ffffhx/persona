@@ -113,6 +113,16 @@ describe("hand-off cards", () => {
     expect(cards().map((c) => c.getAttribute("data-handoff-card"))).toEqual([`example-computer/${agent.session_id}`]);
   });
 
+  it("ignores released agents so continues rework shows the new active Agent instead of sticking to the old one", async () => {
+    const rework: Session = { ...agent, session_id: "rework-agent", title: "Rework Agent" };
+    const todo = linked("example-task", "Example task", [agent, rework]);
+    todo.agents![0]!.released_at = "2026-11-10T08:30:00Z";
+    todo.agents![1]!.linked_at = "2026-11-10T09:00:00Z";
+    await show({ id: "task-event", conversation, at, kind: "task", ref: "example-task" }, [todo], [agent, rework]);
+    expect(cards().map((c) => c.getAttribute("data-handoff-card"))).toEqual(["example-computer/rework-agent"]);
+    expect(cards()[0]!.textContent).toContain("Rework Agent");
+  });
+
   it("before its Agent is up the card is the task's: starting, and it opens the to-do", async () => {
     await show({ id: "task-event", conversation, at, kind: "task", ref: "example-task" }, [linked("example-task", "Example task", [])], []);
     const [card] = cards();
