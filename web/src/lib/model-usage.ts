@@ -1,5 +1,47 @@
-// Per-model token aggregation, tier classification, and Today vs Yesterday comparison for the Machines page Token card.
+// Per-model token aggregation, tier classification, and Today vs Yesterday / 7d / 30d breakdown for the Machines page Token card.
+import { api } from "./api";
+import { withManager } from "./manager-choice";
 import { addTokens, hitRate, totalTokens, type UsageCard, type UsageShare, type UsageTokens } from "./tokens";
+
+export type TokenCardRange = "today" | "7d" | "30d";
+export const TOKEN_CARD_RANGES: readonly TokenCardRange[] = ["today", "7d", "30d"];
+
+export interface UsageRangeMachine extends UsageTokens {
+  id: string;
+  name: string;
+  hub?: boolean;
+}
+
+export interface UsageRangeModel extends UsageTokens {
+  name: string;
+  hub?: boolean;
+  previous?: UsageTokens;
+}
+
+export interface UsageRangeDay extends UsageTokens {
+  /** Calendar date in the hub's configured user timezone (YYYY-MM-DD). */
+  date: string;
+  models?: UsageShare[];
+}
+
+/** GET /api/v1/metrics/usage?range=today|7d|30d. */
+export interface UsageRangeSummary {
+  range: TokenCardRange;
+  days: number;
+  zone: string;
+  stored?: boolean;
+  active_days: number;
+  total: UsageTokens;
+  previous_total?: UsageTokens;
+  machines: UsageRangeMachine[];
+  models: UsageRangeModel[];
+  daily: UsageRangeDay[];
+}
+
+export async function fetchMetricsUsageRange(range: TokenCardRange, manager?: string): Promise<UsageRangeSummary> {
+  const res = await api<{ usage: UsageRangeSummary }>(withManager(`/metrics/usage?range=${range}`, manager));
+  return res.usage;
+}
 
 export type ModelFamily = "agy-neon" | "agy-carbon" | "agy-flash" | "agy" | "codex" | "deepseek" | "claude" | "other";
 
@@ -173,4 +215,83 @@ export function formatDeltaPercent(ratio: number | null | undefined): string | n
   const pct = Math.round(ratio * 100);
   if (pct > 0) return `+${pct}%`;
   return `${pct}%`;
+}
+
+/** Convert a UsageRangeSummary's models into ModelBreakdownRow[] for the shared per-model list UI. */
+export function buildRangeModelRows(summary: UsageRangeSummary): {
+  total: number;
+  previousTotal: number;
+  hasPrevious: boolean;
+  totalDeltaRatio: number | null | undefined;
+  hubModels: Set<string>;
+  models: ModelBreakdownRow[];
+} {
+  const total = totalTokens(summary.total);
+  const previousTotal = summary.previous_total ? totalTokens(summary.previous_total) : 0;
+  const hasPrevious = summary.previous_total !== undefined && previousTotal > 0;
+  const hubModels = new Set<string>();
+  const models: ModelBreakdownRow[] = [];
+
+  for (const m of summary.models ?? []) {
+    const key = m.name.trim() || "unknown";
+    if (m.hub) hubModels.add(key);
+    const currTotal = totalTokens(m);
+    const prevTotal = m.previous ? totalTokens(m.previous) : undefined;
+    if (currTotal <= 0 && (!hasPrevious || (prevTotal ?? 0) <= 0)) continue;
+    models.push({
+      model: key,
+      classification: classifyModel(key),
+      today: m,
+      todayTotal: currTotal,
+      share: total > 0 ? currTotal / total : 0,
+      hitRate: hitRate(m),
+      yesterday: hasPrevious ? (m.previous ?? {}) : undefined,
+      yesterdayTotal: hasPrevious ? (prevTotal ?? 0) : undefined,
+      deltaRatio: hasPrevious ? deltaRatio(currTotal, prevTotal ?? 0) : undefined,
+    });
+  }
+
+  models.sort((a, b) => {
+    if (b.todayTotal !== a.todayTotal) return b.todayTotal - a.todayTotal;
+    const by = b.yesterdayTotal ?? 0;
+    const ay = a.yesterdayTotal ?? 0;
+    if (by !== ay) return by - ay;
+    return a.model.localeCompare(b.model);
+  });
+
+  return {
+    total,
+    previousTotal,
+    hasPrevious,
+    totalDeltaRatio: hasPrevious ? deltaRatio(total, previousTotal) : undefined,
+    hubModels,
+    models,
+  };
+}
+
+/** Convert a single day's models from UsageRangeDay into ModelBreakdownRow[]. */
+export function buildDayModelRows(day: UsageRangeDay): ModelBreakdownRow[] {
+  const dayTot = totalTokens(day);
+  const rows: ModelBreakdownRow[] = [];
+  for (const m of day.models ?? []) {
+    const key = m.name.trim() || "unknown";
+    const t = totalTokens(m);
+    if (t <= 0) continue;
+    rows.push({
+      model: key,
+      classification: classifyModel(key),
+      today: m,
+      todayTotal: t,
+      share: dayTot > 0 ? t / dayTot : 0,
+      hitRate: hitRate(m),
+    });
+  }
+  rows.sort((a, b) => (b.todayTotal !== a.todayTotal ? b.todayTotal - a.todayTotal : a.model.localeCompare(b.model)));
+  return rows;
+}
+
+/** Compact "MM-DD" display from an ISO date "YYYY-MM-DD". */
+export function shortMonthDay(date: string): string {
+  const m = /^\d{4}-(\d{2}-\d{2})$/.exec(date);
+  return m ? m[1]! : date;
 }

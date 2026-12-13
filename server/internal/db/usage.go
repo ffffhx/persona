@@ -205,6 +205,45 @@ func (d *DB) UsageByMachineModel(ctx context.Context, from, to time.Time) ([]Usa
 	return out, rows.Err()
 }
 
+// UsageSpanModelRow is one span, machine, and model's summed tokens over a span boundary list.
+type UsageSpanModelRow struct {
+	Span       int
+	Machine    string
+	Model      string
+	Input      int64
+	CacheWrite int64
+	CacheRead  int64
+	Output     int64
+	Requests   int
+}
+
+// UsageSpansByMachineModel sums every machine's rows into the spans between bounds (in time order:
+// a span is [bounds[i], bounds[i+1])), grouped by span, machine_id, and model.
+func (d *DB) UsageSpansByMachineModel(ctx context.Context, bounds []time.Time) ([]UsageSpanModelRow, error) {
+	if len(bounds) < 2 {
+		return nil, nil
+	}
+	rows, err := d.pool.Query(ctx, `SELECT width_bucket(ts, $1::timestamptz[]) - 1, machine_id, model,
+			sum(input)::bigint, sum(cache_write)::bigint, sum(cache_read)::bigint, sum(output)::bigint, sum(requests)::bigint
+		FROM machine_usage WHERE ts >= $2 AND ts < $3
+		GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`, bounds, bounds[0], bounds[len(bounds)-1])
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []UsageSpanModelRow
+	for rows.Next() {
+		var r UsageSpanModelRow
+		var req int64
+		if err := rows.Scan(&r.Span, &r.Machine, &r.Model, &r.Input, &r.CacheWrite, &r.CacheRead, &r.Output, &req); err != nil {
+			return nil, err
+		}
+		r.Requests = int(req)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // UsageBy is how UsageSpans splits a span's tokens: every machine's and agent's together, or by machine, or by agent.
 type UsageBy int
 

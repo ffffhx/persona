@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Machine, MachineMetrics } from "../lib/types";
 import type { UsageCard } from "../lib/tokens";
+import type { UsageRangeSummary } from "../lib/model-usage";
 import { chooseManager, resetManagerChoice } from "../lib/manager-choice";
 import { currentRoster, resetRoster, setRoster } from "../lib/managers";
 
@@ -29,6 +30,7 @@ const { Machines } = await import("./Machines");
 let replies: number[] = [];
 let posts: string[] = [];
 let metricsReplies: Record<string, MachineMetrics[] | { machines: MachineMetrics[]; hub_usage?: UsageCard } | number> = {};
+let usageRangeReplies: Record<string, UsageRangeSummary | number> = {};
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "Content-Type": "application/json" } });
 function hub(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const path = String(input).split("?")[0]!;
@@ -36,6 +38,12 @@ function hub(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   if (path.endsWith("/confirm") || path.endsWith("/reject")) return Promise.resolve(json({ ok: true }));
   if (path.endsWith("/reconnect")) return Promise.resolve(json({ ok: true }));
   if (path === "/api/v1/managers" && currentRoster()) return Promise.resolve(json(currentRoster()));
+  if (path === "/api/v1/metrics/usage") {
+    const reply = usageRangeReplies[String(input)];
+    if (typeof reply === "number") return Promise.resolve(json({ error: "unavailable" }, reply));
+    if (reply) return Promise.resolve(json({ usage: reply }));
+    return Promise.resolve(json({ error: "not found" }, 404));
+  }
   if (path !== "/api/v1/metrics") return Promise.resolve(json({ error: "not found" }, 404));
   const reply = metricsReplies[String(input)];
   const status = typeof reply === "number" ? reply : replies.length > 1 ? replies.shift()! : replies[0] ?? 200;
@@ -55,6 +63,7 @@ beforeEach(() => {
   resetRoster();
   resetManagerChoice();
   metricsReplies = {};
+  usageRangeReplies = {};
   fake.machines = [];
   fake.features = [];
   replies = [];
@@ -540,6 +549,133 @@ describe("Machines today's tokens", () => {
     const agyRow = host.querySelector('[data-model="gemini-4-neon-high"]');
     expect(agyRow?.textContent).toContain("AGY Neon");
     expect(agyRow?.textContent).not.toContain("Hub 后台");
+  });
+
+  it("switches between today, 7d, and 30d ranges and inspects a specific day's per-model breakdown", async () => {
+    fake.machines = [{ id: "mac", name: "HK22PR246R", online: true }];
+    metricsReplies = {
+      "/api/v1/metrics": [usage("mac", 110_000_000)],
+    };
+    usageRangeReplies["/api/v1/metrics/usage?range=7d"] = {
+      range: "7d",
+      days: 7,
+      zone: "Asia/Shanghai",
+      stored: true,
+      active_days: 2,
+      total: { in: 30_000_000, cache_read: 540_000_000, out: 30_000_000, req: 1200 },
+      previous_total: { in: 20_000_000, cache_read: 360_000_000, out: 20_000_000, req: 800 },
+      machines: [
+        { id: "mac", name: "HK22PR246R", in: 28_000_000, cache_read: 530_000_000, out: 28_000_000, req: 1100 },
+        { id: "__hub__", name: "", hub: true, in: 2_000_000, cache_read: 10_000_000, out: 2_000_000, req: 100 },
+      ],
+      models: [
+        {
+          name: "gemini-4-neon-high",
+          in: 28_000_000,
+          cache_read: 530_000_000,
+          out: 28_000_000,
+          req: 1100,
+          previous: { in: 20_000_000, cache_read: 360_000_000, out: 20_000_000, req: 800 },
+        },
+        { name: "deepseek-flash", hub: true, in: 2_000_000, cache_read: 10_000_000, out: 2_000_000, req: 100, previous: {} },
+      ],
+      daily: [
+        { date: "2026-12-08" },
+        { date: "2026-12-09" },
+        { date: "2026-12-10" },
+        { date: "2026-12-11" },
+        { date: "2026-12-12" },
+        {
+          date: "2026-12-13",
+          in: 20_000_000,
+          cache_read: 360_000_000,
+          out: 20_000_000,
+          req: 800,
+          models: [
+            { name: "gemini-4-neon-high", in: 19_000_000, cache_read: 355_000_000, out: 19_000_000, req: 750 },
+            { name: "deepseek-flash", in: 1_000_000, cache_read: 5_000_000, out: 1_000_000, req: 50 },
+          ],
+        },
+        {
+          date: "2026-12-14",
+          in: 10_000_000,
+          cache_read: 180_000_000,
+          out: 10_000_000,
+          req: 400,
+          models: [
+            { name: "gemini-4-neon-high", in: 9_000_000, cache_read: 175_000_000, out: 9_000_000, req: 350 },
+            { name: "deepseek-flash", in: 1_000_000, cache_read: 5_000_000, out: 1_000_000, req: 50 },
+          ],
+        },
+      ],
+    };
+    usageRangeReplies["/api/v1/metrics/usage?range=30d"] = {
+      range: "30d",
+      days: 30,
+      zone: "Asia/Shanghai",
+      stored: true,
+      active_days: 2,
+      total: { in: 30_000_000, cache_read: 540_000_000, out: 30_000_000, req: 1200 },
+      machines: [{ id: "mac", name: "HK22PR246R", in: 30_000_000, cache_read: 540_000_000, out: 30_000_000, req: 1200 }],
+      models: [{ name: "gemini-4-neon-high", in: 30_000_000, cache_read: 540_000_000, out: 30_000_000, req: 1200 }],
+      daily: Array.from({ length: 30 }, (_, i) => ({
+        date: `2026-11-${String(15 + i).padStart(2, "0")}`,
+        ...(i === 29 ? { in: 30_000_000, cache_read: 540_000_000, out: 30_000_000, req: 1200 } : {}),
+      })),
+    };
+
+    act(() => root.render(<Machines onToggleSidebar={() => {}} />));
+    await flush();
+
+    // Default is "today": no /metrics/usage call made yet.
+    expect(host.querySelector('[data-testid="machines-tokens"] h2')?.textContent).toBe("今天的 Token");
+    expect(vi.mocked(fetch).mock.calls.some(([u]) => String(u).includes("/metrics/usage"))).toBe(false);
+
+    // Switch to 7d.
+    const btn7d = host.querySelector<HTMLButtonElement>('[data-testid="machines-tokens-range"] [data-range="7d"]')!;
+    act(() => btn7d.click());
+    await flush();
+
+    const cardEl = host.querySelector('[data-testid="machines-tokens"]')!;
+    expect(cardEl.querySelector("h2")?.textContent).toBe("近 7 天 Token");
+    expect(cardEl.textContent).toContain("600M"); // total
+    expect(cardEl.textContent).toContain("300M"); // daily avg over 2 active days
+    expect(cardEl.textContent).toContain("2/7 天有数据");
+    expect(cardEl.querySelector('[data-testid="machines-tokens-prev"]')?.textContent).toContain("上个 7 天 400M");
+    expect(cardEl.querySelector('[data-testid="machines-tokens-prev"]')?.textContent).toContain("+50%");
+    expect(rows()).toEqual(["HK22PR246R586M", "Hub 后台14M"]);
+
+    const dayBars = cardEl.querySelectorAll<HTMLButtonElement>('[data-testid="machines-tokens-day-bar"]');
+    expect(dayBars).toHaveLength(7);
+
+    // Click 2026-12-13 bar to inspect that day's per-model breakdown.
+    const dec13Bar = cardEl.querySelector<HTMLButtonElement>('[data-date="2026-12-13"]')!;
+    act(() => dec13Bar.click());
+    expect(dec13Bar.getAttribute("aria-pressed")).toBe("true");
+    expect(cardEl.querySelector('[data-testid="machines-tokens-daily-readout"]')?.textContent).toContain("2026-12-13");
+    expect(cardEl.querySelector('[data-testid="machines-tokens-daily-readout"]')?.textContent).toContain("400M");
+    expect(cardEl.querySelector('[data-testid="machines-tokens-models"]')?.textContent).toContain("2026-12-13 当日按模型");
+    expect(cardEl.querySelector('[data-model="gemini-4-neon-high"]')?.textContent).toContain("393M");
+    expect(cardEl.querySelector('[data-model="deepseek-flash"]')?.textContent).toContain("Hub 后台");
+    expect(cardEl.querySelector('[data-model="deepseek-flash"]')?.textContent).toContain("7M");
+
+    // Clear selected day to return to 7d range summary.
+    const clearBtn = cardEl.querySelector<HTMLButtonElement>('[data-testid="machines-tokens-day-clear"]')!;
+    act(() => clearBtn.click());
+    expect(cardEl.querySelector('[data-testid="machines-tokens-models"]')?.textContent).toContain("按模型");
+    expect(cardEl.querySelector('[data-model="gemini-4-neon-high"]')?.textContent).toContain("586M");
+
+    // Switch to 30d.
+    const btn30d = host.querySelector<HTMLButtonElement>('[data-testid="machines-tokens-range"] [data-range="30d"]')!;
+    act(() => btn30d.click());
+    await flush();
+    expect(cardEl.querySelector("h2")?.textContent).toBe("近 30 天 Token");
+    expect(cardEl.querySelectorAll('[data-testid="machines-tokens-day-bar"]')).toHaveLength(30);
+
+    // Switch back to today.
+    const btnToday = host.querySelector<HTMLButtonElement>('[data-testid="machines-tokens-range"] [data-range="today"]')!;
+    act(() => btnToday.click());
+    expect(cardEl.querySelector("h2")?.textContent).toBe("今天的 Token");
   });
 });
 

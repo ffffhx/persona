@@ -288,6 +288,7 @@ machines.read        GET /api/v1/machines/{mid}/stat
 -                    GET /api/v1/managers
 -                    GET /api/v1/messaging
 -                    GET /api/v1/metrics
+-                    GET /api/v1/metrics/usage
 -                    GET /api/v1/model-config
 -                    GET /api/v1/model-config/providers/{id}/models
 -                    GET /api/v1/model-config/purposes/{id}

@@ -7,8 +7,8 @@ import (
 
 // ---- model_usage (docs/assistant/model-config.md "Counting") ----
 
-// ModelUsageKeep is how many days of model usage are kept.
-const ModelUsageKeep = 60
+// ModelUsageKeep is how many days of model usage are kept (covers 30d + previous 30d with margin).
+const ModelUsageKeep = 90
 
 // ModelCall is one finished model call of a purpose and what it spent.
 type ModelCall struct {

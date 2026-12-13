@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { buildFleetTokenBreakdown, classifyModel, formatDeltaPercent, formatSharePercent } from "./model-usage";
+import {
+  buildDayModelRows,
+  buildFleetTokenBreakdown,
+  buildRangeModelRows,
+  classifyModel,
+  formatDeltaPercent,
+  formatSharePercent,
+  shortMonthDay,
+  type UsageRangeSummary,
+} from "./model-usage";
 import type { UsageCard } from "./tokens";
 
 describe("classifyModel", () => {
@@ -108,5 +117,55 @@ describe("formatSharePercent & formatDeltaPercent", () => {
     expect(formatDeltaPercent(0.224)).toBe("+22%");
     expect(formatDeltaPercent(-0.842)).toBe("-84%");
     expect(formatDeltaPercent(0.001)).toBe("0%");
+  });
+});
+
+describe("buildRangeModelRows & buildDayModelRows", () => {
+  it("converts UsageRangeSummary and per-day models into sorted ModelBreakdownRow lists", () => {
+    const summary: UsageRangeSummary = {
+      range: "7d",
+      days: 7,
+      zone: "Asia/Shanghai",
+      stored: true,
+      active_days: 3,
+      total: { in: 100, cache_read: 900, out: 100, req: 10 },
+      previous_total: { in: 50, cache_read: 450, out: 50, req: 5 },
+      machines: [
+        { id: "mac", name: "HK22PR246R", in: 80, cache_read: 800, out: 80, req: 8 },
+        { id: "__hub__", name: "", hub: true, in: 20, cache_read: 100, out: 20, req: 2 },
+      ],
+      models: [
+        { name: "gemini-4-neon-high", in: 80, cache_read: 800, out: 80, req: 8, previous: { in: 50, cache_read: 450, out: 50, req: 5 } },
+        { name: "deepseek-flash", hub: true, in: 20, cache_read: 100, out: 20, req: 2, previous: {} },
+      ],
+      daily: [
+        {
+          date: "2026-12-14",
+          in: 100,
+          cache_read: 900,
+          out: 100,
+          req: 10,
+          models: [
+            { name: "deepseek-flash", in: 20, cache_read: 100, out: 20, req: 2 },
+            { name: "gemini-4-neon-high", in: 80, cache_read: 800, out: 80, req: 8 },
+          ],
+        },
+      ],
+    };
+
+    const res = buildRangeModelRows(summary);
+    expect(res.total).toBe(1100);
+    expect(res.previousTotal).toBe(550);
+    expect(res.hasPrevious).toBe(true);
+    expect(res.totalDeltaRatio).toBeCloseTo(1, 5);
+    expect(res.hubModels.has("deepseek-flash")).toBe(true);
+    expect(res.hubModels.has("gemini-4-neon-high")).toBe(false);
+    expect(res.models.map((m) => m.model)).toEqual(["gemini-4-neon-high", "deepseek-flash"]);
+    expect(res.models[1]!.deltaRatio).toBeNull();
+
+    const dayRows = buildDayModelRows(summary.daily[0]!);
+    expect(dayRows.map((r) => r.model)).toEqual(["gemini-4-neon-high", "deepseek-flash"]);
+    expect(dayRows[0]!.share).toBeCloseTo(960 / 1100, 5);
+    expect(shortMonthDay("2026-12-14")).toBe("12-14");
   });
 });

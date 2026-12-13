@@ -453,6 +453,7 @@ var TransferRoutes = []string{
 // the history: the days, the last days by the hour).
 var MetricsRoutes = []string{
 	"GET /api/v1/metrics",
+	"GET /api/v1/metrics/usage",
 	"GET /api/v1/machines/{id}/metrics",
 	"GET /api/v1/machines/{id}/usage",
 	"GET /api/v1/usage",

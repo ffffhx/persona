@@ -423,6 +423,7 @@ func (d *Devices) metricsRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, resp)
 	})
+	mux.HandleFunc("GET /api/v1/metrics/usage", d.handleMetricsUsage)
 	mux.HandleFunc("GET /api/v1/machines/{id}/metrics", func(w http.ResponseWriter, r *http.Request) {
 		m := d.machineByID(r.PathValue("id"))
 		if m == nil {
