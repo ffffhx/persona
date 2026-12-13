@@ -22,7 +22,7 @@ func TestInboxMailReplyTargetConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitNeedsYouIdle(t, h.Service)
-	h.inbox.items[item.ID] = item
+	putItems(h.Service, item)
 	get := httptest.NewRecorder()
 	mux.ServeHTTP(get, httptest.NewRequest(http.MethodGet, "/api/v1/inbox/mail-item", nil))
 	var detail struct {
@@ -341,9 +341,7 @@ func TestInboxReplyInDoubtIsSentOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	item := &InboxItem{ID: "mail-item", Source: "mail", Kind: KindMail, Last: "7", Mail: &InboxMail{AccountID: "account", Mailbox: "INBOX", UIDs: []uint32{7}}}
-	h.inbox.mu.Lock()
-	h.inbox.items[item.ID] = item
-	h.inbox.mu.Unlock()
+	putItems(h.Service, item)
 	h.in.mail = &fakeMail{}
 	h.in.inDoubt = true
 	code, out := inboxCall(t, mux, "POST", "/api/v1/inbox/mail-item/reply", `{"text":"收到"}`)
