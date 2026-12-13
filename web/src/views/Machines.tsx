@@ -13,7 +13,7 @@ import { machineDeployment } from "../lib/machine-deploy";
 import { classifyConnection } from "../lib/node-health";
 import { href, navigate, onLinkClick, type Route } from "../lib/router";
 import { currentRoster, managerOrder, multiManager, offlineManagerOf, useRoster } from "../lib/managers";
-import { defaultManager, withManager } from "../lib/manager-choice";
+import { defaultManager, useShownManager, withManager } from "../lib/manager-choice";
 import { onHubEvent, useStore } from "../lib/store";
 import { useFullAgentSessions } from "../lib/sessions";
 import { documentPage, visiblePoll } from "../lib/visible-poll";
@@ -32,12 +32,13 @@ import { Segmented } from "./assistant/parts";
 export { Spark } from "./machines/MachineMetricsSummary";
 import { useScopedMachines } from "../lib/current-assistant";
 import { t } from "../i18n";
-import { formatTokens, hitRate, percentText, totalTokens, type UsageCard } from "../lib/tokens";
-import { buildFleetTokenBreakdown, formatDeltaPercent, formatSharePercent } from "../lib/model-usage";
+import type { UsageCard } from "../lib/tokens";
+import { TokenSummaryCard } from "./machines/TokenSummaryCard";
 
 export function Machines({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   // with several assistants, the current one's computers (docs/assistant/managers.md "Clients"); one: as before
   const machines = useScopedMachines();
+  const shownManager = useShownManager();
   const roster = useRoster();
   const loaded = useStore((s) => s.loaded);
   const canAdd = useStore((s) => canAddComputer(s.features));
@@ -158,7 +159,7 @@ export function Machines({ onToggleSidebar }: { onToggleSidebar: () => void }) {
       <div className="min-h-0 flex-1 overflow-y-auto">
         {/* two columns, three on a wide screen: the cards used to stop at 1000px and leave half a wide window empty; a full-row item takes col-span-full, since md:col-span-2 alone leaves a third of the row to the next card */}
         <div className="mx-auto grid max-w-[1560px] grid-cols-1 gap-3 px-5 py-6 sm:px-8 md:grid-cols-2 2xl:grid-cols-3">
-          <TodayTokens machines={machines} metrics={metrics} hubUsage={hubUsage} />
+          <TokenSummaryCard machines={machines} metrics={metrics} hubUsage={hubUsage} manager={shownManager} />
           {!metrics && !error && <Loading />}
           {/* a failed refresh says so even with the last numbers on screen (iOS / Android keep their notice up) */}
           {error && (
@@ -450,189 +451,4 @@ function openFromCard(e: React.MouseEvent<HTMLElement>, to: Route) {
   if (own && e.currentTarget.contains(own)) return;
   if (e.button !== 0 || window.getSelection()?.toString()) return; // selecting the error text to copy it is not a tap
   navigate(to);
-}
-
-const DEFAULT_VISIBLE_MODELS = 4;
-
-function machineModelLabel(model: string, tier: string): string {
-  if (model === "deepseek-flash") return t("machines-usage.personal_deepseek");
-  if (model === "DeepSeek-V4.1-Flash") return t("machines-usage.company_deepseek");
-  return tier;
-}
-
-// Today's tokens across the computers (#4973): the total (with yesterday comparison), every token per minute now,
-// the cache hit rate, each computer's share, and a compact per-model breakdown (default top 4 + expand toggle).
-function TodayTokens({ machines, metrics, hubUsage = [] }: { machines: Machine[]; metrics: MachineMetrics[] | null; hubUsage?: UsageCard[] }) {
-  const [expanded, setExpanded] = useState(false);
-  const shares = machines
-    .map((m) => ({ id: m.id, name: m.name, usage: metrics?.find((x) => x.machine_id === m.id)?.usage }))
-    .filter((s): s is { id: string; name: string; usage: NonNullable<MachineMetrics["usage"]> } => !!s.usage);
-  const allCards = [...shares.map((s) => s.usage), ...hubUsage];
-  if (!allCards.length) return null;
-  const breakdown = buildFleetTokenBreakdown(allCards);
-  const all = breakdown.todayTotal;
-  const hubTodayTotal = hubUsage.reduce((sum, u) => sum + totalTokens(u.today), 0);
-  const hubModels = new Set<string>();
-  for (const u of hubUsage) {
-    for (const m of u.models ?? []) if (totalTokens(m) > 0) hubModels.add(m.name.trim() || "unknown");
-    for (const m of u.yesterday_models ?? []) if (totalTokens(m) > 0) hubModels.add(m.name.trim() || "unknown");
-  }
-  const sources = [
-    ...shares.map((s) => ({ id: s.id, name: s.name, tokens: totalTokens(s.usage.today) })),
-    ...(hubTodayTotal > 0 ? [{ id: "__hub__", name: t("machines-usage.hub_bg"), tokens: hubTodayTotal }] : []),
-  ];
-  const ranked = sources.filter((s) => s.tokens > 0).sort((a, b) => b.tokens - a.tokens);
-  const shade = (i: number) => Math.max(0.85 - i * 0.2, 0.2);
-  const totalDelta = formatDeltaPercent(breakdown.totalDeltaRatio);
-  const totalDeltaTone =
-    breakdown.totalDeltaRatio == null || Math.round(breakdown.totalDeltaRatio * 100) === 0
-      ? "text-ink-3"
-      : breakdown.totalDeltaRatio > 0
-        ? "text-orange"
-        : "text-green";
-  const yesterdayHit = breakdown.hasYesterday ? hitRate(breakdown.yesterday) : undefined;
-  const visibleModels = expanded ? breakdown.models : breakdown.models.slice(0, DEFAULT_VISIBLE_MODELS);
-  const topModel = Math.max(1, ...breakdown.models.map((m) => m.todayTotal));
-  return (
-    <section className="rounded-card bg-surface px-4 py-3 shadow-card col-span-full" data-testid="machines-tokens">
-      <h2 className="text-[13px] font-medium text-ink">{t("machines-usage.today_title")}</h2>
-      <div className="mt-2 flex flex-wrap items-start gap-x-8 gap-y-2">
-        <Stat
-          label={t("machines-usage.total")}
-          value={formatTokens(all)}
-          sub={
-            breakdown.hasYesterday ? (
-              <span data-testid="machines-tokens-yesterday">
-                {t(breakdown.yesterdayPartial ? "machines-usage.yesterday_compare_partial" : "machines-usage.yesterday_compare", {
-                  n: formatTokens(breakdown.yesterdayTotal),
-                })}
-                {totalDelta && (
-                  <>
-                    {" · "}
-                    <span className={cx("font-medium", totalDeltaTone)}>{totalDelta}</span>
-                  </>
-                )}
-              </span>
-            ) : undefined
-          }
-        />
-        <Stat label={t("machines-usage.now")} value={t("machines-usage.per_minute_value", { n: formatTokens(breakdown.perMinute) })} />
-        <Stat
-          label={t("machines-usage.hit_rate_title")}
-          value={percentText(hitRate(breakdown.today))}
-          sub={yesterdayHit !== undefined ? t("machines-usage.yesterday_hit", { rate: percentText(yesterdayHit) }) : undefined}
-        />
-        {all > 0 && (
-          <div className="min-w-[220px] flex-1 self-center">
-            <div className="flex h-2 gap-0.5 overflow-hidden rounded-full" aria-hidden>
-              {ranked.map((s, i) => (
-                <div key={s.id} className="h-2 bg-ink" style={{ flexGrow: s.tokens, opacity: shade(i) }} />
-              ))}
-            </div>
-            <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[11.5px]">
-              {ranked.map((s, i) => (
-                <span key={s.id} className="flex items-center gap-1 whitespace-nowrap">
-                  <span aria-hidden className="inline-block size-2 rounded-full bg-ink" style={{ opacity: shade(i) }} />
-                  <span className="text-ink-2">{s.name}</span>
-                  <span className="text-ink-3 tabular-nums">{formatTokens(s.tokens)}</span>
-                </span>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
-      {breakdown.models.length > 0 && (
-        <div className="mt-3 border-t border-line pt-2.5" data-testid="machines-tokens-models">
-          <div className="mb-1.5 flex items-center justify-between gap-2">
-            <span className="text-[11.5px] font-medium text-ink-2">{t("machines-usage.by_model")}</span>
-            {breakdown.models.length > DEFAULT_VISIBLE_MODELS && (
-              <button
-                type="button"
-                aria-expanded={expanded}
-                onClick={() => setExpanded((v) => !v)}
-                className="text-[11.5px] text-accent-ink hover:underline"
-                data-testid="machines-tokens-toggle"
-              >
-                {expanded ? t("machines-usage.collapse_models") : t("machines-usage.expand_models", { count: breakdown.models.length })}
-              </button>
-            )}
-          </div>
-          <div className="flex flex-col gap-1.5">
-            {visibleModels.map((row) => {
-              const barPct = row.todayTotal > 0 ? Math.max(2, (100 * row.todayTotal) / topModel) : 0;
-              const dText = formatDeltaPercent(row.deltaRatio);
-              const dTone =
-                row.deltaRatio == null || Math.round(row.deltaRatio * 100) === 0
-                  ? "text-ink-3"
-                  : row.deltaRatio > 0
-                    ? "text-orange"
-                    : "text-green";
-              return (
-                <div
-                  key={row.model}
-                  data-testid="machines-tokens-model-row"
-                  data-model={row.model}
-                  className="flex flex-col gap-1 text-[12px] sm:flex-row sm:items-center sm:gap-3"
-                >
-                  <div className="flex min-w-0 items-center gap-1.5 sm:shrink-0" style={{ flexBasis: "15rem" }}>
-                    <span aria-hidden className="inline-block size-2 shrink-0 rounded-full" style={{ background: row.classification.color }} />
-                    {row.classification.tier ? (
-                      <>
-                        <span className="shrink-0 font-medium text-ink">{machineModelLabel(row.model, row.classification.tier)}</span>
-                        {hubModels.has(row.model) && <span className="shrink-0 rounded bg-inset px-1 py-px text-[10px] text-ink-2">{t("machines-usage.hub_bg")}</span>}
-                        <span className="min-w-0 truncate font-mono text-[11px] text-ink-3" title={row.model}>
-                          {row.model}
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <span className="min-w-0 truncate font-mono text-ink" title={row.model}>
-                          {row.model === "unknown" ? t("machines-usage.unknown_model") : row.model}
-                        </span>
-                        {hubModels.has(row.model) && <span className="shrink-0 rounded bg-inset px-1 py-px text-[10px] text-ink-2">{t("machines-usage.hub_bg")}</span>}
-                      </>
-                    )}
-                  </div>
-                  <span aria-hidden className="flex h-1.5 flex-1 overflow-hidden rounded-full bg-inset" style={{ minWidth: 64 }}>
-                    {barPct > 0 && <span className="h-1.5 rounded-full" style={{ width: `${barPct}%`, background: row.classification.color }} />}
-                  </span>
-                  <div className="flex shrink-0 flex-wrap items-baseline justify-end gap-x-3 gap-y-0.5 tabular-nums">
-                    <span className="text-right font-mono font-medium text-ink" style={{ minWidth: 52 }}>{formatTokens(row.todayTotal)}</span>
-                    <span className="text-right text-[11.5px] text-ink-2" style={{ minWidth: 42 }}>{formatSharePercent(row.share)}</span>
-                    <span className="text-right text-[11.5px] text-ink-3" style={{ minWidth: 60 }}>{t("machines-usage.hit", { rate: percentText(row.hitRate) })}</span>
-                    {breakdown.hasYesterday && (
-                      <span className="text-right text-[11px] text-ink-3" style={{ minWidth: 96 }} data-testid="model-yesterday">
-                        {t("machines-usage.yesterday_short", { n: formatTokens(row.yesterdayTotal ?? 0) })}
-                        {dText ? (
-                          <>
-                            {" "}
-                            <span className={cx("font-medium", dTone)}>{dText}</span>
-                          </>
-                        ) : row.todayTotal > 0 ? (
-                          <>
-                            {" "}
-                            <span className="font-medium text-accent-ink">{t("machines-usage.new_today")}</span>
-                          </>
-                        ) : null}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-    </section>
-  );
-}
-
-function Stat({ label, value, sub, warn }: { label: string; value: string; sub?: React.ReactNode; warn?: boolean }) {
-  return (
-    <div className="min-w-0">
-      <div className="text-[11px] text-ink-3">{label}</div>
-      <div className={cx("font-mono text-[18px] leading-tight font-medium tabular-nums", warn ? "text-red" : "text-ink")}>{value}</div>
-      {sub && <div className="truncate text-[10.5px] text-ink-3 tabular-nums">{sub}</div>}
-    </div>
-  );
 }
