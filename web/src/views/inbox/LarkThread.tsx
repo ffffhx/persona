@@ -646,12 +646,12 @@ function LarkThreadBody({ chat, pinsOpen = false, onPinsOpen }: LarkThreadProps)
       return false;
     }
     setReplyTo(null);
-    pin.follow(true);
-    toEnd.current = true;
+    const el = scroller.current;
+    if (pin.atEnd.current && (!el || !pin.readerAlreadyLeft(el))) toEnd.current = true;
     // the box is free again at once: the sends go on in the background (#1176)
     void outbox.send(outs);
     return true;
-  }, [outbox, pin.follow]);
+  }, [outbox, pin.atEnd, pin.readerAlreadyLeft, scroller]);
 
   // My reaction on or off: shown at once, put back when the hub says no.
   const toggleReaction = useCallback(async (m: LarkMessage, key: string) => {

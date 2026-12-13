@@ -879,7 +879,7 @@ describe("never scrolling while unpinned across non-streaming paths", () => {
     expect(jumpPill()).not.toBeNull();
   });
 
-  it("preserves pinned following for new messages/task cards, jump-to-bottom on own send and retry, and default pinning on session switch", async () => {
+  it("preserves pinned following for new messages/task cards, default pinning on session switch, and zero scroll on unpinned send/retry", async () => {
     await mountChat("s");
     const sc = scroller();
     expect(jumpPill()).toBeNull();
@@ -935,23 +935,25 @@ describe("never scrolling while unpinned across non-streaming paths", () => {
     expect(jumpPill()).toBeNull();
     expect(scrollTopValue).toBe(2100);
 
-    // 3) Scroll up (unpinned) with an API error banner, then click Retry -> snaps back to bottom.
+    // 3) Scroll up (unpinned) with an API error banner, then click Retry -> keeps reading position & JumpPill.
     await act(async () => {
       sc.dispatchEvent(new WheelEvent("wheel", { deltaY: -200, bubbles: true }));
       scrollTopValue = 1000;
       sc.dispatchEvent(new Event("scroll", { bubbles: true }));
     });
     expect(jumpPill()).not.toBeNull();
+    scrollTopWrites = 0;
 
     scrollHeightValue = 2900;
     const retryBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === t("app.retry"));
     expect(retryBtn).toBeDefined();
     await act(async () => retryBtn!.click());
     await flushRaf();
-    expect(jumpPill()).toBeNull();
-    expect(scrollTopValue).toBe(2400);
+    expect(jumpPill()).not.toBeNull();
+    expect(scrollTopValue).toBe(1000);
+    expect(scrollTopWrites).toBe(0);
 
-    // 4) Switch to a fresh idle session, scroll up (unpinned), then send own message -> snaps back to bottom.
+    // 4) Switch to a fresh idle session, scroll up (unpinned), then send own message -> zero scroll & JumpPill stays visible.
     await act(async () => {
       upsertSession({
         machine_id: "m",
@@ -976,6 +978,7 @@ describe("never scrolling while unpinned across non-streaming paths", () => {
       sc.dispatchEvent(new Event("scroll", { bubbles: true }));
     });
     expect(jumpPill()).not.toBeNull();
+    scrollTopWrites = 0;
 
     scrollHeightValue = 3000;
     act(() => {
@@ -987,6 +990,13 @@ describe("never scrolling while unpinned across non-streaming paths", () => {
     await act(async () => sendBtn.click());
     await flushRaf();
     await act(async () => { await vi.dynamicImportSettled(); });
+    expect(jumpPill()).not.toBeNull();
+    expect(scrollTopValue).toBe(900);
+    expect(scrollTopWrites).toBe(0);
+
+    // Clicking JumpPill still jumps to bottom cleanly.
+    await act(async () => jumpPill()!.click());
+    await flushRaf();
     expect(jumpPill()).toBeNull();
     expect(scrollTopValue).toBe(2500);
   });
@@ -1260,7 +1270,7 @@ describe("never scrolling while unpinned across non-streaming paths", () => {
     expect(scrollTopValue).toBe(1600); // gap = 0 (2100 - 500), NOT 1200 (gap = 400)
   });
 
-  it("cancels pending reading-place restore when user explicitly jumps to bottom or sends during history load (blind review #3)", async () => {
+  it("cancels pending reading-place restore when user explicitly jumps to bottom, and keeps reading place when sending during history load", async () => {
     upsertSession({ machine_id: "m", session_id: "s", title: "Send session", status: "idle", state: "idle", agent: "assistant", cwd: "/work" } as Session);
     await mountChat("s");
     const sc = scroller();
@@ -1305,7 +1315,7 @@ describe("never scrolling while unpinned across non-streaming paths", () => {
     expect(scrollTopValue).toBe(2000);
     expect(jumpPill()).toBeNull();
 
-    // Same check for own send while history is still loading.
+    // Sending while unpinned during history load must NOT cancel the saved reading place or force-jump to bottom.
     await act(async () => {
       sc.dispatchEvent(new WheelEvent("wheel", { deltaY: -400, bubbles: true }));
       scrollTopValue = 1600;
@@ -1335,11 +1345,11 @@ describe("never scrolling while unpinned across non-streaming paths", () => {
     scrollHeightValue = 2500;
     await act(async () => root.render(<ChatView mid="m" sid="s" assistant onToggleSidebar={() => {}} />));
     await flushRaf();
-    expect(scrollTopValue).toBe(2000);
-    expect(jumpPill()).toBeNull();
+    expect(scrollTopValue).toBe(1600);
+    expect(jumpPill()).not.toBeNull();
   });
 
-  it("keeps a retry pinned when the rest of the history arrives during a pending restore", async () => {
+  it("keeps reading place when clicking retry while unpinned during a pending restore", async () => {
     const { saveReadingPlace, readReadingPlace } = await import("../../lib/chat-reading-place");
     const sid = "retry";
     upsertSession({ machine_id: "m", session_id: sid, title: "Retry", status: "idle", state: "idle", agent: "claude" } as Session);
@@ -1356,15 +1366,15 @@ describe("never scrolling while unpinned across non-streaming paths", () => {
     const retry = [...host.querySelectorAll("button")].find(button => button.textContent?.trim() === t("app.retry"));
     expect(retry).toBeDefined();
     await act(async () => retry!.click());
-    expect(readReadingPlace("m/retry")).toBeUndefined();
+    expect(readReadingPlace("m/retry")).toBeDefined();
     transcript.loading = false;
     transcript.firstRead = true;
     transcript.items = [...baseItems, ...transcript.items];
     scrollHeightValue = 2500;
     await act(async () => root.render(<ChatView mid="m" sid={sid} />));
     await flushRaf();
-    expect(scrollTopValue).toBe(2000);
-    expect(jumpPill()).toBeNull();
+    expect(scrollTopValue).toBe(1600);
+    expect(jumpPill()).not.toBeNull();
   });
 
   it("does not save the old chat under new credentials if it resizes before reload", async () => {
@@ -1434,7 +1444,7 @@ describe("never scrolling while unpinned across non-streaming paths", () => {
     }
   });
 
-  it("returns to bottom and clears saved reading place when sending a quote reply while scrolled up (blind review #6)", async () => {
+  it("keeps scrollTop and JumpPill untouched when sending idle, queued, or quote-reply messages while scrolled up", async () => {
     setQuotes("m/s", []);
     upsertSession({ machine_id: "m", session_id: "s", title: "Send session", status: "idle", state: "idle", agent: "assistant", cwd: "/work" } as Session);
     await mountChat("s");
@@ -1447,8 +1457,9 @@ describe("never scrolling while unpinned across non-streaming paths", () => {
       sc.dispatchEvent(new Event("scroll", { bubbles: true }));
     });
     expect(jumpPill()).not.toBeNull();
+    scrollTopWrites = 0;
 
-    // Send a quote reply -> must snap back to bottom and hide JumpPill.
+    // 1) Idle quote reply while scrolled up -> zero scroll, JumpPill remains visible.
     scrollHeightValue = 2900;
     act(() => {
       const box = host.querySelector("textarea")!;
@@ -1456,14 +1467,47 @@ describe("never scrolling while unpinned across non-streaming paths", () => {
       box.dispatchEvent(new Event("input", { bubbles: true }));
       addQuote("m/s", { text: "First answer" });
     });
-    const sendBtn = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-composer.send")}"]`)!;
+    const sendBtn = host.querySelector<HTMLButtonElement>(`[data-testid="composer-send"]`)!;
     await act(async () => sendBtn.click());
     await flushRaf();
     await act(async () => { await vi.dynamicImportSettled(); });
 
-    expect(jumpPill()).toBeNull();
-    expect(scrollTopValue).toBe(2400);
+    expect(jumpPill()).not.toBeNull();
+    expect(scrollTopValue).toBe(1600);
+    expect(scrollTopWrites).toBe(0);
     setQuotes("m/s", []);
+
+    // 2) Running / queued send while streaming & scrolled up -> zero scroll, JumpPill remains visible.
+    upsertSession({ machine_id: "m", session_id: "s", title: "Send session", status: "working", state: "working", agent: "assistant", cwd: "/work" } as Session);
+    transcript.streaming = "Streaming reply...";
+    scrollHeightValue = 3200;
+    await act(async () => root.render(<ChatView mid="m" sid="s" assistant onToggleSidebar={() => {}} />));
+    act(() => {
+      const box = host.querySelector("textarea")!;
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "Queued follow-up");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => host.querySelector<HTMLButtonElement>(`[data-testid="composer-send"]`)!.click());
+    await flushRaf();
+    expect(jumpPill()).not.toBeNull();
+    expect(scrollTopValue).toBe(1600);
+    expect(scrollTopWrites).toBe(0);
+
+    // 3) Clicking JumpPill still jumps to bottom, and sending while pinned follows bottom.
+    await act(async () => jumpPill()!.click());
+    await flushRaf();
+    expect(jumpPill()).toBeNull();
+    expect(scrollTopValue).toBe(2700);
+    scrollHeightValue = 3500;
+    act(() => {
+      const box = host.querySelector("textarea")!;
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "Pinned send");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => host.querySelector<HTMLButtonElement>(`[data-testid="composer-send"]`)!.click());
+    await flushRaf();
+    expect(scrollTopValue).toBe(3000);
+    expect(jumpPill()).toBeNull();
   });
 
   it("Path 4: snaps scrollTop synchronously before rAF when ask_user or feed cards insert while pinned, without moving while unpinned", async () => {

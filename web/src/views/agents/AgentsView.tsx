@@ -294,15 +294,16 @@ function AgentSessionView({ id, onToggleSidebar }: { id: string; onToggleSidebar
       } else {
         pin.followLater();
       }
-    } else if (tailId && hadTail !== undefined && tailId !== hadTail) {
-      pin.markNew();
+    } else {
+      pin.keepPlace(el);
+      if (tailId && hadTail !== undefined && tailId !== hadTail) pin.markNew();
     }
-  }, [messages, tailId, shown.length, scroller, pin.atEnd, pin.followLater, pin.markNew, pin.readerAlreadyLeft, pin.setScroll, pin.stopFollow]);
+  }, [messages, tailId, shown.length, scroller, pin.atEnd, pin.followLater, pin.keepPlace, pin.markNew, pin.readerAlreadyLeft, pin.setScroll, pin.stopFollow]);
 
   const deliver = async (o: Outgoing) => {
     setOut((xs) => [...xs.filter((x) => x.clientId !== o.clientId), { ...o, status: "sending", error: undefined }]);
-    snapNext.current = true;
-    pin.follow(true);
+    const el = scroller.current;
+    if (pin.atEnd.current && (!el || !pin.readerAlreadyLeft(el))) snapNext.current = true;
     try {
       const r = await sendMessage(id, o.clientId, o.text);
       const failed = r.outbox?.status === "failed";

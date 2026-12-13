@@ -85,6 +85,13 @@ export function useStickToBottom(opts: StickToBottomOptions) {
   const followRaf = useRef(0);
   const gliding = useRef<(() => void) | null>(null);
   const userScrollSeq = useRef(0);
+  const cushionPx = useRef(0);
+
+  const setCushion = (el: HTMLDivElement | null, px: number) => {
+    if (cushionPx.current === px) return;
+    cushionPx.current = px;
+    if (el) el.style.paddingBottom = px ? `${px}px` : "";
+  };
 
   const recordPosition = useCallback((el: HTMLDivElement) => {
     const top = el.scrollTop;
@@ -149,6 +156,7 @@ export function useStickToBottom(opts: StickToBottomOptions) {
     mode.current = on ? "pinned" : "reading";
     setAway(!on);
     if (on) {
+      setCushion(scroller.current, 0);
       setNewSince(false);
     } else {
       stopFollow();
@@ -156,6 +164,26 @@ export function useStickToBottom(opts: StickToBottomOptions) {
     }
     optsRef.current.onFollowChange?.(on);
   }, [stopFollow, recordPosition]);
+
+  const keepPlace = useCallback((el: HTMLDivElement, prevTop?: number): boolean => {
+    if (atEnd.current) {
+      setCushion(el, 0);
+      return false;
+    }
+    if (gliding.current || dragging.current || optsRef.current.suppressLeave?.() || optsRef.current.suspendFollow?.()) return false;
+    const cur = cushionPx.current;
+    const maxNow = Math.max(0, el.scrollHeight - el.clientHeight);
+    const target = prevTop ?? lastTop.current;
+    const clamped = target > maxNow + WRITE_DEAD_ZONE && maxNow - el.scrollTop <= SCROLLBAR_DEAD_ZONE;
+    const need = clamped || cur > 0 ? Math.max(0, Math.ceil((clamped ? target : el.scrollTop) - Math.max(0, maxNow - cur))) : 0;
+    setCushion(el, need);
+    if (clamped && need > 0) {
+      setScroll(el, target);
+      return true;
+    }
+    if (need !== cur) recordPosition(el);
+    return false;
+  }, [atEnd, recordPosition, setScroll]);
 
   const scrollByUser = useCallback((delta: number) => {
     const el = scroller.current;
@@ -238,6 +266,7 @@ export function useStickToBottom(opts: StickToBottomOptions) {
     stopFollow();
     stopGlide();
     const sc = scroller.current;
+    setCushion(sc, 0);
     if (sc) {
       recordPosition(sc);
     } else {
@@ -255,8 +284,7 @@ export function useStickToBottom(opts: StickToBottomOptions) {
     if (!observeResize || !scrollEl || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => {
       const el = scroller.current;
-      if (!el || gliding.current) return;
-      if (optsRef.current.onResize?.(el, setScroll) === true) return;
+      if (!el || gliding.current || keepPlace(el) || optsRef.current.onResize?.(el, setScroll) === true) return;
       if (atEnd.current) {
         syncShrinkClamp(el);
         if (!optsRef.current.suspendFollow?.()) followLater();
@@ -266,7 +294,7 @@ export function useStickToBottom(opts: StickToBottomOptions) {
     const inner = scrollEl.firstElementChild;
     if (inner) ro.observe(inner, { box: "border-box" });
     return () => ro.disconnect();
-  }, [observeResize, scrollEl, followLater, setScroll, syncShrinkClamp]);
+  }, [observeResize, scrollEl, followLater, keepPlace, setScroll, syncShrinkClamp]);
 
   useEffect(() => {
     const sc = scrollEl;
@@ -339,7 +367,9 @@ export function useStickToBottom(opts: StickToBottomOptions) {
     const delta = top - lastTop.current;
     const heightDelta = height - lastHeight.current;
     const maxDelta = maxTop - lastMaxTop.current;
-    const prevGap = lastMaxTop.current - lastTop.current;
+    const prevTop = lastTop.current;
+    const prevGap = lastMaxTop.current - prevTop;
+    if (maxDelta < -WRITE_DEAD_ZONE && keepPlace(el, prevTop)) return;
     lastTop.current = top;
     lastHeight.current = height;
     lastMaxTop.current = maxTop;
@@ -379,13 +409,15 @@ export function useStickToBottom(opts: StickToBottomOptions) {
     if (atEnd.current && !gliding.current && leavesOnScroll({ gap, delta, dragging: dragging.current, followingPending: followRaf.current !== 0 })) {
       follow(false);
     }
+    if (cushionPx.current > 0) keepPlace(el);
     optsRef.current.onAfterScroll?.(el, { top, atEnd: atEnd.current });
-  }, [follow, followLater, stopGlide]);
+  }, [follow, followLater, keepPlace, stopGlide]);
 
   return {
     scroller,
     scrollEl,
     scrollRef,
+    keepPlace,
     scrollByUser,
     atEnd,
     away,
