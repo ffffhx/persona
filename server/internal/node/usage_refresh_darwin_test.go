@@ -58,3 +58,39 @@ func TestUsageRefreshSingleWorkerAndRecovery(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestUsageRefreshScriptResolutionAndGracefulFallback(t *testing.T) {
+	dir := t.TempDir()
+	n := &Node{dir: dir}
+	// Without an installed script or reporter config, refresh degrades to unavailable.
+	t.Setenv("PERSONA_AGY_QUOTA_REPORTER", "")
+	t.Setenv("AGY_QUOTA_REPORTER_CONFIG", "")
+	if got := resolveQuotaReporterScript(dir); got != "" {
+		t.Fatalf("expected empty script without config, got %q", got)
+	}
+	if got := n.usageRefresh(false); got.Status != "unavailable" {
+		t.Fatalf("expected unavailable without script/config, got %+v", got)
+	}
+
+	// Configuring agy-quota-reporter.json enables automatic discovery of the repo script.
+	if err := os.WriteFile(filepath.Join(dir, "agy-quota-reporter.json"), []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	found := resolveQuotaReporterScript(dir)
+	if found == "" || filepath.Base(found) != "agy-quota-reporter.mjs" {
+		t.Fatalf("expected repo agy-quota-reporter.mjs fallback, got %q", found)
+	}
+	if got := n.usageRefresh(false); got.Status != "idle" {
+		t.Fatalf("expected idle when repo fallback resolves, got %+v", got)
+	}
+
+	// Explicit override takes priority.
+	custom := filepath.Join(dir, "custom-reporter.mjs")
+	if err := os.WriteFile(custom, []byte("export async function manualRefresh(){}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PERSONA_AGY_QUOTA_REPORTER", custom)
+	if got := resolveQuotaReporterScript(dir); got != custom {
+		t.Fatalf("expected explicit override %q, got %q", custom, got)
+	}
+}

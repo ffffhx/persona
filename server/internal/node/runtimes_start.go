@@ -149,7 +149,11 @@ func (n *Node) addAgyProfile(ctx context.Context, h *runtimeConn, name string, p
 	}
 	def, ok := h.launcherNamed(name)
 	if !ok || name == "" {
-		def, _ = h.launcherNamed("agy-pro")
+		if d, ok2 := h.launcherNamed("agy-pro"); ok2 {
+			def = d
+		} else if d, ok2 := h.launcherNamed("agy"); ok2 {
+			def = d
+		}
 	}
 	var env struct {
 		Home string `json:"HOME"`

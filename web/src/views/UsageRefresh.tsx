@@ -25,6 +25,7 @@ export function UsageRefresh() {
     let sequence = 0;
     let active = false;
     let posting = false;
+    let hasReporter = false;
     let timer: ReturnType<typeof setTimeout>;
     const read = async (post = false) => {
       clearTimeout(timer);
@@ -40,13 +41,16 @@ export function UsageRefresh() {
         if (mine !== sequence) return;
         if (r.accounts) applyReporterAccounts(r.accounts);
         if (r.version) version = r.version;
+        if (r.round.status !== "unavailable") hasReporter = true;
         active = r.round.status === "running";
         setRound(r.round);
       } catch (err) {
         if (mine !== sequence) return;
         active = false;
-        if (err instanceof ApiError && err.status === 404) {
+        if (err instanceof ApiError && (err.status === 404 || err.status === 403)) {
           supported = false;
+          setRound(undefined);
+        } else if (!post && !hasReporter) {
           setRound(undefined);
         } else {
           setRound({ status: "failed", errors: [{ source: "Hub", stage: "hub", code: err instanceof ApiError ? `HTTP_${err.status}` : "NETWORK" }] });
@@ -71,7 +75,7 @@ export function UsageRefresh() {
       document.removeEventListener("visibilitychange", visible);
     };
   }, []);
-  if (!round) return null;
+  if (!round || round.status === "unavailable") return null;
   const busy = round.status === "running";
   const when = round.finished_at && formatDate(round.finished_at, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
   return (
@@ -88,7 +92,6 @@ export function UsageRefresh() {
         {busy ? <Spinner size={12} /> : tr("usage.refresh")}
       </button>
       {round.status === "success" && <span>{tr("usage.refresh_ok", { time: when || "" })}</span>}
-      {round.status === "unavailable" && <span>{tr("usage.refresh_unavailable")}</span>}
       {round.status === "failed" && <details><summary className="cursor-pointer">{tr("usage.refresh_failed")} {when}</summary>
         {round.errors?.map(e => <div key={e.source}>{e.source} · {stageName(e.stage)} · <code>{e.code}</code></div>)}
       </details>}

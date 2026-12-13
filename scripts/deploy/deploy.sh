@@ -346,6 +346,35 @@ ensure_herdr() { # machine-id
   fi 2>&1 | sed "s/^/$id: /" || true
 }
 
+# install_quota_reporter <machine-id> <os-arch>: sync the portable AGY quota reporter script to macOS nodes that
+# already use or configured it (or when PERSONA_INSTALL_QUOTA_REPORTER=1). Never fails the deploy.
+install_quota_reporter() {
+  local id=$1 plat=$2 host via vh root src="../integrations/antigravity/agy-quota-reporter.mjs"
+  [[ "$plat" == darwin-* ]] && [ -f "$src" ] || return 0
+  local force="${PERSONA_INSTALL_QUOTA_REPORTER:-0}"
+  host=$(field "$id" ssh); host=${host:-$id}
+  via=$(field "$id" via)
+  if is_here "$id"; then
+    root=$(state_root node)
+    if [ "$force" = 1 ] || [ -f "$root/agy-quota-reporter.json" ] || [ -f "$root/bin/agy-quota-reporter.mjs" ]; then
+      mkdir -p "$root/bin"
+      cp "$src" "$root/bin/agy-quota-reporter.mjs.new" && chmod 755 "$root/bin/agy-quota-reporter.mjs.new" && mv "$root/bin/agy-quota-reporter.mjs.new" "$root/bin/agy-quota-reporter.mjs"
+    fi
+  else
+    local cmd
+    cmd='if [ "'"$force"'" = 1 ] || [ -f "$PERSONA_HOME/agy-quota-reporter.json" ] || [ -f "$PERSONA_HOME/bin/agy-quota-reporter.mjs" ]; then mkdir -p "$PERSONA_HOME/bin" && cat > "$PERSONA_HOME/bin/agy-quota-reporter.mjs.new" && chmod 755 "$PERSONA_HOME/bin/agy-quota-reporter.mjs.new" && mv "$PERSONA_HOME/bin/agy-quota-reporter.mjs.new" "$PERSONA_HOME/bin/agy-quota-reporter.mjs"; else cat >/dev/null; fi'
+    if [ -n "$via" ]; then
+      vh=$(field "$via" ssh); vh=${vh:-$via}
+      local quoted
+      quoted=$(python3 -c 'import shlex,sys; print(shlex.quote(sys.argv[1]))' "$(state_prefix node)
+$cmd")
+      ssh -o ConnectTimeout=10 "$vh" "ssh -o BatchMode=yes -o ConnectTimeout=15 $host $quoted" < "$src" >/dev/null 2>&1 || true
+    else
+      remote_state "$host" "$cmd" node < "$src" >/dev/null 2>&1 || true
+    fi
+  fi || true
+}
+
 # A resident node (scripts/deploy/node-launchd.sh, Mac or Linux) keeps the old binary until it restarts: it does so
 # once none of the assistant's conversations is busy, which go on across hub restarts (docs/operations/hub-restart.md).
 restart_resident() { ../scripts/deploy/node-launchd.sh restart-idle || true; }
@@ -391,6 +420,7 @@ for t in "${TARGETS[@]}"; do
       remote_state "$PERSONA_HUB_SSH" 'persona_alias_binaries "$PERSONA_HOME/bin/nodes"'
       hub_plat=$(machine_platform "$t") || exit 2
       install_bin "$t" "bin/personad-$hub_plat"
+      install_quota_reporter "$t" "$hub_plat"
       for p in persona-hub persona-manager; do install_program "$t" "$hub_plat" "$p"; done
       # What this build contains, beside its binary: the hub's deploy checks read it before asking GitHub, and it names
       # the open PRs the build runs (docs/assistant/todo-status-sop.md "Without GitHub"). Never fails the deploy.
@@ -410,7 +440,7 @@ for t in "${TARGETS[@]}"; do
       # A machine that could not be asked is unreachable (asleep, no route), exactly as before: it is skipped and the
       # run still succeeds. A platform there is no build for is skipped by name and fails the run at the end (#3103).
       if plat=$(machine_platform "$t"); then
-        if install_bin "$t" "bin/personad-$plat"; then echo "$t: installed"; ensure_herdr "$t"; else echo "$t: not installed, skipped" >&2; fi
+        if install_bin "$t" "bin/personad-$plat"; then echo "$t: installed"; install_quota_reporter "$t" "$plat"; ensure_herdr "$t"; else echo "$t: not installed, skipped" >&2; fi
       elif [ $? = 3 ]; then
         echo "$t: unreachable, skipped" >&2
       else

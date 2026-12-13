@@ -79,6 +79,7 @@ github:nwverse/persona-extensions
 - **自己部署**：用[官网](https://personaside.com/#start)上的一行命令装好 hub，再扫个码。看 [开始使用](docs/operations/getting-started.md)。
 - **HarmonyOS 7 直板与折叠手机**：[从源码构建原生 ArkUI 客户端](harmony/README.md)（API 26）。
 - **从源码构建**：[配置](docs/operations/config.md) · [部署](docs/server/server.md) · [参与开发](CONTRIBUTING.md) · [Agent 指南](CLAUDE.md)
+- **Fork 快速上手（`ffffhx/persona`）**：克隆 `https://github.com/ffffhx/persona.git` → 编译并启动 Hub 与 Node（macOS 无 Apple 开发者证书时自动回退 ad-hoc 签名，不阻塞编译/运行）→ 按需接入标准 Antigravity CLI（`agy`）或 Codex，详见 [Fork 快速上手](docs/operations/getting-started.md#fork-quick-start-ffffhxpersona)。
 
 ## 文档
 

@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
-import { createAgyRuntime } from '../lib/runtime.js'
+import { createAgyRuntime, resolveStandardAgyDir } from '../lib/runtime.js'
 
 test('overlapping starts, follow-up calls and model discovery use the selected profile', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'agy-profiles-'))
@@ -279,4 +279,87 @@ test('host config identity survives case variants and directory links', async (t
         /legacy host CLI directory/, parent)
     })
   }
+})
+
+test('standard Antigravity CLI fallback works without herdr-app profiles directory', async (t) => {
+  const savedForce = process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE
+  delete process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE
+  t.after(() => {
+    if (savedForce === undefined) delete process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE
+    else process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = savedForce
+  })
+  const home = mkdtempSync(join(tmpdir(), 'agy-standard-'))
+  const stdDir = join(home, '.gemini', 'antigravity-cli')
+  const raw = '11111111-2222-3333-4444-555555555555'
+  const logs = join(stdDir, 'brain', raw, '.system_generated', 'logs')
+  mkdirSync(logs, { recursive: true })
+  writeFileSync(join(logs, 'transcript.jsonl'), JSON.stringify({
+    step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'hello standard agy', status: 'DONE',
+  }) + '\n')
+  writeFileSync(join(home, 'catalog.json'), JSON.stringify({ models: [{ modelId: 'standard-model', name: 'Standard Model' }] }))
+  const fake = fileURLToPath(new URL('./fake-acp-models.mjs', import.meta.url))
+  const bin = join(home, 'agy')
+  writeFileSync(bin, `#!/bin/sh
+[ "$HOME" = "${home}" ] || exit 11
+[ -z "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" ] || exit 12
+exec "${process.execPath}" "${fake}" "$HOME" "$@"
+`)
+  chmodSync(bin, 0o700)
+  const n = await startFakeNode(t)
+  const runtime = createAgyRuntime({ home, agyBin: bin, socketPath: n.path, log: () => {} })
+  t.after(async () => {
+    await runtime.stop()
+    rmSync(home, { recursive: true, force: true })
+  })
+  await runtime.start()
+  await n.ready
+
+  assert.deepEqual(n.hello.launchers.map((l) => l.name), ['agy'])
+  assert.equal(n.hello.launchers[0].agy_profile_protocol, 1)
+  assert.equal(n.hello.launchers[0].env.HOME, home)
+
+  const catalog = await n.peer.call('launchers.models', { launcher: 'agy', refresh: true })
+  assert.deepEqual(catalog.models.map((m) => m.id), ['standard-model'])
+
+  const { session } = await n.peer.call('session.start', { cwd: home, launcher: 'agy' })
+  assert.equal(session.session_id, 'agy-' + raw)
+  assert.equal(session.launcher, 'agy')
+
+  const history = await n.peer.call('session.items', { session_id: session.session_id })
+  assert.equal(history.items[0].text, 'hello standard agy')
+  assert.equal(existsSync(join(home, '.config', 'herdr-app')), false)
+})
+
+test('resolveStandardAgyDir and ANTIGRAVITY_HOME activate standard mode without herdr-app', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-env-home-'))
+  const customRoot = join(home, 'my-antigravity')
+  const customCli = join(customRoot, 'antigravity-cli')
+  mkdirSync(customCli, { recursive: true })
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+
+  assert.equal(resolveStandardAgyDir(home, { ANTIGRAVITY_HOME: customRoot }), customCli)
+  assert.equal(resolveStandardAgyDir(home, { ANTIGRAVITY_CLI_CONFIG_DIR: '/tmp/direct-agy' }), '/tmp/direct-agy')
+  assert.equal(resolveStandardAgyDir(home, {}), join(home, '.gemini', 'antigravity-cli'))
+
+  writeFileSync(join(home, 'catalog.json'), JSON.stringify({ models: [{ modelId: 'env-model', name: 'Env Model' }] }))
+  const fake = fileURLToPath(new URL('./fake-acp-models.mjs', import.meta.url))
+  const bin = join(home, 'agy')
+  writeFileSync(bin, `#!/bin/sh
+exec "${process.execPath}" "${fake}" "$HOME" "$@"
+`)
+  chmodSync(bin, 0o700)
+  const n = await startFakeNode(t)
+  const runtime = createAgyRuntime({
+    home,
+    env: { ANTIGRAVITY_HOME: customRoot },
+    agyBin: bin,
+    socketPath: n.path,
+    log: () => {},
+  })
+  t.after(() => runtime.stop())
+  await runtime.start()
+  await n.ready
+  assert.deepEqual(n.hello.launchers.map((l) => l.name), ['agy'])
+  const models = await n.peer.call('launchers.models', { launcher: 'agy', refresh: true })
+  assert.deepEqual(models.models.map((m) => m.id), ['env-model'])
 })

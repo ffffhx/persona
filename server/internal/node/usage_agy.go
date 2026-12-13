@@ -23,6 +23,32 @@ type agyUsage struct{ stamps map[string]agyTranscriptStamp }
 
 func (*agyUsage) agent() string { return tokenuse.Agy }
 
+func agyStandardRoots(home string) []string {
+	var roots []string
+	cliHome := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CLI_HOME"))
+	if cliHome != "" {
+		roots = append(roots, cliHome)
+	} else if cfgDir := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CLI_CONFIG_DIR")); cfgDir != "" {
+		roots = append(roots, cfgDir)
+	}
+	if agyHome := strings.TrimSpace(os.Getenv("ANTIGRAVITY_HOME")); agyHome != "" {
+		for _, cand := range []string{
+			filepath.Join(agyHome, "antigravity-cli"),
+			filepath.Join(agyHome, ".gemini", "antigravity-cli"),
+			agyHome,
+		} {
+			if st, err := os.Stat(cand); err == nil && st.IsDir() {
+				roots = append(roots, cand)
+				break
+			}
+		}
+	}
+	if home != "" && cliHome == "" {
+		roots = append(roots, filepath.Join(home, ".gemini", "antigravity-cli"))
+	}
+	return roots
+}
+
 func agyTranscripts(n *Node) []string {
 	if n.sessionScope != nil {
 		return nil
@@ -30,11 +56,10 @@ func agyTranscripts(n *Node) []string {
 	config := cmp.Or(os.Getenv("XDG_CONFIG_HOME"), filepath.Join(n.home, ".config"))
 	herdr := cmp.Or(os.Getenv("HERDR_APP_HOME"), filepath.Join(config, "herdr-app"))
 	profiles, _ := filepath.Glob(filepath.Join(herdr, "data", "antigravity-profiles", "*", "home", ".gemini", "antigravity-cli"))
-	defaultHome := cmp.Or(os.Getenv("ANTIGRAVITY_CLI_HOME"), filepath.Join(n.home, ".gemini", "antigravity-cli"))
 	seenRoots := map[string]bool{}
 	var files []string
-	// Check profile roots before defaultHome so symlinked/overridden homes keep their profile prefix.
-	for _, root := range append(profiles, defaultHome) {
+	// Check Herdr profile roots before standard AGY roots so symlinked/overridden homes keep their profile prefix.
+	for _, root := range append(profiles, agyStandardRoots(n.home)...) {
 		key := filepath.Clean(root)
 		if real, err := filepath.EvalSymlinks(root); err == nil {
 			key = real
@@ -90,15 +115,33 @@ func readAgyTranscript(ctx context.Context, n *Node, path string, visit func(tok
 	}
 	defer f.Close()
 	session := agySessionID(n, path)
+	parser := tokenuse.AgyParser(session)
+	var pending []tokenuse.Record
 	eachLineAt(f, func(line []byte, _, _ int64) bool {
 		if ctx.Err() != nil {
 			return false
 		}
-		if r, ok := tokenuse.AgyStep(line, session); ok {
-			visit(r)
+		r, ok := parser.Line(line)
+		if !ok {
+			return true
 		}
+		if r.Model == "" {
+			pending = append(pending, r)
+			return true
+		}
+		for _, p := range pending {
+			p.Model = r.Model
+			visit(p)
+		}
+		pending = nil
+		visit(r)
 		return true
 	})
+	if ctx.Err() == nil {
+		for _, p := range pending {
+			visit(p)
+		}
+	}
 	return ctx.Err()
 }
 

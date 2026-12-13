@@ -191,6 +191,49 @@ These cards on iPhone and Android are still in progress; there you'll only see t
 - If Claude Code was installed on the hub machine only after the hub, rerun `personad hub setup` to add it as a computer, or add it by hand (see "Advanced").
 - Add Computer, the new model wizard and the cards on the main chat are only on the web for now; iPhone and Android are in progress.
 
+## Fork quick start (`ffffhx/persona`)
+
+If you are setting up this fork directly from source:
+
+### 1. Clone the fork
+
+```sh
+git clone https://github.com/ffffhx/persona.git
+cd persona
+```
+
+Prerequisites: **Go 1.24+**, **Node.js 22.5+** (for the web UI and optional Antigravity CLI companion), and **Docker / OrbStack** on the machine that runs the Hub (for Postgres).
+
+### 2. Build and start the Hub & Node
+
+```sh
+# 1) Build the web UI
+(cd web && npm ci && npm run build)
+
+# 2) Pack embedded runtime packages and compile personad / persona-node
+(cd server && go generate ./internal/runtimepkg && \
+  go build -tags "$(cat build-tags.txt)" -o bin/personad ./cmd/personad && \
+  go build -tags "$(cat build-tags.txt)" -o bin/persona-node ./cmd/persona-node)
+
+# 3) Initialize & start the Hub (writes ~/.persona/hub.json, starts Postgres, prints pairing QR)
+./server/bin/personad hub setup
+```
+
+To copy the built web bundle into a local hub's state directory, sync `web/dist` to `~/.persona/web` (or run `./scripts/deploy/deploy.sh` when deploying to configured hosts; see [server.md](../server/server.md)). To connect a separate Mac/Linux computer as a Node, add it in **Machines › Add computer** on the web UI and start `persona-node` / `personad node --attach` (see [persona-link-install.md](persona-link-install.md)).
+
+### 3. macOS signing without an Apple Developer certificate
+
+No Apple Developer account or signing certificate is required to compile or run `personad` / `persona-node` on macOS:
+
+- `scripts/deploy/mac-node-codesign.sh`, `scripts/deploy/deploy.sh`, `scripts/deploy/install.sh`, and the resident `persona-node` all **fall back automatically to ad-hoc signing** under `com.nwverse.<program>` when no certificate or `~/.persona/node-signing.json` is configured.
+- The only effect of ad-hoc signing is that macOS privacy grants (TCC, e.g. Full Disk Access) reset when you rebuild the binary. If you want grants to persist across rebuilds without a paid Apple Developer account, you can optionally create a local self-signed certificate with `./scripts/deploy/mac-node-codesign.sh create-local-cert` and follow [mac-node-signing.md](mac-node-signing.md).
+
+### 4. Optional Antigravity CLI (AGY) & Codex setup
+
+- **Antigravity CLI (`agy`)**: Install and sign in to the official `agy` CLI (which stores state under `~/.gemini/antigravity-cli`, or set `ANTIGRAVITY_HOME` / `ANTIGRAVITY_CLI_HOME`). No `herdr-app` multi-profile directory is required — when `~/.config/herdr-app/data/antigravity-profiles` is absent, Persona's embedded AGY companion automatically falls back to your standard Antigravity directory and registers the `agy` launcher. Multi-profile Herdr setups (`pro` / `ultra`) continue to work automatically when present.
+- **Quota reporter (optional)**: A portable quota reporter script is bundled at `integrations/antigravity/agy-quota-reporter.mjs`. If you do not install AGY or do not configure `~/.persona/agy-quota-reporter.json`, the sidebar usage refresh control hides cleanly without showing error banners. Once `~/.persona/agy-quota-reporter.json` is configured (or the script is placed in `~/.persona/bin/agy-quota-reporter.mjs`), `persona-node` discovers and runs it automatically.
+- **Codex CLI (`codex`)**: Install and sign in to Codex (`~/.codex`). Persona automatically reads local rollout rate-limit windows and token usage with no extra configuration.
+
 ## Advanced
 
 For people comfortable with the command line. The commands and files behind each step above:
