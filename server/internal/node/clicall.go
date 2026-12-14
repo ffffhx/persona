@@ -220,9 +220,22 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 		if n.peer == nil {
 			return proto.ErrorResult(proto.ToolErrorUnavailable, "Persona hub error: not connected", 0)
 		}
+		guest := n.guestOf(session) != nil
 		var res proto.ToolResult
-		if err := n.peer.Call(ctx, "mcp.call", map[string]any{"name": req.Name, "args": req.Args, "session_id": session,
-			"assistant": false, "guest": n.guestOf(session) != nil}, &res); err != nil {
+		err := n.socketMCP(ctx, false, func(cur *Node) error {
+			if cur != n {
+				caller := cur.paneCaller(req.Pane)
+				if req.CodexThreadID != "" {
+					caller = cur.taskCodexCaller(req.CodexThreadID)
+				}
+				if caller != session {
+					return errors.New("task_spawn caller changed during hub reconnect")
+				}
+			}
+			return cur.peer.Call(ctx, "mcp.call", map[string]any{"name": req.Name, "args": req.Args, "session_id": session,
+				"assistant": false, "guest": guest || cur.guestOf(session) != nil}, &res)
+		})
+		if err != nil {
 			return proto.ErrorResult(proto.ToolErrorUnavailable, "Persona hub error: "+err.Error(), 0)
 		}
 		return res
@@ -247,11 +260,27 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 		return proto.ErrorResult(proto.ToolErrorUnavailable, "Persona hub error: not connected", 0)
 	}
 	var res proto.ToolResult
-	params := map[string]any{"name": req.Name, "args": req.Args, "session_id": session, "assistant": true}
-	if origin := n.assistantOrigin(session); origin != "" {
-		params["origin"] = origin
-	}
-	if err := n.peer.Call(ctx, "mcp.call", params, &res); err != nil {
+	// A connector may have side effects regardless of its name.
+	err := n.socketMCP(ctx, false, func(cur *Node) error {
+		if cur != n {
+			id, ok := cur.assistantCaller(c)
+			cur.mu.Lock()
+			currentDir := ""
+			if p := cur.procs[id]; p != nil {
+				currentDir = p.cwd
+			}
+			cur.mu.Unlock()
+			if !ok || id != session || currentDir != cwd || !cur.mayCall(currentDir, req.Name) {
+				return errors.New("connector caller or access changed during hub reconnect")
+			}
+		}
+		params := map[string]any{"name": req.Name, "args": req.Args, "session_id": session, "assistant": true}
+		if origin := cur.assistantOrigin(session); origin != "" {
+			params["origin"] = origin
+		}
+		return cur.peer.Call(ctx, "mcp.call", params, &res)
+	})
+	if err != nil {
 		return proto.ErrorResult(proto.ToolErrorUnavailable, "Persona hub error: "+err.Error(), 0)
 	}
 	return res

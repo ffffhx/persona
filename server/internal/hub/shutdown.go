@@ -16,7 +16,10 @@ const (
 	// supervisor, internal/supervise, waits that long and a little more before it kills the hub).
 	DefaultShutdownTimeout = 8 * time.Second
 	shutdownStepTimeout    = 2 * time.Second
-	websocketCloseGrace    = 500 * time.Millisecond
+	// httpDrainStepTimeout bounds draining active HTTP requests while their request contexts stay alive;
+	// it is still capped by the overall shutdownBudget deadline.
+	httpDrainStepTimeout = 4 * time.Second
+	websocketCloseGrace  = 500 * time.Millisecond
 )
 
 type shutdownBudget struct {
@@ -74,7 +77,14 @@ func (b *shutdownBudget) run(ctx context.Context, run func() error) error {
 }
 
 func (b *shutdownBudget) step(h *Hub, name string, stop func(context.Context) error) {
-	ctx, cancel := context.WithTimeout(b.start(), shutdownStepTimeout)
+	b.stepWithTimeout(h, name, shutdownStepTimeout, stop)
+}
+
+func (b *shutdownBudget) stepWithTimeout(h *Hub, name string, limit time.Duration, stop func(context.Context) error) {
+	if limit <= 0 {
+		limit = shutdownStepTimeout
+	}
+	ctx, cancel := context.WithTimeout(b.start(), limit)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- stop(ctx) }()

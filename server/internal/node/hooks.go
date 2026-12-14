@@ -134,6 +134,11 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 	}
 	req.SessionID = n.resolveAssistantKey(req.SessionID)
 	req.Pane = n.ownPane(req.Pane)
+	// A resident socket call belongs to its caller and the resident process,
+	// so a hub reconnect alone must not cancel it.
+	if n.residentCtx != nil && (req.Kind == "mcp.call" || req.Kind == "cli.call") {
+		ctx = n.residentCtx
+	}
 	// The caller going away (hook killed because the user answered in the terminal) cancels the request.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -165,6 +170,7 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 	}
 
 	var resp any
+	waitNode := n
 	var waitID string
 	var wait *pendingMCPWait
 	switch req.Kind {
@@ -220,18 +226,36 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 			resp = n.saveMailAttachment(ctx, req.Args, sid, assistant, req.Guest || n.guestOf(sid) != nil)
 			break
 		}
-		params := map[string]any{"name": req.Name, "args": req.Args, "session_id": sid,
-			"assistant": assistant, "guest": req.Guest || n.guestOf(sid) != nil}
-		if origin := n.assistantOrigin(sid); origin != "" {
-			params["origin"] = origin
-		}
-		if req.WaitUpdates {
-			waitID, wait = n.beginMCPWait(c)
-			if wait != nil {
-				params["wait_updates"], params["call_id"] = true, waitID
+		guest := req.Guest || n.guestOf(sid) != nil
+		invoke := func(cur *Node) error {
+			if cur != n {
+				currentSession, currentAssistant := cur.mcpSession(c, req)
+				if currentAssistant != assistant || cur.mcpCaller(req.Name, currentSession, req.Pane, currentAssistant) != sid {
+					return errors.New("MCP caller changed during hub reconnect")
+				}
 			}
+			params := map[string]any{"name": req.Name, "args": req.Args, "session_id": sid,
+				"assistant": assistant, "guest": guest || cur.guestOf(sid) != nil}
+			if origin := cur.assistantOrigin(sid); origin != "" {
+				params["origin"] = origin
+			}
+			if req.WaitUpdates {
+				if wait != nil {
+					waitNode.removeMCPWait(waitID, wait)
+				}
+				waitNode = cur
+				waitID, wait = cur.beginMCPWait(c)
+				if wait != nil {
+					params["wait_updates"], params["call_id"] = true, waitID
+				}
+			}
+			return cur.peer.Call(ctx, "mcp.call", params, &res)
 		}
-		if err := n.peer.Call(ctx, "mcp.call", params, &res); err != nil {
+		if err := n.socketMCP(ctx, proto.IsMCPToolRetrySafe(req.Name), invoke); err != nil {
+			if req.AwayOK && n.residentCtx == nil && isPreSendRPCError(err) {
+				resp = map[string]any{"away": true}
+				break
+			}
 			res = proto.TextResult("Persona hub error: "+err.Error(), true)
 		}
 		resp = res
@@ -239,7 +263,7 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 		resp = map[string]any{"error": "unknown kind"}
 	}
 	if wait != nil {
-		n.finishMCPWait(waitID, wait, resp)
+		waitNode.finishMCPWait(waitID, wait, resp)
 		return
 	}
 	b, _ := json.Marshal(resp)

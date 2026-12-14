@@ -218,6 +218,10 @@ func newHubHTTPServer(addr string, handler http.Handler) *http.Server {
 }
 
 func (h *Hub) serveHTTP(ctx context.Context) error {
+	return h.serveHTTPHandler(ctx, idleBodies(h.routes()))
+}
+
+func (h *Hub) serveHTTPHandler(ctx context.Context, handler http.Handler) error {
 	// Keep request contexts alive until a close frame has been sent. Cancelling a
 	// websocket Read context first closes the transport without a close handshake.
 	requestCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
@@ -238,9 +242,9 @@ func (h *Hub) serveHTTP(ctx context.Context) error {
 		for _, ln := range listeners {
 			_ = ln.Close()
 		}
-		h.shutdown.step(h, "websockets", h.stopWebSockets)
-		cancel()
-		h.shutdown.step(h, "HTTP handlers", func(sctx context.Context) error {
+		// Shutdown stops keep-alive reuse and waits for active handlers. Keep
+		// their BaseContext and the hijacked manager links alive during drain.
+		h.shutdown.stepWithTimeout(h, "HTTP handlers", httpDrainStepTimeout, func(sctx context.Context) error {
 			var wg sync.WaitGroup
 			for _, srv := range servers {
 				wg.Add(1)
@@ -255,6 +259,8 @@ func (h *Hub) serveHTTP(ctx context.Context) error {
 			wg.Wait()
 			return sctx.Err()
 		})
+		h.shutdown.step(h, "websockets", h.stopWebSockets)
+		cancel()
 		h.shutdown.step(h, "device sessions", func(context.Context) error { stopSessions(); return nil })
 		h.shutdown.step(h, "lock tests", func(context.Context) error { stopTests(); return nil })
 	}()
@@ -269,7 +275,6 @@ func (h *Hub) serveHTTP(ctx context.Context) error {
 		stopTests = func() {}
 		return err
 	}
-	handler := idleBodies(h.routes()) // a body that stops coming is answered and let go (bodyidle.go)
 	plain := newHubHTTPServer(h.cfg.Listen, handler)
 	plain.BaseContext = func(net.Listener) context.Context { return requestCtx }
 	errs := make(chan error, 2)
