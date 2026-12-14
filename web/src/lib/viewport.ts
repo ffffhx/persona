@@ -159,3 +159,14 @@ export function useFinePointer(): boolean {
   if (!fine && !mouse) watchMouse();
   return fine || mouse;
 }
+
+/** Mobile WebViews may hide the page without firing pagehide. */
+export function onPageHide(save: () => void) {
+  const hide = () => { if (document.visibilityState === "hidden") save(); };
+  addEventListener("pagehide", save);
+  document.addEventListener("visibilitychange", hide);
+  return () => {
+    removeEventListener("pagehide", save);
+    document.removeEventListener("visibilitychange", hide);
+  };
+}

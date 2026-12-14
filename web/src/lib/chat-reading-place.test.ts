@@ -3,9 +3,27 @@
 // for chat-reading-place storage.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setPairedToken, setToken } from "./api";
-import { clearReadingPlace, clearReadingPlaces, readReadingPlace, readingWindow, saveReadingPlace } from "./chat-reading-place";
+import { clearReadingPlace, clearReadingPlaces, readReadingPlace, readingAnchor, readingWindow, saveReadingPlace } from "./chat-reading-place";
 import { rememberConversationDeleted, clearConversationDeletions } from "./conversation-deleted";
 import { CREDENTIAL_EPOCH_KEY, renewCredentialEpoch } from "./credential-epoch";
+
+it("skips empty and zero-height rows, retaining the last measurable row only for prepends", () => {
+  const sc = document.createElement("div");
+  for (const [id, top] of [["above", -99], ["visible", -10], ["empty", null], ["hidden", 0], ["later", 90]] as const) {
+    const row = document.createElement("div");
+    row.dataset.line = id;
+    if (top !== null) {
+      const child = document.createElement("div");
+      child.getBoundingClientRect = () => new DOMRect(0, top, 20, id === "hidden" ? 0 : 100);
+      row.append(child);
+    }
+    sc.append(row);
+  }
+  expect(readingAnchor(sc)).toMatchObject({ line: "visible", offset: -10 });
+  sc.getBoundingClientRect = () => new DOMRect(0, 200, 20, 100);
+  expect(readingAnchor(sc)).toBeUndefined();
+  expect(readingAnchor(sc, true)).toMatchObject({ line: "later", offset: -110 });
+});
 
 describe("chat-reading-place credential scoping and gap=0 persistence", () => {
   beforeEach(() => {
@@ -86,6 +104,8 @@ describe("chat-reading-place credential scoping and gap=0 persistence", () => {
     saveReadingPlace("m/b", { gap: 300, offset: 0 });
 
     rememberConversationDeleted("m", "a");
+    // A pending timer or unmount must not resurrect a deleted conversation.
+    saveReadingPlace("m/a", { gap: 150, offset: 0 }, undefined, { machineID: "m", sessionID: "a", items: [], hasMore: false });
     expect(readReadingPlace("m/a")).toBeUndefined();
     expect(readReadingPlace("m/b")).toEqual({ gap: 300, offset: 0 });
 

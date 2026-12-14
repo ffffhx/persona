@@ -69,6 +69,39 @@ const expandButton = () => host.querySelector<HTMLButtonElement>('[data-testid="
 const editor = () => document.querySelector<HTMLElement>('[data-testid="composer-expanded"]');
 
 describe("the phone composer", () => {
+  it("skips single-line collapses and holds the parent during multiline growth and shrink", () => {
+    act(() => root.render(<Composer draftKey="measure" placeholder="" onSend={async () => true} />));
+    const el = box();
+    const holder = el.parentElement!;
+    holder.style.minHeight = "17px";
+    holder.getBoundingClientRect = () => new DOMRect(0, 0, 320, parseFloat(el.style.height));
+    const css = vi.spyOn(window, "getComputedStyle");
+    const holds: string[] = [];
+    Object.defineProperty(el, "scrollHeight", { get() {
+      if (el.style.height === "0px") holds.push(holder.style.minHeight);
+      const lines = el.value === "wrapped" ? 2 : el.value.split("\n").length;
+      return Math.max(parseFloat(el.style.height), lines * 24);
+    } });
+    try {
+      for (const value of ["a", "ab", "abc", "中", "中文"]) type(value);
+      expect(holds).toEqual([]);
+      expect(el.style.height).toBe("24px");
+      type("wrapped");
+      expect(el.style.height).toBe("48px");
+      type(lines(5));
+      expect(el.style.height).toBe("120px");
+      type(lines(2));
+      expect(el.style.height).toBe("48px");
+      type("");
+      expect(el.style.height).toBe("24px");
+      expect(holds).toEqual(["24px", "48px", "120px", "48px"]);
+      expect(holder.style.minHeight).toBe("17px");
+      expect(css.mock.calls.filter(([target]) => target === el)).toHaveLength(0);
+    } finally {
+      css.mockRestore();
+    }
+  });
+
   it("grows without a button, offers Expand past the limit, and keeps the draft and caret across the full editor", () => {
     act(() => root.render(<Composer draftKey="k1" placeholder="" onSend={async () => true} />));
     // jsdom's window is 768px tall: the shared six-line cap.

@@ -50,7 +50,7 @@ import { foldsBackgroundRounds } from "../../lib/background-fold";
 import type { Interaction, Item, Session, Subagent } from "../../lib/types";
 import { anchoredScroll, followsAfterUnfold, jumpLabel, UNFOLD_PAUSE, type ScrollAnchor } from "../../lib/disclosure";
 import { feedCacheScope } from "../../lib/feed-cache";
-import { clearReadingPlace, readReadingPlace, saveReadingPlace } from "../../lib/chat-reading-place";
+import { clearReadingPlace, readingAnchor, readReadingPlace, saveReadingPlace } from "../../lib/chat-reading-place";
 import { useStickToBottom } from "../../lib/use-stick-to-bottom";
 import { Button, copyText, cx, Dialog, IconButton, Loading, Menu, toast, useMenu, useNow, type MenuItem } from "../../ui/atoms";
 import { StatusMark } from "../../ui/StatusMark";
@@ -70,7 +70,7 @@ import { AWAIT_MS, awaitingTurn, DOCK_MAX, turnStart } from "./dock";
 import { HEADER_SLOT, HEADER_SLOT_END, HEADER_SLOT_START } from "./header";
 import { AgentModelPill, AssistantModelPill, useAssistantTurnFix } from "./ModelPill";
 import { switchRefused } from "../../lib/session-models";
-import { mediaMatches, NARROW, NO_HOVER, SHORT, useFinePointer, useMedia } from "../../lib/viewport";
+import { mediaMatches, NARROW, NO_HOVER, onPageHide, SHORT, useFinePointer, useMedia } from "../../lib/viewport";
 import { UserBubble } from "./SegmentView";
 import { LatestMessageTime } from "./latest-message-time";
 import { scrollsAFold } from "./fold-scroll";
@@ -283,6 +283,19 @@ export function ChatView(props: Parameters<typeof ActiveChatView>[0]) {
     <DeletedConversation onToggleSidebar={props.onToggleSidebar} />
   </Suspense>;
   return <ActiveChatView {...props} />;
+}
+
+function lineElement(sc: HTMLElement | null, line?: string) {
+  return line ? sc?.querySelector(`[data-line="${CSS.escape(line)}"]`)?.firstElementChild : null;
+}
+
+// Keyed before the transcript so layout cleanup can still measure the outgoing rows on a chat switch.
+function FlushReadingPlace({ flush }: { flush: () => void }) {
+  useLayoutEffect(() => {
+    const off = onPageHide(flush);
+    return () => { off(); flush(); };
+  }, [flush]);
+  return null;
 }
 
 function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onToggleSidebar, topCenter, inPage, embedded, panel: chrome, terminalAvailable, banner, offline, mainCache, refreshError, onRefresh, headerActions, landAt, placeholder: askPlaceholder }: {
@@ -781,29 +794,13 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
     holdLanding(1200);
   }, [holdLanding]);
   const beforeSeq = useRef(0);
-  const before = useRef<{ id: number; finish: () => void; oldestKey: string; h: number; top: number; firstEl?: HTMLElement; firstLineId?: string; firstV?: number; firstH?: number } | null>(null);
+  const before = useRef<({ id: number; finish: () => void; oldestKey: string } & ReturnType<typeof measureBefore>) | null>(null);
   const oldestKey = earlier.stretches[0]?.key ?? tr.items[0]?.id ?? "";
   const oldestKeyNow = useRef(oldestKey);
   oldestKeyNow.current = oldestKey;
-  const measureBefore = (el: HTMLDivElement) => {
-    const viewTop = el.getBoundingClientRect().top;
-    let elHtml: HTMLElement | undefined;
-    let firstLineId: string | undefined;
-    let firstV: number | undefined;
-    let firstH = 0;
-    for (const line of el.querySelectorAll<HTMLElement>("[data-line]")) {
-      const child = line.firstElementChild;
-      if (!(child instanceof HTMLElement)) continue;
-      const rect = child.getBoundingClientRect();
-      if (rect.height <= 0) continue;
-      elHtml = child;
-      firstLineId = line.dataset.line;
-      firstH = rect.height;
-      firstV = rect.top - viewTop;
-      if (rect.bottom > viewTop + 1) break;
-    }
-    return { h: el.scrollHeight, top: el.scrollTop, firstEl: elHtml, firstLineId, firstV, firstH };
-  };
+  function measureBefore(el: HTMLDivElement) {
+    return { row: readingAnchor(el, true), h: el.scrollHeight, top: el.scrollTop };
+  }
   const refreshBefore = useCallback((el: HTMLDivElement) => {
     if (!before.current) return;
     Object.assign(before.current, measureBefore(el));
@@ -836,25 +833,30 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
   }, [assistant, mid, sid]);
 
   const readingScope = kept.current.scope;
-  const persistReadingPlace = useCallback((el: HTMLDivElement) => {
+  const pendingPlace = useRef<{ timer: number; save: () => void } | null>(null);
+  const cancelPlace = useCallback(() => {
+    const job = pendingPlace.current;
+    clearTimeout(job?.timer);
+    pendingPlace.current = null;
+    return job;
+  }, []);
+  const flushPlace = useCallback(() => cancelPlace()?.save(), [cancelPlace]);
+  function persistReadingPlace(el: HTMLDivElement) {
     if (kept.current.place || first.current) return;
+    cancelPlace();
+    // Capture the old conversation's gap and page before a switch can replace them.
     const gap = Math.max(0, el.scrollHeight - (parseFloat(el.style.paddingBottom) || 0) - el.scrollTop - el.clientHeight);
-    const top = el.getBoundingClientRect().top;
-    let line: string | undefined;
-    let offset = 0;
-    for (const row of el.querySelectorAll<HTMLElement>("[data-line]")) {
-      const r = row.firstElementChild?.getBoundingClientRect();
-      if (r && r.height > 0 && r.bottom > top + 1) {
-        line = row.dataset.line;
-        offset = r.top - top;
-        break;
-      }
-    }
-    saveReadingPlace(`${mid}/${sid}`, { ...(line ? { line } : {}), offset, gap }, readingScope, {
-      machineID: mid, sessionID: sid, manager: manager ?? mainCache?.manager,
-      items: trNow.current.items, hasMore: trNow.current.hasMore, history: trNow.current.history,
-    });
-  }, [mid, sid, readingScope, manager, mainCache?.manager]);
+    const { items, hasMore, history } = trNow.current;
+    pendingPlace.current = {
+      timer: window.setTimeout(flushPlace, 200),
+      save() {
+        const { line, offset = 0 } = readingAnchor(el) ?? {};
+        saveReadingPlace(`${mid}/${sid}`, { line, offset, gap }, readingScope, {
+          machineID: mid, sessionID: sid, manager: manager ?? mainCache?.manager, items, hasMore, history,
+        });
+      },
+    };
+  }
 
   const restoreKeptRef = useRef<((el: HTMLDivElement) => boolean) | null>(null);
   const afterScrollRef = useRef<((el: HTMLDivElement, info: { top: number; atEnd: boolean }) => void) | null>(null);
@@ -903,6 +905,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
         kept.current.back = false;
         landing.current = null;
         if (hadPending) snapNext.current = true;
+        cancelPlace();
         clearReadingPlace(`${mid}/${sid}`, readingScope);
       } else {
         first.current = false;
@@ -971,12 +974,13 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
     if (!place) return false;
     if (kept.current.savedGap !== undefined && el.scrollHeight <= el.clientHeight) return false;
     // the line it was at, `offset` under the view's top again; if no line is measurable, fall back to the saved gap.
-    const row = place.line ? el.querySelector(`[data-line="${CSS.escape(place.line)}"]`)?.firstElementChild : null;
-    if (row && (row.getBoundingClientRect().height > 0 || kept.current.savedGap === undefined)) {
+    const row = lineElement(el, place.line);
+    const rect = row?.getBoundingClientRect();
+    if (row && rect && (rect.height > 0 || kept.current.savedGap === undefined)) {
       kept.current.place = undefined;
       kept.current.savedGap = undefined;
       kept.current.back = false;
-      setScroll(el, el.scrollTop + row.getBoundingClientRect().top - el.getBoundingClientRect().top - place.offset);
+      setScroll(el, el.scrollTop + rect.top - el.getBoundingClientRect().top - place.offset);
       first.current = false;
       follow(false);
       land(row, place.offset);
@@ -1047,17 +1051,15 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
       if (before.current.oldestKey !== oldestKey) {
         const b = before.current;
         finishBefore(b.id);
-        const targetEl = b.firstEl?.isConnected
-          ? b.firstEl
-          : b.firstLineId
-            ? el.querySelector<HTMLElement>(`[data-line="${CSS.escape(b.firstLineId)}"]`)?.firstElementChild
-            : null;
-        if (targetEl instanceof HTMLElement && b.firstV !== undefined && b.firstH && targetEl.getBoundingClientRect().height > 0) {
+        const { child, line, offset } = b.row ?? {};
+        const targetEl = child?.isConnected ? child : lineElement(el, line);
+        const rect = targetEl?.getBoundingClientRect();
+        if (targetEl && offset !== undefined && rect && rect.height > 0) {
           // Compare screen-space offset (rect.top - viewTop) instead of content-space Y so native CSS overflow-anchor
           // adjustments are never double-compensated on top of el.scrollTop.
-          const newV = targetEl.getBoundingClientRect().top - el.getBoundingClientRect().top;
-          const drift = newV - b.firstV;
-          land(targetEl, b.firstV);
+          const newV = rect.top - el.getBoundingClientRect().top;
+          const drift = newV - offset;
+          land(targetEl, offset);
           if (Math.abs(drift) > 1) setScroll(el, el.scrollTop + drift);
           else syncPosition(el);
         } else {
@@ -1571,7 +1573,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
       follow(false);
       if (!target || containsInput(trNow.current.items, target)) {
         const owner = target ? lineOfItem(linesNow.current, trNow.current.items, target.id) : lineId;
-        const row = owner ? scroller.current?.querySelector<HTMLElement>(`[data-line="${CSS.escape(owner)}"]`)?.firstElementChild : null;
+        const row = lineElement(scroller.current, owner);
         if (row instanceof HTMLElement) { landRow(row, -12); return; }
       }
       if (target && !containsInput(trNow.current.items, target)) {
@@ -1596,7 +1598,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
         frame: nextFrame, now: () => performance.now(), cancelled, giveUpMs: GIVE_UP_MS,
         locate: () => {
           const owner = target ? lineOfItem(linesNow.current, trNow.current.items, target.id) : lineId;
-          const row = owner ? scroller.current?.querySelector<HTMLElement>(`[data-line="${CSS.escape(owner)}"]`)?.firstElementChild : null;
+          const row = lineElement(scroller.current, owner);
           return row instanceof HTMLElement ? { y: row.getBoundingClientRect().top, value: row } : null;
         },
       });
@@ -1789,7 +1791,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
       locate: (waited) => {
         const exact = sc.querySelector<HTMLElement>(`[data-items~="${CSS.escape(itemId)}"]`);
         const lineId = exact || waited <= FIND_MS ? undefined : lineOfItem(linesNow.current, trNow.current.items, itemId);
-        const el = exact ?? (lineId ? sc.querySelector<HTMLElement>(`[data-line="${CSS.escape(lineId)}"]`)?.firstElementChild : null);
+        const el = exact ?? lineElement(sc, lineId);
         return el instanceof HTMLElement ? { y: el.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop, value: el } : null;
       },
     }).then((r) => {
@@ -1842,7 +1844,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
       cancelled: () => run !== going.current,
       giveUpMs: GIVE_UP_MS,
       locate: () => {
-        const el = o.line ? sc.querySelector<HTMLElement>(`[data-line="${CSS.escape(o.line)}"]`)?.firstElementChild : null;
+        const el = lineElement(sc, o.line);
         if (!el) return null;
         const scTop = sc.getBoundingClientRect().top;
         setScroll(sc, sc.scrollTop + el.getBoundingClientRect().top - scTop - o.offset);
@@ -2210,6 +2212,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
       {closeoutShown && session && <CloseoutCard key={`${mid}/${sid}`} session={session} segment={closeoutSegment} expandFold={tr.expandFold} />}
       <div className="relative min-h-0 flex-1">
         {(tr.notLive || refreshFailed) && <NotLivePill error={refreshFailed} onReload={() => { tr.reload(); onRefresh?.(); }} lower={Boolean(picked && !search.open)} />}
+        <FlushReadingPlace key={`${mid}/${sid}`} flush={flushPlace} />
         <div ref={scrollRef} onScroll={onScroll} data-chat-scroll className={cx("relative h-full overflow-y-auto [scrollbar-gutter:stable]", !away && "[overflow-anchor:none]")}>
           <ChatActionsContext.Provider value={actions}>
           <div data-chat-content className="mx-auto flex w-full max-w-[880px] flex-col gap-3.5 px-5 pt-7 pb-10 sm:px-8">

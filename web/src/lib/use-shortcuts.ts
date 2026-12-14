@@ -131,7 +131,9 @@ export function useShortcuts(ctx: ShortcutContext) {
       if (!to) return false;
       navigate(withWorkView(to, inWorkView(at.current.route)));
     }
-    const key = (e: KeyboardEvent) => void dispatchKey(e, { overlay: overlayOpen() });
+    // dispatchKey reads overlay only after a chord matches. Keep typing and IME off the DOM.
+    const env = { get overlay() { return overlayOpen(); } };
+    const key = (e: KeyboardEvent) => void dispatchKey(e, env);
     addEventListener("keydown", key);
     return () => {
       removeEventListener("keydown", key);

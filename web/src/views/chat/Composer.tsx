@@ -16,7 +16,7 @@ import { credentialOwner } from "../../lib/api";
 import { composerEntryDrop, dragHasEntry, droppedEntry } from "../../lib/entry-drag";
 import { uuid } from "../../lib/format";
 import { lazyPage } from "../../lib/lazy-page";
-import { enterSends, hasFinePointer, useMedia } from "../../lib/viewport";
+import { enterSends, hasFinePointer, onPageHide, useMedia } from "../../lib/viewport";
 import { COMPACT_COMPOSER, COMPOSER_LINES, lineCount, offersExpand } from "./composer-grow";
 import { INPUT_MAX } from "./dock";
 import { imagePayload, MAX_IMAGE, releaseAttachments } from "../../lib/attachments";
@@ -250,8 +250,11 @@ export const Composer = memo(function Composer({
   useEffect(() => { lastEscape.current = null; }, [draftKey, working, disabled, onEditLastMessage]);
   const box = useRef<HTMLDivElement>(null);
   // The box grows to six lines, then scrolls; the dock's CSS cap protects exceptionally short viewports.
-  // Cache only the measured height cap and overflow, shared by both widths; phones also offer Expand.
+  // The stylesheet scales line height with the pointer type and text-size setting.
   const compact = useMedia(COMPACT_COMPOSER);
+  const coarse = useMedia("(pointer: coarse)");
+  const size = typeof document !== "undefined" && document.documentElement.dataset.textSize;
+  const metrics = useRef({ line: 0, pad: 0, cap: 0 });
   const [grow, setGrow] = useState({ cap: 0, over: false });
   const [expanded, setExpanded] = useState(false);
   // the caret to put back in the box when the full editor closes
@@ -438,15 +441,9 @@ export const Composer = memo(function Composer({
     return () => clearTimeout(t);
   }, [draft, draftKey, saveDraft, contexts, canWriteDraft]);
   useEffect(() => {
-    // visibilitychange to hidden reaches mobile WebViews that never fire pagehide; saveDraft is a no-op without unsaved words
-    const flushOnHidden = () => {
-      if (document.visibilityState === "hidden") saveDraft();
-    };
-    addEventListener("pagehide", saveDraft);
-    document.addEventListener("visibilitychange", flushOnHidden);
+    const off = onPageHide(saveDraft);
     return () => {
-      removeEventListener("pagehide", saveDraft);
-      document.removeEventListener("visibilitychange", flushOnHidden);
+      off();
       // only this conversation's: on a switch the box still holds the old words under the new key for one render
       if (unsaved.current?.key === draftKey) saveDraft();
     };
@@ -455,6 +452,21 @@ export const Composer = memo(function Composer({
   useLayoutEffect(() => {
     const el = input.current;
     if (!el) return;
+    const css = getComputedStyle(el);
+    const line = parseFloat(css.lineHeight) || 24;
+    const pad = (parseFloat(css.paddingTop) || 0) + (parseFloat(css.paddingBottom) || 0);
+    metrics.current = { line, pad, cap: COMPOSER_LINES * line + pad };
+  }, [coarse, compact, size]);
+
+  useLayoutEffect(() => {
+    const el = input.current;
+    if (!el) return;
+    const { line, pad, cap } = metrics.current;
+    // One line cannot shrink. Native overflow still detects soft wraps and paste.
+    // Above the cap, only remeasure when the draft might fit again.
+    const one = Math.ceil(line + pad);
+    if (grow.cap === cap && (grow.over ? el.scrollHeight > Math.ceil(cap) :
+      parseFloat(el.style.height) <= one && el.scrollHeight <= one)) return;
     // Measuring collapses the box to 0 for one layout: its parent holds its height meanwhile. Otherwise the chat above
     // grows by the box's height for that layout, the browser clamps the chat's scroll offset to the taller view, and
     // with the box back the chat sits that much above its newest line (#5375). Under the cap the chat's own
@@ -468,13 +480,9 @@ export const Composer = memo(function Composer({
     // Longer drafts scroll inside the same native textarea.
     el.style.height = `${Math.max(h, 24)}px`;
     if (holder) holder.style.minHeight = held;
-    const css = getComputedStyle(el);
-    const line = parseFloat(css.lineHeight) || 24;
-    const pad = (parseFloat(css.paddingTop) || 0) + (parseFloat(css.paddingBottom) || 0);
-    const cap = COMPOSER_LINES * line + pad;
     const over = offersExpand(lineCount(h - pad, line), COMPOSER_LINES);
     setGrow((g) => (g.cap === cap && g.over === over ? g : { cap, over }));
-  }, [draft, compact, grow.over]);
+  }, [draft, compact, coarse, size, grow.over]);
   const showExpand = compact && grow.over && !disabled;
   useEffect(() => {
     if (!compact || disabled) setExpanded(false);

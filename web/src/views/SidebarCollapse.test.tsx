@@ -199,6 +199,31 @@ describe("the shortcut", () => {
   }
   const press = () => dispatchEvent(new KeyboardEvent("keydown", { key: "b", code: "KeyB", ctrlKey: true, altKey: true, bubbles: true, cancelable: true }));
 
+  it("skips overlay queries for typing and IME but still blocks page shortcuts under a modal", () => {
+    const drawer = vi.fn();
+    act(() => root.render(<><Shell narrow toggleDrawer={drawer} /><textarea /></>));
+    const input = host.querySelector("textarea")!;
+    const query = vi.spyOn(document, "querySelector");
+    const scans = () => query.mock.calls.filter(([selector]) => selector.includes("data-shortcut-layer")).length;
+    const key = (init: KeyboardEventInit) => input.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+    const shortcut = { key: "b", code: "KeyB", ctrlKey: true, altKey: true };
+    try {
+      for (const k of "hello中文") key({ key: k });
+      key({ ...shortcut, isComposing: true });
+      key({ ...shortcut, keyCode: 229 });
+      expect(scans()).toBe(0);
+      expect(drawer).not.toHaveBeenCalled();
+      expect(key(shortcut)).toBe(false);
+      expect(drawer).toHaveBeenCalledTimes(1);
+      host.setAttribute("data-shortcut-layer", "");
+      expect(key(shortcut)).toBe(true);
+      expect(drawer).toHaveBeenCalledTimes(1);
+      expect(scans()).toBe(2);
+    } finally {
+      query.mockRestore();
+    }
+  });
+
   it("is Mod+Alt+B: Mod+B is already the right panel's, Mod+Shift+B the browser's", () => {
     const b = getBindings();
     expect(b["left-sidebar"]).toBe("Mod+Alt+B");
