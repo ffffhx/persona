@@ -283,7 +283,7 @@ func (n *Node) legacyAssistantProfile(ctx context.Context, launcher string) stri
 	cmd := loginShell(ctx, `printf '\n__PERSONA_LEGACY_PROFILE__%s\n' "$CLAUDE_CONFIG_DIR"`)
 	if out, err := cmd.Output(); err == nil {
 		for _, line := range strings.Split(string(out), "\n") {
-			if value, ok := strings.CutPrefix(line, "__PERSONA_LEGACY_PROFILE__"); ok {
+			if value, ok := strings.CutPrefix(strings.TrimSuffix(line, "\r"), "__PERSONA_LEGACY_PROFILE__"); ok {
 				dir = value
 			}
 		}
