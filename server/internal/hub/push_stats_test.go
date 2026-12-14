@@ -292,6 +292,7 @@ func TestPushDailyStatsHeldToManager(t *testing.T) {
 // held list.
 func TestPushSentPersists(t *testing.T) {
 	h, f := lnHub(t)
+	lnMoveClock(h, time.Now().UTC()) // the restarted pusher applies retention against wall time
 	if _, err := h.deliverPushFrom("manager-a", lnNotification(assistantwire.LevelP1, "persisted-sent", "x")); err != nil {
 		t.Fatal(err)
 	}
@@ -484,6 +485,7 @@ func TestPushInterceptsBodyStoredAsSummary(t *testing.T) {
 // the sanitized list back, so the old full text does not stay in the database until some unrelated write.
 func TestPushInterceptsSanitizeOldRowsOnLoad(t *testing.T) {
 	h, _ := lnHub(t)
+	lnMoveClock(h, time.Now().UTC()) // the restarted pusher applies retention against wall time
 	store := h.push.store.(*lnStore)
 	longBody := strings.Repeat("密", pushInterceptBodyMaxRunes+80)
 	legacy := []map[string]any{{

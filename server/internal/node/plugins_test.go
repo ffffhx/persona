@@ -400,9 +400,10 @@ func TestPluginProgramOnThisComputer(t *testing.T) {
 	}
 
 	// The hub is gone longer than the lease: stopped, told.
-	ph.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
+	ph.mu.Lock()
+	ph.running["notes"].leaseUntil = time.Now().Add(-time.Hour)
+	ph.mu.Unlock()
 	ph.expireLeases()
-	ph.now = time.Now
 	if st := ph.status().Programs; len(st) != 1 || st[0].State != pluginLeaseExpired {
 		t.Fatalf("%+v", st)
 	}

@@ -40,7 +40,7 @@ const (
 // (60 a second: a build log, vim scrolling); the phone takes ~12 ms a frame, so it gets at most ~33. Claude Code
 // redraws about every 110 ms while it streams, which passes untouched; the first frame after a quiet spell goes out
 // at once (typing echoes are not held back).
-var termMinGap = 30 * time.Millisecond
+const termMinGap = 30 * time.Millisecond
 
 // frameGate merges frames that come within termMinGap of the last one sent, or while one is still being written:
 // the diffs' bytes run on (they are VT output, applied in order), a whole frame drops the diffs before it. What is
@@ -52,6 +52,7 @@ var termMinGap = 30 * time.Millisecond
 // outgrows a whole screen, refresh (control streams of a host that can redraw) asks for a whole frame to replace it:
 // a slow link carries the latest screen, not every step on the way there.
 type frameGate struct {
+	minGap  time.Duration // zero uses termMinGap
 	mu      sync.Mutex
 	idle    *sync.Cond
 	send    func(host.Frame)
@@ -67,6 +68,13 @@ type frameGate struct {
 // gateBudget: waiting diffs past this (or past a whole screen, when that is larger) ask for a whole frame instead.
 const gateBudget = 16 << 10
 
+func (g *frameGate) interval() time.Duration {
+	if g.minGap != 0 {
+		return g.minGap
+	}
+	return termMinGap
+}
+
 func (g *frameGate) put(f host.Frame) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -78,7 +86,7 @@ func (g *frameGate) put(f host.Frame) {
 			g.pending = &f
 			return
 		}
-		if wait := termMinGap - time.Since(g.last); wait > 0 {
+		if wait := g.interval() - time.Since(g.last); wait > 0 {
 			g.pending = &f
 			g.timer = time.AfterFunc(wait, g.flush)
 			return
@@ -112,7 +120,7 @@ func (g *frameGate) deliver(f host.Frame) {
 			g.done()
 			return
 		}
-		if wait := termMinGap - time.Since(g.last); wait > 0 {
+		if wait := g.interval() - time.Since(g.last); wait > 0 {
 			if g.timer == nil {
 				g.timer = time.AfterFunc(wait, g.flush)
 			}

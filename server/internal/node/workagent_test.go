@@ -504,7 +504,13 @@ func TestStartModeAgentTypesMatchTheNode(t *testing.T) {
 					cancel() // the start went through to the agent's command: that is all this asks
 				}
 			})
-			_, err := n.start(ctx, home, kind, "do the thing", "", "", "", "high", "", "", kind)
+			launcher := kind
+			if kind == agyAgent {
+				// The built-in agy name routes to the local profile runtime.
+				// Exercise a terminal launcher with the same explicit agent type.
+				launcher = "test-agy-cli"
+			}
+			_, err := n.start(ctx, home, launcher, "do the thing", "", "", "", "high", "", "", kind)
 			typed := f.trace("pane.send_input")
 			ran := slices.ContainsFunc(typed, func(c string) bool { return strings.Contains(c, "HERDR_AGENT=") })
 			// Refused: an error before anything was typed. Went through: the agent's command was typed.

@@ -349,6 +349,7 @@ func TestLnLevelDerivedFromKind(t *testing.T) {
 // The switch and the held-push list live in the settings store, so a restart keeps both.
 func TestLnModeSwitchAndInterceptsPersist(t *testing.T) {
 	h, _ := lnHub(t)
+	lnMoveClock(h, time.Now().UTC()) // the restarted pusher applies retention against wall time
 	store := h.push.store
 	if err := h.push.setLnMode(context.Background(), true); err != nil {
 		t.Fatal(err)
