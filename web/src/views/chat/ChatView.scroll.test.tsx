@@ -1056,6 +1056,77 @@ describe("never scrolling while unpinned across non-streaming paths", () => {
     expect(jumpPill()?.dataset.newMessages).toBe("true");
   });
 
+  it("coalesces 20 scrolls over 100 turns and restores the first visible line after history grows", async () => {
+    const { readReadingPlace } = await import("../../lib/chat-reading-place");
+    localStorage.setItem("persona.token", "reader");
+    await mountChat();
+    transcript.items = Array.from({ length: 200 }, (_, i) => ({ ...baseItems[i % 2], id: `msg-${i}#0`, seq: i + 1 }));
+    const render = (sid: string) => act(async () => root.render(<ChatView mid="m" sid={sid} assistant onToggleSidebar={() => {}} />));
+    scrollHeightValue = 10000;
+    await render("s");
+    await flushRaf();
+    const sc = scroller();
+    const rows = [...sc.querySelectorAll<HTMLElement>("[data-line]")];
+    expect(rows).toHaveLength(100);
+    let reads = 0;
+    const indices = new Map(rows.map((row, i) => [row.dataset.line, i]));
+    const original = Element.prototype.getBoundingClientRect;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const i = indices.get(this.parentElement?.dataset.line);
+      if (i === undefined || this !== this.parentElement?.firstElementChild) return original.call(this);
+      reads++;
+      return new DOMRect(0, i * 100 - scrollTopValue, 500, 100);
+    });
+    const storage = vi.spyOn(Storage.prototype, "setItem");
+    const writes = () => storage.mock.calls.filter(([key]) => key === "persona.chatReadingPlaces.v1").length;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      for (let i = 1; i <= 20; i++) {
+        scrollTopValue = 9500 - i * 11;
+        act(() => { sc.dispatchEvent(new Event("scroll")); });
+        act(() => { vi.advanceTimersByTime(16); });
+      }
+      const during = [reads, writes()];
+      act(() => { vi.advanceTimersByTime(250); });
+      expect(during).toEqual([0, 0]);
+      expect(reads).toBeLessThanOrEqual(7);
+      expect(writes()).toBe(1);
+      expect(readReadingPlace("m/s")).toEqual({ line: rows[92].dataset.line, offset: -80, gap: 220 });
+      await render("other");
+      scrollHeightValue += 300;
+      await render("s");
+      await flushRaf();
+      expect(scrollTopValue).toBe(9280);
+      expect(jumpPill()).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("flushes pending scrolls on hide and unmount, and cancels them on re-pin", async () => {
+    const { readReadingPlace } = await import("../../lib/chat-reading-place");
+    await mountChat();
+    const sc = scroller();
+    const scroll = (top: number) => act(() => {
+      scrollTopValue = top;
+      sc.dispatchEvent(new Event("scroll"));
+    });
+    const place = () => readReadingPlace("m/s")?.gap;
+    scroll(1600);
+    expect(place()).toBeUndefined();
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(place()).toBe(400);
+    scroll(1500);
+    act(() => jumpPill()!.click());
+    await flushRaf();
+    act(() => { dispatchEvent(new Event("pagehide")); });
+    expect(place()).toBeUndefined();
+    scroll(1300);
+    act(() => root.render(null));
+    expect(place()).toBe(700);
+  });
+
   it("preserves unpinned reading position when switching to another conversation and switching back, while new conversations still start pinned", async () => {
     await mountChat("s");
     const sc = scroller();
@@ -1387,11 +1458,13 @@ describe("never scrolling while unpinned across non-streaming paths", () => {
       scrollTopValue = 1600;
       sc.dispatchEvent(new Event("scroll", { bubbles: true }));
     });
+    act(() => { dispatchEvent(new Event("pagehide")); });
     expect(readReadingPlace("m/s")?.gap).toBe(400);
 
     // Another tab signs in while this tab still displays A's rows.
     localStorage.setItem("persona.token", "account-b");
     await act(async () => triggerContentResize());
+    act(() => { dispatchEvent(new Event("pagehide")); });
     vi.resetModules();
     const reloaded = await import("../../lib/chat-reading-place");
     expect(reloaded.readReadingPlace("m/s")).toBeUndefined();
