@@ -24,7 +24,7 @@ jobs:
           cache-dependency-path: server/go.sum
       - name: Exercise live file locks, restart and rollback
         working-directory: server
-        run: go test -count=1 ./internal/nodeupdate ./internal/update ./cmd/persona-link -run 'TestWindows|TestReplaceFileMoves|TestDiscardRetires|TestRetireExecutable|TestInstallOnWindows|TestForkRelease|TestRejectOtherDistribution'
+        run: go test -count=1 ./internal/nodeupdate ./internal/update ./cmd/persona-link ./internal/node -run 'TestWindowsAgentPaths|TestWinProgName|TestWindowsNodeTakes|TestWindowsSupervisedUpdate|TestReplaceFileMoves|TestDiscardRetires|TestRetireExecutable|TestInstallOnWindows|TestForkRelease|TestRejectOtherDistribution'
       - name: Exercise the installer without touching services
         shell: powershell
         run: ./scripts/test/windows-installer.ps1

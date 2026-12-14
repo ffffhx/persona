@@ -12,7 +12,7 @@ The table below is for Orca; where the herdr engine differs is in the table in t
 | --- | --- | --- |
 | Build | ✅ | `GOOS=windows go build ./...`; process groups, signals, file locks and CPU time are in `internal/osproc` and each package's `_windows.go` |
 | Desktop notifications and Needs-you overlay | Electron only | The independent Link scheduled task has no tray UI. The Electron desktop's NSIS installation, system notifications and overlay still require Windows acceptance; they are not claimed here |
-| Resident node, persona-link active mode | ✅ | `persona-link install` installs a scheduled task that starts at logon, restarts on exit and shows no window ("Install and start at logon" below); there is no one-line install script or installer package (#1179) |
+| Resident node, persona-link active mode | ✅ | `persona-link install` installs a scheduled task that starts at logon, restarts on exit and shows no window ("Install and start at logon" below); see the [fork PowerShell installer and pairing guide](windows-friends.zh-CN.md) |
 | List Orca sessions and state | ✅ | One snapshot per second, as on macOS |
 | Read transcripts and session info | ✅ | `%USERPROFILE%\.claude\projects\<encoded directory>\<id>.jsonl`; the directory encoding is the same as Claude Code's (every non-alphanumeric becomes `-`, `C:\Users\…` → `C--Users-…`) |
 | Send messages (multi-line as one), keys, interrupt | ✅ | Bracketed paste works under ConPTY |
@@ -29,7 +29,7 @@ The table below is for Orca; where the herdr engine differs is in the table in t
 | Codex CLI running in a plain terminal | ✅ view, state | Seen as running from the rollout it holds open (working / done as on macOS), so never resumed into a second writer; view only, as on macOS. On a `--listen` app-server it joins like anywhere else |
 | Resume an exited Codex CLI thread from the phone | ❌ | The Orca engine does not resume Codex on any platform; it works with the herdr engine (herdr table below) |
 | Processes the node starts itself: managed launchers, `codex` start | ✅ | `osproc.Exec`: Windows has no exec, so it starts a child in the same console and exits with its exit code ("herdr" below) |
-| hub self-update | ❌ | Still `syscall.Exec`; the hub doesn't run natively on Windows (#1179) |
+| hub self-update | ❌ | Windows is supported as a supervised node. The fork includes an executable replacement and restart watchdog, but native Windows Hub hosting remains unverified (#1179) |
 | Updating the resident node through the hub ([node-update.md](node-update.md)) | ✅ | **Redeploy** works as on Linux and macOS once the scheduled task's supervisor runs the node with `--supervised` (persona-link from this change on). With no exec on Windows, the node moves its running file aside, puts the new one in place and exits asking the supervisor to start it again at once ("Updates through the hub" below). A node under an older supervisor says to run `persona-link install` once; the hub needs a `personad-windows-<arch>` build to send ("Node packages" in node-update.md) |
 | Passive mode (hub connects to this machine) | Not verified | Builds, and `install --listen` takes the same path; you have to open the port in Windows Firewall yourself (`install` prints the `New-NetFirewallRule` command) |
 

@@ -308,6 +308,17 @@ func agentExecutable(bin string) (string, error) {
 	if p, err := exec.LookPath(bin); err == nil {
 		return p, nil
 	}
+	if runtime.GOOS == "windows" {
+		if p := windowsAgent(bin, commonNodePaths()); p != "" {
+			return p, nil
+		}
+		if bin == "codex" {
+			if p := bundledCodexCLI(); p != "" {
+				return p, nil
+			}
+		}
+		return "", fmt.Errorf("%s not found in PATH or Windows install locations", bin)
+	}
 	home := userHome()
 	var candidates []string
 	if jsEnv := strings.TrimSpace(os.Getenv("PERSONA_NODEJS")); jsEnv != "" {
