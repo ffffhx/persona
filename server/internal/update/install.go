@@ -3,12 +3,13 @@ package update
 import (
 	"encoding/json"
 	"errors"
-	"github.com/nwverse/persona/server/internal/identity"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/identity"
 )
 
 // Swap puts newBin in target's place: target is first copied to target.prev (the version to go back to), then newBin
@@ -16,6 +17,9 @@ import (
 // only putting newBin in place failed (target is then as it was), and "" when target.prev could not be written.
 func Swap(target, newBin string) (string, error) {
 	prev := target + ".prev"
+	if runtime.GOOS == "windows" && filepath.Ext(target) == ".exe" {
+		prev += ".exe"
+	}
 	if err := copyFile(target, prev); err != nil {
 		return "", err
 	}
@@ -59,7 +63,11 @@ func replaceFile(path string, perm os.FileMode, write func(*os.File) error) erro
 		err = cerr
 	}
 	if err == nil {
-		err = os.Rename(tmp, path)
+		if perm == 0o755 {
+			err = PublishExecutable(tmp, path)
+		} else {
+			err = os.Rename(tmp, path)
+		}
 	}
 	if err != nil {
 		os.Remove(tmp)

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/update"
 	"github.com/nwverse/persona/server/internal/identity"
 )
 
@@ -149,7 +150,7 @@ func (e *env) installBinary() (path string, copied bool, err error) {
 		err = cerr
 	}
 	if err == nil {
-		err = os.Rename(tmp, dst) // over a running copy too: that one keeps its file until it exits
+		err = update.PublishExecutable(tmp, dst) // over a running copy too: that one keeps its file until it exits
 	}
 	if err != nil {
 		os.Remove(tmp)

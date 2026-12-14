@@ -165,8 +165,7 @@ func (e *env) stopTask() {
 }
 
 // installNodeBinary puts the resident node at ~/.persona/bin/personad.exe. Unlike on Linux a given --personad replaces
-// one already there: Windows has no node update over the link yet (docs/operations/node-update.md), so installing again is how
-// a Windows node is upgraded.
+// one already there. Hub-initiated live updates use the supervised node watchdog.
 func (e *env) installNodeBinary(from string) error {
 	bin := e.nodeBin()
 	if from == "" {
@@ -211,6 +210,9 @@ func installTask(e *env, withNode bool, from string, invite *link.PairInvite) er
 	args := "supervise"
 	if withNode {
 		if err := e.installNodeBinary(from); err != nil {
+			if from != "" {
+				return err
+			} // an explicit upgrade must never silently disable the resident node
 			fmt.Fprintln(e.stdout, terminalText("link-cli.windows_node_install_failed", i18n.Args{"error": link.ErrorText(i18n.Terminal(), err)}))
 			withNode = false
 		}

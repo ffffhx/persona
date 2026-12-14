@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/procs"
 	"github.com/nwverse/persona/server/internal/update"
 )
@@ -56,6 +57,24 @@ func edgeOff(b update.Build) string {
 
 // Serve is `personad hub run`: the hub behind its edge, or by itself where the edge does not run.
 func Serve(ctx context.Context, b update.Build) error {
+	if runtime.GOOS == "windows" {
+		if os.Getenv("PERSONA_WAIT_FOR_HUB") == "1" {
+			os.Unsetenv("PERSONA_WAIT_FOR_HUB")
+			parent := os.Getppid()
+			for deadline := time.Now().Add(15 * time.Second); osproc.Alive(parent); {
+				if time.Now().After(deadline) {
+					return errors.New("previous Hub still running")
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+		}
+		if exe, err := ServerBinary(); err == nil {
+			update.CleanExecutable(exe)
+			for _, name := range update.ProgramNames {
+				update.CleanExecutable(filepath.Join(filepath.Dir(exe), name+".exe"))
+			}
+		}
+	}
 	claimInherited() // before anything can start a process (listen.go)
 	procs.AtStart()  // at most procs.Max Ps here (the edge, or a hub serving by itself), and the cap for its children
 	logger := log.New(os.Stderr, "", log.LstdFlags)

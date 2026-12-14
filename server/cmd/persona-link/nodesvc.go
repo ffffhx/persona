@@ -361,7 +361,7 @@ func copyExecutable(src, dst string) error {
 		err = cerr
 	}
 	if err == nil {
-		err = os.Rename(tmp, dst)
+		err = update.PublishExecutable(tmp, dst)
 	}
 	if err != nil {
 		os.Remove(tmp)

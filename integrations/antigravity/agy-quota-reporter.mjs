@@ -10,7 +10,7 @@ import { closeSync, constants, existsSync, fstatSync, openSync, mkdirSync, mkdte
 import https from 'node:https'
 import http from 'node:http'
 import { homedir, hostname, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, win32 } from 'node:path'
 import { createInterface } from 'node:readline'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -21,7 +21,7 @@ const execFileAsync = promisify(execFile)
 const HOME = homedir()
 const PERSONA_DIR = process.env.PERSONA_HOME || join(HOME, '.persona')
 const CONFIG_PATH = process.env.AGY_QUOTA_REPORTER_CONFIG || join(PERSONA_DIR, 'agy-quota-reporter.json')
-const HERDR_HOME = process.env.HERDR_APP_HOME || join(process.env.XDG_CONFIG_HOME || join(HOME, '.config'), 'herdr-app')
+const HERDR_HOME = process.env.HERDR_APP_HOME || join(process.env.XDG_CONFIG_HOME || (process.platform === 'win32' && process.env.APPDATA) || join(HOME, '.config'), 'herdr-app')
 const USAGE_DIR = join(HERDR_HOME, 'data', 'antigravity-usage')
 const PROFILES_FILE = join(HERDR_HOME, 'data', 'antigravity-profiles', 'profiles.json')
 const AGY_PROBED_PATH = join(PERSONA_DIR, 'usage', 'agy-probed.json')
@@ -57,7 +57,21 @@ export function defaultAgyDir(home = HOME, env = process.env) {
   return join(home, '.gemini', 'antigravity-cli')
 }
 
+// Native executables only. A batch shim cannot be passed to spawn without a shell.
+export function windowsCLI(name, home, env, exists = existsSync) {
+  const explicit = env[name.toUpperCase() + '_BIN']?.trim()
+  const dirs = [
+    ...(env.PATH || env.Path || '').split(';').map(d => d.trim().replace(/^"(.*)"$/, '$1')),
+    win32.join(home, '.local', 'bin'),
+    env.APPDATA && win32.join(env.APPDATA, 'npm'),
+    env.LOCALAPPDATA && win32.join(env.LOCALAPPDATA, 'Volta', 'bin'),
+  ].filter(d => d && win32.isAbsolute(d))
+  return [explicit, ...dirs.map(d => win32.join(d, name + '.exe'))]
+    .find(p => p && win32.isAbsolute(p) && /\.exe$/i.test(p) && exists(p))
+}
+
 export function findAgyBin(home = HOME, env = process.env) {
+  if (process.platform === 'win32') return windowsCLI('agy', home, env) || 'agy.exe'
   const explicit = (env.AGY_BIN || '').trim()
   const candidates = [
     ...(explicit ? [explicit] : []),
@@ -1770,6 +1784,7 @@ export async function collectBalances(refreshSeconds = 300, force = false, reque
 }
 
 export function findCodexBin(home = HOME, env = process.env) {
+  if (process.platform === 'win32') return windowsCLI('codex', home, env) || null
   const explicit = (env.CODEX_BIN || '').trim()
   const candidates = [
     ...(explicit ? [explicit] : []),
@@ -1786,6 +1801,7 @@ export function findCodexBin(home = HOME, env = process.env) {
 function probeCodexRateLimits(codexBin, timeoutMs = 15_000) {
   return new Promise((resolve, reject) => {
     const child = spawn(codexBin, ['app-server'], {
+      windowsHide: true,
       cwd: HOME,
       env: process.env,
       stdio: ['pipe', 'pipe', 'ignore'],
@@ -2336,6 +2352,7 @@ export function manualRefresh() {
 if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) await main()
 
 async function main() {
+  if (process.platform === 'win32') throw new Error('The scheduled quota reporter requires macOS. Windows uses native transcript usage.')
   if (process.argv.includes('--report-sleep')) {
     await reportSleep()
     return

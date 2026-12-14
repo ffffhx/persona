@@ -139,11 +139,13 @@ mkdir -p bin
 COMMIT="$(git rev-parse HEAD 2>/dev/null || true)"
 [ -n "$COMMIT" ] && [ -n "$(git status --porcelain -- . 2>/dev/null)" ] && COMMIT="$COMMIT-dirty"
 # The update source built in: the config's publish.update_url, else publish.site_url's dl/ (scripts/persona_config.py
-# update_url); none without either. hub.json's update.url replaces it at run time (docs/operations/hub-update.md "Update source").
+# update_url); the fork without either. hub.json's update.url replaces it at run time (docs/operations/hub-update.md "Update source").
 UPDATE_URL="${PERSONA_UPDATE_URL:-${PERSONA_PUBLISH_URL:+$PERSONA_PUBLISH_URL/dl}}"
+UPDATE_URL="${UPDATE_URL:-https://github.com/ffffhx/persona/releases/latest/download}"
+case "$UPDATE_URL" in https://github.com/nwverse/persona/*) UPDATE_URL=https://github.com/ffffhx/persona/releases/latest/download ;; esac
 # Without publish.update_url the hub carries the site's dl/, which may no longer take releases (#8108): say so once.
 if [ -z "$(python3 ../scripts/persona_config.py get publish.update_url 2>/dev/null)" ]; then
-  echo "note: publish.update_url is not set, so the hub's update source is ${UPDATE_URL:-none (it will not look for releases)}; publish.update_url in the config, or update.url in the hub's hub.json, sets another (docs/operations/hub-update.md \"Update source\")" >&2
+  echo "note: publish.update_url is not set, so the hub's update source is $UPDATE_URL; publish.update_url in the config, or update.url in the hub's hub.json, sets another (docs/operations/hub-update.md \"Update source\")" >&2
 fi
 LDFLAGS="-s -w -X main.version=$VERSION -X main.channel=release -X main.build=$BUILD -X main.commit=$COMMIT${UPDATE_URL:+ -X main.updateURL=$UPDATE_URL}"
 # The runtime packages personad carries (the DSH plugin's code, docs/integrations/runtimes.md "Auto-update"), from integrations/.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -115,7 +116,7 @@ func TestAgyStandardRootsAndCheckpointInheritance(t *testing.T) {
 	stdTranscript := `{"step_index":1,"source":"SYSTEM","type":"CHECKPOINT","status":"DONE","created_at":"2026-01-03T10:00:00Z","input_tokens":500}` + "\n" +
 		`{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-01-03T10:01:00Z","model":"gemini-4-neon-high","input_tokens":100,"output_tokens":50}` + "\n" +
 		`{"step_index":3,"source":"SYSTEM","type":"CHECKPOINT","status":"DONE","created_at":"2026-01-03T10:02:00Z","input_tokens":521000}` + "\n"
-	if err := os.WriteFile(filepath.Join(stdLogs, "transcript.jsonl"), []byte(stdTranscript), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(stdLogs, "transcript.jsonl"), []byte("\ufeff"+strings.ReplaceAll(stdTranscript, "\n", "\r\n")), 0600); err != nil {
 		t.Fatal(err)
 	}
 	envTranscript := `{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-01-03T11:00:00Z","model":"gemini-4-carbon-high","input_tokens":200,"output_tokens":40}` + "\n"

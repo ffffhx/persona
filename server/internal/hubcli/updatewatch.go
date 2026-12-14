@@ -2,10 +2,12 @@ package hubcli
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -24,6 +26,9 @@ func runUpdateWatch(ctx context.Context, args []string) error {
 	ok, err := update.Load(args[0], &p)
 	if err != nil || !ok {
 		return err // nothing under way
+	}
+	if runtime.GOOS == "windows" {
+		return watchWindowsHub(ctx, p, args[0])
 	}
 	return update.Watch(ctx, &http.Client{Timeout: 5 * time.Second}, p, args[0], time.Now().Add(3*time.Minute), 3*time.Second,
 		func() error { return update.RestoreAll(p) }, // the hub and the programs swapped with it
@@ -97,4 +102,43 @@ func stopHub(pid int, grace, poll time.Duration) {
 func supervised() bool {
 	x := os.Getenv("XPC_SERVICE_NAME")
 	return os.Getenv("INVOCATION_ID") != "" || (x != "" && x != "0")
+}
+
+// The Windows watchdog owns a process handle, never a recycled PID. The old
+// Hub exits only after successfully starting this detached watchdog.
+func watchWindowsHub(ctx context.Context, p update.Pending, marker string) error {
+	if p.PID <= 1 || os.Getppid() != p.PID {
+		return errors.New("update watchdog parent mismatch")
+	}
+	for deadline := time.Now().Add(30 * time.Second); osproc.Alive(p.PID); {
+		if time.Now().After(deadline) {
+			return errors.New("old Hub still running")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		return err
+	}
+	run := p.RunPath()
+	cmd := exec.Command(run, update.TargetArgs(p.Args, run)...)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	cmd.SysProcAttr = osproc.DetachedAttr()
+	deadline := time.Now().Add(3 * time.Minute)
+	if err := cmd.Start(); err != nil {
+		deadline = time.Now()
+	} else {
+		defer cmd.Process.Release()
+	}
+	return update.Watch(ctx, &http.Client{Timeout: 5 * time.Second}, p, marker, deadline, 3*time.Second, func() error {
+		if cmd.Process != nil {
+			if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) && osproc.Alive(cmd.Process.Pid) {
+				return err
+			}
+			_ = cmd.Wait()
+		}
+		return update.RestoreAll(p)
+	}, func() error {
+		p.PID = 0
+		return restartHub(p)
+	})
 }

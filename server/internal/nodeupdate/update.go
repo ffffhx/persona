@@ -35,9 +35,10 @@ const (
 
 // Check is emitted by node-update-check, without opening sockets or loading node state.
 type Check struct {
-	Version string `json:"version"`
-	OS      string `json:"os"`
-	Arch    string `json:"arch"`
+	Repository string `json:"repository"`
+	Version    string `json:"version"`
+	OS         string `json:"os"`
+	Arch       string `json:"arch"`
 	// Program is which program the executable is (nodeproto.ProgramPersonad / ProgramPersonaNode): scripts ask it
 	// before they replace or run one (the ssh Redeploy script, install.sh, persona-link node switch). Builds from before
 	// it leave it out (personad).
@@ -570,6 +571,9 @@ func selfCheck(ctx context.Context, path string, spec proto.NodeUpdateBeginParam
 	check, err := runCheck(ctx, path)
 	if err != nil {
 		return err
+	}
+	if check.Repository != update.Repository {
+		return errors.New("node executable belongs to a different distribution")
 	}
 	if check.Version != spec.Version || check.OS != runtime.GOOS || check.Arch != runtime.GOARCH {
 		return errors.New("node executable self-check version or platform mismatch")

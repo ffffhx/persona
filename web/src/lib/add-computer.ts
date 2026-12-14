@@ -17,12 +17,6 @@ export type ComputerOS = "mac" | "linux" | "windows";
 
 export const COMPUTER_OSES: readonly ComputerOS[] = ["mac", "linux", "windows"];
 
-/** How to build and install Persona Link on a Mac until there is a download (docs/assistant/onboarding.md decision 1). */
-export const PERSONA_LINK_INSTALL_DOC = "https://github.com/nwverse/persona/blob/main/docs/operations/persona-link-install.md";
-
-/** How to install persona-link on a headless Linux when the hub has no install script (docs/operations/link.md "Linux (headless)"). */
-export const LINK_LINUX_DOC = "https://github.com/nwverse/persona/blob/main/docs/operations/link.md#linux-headless";
-
 // The hub does not keep the system a computer was added as (only its node reports one, once it connects), so the
 // dialog remembers it per machine id: a new code for a computer that never connected then shows the same instructions.
 const OS_KEY = "persona.addComputer.os.";
@@ -97,27 +91,6 @@ export function addedUnder(asked: string | undefined, reply: Pick<ComputerCodeRe
   if (!asked) return null;
   const owner = reply.manager || (reply.added ? BUILTIN_MANAGER : listed || BUILTIN_MANAGER);
   return owner === asked ? null : owner;
-}
-
-/** The line that pairs an installed persona-link; the reply's own when the hub gave one. */
-export function pairCommand(reply: Pick<ComputerCodeReply, "pair_url" | "command">): string {
-  return reply.command || `persona-link pair ${quoted(reply.pair_url)}`;
-}
-
-/** What a Linux computer runs: the one line that installs and pairs, or only the pairing when the hub has no site. */
-export function linuxCommand(reply: Pick<ComputerCodeReply, "pair_url" | "command" | "install">): { line: string; installs: boolean } {
-  const line = reply.install?.linux;
-  return line ? { line, installs: true } : { line: pairCommand(reply), installs: false };
-}
-
-/** What Windows runs in PowerShell, in the folder with persona-link.exe and personad.exe (docs/operations/windows.md). */
-export function windowsCommand(pairURL: string): string {
-  return `.\\persona-link.exe install --personad .\\personad.exe --pair ${quoted(pairURL)}`;
-}
-
-// A pairing link in single quotes for sh and PowerShell; it has none of its own (it is URL-encoded).
-function quoted(s: string): string {
-  return `'${s.replace(/'/g, "%27")}'`;
 }
 
 export function isPending(m: Pick<Machine, "trust"> | undefined): boolean {

@@ -45,7 +45,7 @@ var (
 )
 
 func buildInfo() update.Build {
-	b := update.Make(version, channel, build, updateURL)
+	b := update.Make(version, channel, build, update.ReleaseURL(channel, updateURL))
 	b.Commit, b.Image = commit, image
 	return b
 }

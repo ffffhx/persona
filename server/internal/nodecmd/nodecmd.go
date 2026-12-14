@@ -23,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/procs"
 	"github.com/nwverse/persona/server/internal/scriptcli"
 	"github.com/nwverse/persona/server/internal/toolcli"
+	"github.com/nwverse/persona/server/internal/update"
 )
 
 // Build is what the program was built as (its -X flags).
@@ -105,7 +106,7 @@ func Run(ctx context.Context, stop func(), args []string, b Build) (handled bool
 		}
 		runSysmon(ctx, n)
 	case "node-update-check":
-		return true, json.NewEncoder(os.Stdout).Encode(nodeupdate.Check{Version: b.Version, OS: runtime.GOOS, Arch: runtime.GOARCH, Program: b.Program, ResidentHandover: node.ResidentHandoverSupported})
+		return true, json.NewEncoder(os.Stdout).Encode(nodeupdate.Check{Repository: update.Repository, Version: b.Version, OS: runtime.GOOS, Arch: runtime.GOARCH, Program: b.Program, ResidentHandover: node.ResidentHandoverSupported})
 	case "node-update-watch":
 		return true, runNodeUpdateWatch(ctx, rest)
 	default:

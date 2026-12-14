@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -53,7 +54,11 @@ func agyTranscripts(n *Node) []string {
 	if n.sessionScope != nil {
 		return nil
 	}
-	config := cmp.Or(os.Getenv("XDG_CONFIG_HOME"), filepath.Join(n.home, ".config"))
+	config := os.Getenv("XDG_CONFIG_HOME")
+	if runtime.GOOS == "windows" {
+		config = cmp.Or(config, os.Getenv("APPDATA"))
+	}
+	config = cmp.Or(config, filepath.Join(n.home, ".config"))
 	herdr := cmp.Or(os.Getenv("HERDR_APP_HOME"), filepath.Join(config, "herdr-app"))
 	profiles, _ := filepath.Glob(filepath.Join(herdr, "data", "antigravity-profiles", "*", "home", ".gemini", "antigravity-cli"))
 	seenRoots := map[string]bool{}
@@ -63,6 +68,9 @@ func agyTranscripts(n *Node) []string {
 		key := filepath.Clean(root)
 		if real, err := filepath.EvalSymlinks(root); err == nil {
 			key = real
+		}
+		if runtime.GOOS == "windows" {
+			key = strings.ToUpper(key)
 		}
 		if seenRoots[key] {
 			continue

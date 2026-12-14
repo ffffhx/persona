@@ -41,7 +41,7 @@ var errNoConnector = errors.New("no Persona Link build for this platform")
 // makes one: what a node reports of itself cannot have it sent the connector as its build.
 func (d *Devices) connectorKey(goos, arch string) packageKey {
 	cfg := d.config()
-	return packageKey{goos: goos, arch: arch, program: programConnector, hub: cfg.HubVersion, base: cfg.NodePackagesURL}
+	return packageKey{goos: goos, arch: arch, program: programConnector, hub: cfg.HubVersion, base: update.ForkSource(cfg.NodePackagesURL)}
 }
 
 // platformWord is an OS or architecture as Go names them (linux, arm64): it goes into a file name and a URL.
@@ -85,7 +85,11 @@ func (d *Devices) lookupConnector(ctx context.Context, k packageKey) (nodePackag
 		pkg.flat = flat
 		return pkg, nil
 	}
-	m, err := d.fetchManifest(ctx, k.base+"/"+url.PathEscape(k.hub)+"/manifest.json")
+	manifestURL := k.base + "/" + url.PathEscape(k.hub) + "/manifest.json"
+	if tag := update.ForkTag(k.base, k.hub); tag != "" {
+		manifestURL = tag + "/latest.json"
+	}
+	m, err := d.fetchManifest(ctx, manifestURL)
 	if err == nil {
 		return release(m, false)
 	}

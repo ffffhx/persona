@@ -113,7 +113,7 @@ export function createAgyRuntime(options = {}) {
   const envSource = options.env || (options.home ? {} : process.env)
   const herdrHome = options.herdrHome
     || (!options.home && envSource.HERDR_APP_HOME)
-    || join((!options.home && envSource.XDG_CONFIG_HOME) || join(home, '.config'), 'herdr-app')
+    || join(envSource.XDG_CONFIG_HOME || (process.platform === 'win32' && envSource.APPDATA) || join(home, '.config'), 'herdr-app')
   const root = join(herdrHome, 'data', 'antigravity-profiles')
   const log = options.log || ((m) => console.error(m))
   const legacyDir = join(home, '.gemini', 'antigravity-cli')
@@ -124,7 +124,9 @@ export function createAgyRuntime(options = {}) {
     || (envSource.ANTIGRAVITY_HOME || '').trim(),
   )
   const standardDir = resolveStandardAgyDir(home, envSource)
-  const standardMode = options.mode === 'standard'
+  // The multi-profile owner uses POSIX flock and process groups. On Windows
+  // use the standard CLI profile and never launch the Unix owner wrapper.
+  const standardMode = process.platform === 'win32' || options.mode === 'standard'
     || (!options.agyDir && !hasHerdrProfiles && (explicitStandardEnv || existsSync(standardDir)))
 
   const profiles = new Map()
@@ -361,7 +363,8 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   const home = options.home || homedir()
   const profile = launcher === 'agy' ? 'default' : launcher.slice(4)
   const personadBin = daemonBinary(home, options)
-  const agyBin = options.agyBin || join(home, '.local', 'bin', 'agy')
+  const agyBin = options.agyBin || options.env?.AGY_BIN || process.env.AGY_BIN ||
+    join(home, '.local', 'bin', process.platform === 'win32' ? 'agy.exe' : 'agy')
   const log = options.log || ((m) => console.error(m))
   const listDays = options.listDays ?? 14
   const maxSessions = options.maxSessions ?? 80
@@ -483,7 +486,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     checkProfile: pro ? checkQuotaStore : isUltra ? () => checkUltraQuotaStore({ create: true }) : undefined,
     recordQuotaOwner: Boolean(pro),
     profileLabel: isUltra ? 'Ultra' : 'Pro',
-    bin: existsSync(agyBin) ? agyBin : 'agy',
+    bin: existsSync(agyBin) ? agyBin : process.platform === 'win32' ? 'agy.exe' : 'agy',
     env,
     log,
     onPermissionRequest: async (params) => handlePermissionRequest(params),

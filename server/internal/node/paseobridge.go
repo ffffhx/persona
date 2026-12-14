@@ -238,6 +238,17 @@ func paseoAppPaths(goos, home string) []string {
 func commonNodePaths() []string {
 	home := userHome()
 	var out []string
+	if runtime.GOOS == "windows" {
+		for _, root := range []string{os.Getenv("ProgramFiles"), os.Getenv("ProgramW6432")} {
+			if filepath.IsAbs(root) {
+				out = append(out, filepath.Join(root, "nodejs", "node.exe"))
+			}
+		}
+		if local := os.Getenv("LOCALAPPDATA"); filepath.IsAbs(local) {
+			out = append(out, filepath.Join(local, "Programs", "nodejs", "node.exe"), filepath.Join(local, "Volta", "bin", "node.exe"))
+		}
+		return out
+	}
 	for _, dir := range agentSystemDirs { // Homebrew, /usr/local
 		out = append(out, filepath.Join(dir, "node"))
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/link"
+	"github.com/nwverse/persona/server/internal/update"
 )
 
 // ---- the handover ----
@@ -112,7 +113,7 @@ func (h *Hub) nodePackages() (url, proxy string) {
 			proxy = h.cfg.Update.Proxy // as written: the manager's netproxy refuses one that does not read, never goes around it
 		}
 	}
-	return strings.TrimRight(strings.TrimSpace(url), "/"), proxy
+	return strings.TrimRight(strings.TrimSpace(update.ForkSource(url)), "/"), proxy
 }
 
 // devicesMesh is the mesh as the manager needs it (nil without one).

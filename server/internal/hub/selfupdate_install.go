@@ -301,6 +301,9 @@ func (u *updater) installCandidate(ctx context.Context, auto bool, candidate *up
 		if pb, ok := programs[name]; ok {
 			var err error
 			programTarget := filepath.Join(filepath.Dir(target), name)
+			if runtime.GOOS == "windows" {
+				programTarget += ".exe"
+			}
 			if r.Development != nil {
 				err = update.InstallPrepared(programTarget, pb)
 			} else {
@@ -344,11 +347,24 @@ func (u *updater) installCandidate(ctx context.Context, auto bool, candidate *up
 		return
 	}
 	if err := u.startWatch(prev, update.PendingPath(u.dir)); err != nil {
+		if runtime.GOOS == "windows" {
+			restore()
+			if !swapped {
+				_ = os.Remove(update.PendingPath(u.dir))
+			}
+			fail(err)
+			return
+		}
 		u.h.logf("update: watchdog: %v (the new version still checks itself)", err)
 	}
 	u.set("restarting", "", "")
 	u.h.logf("update: restarting into %s", m.Version)
 	time.Sleep(500 * time.Millisecond) // the apps get the restarting event before the socket goes
+	if runtime.GOOS == "windows" {
+		// No exec on Windows. The detached watchdog starts and owns the
+		// replacement process after the listening sockets are released.
+		os.Exit(0)
+	}
 	if err := u.exec(p.RunPath()); err != nil {
 		restore()
 		if !swapped {

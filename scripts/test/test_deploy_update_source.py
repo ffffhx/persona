@@ -50,15 +50,15 @@ class DeployUpdateSourceTests(unittest.TestCase):
         self.assertEqual(url, 'https://site.example.test/dl')
         self.assertIn('publish.update_url is not set', err)
 
-    def test_neither_says_there_is_none(self):
+    def test_no_site_uses_fork(self):
         url, err = self.deploy({})
-        self.assertEqual(url, '')
-        self.assertIn('none (it will not look for releases)', err)
+        self.assertEqual(url, 'https://github.com/ffffhx/persona/releases/latest/download')
+        self.assertIn(url, err)
 
-    def test_update_url_set_says_nothing(self):
+    def test_stale_upstream_url_migrates_to_fork(self):
         github = 'https://github.com/nwverse/persona/releases/latest/download'
         url, err = self.deploy({'site_url': 'https://site.example.test', 'update_url': github})
-        self.assertEqual(url, github)
+        self.assertEqual(url, github.replace('nwverse', 'ffffhx'))
         self.assertEqual(err, '')
 
 

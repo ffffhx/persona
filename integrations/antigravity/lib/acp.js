@@ -4,8 +4,8 @@ import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { createInterface } from 'node:readline'
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { delimiter, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { request } from 'node:http'
 
@@ -57,8 +57,8 @@ export class AgyAcpClient extends EventEmitter {
 
   async _start() {
     const identity = this.profileDir && (this.checkProfile?.() || statSync(this.profileDir, { bigint: true }))
-    const home = process.env.HOME || '/root'
-    const extraPath = assistantSearchPaths(home).join(':')
+    const home = homedir()
+    const extraPath = assistantSearchPaths(home).join(delimiter)
     const directory = mkdtempSync(join(tmpdir(), 'persona-agy-'))
     const nativeLog = join(directory, 'native.log')
     writeFileSync(nativeLog, '', { mode: 0o600 })
@@ -76,9 +76,10 @@ export class AgyAcpClient extends EventEmitter {
       bin = 'python3'
     }
     const child = spawn(bin, args, {
+      windowsHide: true,
       stdio: this.profileDir ? ['pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'],
       detached: Boolean(this.profileDir),
-      env: { ...process.env, PATH: `${extraPath}:${process.env.PATH || ''}`, ...this.env },
+      env: { ...process.env, PATH: `${extraPath}${delimiter}${process.env.PATH || ''}`, ...this.env },
     })
     this.proc = child
     this.procPid = this.profileDir ? null : child.pid

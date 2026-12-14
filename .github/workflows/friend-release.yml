@@ -1,0 +1,88 @@
+name: Friends release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: friends-release
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    if: github.repository == 'ffffhx/persona' && github.ref_type == 'tag'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Exercise live file locks, restart and rollback
+        working-directory: server
+        run: go test -count=1 ./internal/nodeupdate ./internal/update ./cmd/persona-link -run 'TestWindows|TestReplaceFileMoves|TestDiscardRetires|TestRetireExecutable|TestInstallOnWindows|TestForkRelease|TestRejectOtherDistribution'
+      - name: Exercise the installer without touching services
+        shell: powershell
+        run: ./scripts/test/windows-installer.ps1
+  package:
+    if: github.repository == 'ffffhx/persona' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: web/.nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Check tag and build Web
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          npm ci --prefix web
+          npm run build --prefix web
+      - name: Package and verify the exact tagged commit
+        run: |
+          notes=$(git for-each-ref --format='%(contents:subject)' "refs/tags/$GITHUB_REF_NAME")
+          scripts/release/friend.sh "$GITHUB_REF_NAME" build-release "$notes"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: friends
+          path: build-release/
+          if-no-files-found: error
+          compression-level: 0
+  publish:
+    needs: [windows, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: friends
+          path: release
+      - name: Publish the verified assets together
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          (cd release && sha256sum -c SHA256SUMS)
+          jq -r .notes release/latest.json > notes.txt
+          previous=$(gh release list --limit 1 --exclude-pre-releases --exclude-drafts --json tagName --jq '.[0].tagName // ""')
+          if [[ -n "$previous" ]]; then
+            [[ "$(printf '%s\n' "$previous" "$GITHUB_REF_NAME" | sort -V | tail -1)" == "$GITHUB_REF_NAME" && "$previous" != "$GITHUB_REF_NAME" ]]
+            gh release download "$previous" --pattern latest.json --dir previous
+            jq -e --slurpfile old previous/latest.json '.build > $old[0].build' release/latest.json
+          fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "$GITHUB_REF_NAME" --notes-file notes.txt release/*
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest

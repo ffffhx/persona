@@ -422,6 +422,9 @@ lexical_path() {
 }
 
 DL="${PERSONA_DL:-@PERSONA_DL@}"
+case "$DL" in
+  @*|https://github.com/nwverse/persona/*) DL=https://github.com/ffffhx/persona/releases/latest/download ;;
+esac
 HERDR_INSTALL="${PERSONA_HERDR_INSTALL:-https://herdr.dev/install.sh}"
 STATE="${PERSONA_HOME:-}"
 if [ -z "$STATE" ]; then
