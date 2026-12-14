@@ -287,3 +287,18 @@ func TestWatchdogUsesExactProcessIdentity(t *testing.T) {
 		}
 	})
 }
+
+func TestRestoreMissingExecutable(t *testing.T) {
+	dir := t.TempDir()
+	p := pending{Exe: filepath.Join(dir, "node.exe"), Backup: filepath.Join(dir, "watchdog.exe")}
+	if err := os.WriteFile(p.Backup, []byte("original"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreMissing(p, os.Rename); err == nil {
+		t.Fatal("restored unverified bytes")
+	}
+	p.OldHash = hash(t, p.Backup)
+	if err := restoreMissing(p, os.Rename); err != nil || hash(t, p.Exe) != p.OldHash {
+		t.Fatalf("recovery: %v", err)
+	}
+}

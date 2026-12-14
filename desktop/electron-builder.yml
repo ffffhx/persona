@@ -48,7 +48,7 @@ nsis:
   allowToChangeInstallationDirectory: true
 publish:
   provider: github
-  owner: nwverse
+  owner: ffffhx
   repo: persona
   private: false
   releaseType: release

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -157,6 +158,17 @@ func newUpdater(h *Hub) *updater {
 	u := &updater{h: h, dir: update.Dir(), client: &http.Client{Timeout: 10 * time.Minute, Transport: transport},
 		devRun: update.DevelopmentRequest,
 		exec: func(path string) error {
+			if runtime.GOOS == "windows" {
+				// A self-rollback has already removed the pending marker. Start
+				// the restored image, which waits for this process to release its ports.
+				cmd := exec.Command(path, update.TargetArgs(os.Args, path)...)
+				cmd.Env = append(os.Environ(), "PERSONA_WAIT_FOR_HUB=1")
+				cmd.SysProcAttr = osproc.DetachedAttr()
+				if err := cmd.Start(); err != nil {
+					return err
+				}
+				os.Exit(0)
+			}
 			// The sockets systemd passed go on to the new binary (listen.go): it could not listen otherwise.
 			// The hub's arguments; `hub …` when it runs as persona-hub and path is personad (update.TargetArgs).
 			return execKeepingListeners(path, append([]string{path}, update.TargetArgs(os.Args, path)...), os.Environ())

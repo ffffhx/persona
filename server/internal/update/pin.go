@@ -80,6 +80,16 @@ func (e *MovedError) Unwrap() error { return e.err }
 // latest.json is read once more: another release there makes the error a *MovedError; the same release leaves the
 // mismatch, a download that is broken. The file is never fetched again either way.
 func DownloadRelease(ctx context.Context, client *http.Client, base string, m *Manifest, f File, dir string) (string, error) {
+	if strings.EqualFold(strings.TrimRight(base, "/"), DefaultFeed) {
+		tag := ForkTag(base, m.Version)
+		if tag == "" {
+			return "", fmt.Errorf("invalid fork release version")
+		}
+		if err := verifySum(ctx, client, tag, f.Name, f.SHA256); err != nil {
+			return "", err
+		}
+		return Download(ctx, client, tag, f, dir)
+	}
 	if pinned := releaseBase(base, m.Version); pinned != "" {
 		bin, err := Download(ctx, client, pinned, f, dir)
 		if !IsNotFound(err) {

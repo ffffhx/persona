@@ -5,11 +5,12 @@ import { defaultStateRoot, legacyEnvName } from '../../runtime-sdk/lib/compat.js
 import { stateDir } from '../../runtime-sdk/lib/identity.js'
 
 export function daemonCandidates(home, options) {
+  const suffix = process.platform === 'win32' ? '.exe' : ''
   const roots = [stateDir(home), join(home, '.persona'), join(home, '.jarvis')]
-  return [options.personadBin, options.jarvisdBin, ...roots.flatMap((root) => [join(root, 'bin', 'personad'), join(root, 'bin', 'jarvisd')])]
+  return [options.personadBin, options.jarvisdBin, ...roots.flatMap((root) => [join(root, 'bin', 'personad' + suffix), join(root, 'bin', 'jarvisd' + suffix)])]
 }
 export function daemonBinary(home, options) {
-  return daemonCandidates(home, options).find((p) => p && existsSync(p)) || join(defaultStateRoot(home), 'bin', 'personad')
+  return daemonCandidates(home, options).find((p) => p && existsSync(p)) || join(defaultStateRoot(home), 'bin', process.platform === 'win32' ? 'personad.exe' : 'personad')
 }
 const MCP_PROXY = fileURLToPath(new URL('../mcp-proxy.mjs', import.meta.url))
 export function mcpServers(bin, pid, assistant, home) {

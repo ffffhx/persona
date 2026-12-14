@@ -78,9 +78,17 @@ var findAgyExecutable = func() string {
 	bin := "agy"
 	if runtime.GOOS == "windows" {
 		bin = "agy.exe"
+		if p := os.Getenv("AGY_BIN"); filepath.IsAbs(p) && strings.EqualFold(filepath.Ext(p), ".exe") {
+			if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+				return p
+			}
+		}
 	}
 	if p, err := exec.LookPath(bin); err == nil {
 		return p
+	}
+	if runtime.GOOS == "windows" {
+		return windowsAgent("agy", commonNodePaths())
 	}
 	home := userHome()
 	candidates := []string{filepath.Join(home, ".local", "bin", bin)}
@@ -167,8 +175,8 @@ var agyBridgeCommand = func(ctx context.Context, rh *RuntimeHost, agyBin string)
 		return nil, err
 	}
 	cmd := exec.Command(js.Path, filepath.Join(dir, "antigravity", "companion.mjs"),
-		"--socket", rh.path, "--agy-bin", agyBin, "--no-update", "--parent-stdin")
-	cmd.Env = js.env(append(os.Environ(), "PERSONA_RUNTIME_SOCKET="+rh.path))
+		"--socket", rh.companionPath, "--agy-bin", agyBin, "--no-update", "--parent-stdin")
+	cmd.Env = js.env(append(os.Environ(), "PERSONA_RUNTIME_SOCKET="+rh.companionPath))
 	cmd.Dir = dir
 	return cmd, nil
 }

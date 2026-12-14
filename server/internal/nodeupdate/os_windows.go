@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/osproc"
+	"github.com/nwverse/persona/server/internal/update"
 )
 
 // exeSuffix is what a file needs at the end of its name to run: CreateProcess (and exec.Command's lookup) will not
@@ -40,14 +41,7 @@ func replaceFile(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	if err := moveFile(dst, aside); err != nil {
-		return err
-	}
-	if err := moveFile(src, dst); err != nil {
-		_ = moveFile(aside, dst)
-		return err
-	}
-	return nil
+	return update.RetireExecutable(src, dst, aside, update.MoveExecutable)
 }
 
 // retiredPath is a new retired name in dir.
@@ -56,7 +50,7 @@ func retiredPath(dir string) (string, error) {
 	if _, err := rand.Read(random[:]); err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, retiredPrefix+hex.EncodeToString(random[:])), nil
+	return filepath.Join(dir, retiredPrefix+hex.EncodeToString(random[:])+".old"), nil
 }
 
 // discard deletes path, or, while a process still runs from it (the watchdog runs from the backup it may restore),
@@ -66,23 +60,8 @@ func discard(path string) {
 		return
 	}
 	if aside, err := retiredPath(filepath.Dir(path)); err == nil {
-		_ = moveFile(path, aside)
+		_ = update.MoveExecutable(path, aside)
 	}
-}
-
-func moveFile(from, to string) error {
-	f, err := windows.UTF16PtrFromString(from)
-	if err != nil {
-		return err
-	}
-	t, err := windows.UTF16PtrFromString(to)
-	if err != nil {
-		return err
-	}
-	if err := windows.MoveFileEx(f, t, windows.MOVEFILE_WRITE_THROUGH); err != nil {
-		return &os.LinkError{Op: "rename", Old: from, New: to, Err: err}
-	}
-	return nil
 }
 
 // removeRetired deletes the files replaceFile moved aside in dir. One a process still runs from cannot be deleted

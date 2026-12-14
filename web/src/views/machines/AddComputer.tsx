@@ -16,15 +16,12 @@ import {
   confirmStage,
   isPending,
   knownOS,
-  LINK_LINUX_DOC,
   neverConnected,
-  linuxCommand,
-  PERSONA_LINK_INSTALL_DOC,
   rememberOS,
-  windowsCommand,
   type ComputerCodeReply,
   type ComputerOS,
 } from "../../lib/add-computer";
+import { LINK_LINUX_DOC, linuxCommand, PERSONA_LINK_INSTALL_DOC, WINDOWS_INSTALLER, WINDOWS_INSTALL_COMMAND } from "../../lib/computer-install";
 import { api, ApiError, enc, errorText } from "../../lib/api";
 import { readinessChanged } from "../../lib/readiness";
 import { clock, secondsLeft } from "../../lib/connect-device";
@@ -397,9 +394,14 @@ function Instructions({ os, code }: { os: ComputerOS; code: ComputerCodeReply })
   if (os === "windows") {
     return (
       <Steps>
-        <Step n={1}>{t("machines-addcomputer.windows_step_get")}</Step>
+        <Step n={1}>{t("machines-addcomputer.windows_step_get")}{" "}
+          <a href={WINDOWS_INSTALLER} className="text-accent-ink underline">install-windows.ps1</a>
+        </Step>
         <Step n={2}>{t("machines-addcomputer.windows_step_run")}</Step>
-        <Command line={windowsCommand(code.pair_url)} label={t("machines-addcomputer.copy_command")} />
+        <Command line={WINDOWS_INSTALL_COMMAND} label={t("machines-addcomputer.copy_command")} />
+        <div className="pl-7">
+          <Button icon="copy" onClick={() => void copyText(code.pair_url)}>{t("machines-addcomputer.copy_link")}</Button>
+        </div>
         <p className="pl-7 text-[11.5px] leading-relaxed text-ink-3">{t("machines-addcomputer.windows_note")}</p>
       </Steps>
     );

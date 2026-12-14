@@ -17,6 +17,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/link"
 	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/update"
 )
 
 // Restart delays, as the Linux units have them (RestartSec): persona-link 5 s, the node 10 s.
@@ -52,6 +53,9 @@ func supervise(e *env, args []string) error {
 	}
 	defer slog.Close()
 	logger := log.New(slog, "", log.LstdFlags)
+	for _, exe := range []string{e.nodeBin(), e.binPath(), e.serviceExePath()} {
+		update.CleanExecutable(exe)
+	}
 	logger.Printf("supervisor %s started (pid %d)", version, os.Getpid())
 	if err := killWithMe(); err != nil {
 		logger.Printf("job object: %v (what it starts may outlive it)", err)

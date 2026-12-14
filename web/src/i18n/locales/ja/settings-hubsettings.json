@@ -30,7 +30,7 @@
   "copy": "コピー",
   "copied": "コピーしました",
   "nodes": "お使いのコンピューターの personad",
-  "nodes_footer": "ハブを更新しても、お使いのコンピューターの personad は元のバージョンのままです（hub.json で auto_update_nodes がオンの場合を除く）。更新するには、そのコンピューターを開いて「再デプロイ」を選んでください。",
+  "nodes_footer": "個別に更新するには、対象のコンピューターを開き「再デプロイ」を選択してください。",
   "version_differs": "バージョン不一致",
   "unknown": "不明",
   "offline": "オフライン",

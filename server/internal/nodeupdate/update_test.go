@@ -1187,3 +1187,16 @@ func TestDeclaredSupervisorUpdateConfirmsOrRollsBack(t *testing.T) {
 		})
 	}
 }
+
+func TestRejectOtherDistribution(t *testing.T) {
+	m, data, _ := testManager(t)
+	before := hash(t, m.exe)
+	t.Setenv("FIXTURE_FOREIGN_DISTRIBUTION", "1")
+	id := receive(t, m, data, spec(data, "next"))
+	if _, err := m.Commit(context.Background(), id, nil); err == nil || !strings.Contains(err.Error(), "distribution") {
+		t.Fatalf("foreign build: %v", err)
+	}
+	if hash(t, m.exe) != before {
+		t.Fatal("foreign build installed")
+	}
+}

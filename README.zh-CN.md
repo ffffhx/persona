@@ -7,7 +7,7 @@
 
 [![Persona 视频介绍预览](docs/assets/promo-preview-zh.webp)](#视频介绍)
 
-[English](README.md) · 简体中文
+[English](README.md) · 简体中文 · [Windows 朋友安装、配对与更新指南](docs/operations/windows-friends.zh-CN.md)
 
 ### 一个 SuperAgent，搞定你的所有事。<br>懂你的上下文，指挥你的 Agent，走到哪儿跟到哪儿。
 

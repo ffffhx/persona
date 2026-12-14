@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/update"
 )
 
 var version = "next"
@@ -30,7 +31,11 @@ func main() {
 		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "node-update-check" {
-		_ = json.NewEncoder(os.Stdout).Encode(nodeupdate.Check{Version: version, OS: runtime.GOOS, Arch: runtime.GOARCH})
+		repo := update.Repository
+		if os.Getenv("FIXTURE_FOREIGN_DISTRIBUTION") != "" {
+			repo = ""
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(nodeupdate.Check{Repository: repo, Version: version, OS: runtime.GOOS, Arch: runtime.GOARCH})
 		return
 	}
 	if len(os.Args) == 5 && os.Args[1] == "node-update-watch" && os.Args[4] == "--managed-ready" {

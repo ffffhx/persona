@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/netproxy"
+	"github.com/nwverse/persona/server/internal/update"
 )
 
 // The hub's update source (docs/operations/hub-update.md "Update source", #4522): where it reads latest.json and
@@ -36,7 +37,7 @@ type updateSource struct {
 
 // updateSource is read again at every use: the tests give the hub its build after it was made.
 func (h *Hub) updateSource() updateSource {
-	s := updateSource{url: strings.TrimRight(strings.TrimSpace(h.build.UpdateURL), "/")}
+	s := updateSource{url: strings.TrimRight(strings.TrimSpace(update.ForkSource(h.build.UpdateURL)), "/")}
 	if s.url != "" {
 		s.from = updateFromBuild
 	}
@@ -44,7 +45,7 @@ func (h *Hub) updateSource() updateSource {
 		return s
 	}
 	if raw := strings.TrimSpace(h.cfg.Update.URL); raw != "" {
-		u, err := parseUpdateURL(raw)
+		u, err := parseUpdateURL(update.ForkSource(raw))
 		s.url, s.from, s.urlErr = u, updateFromConfig, err
 		if err != nil {
 			s.from = ""

@@ -138,3 +138,18 @@ it.each(["building", "backing_up", "applying_backup"])("keeps channel and duplic
     expect(version.options[0].textContent).not.toContain("b".repeat(12));
   }
 });
+
+it("keeps the computer update switch independent on stable releases", async () => {
+  await mount();
+  await act(async () => events.get("hub_update")!({ update: {
+    ...status, source: "release", version: "1.2.3", latest: { ...status.latest!, version: "1.2.4", notes: "Windows pairing" },
+  } }));
+  expect(host.textContent).toContain("1.2.3");
+  expect(host.textContent).toContain("1.2.4");
+  expect(host.textContent).toContain("Windows pairing");
+  const computers = host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Update computers automatically"]')!;
+  expect(computers.getAttribute("aria-checked")).toBe("false");
+  await act(async () => computers.click());
+  expect(saved).toEqual([{ auto_update_nodes: true }]);
+  expect(computers.getAttribute("aria-checked")).toBe("true");
+});

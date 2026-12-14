@@ -2,7 +2,7 @@
 // sizes, dates and areas read. page.js draws with it; site/releases.test.mjs tests it.
 import { EN_COMPONENTS, EN_DEVICES, EN_WEB_GUIDE } from "./text.js";
 
-export const GITHUB_RELEASES = "https://github.com/nwverse/persona/releases";
+export const GITHUB_RELEASES = "https://github.com/ffffhx/persona/releases";
 export const DOWNLOAD_ORIGIN = GITHUB_RELEASES + "/download/";
 export const TESTFLIGHT = "https://testflight.apple.com/join/vsjfy3hE";
 export const HARMONY_GUIDE = "https://github.com/nwverse/persona/blob/main/harmony/README.md";
@@ -44,7 +44,7 @@ export const WEB_GUIDE = [
 export function webGuideFor(lang = "zh") {
   return lang === "en" ? EN_WEB_GUIDE : WEB_GUIDE;
 }
-export const GETTING_STARTED = "https://github.com/nwverse/persona/blob/main/docs/operations/getting-started.md";
+export const GETTING_STARTED = "https://github.com/ffffhx/persona/blob/main/docs/operations/getting-started.md";
 
 const ARCH = {
   macos: { arm64: "Apple 芯片", amd64: "Intel 芯片" },

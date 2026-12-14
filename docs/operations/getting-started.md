@@ -63,7 +63,7 @@ The phone and web side never need the terminal; installing Claude Code on a comp
 2. Copy this command, paste it into the terminal and press Return:
 
    ```sh
-   curl -fsSL https://github.com/nwverse/persona/releases/latest/download/install.sh | sh -s -- --hub
+   curl -fsSL https://github.com/ffffhx/persona/releases/latest/download/install.sh | sh -s -- --hub
    ```
 
    It installs the newest GitHub Release, and the hub it sets up updates itself from GitHub Releases. The Persona website

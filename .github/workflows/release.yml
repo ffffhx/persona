@@ -14,6 +14,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   authorize:
+    if: github.repository != 'ffffhx/persona'
     runs-on: ubuntu-latest
     steps:
       - name: Authorize release publisher

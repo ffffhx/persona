@@ -255,7 +255,8 @@ describe("AddComputer", () => {
     await click("Linux");
     expect(text()).toContain("curl -fsSL https://example.com/install.sh");
     await click("Windows");
-    expect(text()).toContain("persona-link.exe install");
+    expect(text()).toContain("install-windows.ps1");
+    expect(button("复制配对链接")).toBeTruthy();
   });
 
   it("drops a reply to a request made before the dialog closed", async () => {

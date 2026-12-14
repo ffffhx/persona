@@ -70,7 +70,7 @@ func TestUpdateSourceFromHubJSON(t *testing.T) {
 // password in it is never shown.
 func TestUpdateSourceRefusesABadURL(t *testing.T) {
 	for raw, want := range map[string]string{
-		"https://github.com/nwverse/persona/releases/latest/download/": "https://github.com/nwverse/persona/releases/latest/download",
+		"https://github.com/ffffhx/persona/releases/latest/download/": "https://github.com/ffffhx/persona/releases/latest/download",
 		"file:///srv/persona/dl":          "file:///srv/persona/dl",
 		"http://127.0.0.1:8080/dl":        "http://127.0.0.1:8080/dl",
 		"http://[::1]:8080/dl":            "http://[::1]:8080/dl",
@@ -241,7 +241,7 @@ func TestUpdateProxyThatDoesNotReadFailsChecks(t *testing.T) {
 func TestNodePackagesFollowTheUpdateSource(t *testing.T) {
 	h := newTestHub(t)
 	h.build.UpdateURL = "https://dl.example.com/dl"
-	h.cfg.Update = UpdateConfig{URL: "https://github.com/nwverse/persona/releases/latest/download", Proxy: "http://proxy.example:3128"}
+	h.cfg.Update = UpdateConfig{URL: "https://github.com/ffffhx/persona/releases/latest/download", Proxy: "http://proxy.example:3128"}
 	if c := h.devicesConfig(); c.NodePackagesURL != h.cfg.Update.URL || c.NodePackagesProxy != "http://proxy.example:3128" {
 		t.Fatalf("from the update source: %+v", c)
 	}
@@ -252,5 +252,18 @@ func TestNodePackagesFollowTheUpdateSource(t *testing.T) {
 	h.cfg.NodePackages = NodePackagesConfig{URL: "https://lan.example.com/dl"}
 	if c := h.devicesConfig(); c.NodePackagesURL != "https://lan.example.com/dl" || c.NodePackagesProxy != "" {
 		t.Fatalf("their own mirror: %+v", c)
+	}
+}
+
+func TestForkMigratesStaleFeeds(t *testing.T) {
+	h := newTestHub(t)
+	h.cfg.Update.URL = "https://github.com/nwverse/persona/releases/latest/download"
+	h.cfg.NodePackages.URL = h.cfg.Update.URL
+	if h.updateURL() != update.DefaultFeed || h.devicesConfig().NodePackagesURL != update.DefaultFeed {
+		t.Fatal("upstream feed still active")
+	}
+	h.cfg.NodePackages.URL = "off"
+	if h.devicesConfig().NodePackagesURL != "" {
+		t.Fatal("ignored opt-out")
 	}
 }

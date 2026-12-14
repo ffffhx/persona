@@ -10,11 +10,11 @@ import {
 } from "./public/releases/model.js";
 import { EN_COMPONENTS, EN_DEVICES, EN_WEB_GUIDE, PAGE_TEXT, pageText } from "./public/releases/text.js";
 
-const DL = "https://github.com/nwverse/persona/releases/download/";
+const DL = "https://github.com/ffffhx/persona/releases/download/";
 const asset = (tag, name, size = 1000, extra = {}) => ({ name, size, state: "uploaded", browser_download_url: `${DL}${tag}/${name}`, ...extra });
 const release = (tag, extra = {}) => ({
   tag_name: tag, draft: false, prerelease: false, published_at: "2026-11-12T05:00:00Z",
-  html_url: `https://github.com/nwverse/persona/releases/tag/${tag}`, body: "", assets: [], ...extra,
+  html_url: `https://github.com/ffffhx/persona/releases/tag/${tag}`, body: "", assets: [], ...extra,
 });
 const full = (tag, v) => [
   asset(tag, `Persona-${v}-android.apk`, 21111552, { digest: "sha256:" + "a".repeat(64) }),
@@ -77,7 +77,7 @@ test("files are classified by name, with GitHub's checksum kept", () => {
 test("a file is dropped unless its address is exactly GitHub's download for this repository, tag and name", () => {
   const tag = "v0.3.0";
   const hostile = [
-    { ...asset(tag, "a.apk"), browser_download_url: "https://evil.example/nwverse/persona/releases/download/v0.3.0/a.apk" },
+    { ...asset(tag, "a.apk"), browser_download_url: "https://evil.example/ffffhx/persona/releases/download/v0.3.0/a.apk" },
     { ...asset(tag, "a.apk"), browser_download_url: `${DL}v0.2.0/a.apk` },
     { ...asset(tag, "b.apk"), browser_download_url: `${DL}v0.3.0/a.apk` },
     { ...asset(tag, "a.apk"), browser_download_url: `https://github.com/other/persona/releases/download/v0.3.0/a.apk` },
@@ -183,7 +183,7 @@ test("a stale copy outlives GitHub, marked; with no copy the route answers 503",
   const none = await get();
   assert.equal(none.status, 503);
   assert.equal(none.headers.get("cache-control"), "no-store");
-  assert.equal((await none.json()).releases_page, "https://github.com/nwverse/persona/releases");
+  assert.equal((await none.json()).releases_page, "https://github.com/ffffhx/persona/releases");
 });
 
 test("a new release replaces the old copy after it expires, without a site deployment", async (t) => {
@@ -293,7 +293,7 @@ test("the page links only to GitHub's own download addresses", () => {
   assert.ok(isDirectDownload({ name: "a b.zip", url: `${DL}v0.3.0/a%20b.zip` }));
   for (const url of [
     "https://personaside.com/dl/a.zip", `${DL}v0.3.0/a.zip/extra`, `${DL}../a.zip`, `${DL}v0.3.0/b.zip`,
-    "javascript:alert(1)", `${DL}latest/a.zip`, `http://github.com/nwverse/persona/releases/download/v0.3.0/a.zip`,
+    "javascript:alert(1)", `${DL}latest/a.zip`, `http://github.com/ffffhx/persona/releases/download/v0.3.0/a.zip`,
   ]) assert.equal(isDirectDownload({ name: "a.zip", url }), false, url);
 });
 
@@ -417,7 +417,7 @@ test("the page draws data as text and never links packages through this site", a
   assert.doesNotMatch(page, /insertAdjacentHTML|outerHTML|document\.write/);
   assert.doesNotMatch(page, /\/dl\//);
   const html = await readFile(new URL("./public/releases/index.html", import.meta.url), "utf8");
-  assert.match(html, /<noscript>[\s\S]*github\.com\/nwverse\/persona\/releases\/latest/);
+  assert.match(html, /<noscript>[\s\S]*github\.com\/ffffhx\/persona\/releases\/latest/);
   assert.doesNotMatch(html, /href="\/dl\//);
 });
 

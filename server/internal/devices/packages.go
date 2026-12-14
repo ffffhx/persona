@@ -121,7 +121,7 @@ func (d *Devices) packageKey(goos, arch, program string) packageKey {
 	if program != nodeproto.ProgramPersonaNode {
 		program = nodeproto.ProgramPersonad // personad, or an older node that does not say
 	}
-	return packageKey{goos: goos, arch: arch, program: program, hub: cfg.HubVersion, base: cfg.NodePackagesURL}
+	return packageKey{goos: goos, arch: arch, program: program, hub: cfg.HubVersion, base: update.ForkSource(cfg.NodePackagesURL)}
 }
 
 // cachedPackage is the lookup remembered for k, if it is still fresh.
@@ -344,11 +344,18 @@ func (d *Devices) lookupPackage(ctx context.Context, k packageKey) (nodePackage,
 		}
 		return nodePackage{}, i18n.Err("devices-deploy.no_binary", i18n.Args{"os": k.goos, "arch": k.arch, "name": "personad-" + plat})
 	}
-	m, err := d.fetchManifest(ctx, k.base+"/"+url.PathEscape(k.hub)+"/manifest.json")
+	manifestURL := k.base + "/" + url.PathEscape(k.hub) + "/manifest.json"
+	tag := update.ForkTag(k.base, k.hub)
+	if tag != "" {
+		manifestURL = tag + "/latest.json"
+	}
+	m, err := d.fetchManifest(ctx, manifestURL)
 	switch {
 	case err == nil:
 		if f, ok := m.NodeFile(k.program, plat); ok && fileFor(f, plat) && (personad == "" || fileProgram(f) == k.program) {
-			return remotePackage(k, m, k.hub, f, false), nil
+			pkg := remotePackage(k, m, k.hub, f, false)
+			pkg.flat = tag != ""
+			return pkg, nil
 		}
 	case !errors.Is(err, errNoManifest):
 		// The site does not answer: what was fetched or found before, while it did, else the hub's own personad;
@@ -499,7 +506,22 @@ func (d *Devices) fetchManifest(ctx context.Context, u string) (*update.Manifest
 	if len(b) > 1<<20 {
 		return nil, redacted(fmt.Errorf("%s: larger than 1 MiB", u), u)
 	}
-	return update.ParseManifest(b)
+	m, err := update.ParseManifest(b)
+	if err != nil {
+		return nil, err
+	}
+	if base, ok := strings.CutSuffix(u, "/latest.json"); ok {
+		if strings.HasPrefix(base, strings.TrimSuffix(update.DefaultFeed, "/latest/download")+"/download/") {
+			if base != update.ForkTag(update.DefaultFeed, m.Version) {
+				return nil, errors.New("fork manifest tag mismatch")
+			}
+			base = update.DefaultFeed
+		}
+		if err := update.VerifyFeed(ctx, client, base, b, m); err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
 }
 
 // packageClient is the HTTP client for the release site: through node_packages.proxy, with timeout.
@@ -719,11 +741,16 @@ func (d *Devices) downloadPackage(ctx context.Context, p nodePackage, bin, entry
 	}
 	ctx, cancel := context.WithTimeout(ctx, packageDownload)
 	defer cancel()
-	got, err := update.Download(ctx, client, p.base+"/"+url.PathEscape(p.dir), p.file, stage) // size, sha256, binary_sha256
-	if p.flat && update.IsNotFound(err) {
-		// No dl/<version>/ there (a GitHub release base): the release's own tag on GitHub, else the file beside
-		// latest.json, checked against the same manifest; a release published since the lookup is said as such (#9263).
+	var got string
+	if update.ForkTag(p.base, p.Version) != "" {
 		got, err = update.DownloadRelease(ctx, client, p.base, &update.Manifest{Version: p.Version, Build: p.build}, p.file, stage)
+	} else {
+		got, err = update.Download(ctx, client, p.base+"/"+url.PathEscape(p.dir), p.file, stage) // size, sha256, binary_sha256
+		if p.flat && update.IsNotFound(err) {
+			// No dl/<version>/ there (a GitHub release base): the release's own tag on GitHub, else the file beside
+			// latest.json, checked against the same manifest; a release published since the lookup is said as such (#9263).
+			got, err = update.DownloadRelease(ctx, client, p.base, &update.Manifest{Version: p.Version, Build: p.build}, p.file, stage)
+		}
 	}
 	if err != nil {
 		var local *fs.PathError

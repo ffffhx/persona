@@ -165,8 +165,7 @@ func (e *env) stopTask() {
 }
 
 // installNodeBinary puts the resident node at ~/.persona/bin/personad.exe. Unlike on Linux a given --personad replaces
-// one already there: Windows has no node update over the link yet (docs/operations/node-update.md), so installing again is how
-// a Windows node is upgraded.
+// one already there. Hub-initiated live updates use the supervised node watchdog.
 func (e *env) installNodeBinary(from string) error {
 	bin := e.nodeBin()
 	if from == "" {
@@ -211,6 +210,9 @@ func installTask(e *env, withNode bool, from string, invite *link.PairInvite) er
 	args := "supervise"
 	if withNode {
 		if err := e.installNodeBinary(from); err != nil {
+			if from != "" {
+				return err
+			} // an explicit upgrade must never silently disable the resident node
 			fmt.Fprintln(e.stdout, terminalText("link-cli.windows_node_install_failed", i18n.Args{"error": link.ErrorText(i18n.Terminal(), err)}))
 			withNode = false
 		}
@@ -222,14 +224,28 @@ func installTask(e *env, withNode bool, from string, invite *link.PairInvite) er
 		return link.NewTextError("link-cli.binary_install_failed", err, i18n.Args{"path": e.serviceExePath()})
 	}
 	file := e.taskFile()
+	prev, prevErr := os.ReadFile(file)
 	if err := writeUTF16(file, taskXML(e.user, e.serviceExePath(), args, e.now())); err != nil {
 		return err
 	}
 	if out, err := e.schtasks("/Create", "/TN", taskName, "/XML", file, "/F"); err != nil {
+		if errors.Is(prevErr, os.ErrNotExist) {
+			_ = os.Remove(file)
+		} else if prevErr == nil {
+			_ = os.WriteFile(file, prev, 0o600)
+		}
 		return link.NewTextError("link-cli.schtasks_create_failed", nil, i18n.Args{"error": orErr(out, err)})
 	}
 	started := e.now()
 	if out, err := e.schtasks("/Run", "/TN", taskName); err != nil {
+		if errors.Is(prevErr, os.ErrNotExist) {
+			_, _ = e.schtasks("/Delete", "/TN", taskName, "/F")
+			_ = os.Remove(file)
+		} else if prevErr == nil {
+			if os.WriteFile(file, prev, 0o600) == nil {
+				_, _ = e.schtasks("/Create", "/TN", taskName, "/XML", file, "/F")
+			}
+		}
 		return link.NewTextError("link-cli.schtasks_run_failed", nil, i18n.Args{"error": orErr(out, err)})
 	}
 	what := "persona-link"

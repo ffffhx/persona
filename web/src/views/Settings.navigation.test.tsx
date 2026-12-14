@@ -101,8 +101,8 @@ describe("Settings category navigation", () => {
           expect(about.querySelector("h2")?.textContent).toBe(t("settings.about_persona"));
           expect(about.textContent).toContain(t("settings.source_code"));
           const link = about.querySelector("a")!;
-          expect(link.textContent?.trim()).toBe("github.com/nwverse/persona");
-          expect(link.href).toBe("https://github.com/nwverse/persona");
+          expect(link.textContent?.trim()).toBe("github.com/ffffhx/persona");
+          expect(link.href).toBe("https://github.com/ffffhx/persona");
           expect(link.target).toBe("_blank");
           expect(link.rel).toBe("noopener noreferrer");
           expect(about.nextElementSibling).toBeNull();

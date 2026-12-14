@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -38,6 +39,9 @@ func Check(ctx context.Context, client *http.Client, base string) (*Published, e
 	}
 	m, err := ParseManifest(data)
 	if err != nil {
+		return nil, err
+	}
+	if err := VerifyFeed(ctx, client, base, data, m); err != nil {
 		return nil, err
 	}
 	return &Published{Manifest: m}, nil
@@ -203,6 +207,16 @@ func unpack(gz, bin, want string) error {
 // CheckBinary runs the new binary's `version -v`: it must say the release's version, the release channel and its
 // build number, or it is not the release's binary for this platform (or does not run here).
 func CheckBinary(ctx context.Context, bin string, m *Manifest) error {
+	if runtime.GOOS == "windows" && filepath.Ext(bin) != ".exe" {
+		// Manifest names deliberately omit .exe even for Windows node packages.
+		// Check a sibling hard link so callers can keep the canonical staging name.
+		exe := bin + ".exe"
+		if err := os.Link(bin, exe); err != nil {
+			return err
+		}
+		defer os.Remove(exe)
+		bin = exe
+	}
 	got, err := versionOf(ctx, bin)
 	if err != nil {
 		return fmt.Errorf("the new personad does not run here: %w", err)

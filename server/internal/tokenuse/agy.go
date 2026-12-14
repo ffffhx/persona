@@ -1,6 +1,7 @@
 package tokenuse
 
 import (
+	"bytes"
 	"encoding/json"
 	"strconv"
 	"strings"
@@ -32,7 +33,7 @@ type agyParser struct {
 
 func (p *agyParser) Line(line []byte) (Record, bool) {
 	var step agyStepJSON
-	if json.Unmarshal(line, &step) != nil {
+	if json.Unmarshal(bytes.TrimPrefix(line, []byte("\xef\xbb\xbf")), &step) != nil {
 		return Record{}, false
 	}
 	model := strings.TrimSpace(step.Model)
@@ -48,7 +49,7 @@ func (p *agyParser) Line(line []byte) (Record, bool) {
 // Cache reads are separate from input. Reasoning is already included in output.
 func AgyStep(line []byte, session string) (Record, bool) {
 	var step agyStepJSON
-	if json.Unmarshal(line, &step) != nil {
+	if json.Unmarshal(bytes.TrimPrefix(line, []byte("\xef\xbb\xbf")), &step) != nil {
 		return Record{}, false
 	}
 	return agyStepRecord(step, session, strings.TrimSpace(step.Model))

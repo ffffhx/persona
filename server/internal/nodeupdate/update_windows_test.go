@@ -74,7 +74,7 @@ func TestReplaceFileMovesARunningProgramAside(t *testing.T) {
 		t.Fatal("the new file is not in place")
 	}
 	retired, _ := filepath.Glob(filepath.Join(dir, retiredPrefix+"*"))
-	if len(retired) != 1 || hash(t, retired[0]) != hash(t, old) {
+	if len(retired) != 1 || filepath.Ext(retired[0]) != ".old" || hash(t, retired[0]) != hash(t, old) {
 		t.Fatalf("the running program's file was not moved aside: %v", retired)
 	}
 	removeRetired(dir)

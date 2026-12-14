@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  addBody, addedUnder, addErrorText, addStage, canAddComputer, canConfirmComputer, confirmStage, linuxCommand, machineErrorText, neverConnected, pairCommand, pendingToConfirm, windowsCommand,
+  addBody, addedUnder, addErrorText, addStage, canAddComputer, canConfirmComputer, confirmStage, machineErrorText, neverConnected, pendingToConfirm,
 } from "./add-computer";
+import { linuxCommand, pairCommand, WINDOWS_INSTALLER, WINDOWS_INSTALL_COMMAND } from "./computer-install";
 import { ApiError } from "./api";
 import type { Machine } from "./types";
 
@@ -62,8 +63,10 @@ describe("commands", () => {
     expect(pairCommand({ pair_url: "persona://link?x='y" })).toBe("persona-link pair 'persona://link?x=%27y'");
   });
 
-  it("runs persona-link install with personad beside it on Windows (docs/operations/windows.md)", () => {
-    expect(windowsCommand(PAIR)).toBe(`.\\persona-link.exe install --personad .\\personad.exe --pair '${PAIR}'`);
+  it("uses the fork installer and keeps the pairing secret out of the command", () => {
+    expect(WINDOWS_INSTALLER).toBe("https://github.com/ffffhx/persona/releases/latest/download/install-windows.ps1");
+    expect(WINDOWS_INSTALL_COMMAND).toContain("install-windows.ps1");
+    expect(WINDOWS_INSTALL_COMMAND).not.toContain(PAIR);
   });
 });
 

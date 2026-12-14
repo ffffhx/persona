@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/update"
 	"github.com/nwverse/persona/server/internal/osproc"
 )
 
@@ -391,6 +392,14 @@ func Watch(ctx context.Context, path, id string, ready io.Writer) error {
 				return nil
 			}
 			sum, err := fileHash(p.Exe)
+			// Recover a crash between the two Windows renames. The directory
+			// lock and no-replace move protect a competing installation.
+			if runtime.GOOS == "windows" && os.IsNotExist(err) {
+				if err = restoreMissing(p, update.MoveExecutable); err != nil {
+					return err
+				}
+				sum = p.OldHash
+			}
 			if err != nil {
 				return err
 			}
@@ -520,4 +529,15 @@ func killRecorded(pid int, start, precise string) error {
 		return nil
 	}
 	return osproc.Kill(pid)
+}
+
+func restoreMissing(p pending, move func(string, string) error) error {
+	sum, err := fileHash(p.Backup)
+	if err != nil {
+		return err
+	}
+	if sum != p.OldHash {
+		return errors.New("node rollback backup checksum mismatch")
+	}
+	return move(p.Backup, p.Exe)
 }

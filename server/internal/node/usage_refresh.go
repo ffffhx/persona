@@ -45,11 +45,11 @@ func hasQuotaReporterConfig(dir string) bool {
 }
 
 // resolveQuotaReporterScript locates agy-quota-reporter.mjs in order:
-// 1. Explicit PERSONA_AGY_QUOTA_REPORTER override.
-// 2. Installed script at <node dir>/bin/agy-quota-reporter.mjs.
-// 3. Repo checkout fallback (integrations/antigravity/agy-quota-reporter.mjs) when
-//    the machine has configured agy-quota-reporter.json (so unconfigured machines
-//    stay unavailable instead of advertising a broken refresh button).
+//  1. Explicit PERSONA_AGY_QUOTA_REPORTER override.
+//  2. Installed script at <node dir>/bin/agy-quota-reporter.mjs.
+//  3. Repo checkout fallback (integrations/antigravity/agy-quota-reporter.mjs) when
+//     the machine has configured agy-quota-reporter.json (so unconfigured machines
+//     stay unavailable instead of advertising a broken refresh button).
 func resolveQuotaReporterScript(dir string) string {
 	if override := strings.TrimSpace(os.Getenv("PERSONA_AGY_QUOTA_REPORTER")); override != "" {
 		if regularFile(override) {
@@ -102,6 +102,8 @@ func resolveQuotaReporterScript(dir string) string {
 }
 
 func (n *Node) usageRefresh(start bool) proto.UsageRound {
+	// The reporter owns POSIX locks and uses macOS Keychain and PTYs.
+	// Windows still meters transcripts without attempting these probes.
 	if runtime.GOOS != "darwin" || n.usageWin.off.Load() {
 		return proto.UsageRound{Status: "unavailable"}
 	}

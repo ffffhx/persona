@@ -238,6 +238,17 @@ func paseoAppPaths(goos, home string) []string {
 func commonNodePaths() []string {
 	home := userHome()
 	var out []string
+	if runtime.GOOS == "windows" {
+		for _, root := range []string{os.Getenv("ProgramFiles"), os.Getenv("ProgramW6432")} {
+			if filepath.IsAbs(root) {
+				out = append(out, filepath.Join(root, "nodejs", "node.exe"))
+			}
+		}
+		if local := os.Getenv("LOCALAPPDATA"); filepath.IsAbs(local) {
+			out = append(out, filepath.Join(local, "Programs", "nodejs", "node.exe"), filepath.Join(local, "Volta", "bin", "node.exe"))
+		}
+		return out
+	}
 	for _, dir := range agentSystemDirs { // Homebrew, /usr/local
 		out = append(out, filepath.Join(dir, "node"))
 	}
@@ -480,8 +491,8 @@ var paseoBridgeCommand = func(ctx context.Context, rh *RuntimeHost) (*exec.Cmd, 
 		return nil, err
 	}
 	rh.logger.Printf("paseo bridge: Node.js %s, %s: %s", js.Version, js.From, js.Path)
-	cmd := exec.Command(js.Path, paseoBridgeArgs(dir, rh.path, home)...)
-	cmd.Env = js.env(append(os.Environ(), "PERSONA_RUNTIME_SOCKET="+rh.path))
+	cmd := exec.Command(js.Path, paseoBridgeArgs(dir, rh.companionPath, home)...)
+	cmd.Env = js.env(append(os.Environ(), "PERSONA_RUNTIME_SOCKET="+rh.companionPath))
 	cmd.Dir = dir
 	return cmd, nil
 }
