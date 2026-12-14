@@ -245,8 +245,11 @@ func (s *Service) launcherRoutes() {
 			apierr.Write(w, status, err)
 			return
 		}
-		if launcherSetupChanged(*old, saved) && s.managedHealthProfile(*old) == s.managedHealthProfile(saved) {
-			s.forgetLauncherFailures(r.Context(), saved.Name)
+		if launcherSetupChanged(*old, saved) {
+			// Use the confirmed save. A later read could fail or return a different profile.
+			if profile := s.managedHealthProfile(saved); profile == s.managedHealthProfile(*old) {
+				s.forgetLauncherFailures(r.Context(), saved.Name, profile)
+			}
 		}
 		apierr.WriteJSON(w, map[string]any{"launcher": s.withKeyMachines(r.Context(), []LauncherView{launcherView(saved)})[0]})
 	})

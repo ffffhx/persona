@@ -31,9 +31,12 @@ func TestMinutesHTTP(t *testing.T) {
 	// finished test.
 	s := kbServiceOn(t, f, newKBStore(), t.TempDir(), func(string, ...any) {})
 	e := kbEng(t, s)
+	// Keep the recording within retention and the action deadline after the meeting.
+	start := time.Now().UTC().Add(-time.Hour)
+	due := start.AddDate(0, 0, 1+(int(time.Friday-start.Weekday())+6)%7).Format(time.DateOnly)
 	model := minutesModel{reply: `{"title":"发布评审","headline":"导出先保留上限","conclusions":[{"text":"先**保留**上限","line":2}],` +
 		`"topics":[{"title":"导出","icon":"progress","points":[{"text":"导出**丢条目**","line":1}],"decisions":[{"text":"先保留上限","line":2}]}],` +
-		`"actions":[{"who":"Bo","what":"补上回归测试","by":"周五","due_date":"2026-11-13","line":3},{"what":"发邮件","line":3}]}`}
+		`"actions":[{"who":"Bo","what":"补上回归测试","by":"周五","due_date":"` + due + `","line":3},{"what":"发邮件","line":3}]}`}
 	e.Model, e.ModelFor = model, func(string) kb.Model { return model }
 	server := httptest.NewServer(s)
 	defer server.Close()
@@ -59,7 +62,6 @@ func TestMinutesHTTP(t *testing.T) {
 		return string(raw)
 	}
 	const id = "22222222-2222-4222-8222-222222222222"
-	start := time.Date(2026, 11, 10, 14, 0, 0, 0, time.UTC)
 	upload := map[string]any{"revision": 1, "started_at": start, "device": "phone", "complete": false, "kind": "meeting",
 		"calendar": map[string]any{"title": "发布评审", "attendees": []string{"Ada", "Bo"}, "id": "ignored"},
 		"segments": []map[string]any{{"start": 0, "end": 9, "text": "导出会丢掉大条目"}, {"start": 10, "end": 19, "text": "先保留上限"}, {"start": 20, "end": 29, "text": "Bo 补上回归测试"}}}
@@ -108,7 +110,7 @@ func TestMinutesHTTP(t *testing.T) {
 		Minutes kb.Minutes `json:"minutes"`
 	}
 	_ = json.Unmarshal([]byte(request("POST", todosPath, "", map[string]any{"version": 1, "actions": []string{"a1"}}, 200)), &out)
-	if len(out.Todos) != 1 || out.Todos[0].Title != "Bo: 补上回归测试" || out.Todos[0].DueDate != "2026-11-13" ||
+	if len(out.Todos) != 1 || out.Todos[0].Title != "Bo: 补上回归测试" || out.Todos[0].DueDate != due ||
 		!strings.Contains(out.Todos[0].Notes, "发布评审") || out.Minutes.Actions[0].TodoID != out.Todos[0].ID || out.Minutes.Actions[1].TodoID != "" ||
 		out.Minutes.Overview == nil || out.Minutes.Markdown != detail.Detail.Minutes.Markdown {
 		t.Fatalf("confirmed %+v", out)

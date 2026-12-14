@@ -376,12 +376,11 @@ func launcherSetupChanged(old, saved storedLauncher) bool {
 // as never checked there again, until the next check or start says otherwise. Two records stay, as the health rules
 // keep them: not_in_terminal (the terminal's shell is not the provider's; only a start clears it) and a usage limit
 // with a known reset (it holds until then).
-func (s *Service) forgetLauncherFailures(ctx context.Context, launcher string) {
+func (s *Service) forgetLauncherFailures(ctx context.Context, launcher, profile string) {
 	// Editing a shadowed managed entry has no effect on a canonical profile.
 	if proto.IsAgyProfileLauncher(launcher) {
 		return
 	}
-	profile := s.healthProfile(ctx, launcher)
 	b := &s.health
 	b.mu.Lock()
 	s.healthLoadLocked(ctx)
