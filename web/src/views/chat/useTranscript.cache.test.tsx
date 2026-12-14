@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearFeedCache, feedCacheScope, readFeedCache, readMemoryPage, writeFeedCache, type FeedCache } from "../../lib/feed-cache";
 import { getState, type listenSession, type ItemsEvent } from "../../lib/store";
 import { chooseManager, resetManagerChoice } from "../../lib/manager-choice";
+import { chatLines } from "../../lib/turns";
 import type { Item, ItemsPage } from "../../lib/types";
 import { useTranscript, type Transcript } from "./useTranscript";
 
@@ -69,6 +70,46 @@ afterEach(() => {
 });
 
 describe("main conversation first-screen cache", () => {
+  const base = "agy:main:full:step-ids-v2";
+  const live = base + ":live:1:0";
+  const preview = { ...item("12@aaaaaaaaaaaaaaaaaaaa#0", 12, "好的", "user"), ts: "2026-12-14T07:07:37.923Z", client_msg_id: "send-1" };
+  const exported = { ...preview, id: "12@bbbbbbbbbbbbbbbbbbbb#0", ts: "2026-12-14T07:07:38Z" };
+  const second = { ...exported, id: "13@cccccccccccccccccccc#0", seq: 13, client_msg_id: "send-2" };
+  const users = () => chatLines(shown.items, { live: true }).flatMap((line) => line.kind === "segment" && line.seg.user ? [line.seg.user.id] : []);
+
+  it("replaces the AGY live subscribe replay when the in-flight tail read already has the native step", async () => {
+    render();
+    await answer({ items: saved().items, history: base, to_seq: 11 });
+    push({ history: live, items: [preview], from_seq: 0, to_seq: 12 });
+    // beginMessageSend subscribes without a cursor. Its backlog can land during the live refresh.
+    push({ history: live, items: [...saved().items, preview], backlog: true, has_more: true, to_seq: 12 });
+    expect(users()).toEqual(["question", preview.id]);
+    await answer({ history: base, items: [...saved().items, exported], has_more: true, to_seq: 12 });
+    expect(users()).toEqual(["question", exported.id]);
+    expect(readFeedCache(scope)?.items).toEqual([...saved().items, exported]);
+    expect(renders.every(({ ids }) => ids.filter((id) => id.startsWith("12@")).length <= 1)).toBe(true);
+  });
+
+  it("reconciles a cached AGY overlay even after the runtime loses its client id, keeping a second identical send", async () => {
+    writeFeedCache(scope, saved({ history: live, items: [...saved().items, preview] }));
+    render();
+    await answer({ history: base, items: [{ ...exported, client_msg_id: undefined }, second], has_more: true, to_seq: 13 });
+    expect(users()).toEqual(["question", exported.id, second.id]);
+    // Only the newest two turns are persisted, while the older loaded turn stays visible.
+    expect(readFeedCache(scope)?.items.map((i) => i.id)).toEqual([exported.id, second.id]);
+  });
+
+  it.each([{ backlog: true, has_more: true }, { from_seq: 0 }])("keeps a second identical send and its blocks across AGY replay %j", async (replay) => {
+    render();
+    await answer({ history: live, items: [...saved().items, preview], to_seq: 12 });
+    push({ history: base, items: [exported], from_seq: 0, to_seq: 12 });
+    const image: Item = { ...second, id: "13@cccccccccccccccccccc#img0", kind: "image", text: undefined };
+    push({ history: base, items: [...saved().items, exported, second, image], ...replay, to_seq: 13 });
+    expect(users()).toEqual(["question", exported.id, second.id]);
+    await answer({ history: base, items: [...saved().items, exported], to_seq: 12 });
+    expect(ids()).toEqual(["question", "answer", exported.id, second.id, image.id]);
+  });
+
   it("renders cached items synchronously while the latest page is pending", () => {
     writeFeedCache(scope, saved());
     render();
