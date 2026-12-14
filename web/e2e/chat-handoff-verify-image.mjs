@@ -99,11 +99,12 @@ const PLANS = {
   },
 };
 
-const BASE_HISTORY = "agy-hist-base";
+const BASE_HISTORY = "agy:main:full:step-ids-v2";
 let currentHistory = BASE_HISTORY;
 let items = [
   { id: "10@base#0", seq: 10, role: "user", kind: "text", text: "上一轮历史提问", ts: iso(-5 * 60_000) },
-  { id: "11@base#0", seq: 11, role: "assistant", kind: "text", text: "上一轮稳定回复内容", ts: iso(-4 * 60_000) },
+  // Fill the viewport so the historical handoffs stay outside the loaded window.
+  { id: "11@base#0", seq: 11, role: "assistant", kind: "text", text: "上一轮稳定回复内容\n\n" + "历史段落\n\n".repeat(26), ts: iso(-4 * 60_000) },
 ];
 let seq = 11;
 
@@ -134,6 +135,8 @@ try {
 
   // Delay GET /items slightly during :live: refresh to prove no flash even while GET is in flight!
   let itemsDelayMs = 0;
+  let replayDuringRead;
+  const textPosts = [];
   await context.route("**/api/v1/**", async (route) => {
     const req = route.request();
     const url = new URL(req.url());
@@ -148,17 +151,18 @@ try {
       const text = String(body.text || "");
       const images = Array.isArray(body.images) ? body.images : [];
       const clientId = body.client_msg_id;
+      if (!images.length) textPosts.push(clientId);
       const savedPath = "/Users/demo/.persona/uploads/2026-12-01/e2e-shot.png";
       const persistedText = images.length
         ? `${text.trim()}\n\n<attached_images>\n${savedPath}\n</attached_images>`
         : text;
 
-      // Simulate AGY runtime live history switch (`:live:1:0`) right after send, with 250ms GET /items latency!
+      // Simulate an AGY live history switch right after send, with 250ms GET /items latency.
       itemsDelayMs = 250;
       setTimeout(() => {
         seq++;
         const liveSeq = seq;
-        currentHistory = `${BASE_HISTORY}:live:1:0`;
+        currentHistory = `${BASE_HISTORY}:live:${liveSeq}:0`;
         const liveUser = {
           id: `${liveSeq}@live#0`,
           seq: liveSeq,
@@ -179,6 +183,17 @@ try {
           history: currentHistory,
         });
 
+        // A cursorless subscribe can replay the live row while the HTTP refresh is
+        // already reading the native export. Reproduce that ordering on the text send.
+        if (!images.length) {
+          replayDuringRead = () => {
+            broadcast({ type: "items", machine_id: MACHINE.id, session_id: MAIN, items,
+              backlog: true, has_more: true, to_seq: liveSeq, history: currentHistory });
+            currentHistory = BASE_HISTORY;
+            items = [...items.slice(0, -1), { ...liveUser, id: `${liveSeq}@exported#0`, ts: new Date(Date.parse(liveUser.ts) + 100).toISOString() }];
+          };
+          return;
+        }
         // Then settle back to base history with exported id
         setTimeout(() => {
           currentHistory = BASE_HISTORY;
@@ -204,6 +219,14 @@ try {
     }
 
     if (path.endsWith("/items")) {
+      // Only the tail read races the replay. Pagination must never return newer live rows.
+      if (url.searchParams.has("before_seq")) {
+        const before = Number(url.searchParams.get("before_seq"));
+        return route.fulfill({ json: { items: items.filter((i) => i.seq < before), has_more: false, history: currentHistory } });
+      }
+      if (url.searchParams.has("user_inputs")) return route.fulfill({ json: { inputs: [], total: 0 } });
+      replayDuringRead?.();
+      replayDuringRead = undefined;
       if (itemsDelayMs > 0) await new Promise((r) => setTimeout(r, itemsDelayMs));
       return route.fulfill({
         status: 200,
@@ -280,11 +303,15 @@ try {
 
   // ── Scenario 1: Send text + AGY :live: history change -> 0 historical HandoffCard flash & previous turn never blanks ──
   await page.evaluate(() => {
-    window.__flashStats = { maxHistHandoffs: 0, prevTurnMissingFrames: 0, checks: 0 };
+    window.__flashStats = { maxHistHandoffs: 0, prevTurnMissingFrames: 0, checks: 0, bubbles: [] };
     const sample = () => {
       const content = document.querySelector("[data-chat-content]");
       if (!content) return;
       const text = content.textContent || "";
+      const bubbles = [...content.querySelectorAll("[data-user-bubble]")].filter((b) => b.textContent.includes("好的"));
+      if (bubbles.length >= window.__flashStats.bubbles.length) {
+        window.__flashStats.bubbles = bubbles.map((b) => ({ id: b.dataset.items, time: b.querySelector("[data-latest-time]")?.textContent }));
+      }
       const histMatches = (text.match(/历史旧任务 \d/g) || []).length;
       if (histMatches > window.__flashStats.maxHistHandoffs) window.__flashStats.maxHistHandoffs = histMatches;
       if (!text.includes("上一轮稳定回复内容")) window.__flashStats.prevTurnMissingFrames++;
@@ -297,9 +324,9 @@ try {
   });
 
   const input = page.locator("[data-chat-dock] textarea").first();
-  await input.fill("测试 AGY live 切换不闪历史卡片");
+  await input.fill("好的");
   await input.press("Enter");
-  await page.waitForTimeout(1000);
+  await page.locator('[data-user-bubble][data-items="12@exported#0"]').waitFor();
 
   const flashStats = await page.evaluate(() => {
     clearInterval(window.__flashTimer);
@@ -308,7 +335,20 @@ try {
   });
   assert.equal(flashStats.maxHistHandoffs, 0, `Historical HandoffCards flashed! stats=${JSON.stringify(flashStats)}`);
   assert.equal(flashStats.prevTurnMissingFrames, 0, `Previous turn blanked out! stats=${JSON.stringify(flashStats)}`);
+  assert.equal(textPosts.length, 1);
+  assert.equal(flashStats.bubbles.length, 1, `One send rendered twice: ${JSON.stringify(flashStats.bubbles)}`);
   assert.ok(flashStats.checks > 10, `Expected continuous DOM sampling, got ${flashStats.checks}`);
+
+  // Two intentional sends, with no intervening reply, must remain two separate bubbles.
+  await input.fill("好的");
+  await input.press("Enter");
+  await page.locator('[data-user-bubble][data-items="13@exported#0"]').waitFor();
+  const repeated = page.locator("[data-chat-content] [data-user-bubble]").filter({ hasText: "好的" });
+  assert.equal(textPosts.length, 2);
+  assert.notEqual(textPosts[0], textPosts[1]);
+  result.repeated = await repeated.evaluateAll((nodes) => nodes.map((n) => n.dataset.items));
+  assert.deepEqual(result.repeated, ["12@exported#0", "13@exported#0"]);
+  assert.equal(await repeated.last().locator("[data-latest-time]").count(), 1);
 
   // ── Scenario 3: Send image on web -> optimistic -> persisted echo -> page reload ──
   const fileInput = page.locator('[data-chat-dock] input[type="file"]').first();

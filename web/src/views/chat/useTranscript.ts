@@ -49,6 +49,15 @@ export function sameHistoryFamily(a?: string, b?: string): boolean {
   return Boolean(a && b && historyBase(a) === historyBase(b));
 }
 
+// AGY hashes created_at into item ids. The native export replaces the live
+// timestamp, so a full page owns every block of the steps it covers. Keep
+// older pages and later pushes, including identical prompts at other steps.
+function outsidePage(have: Item[], page: Item[], history?: string): Item[] {
+  if (!page.length || !history?.startsWith("agy:")) return withoutFolded(have, page);
+  const first = page[0].seq, last = page[page.length - 1].seq;
+  return have.filter((i) => i.seq < first || i.seq > last);
+}
+
 export interface Transcript {
   items: Item[];
   /** Identity of the currently loaded history, independent of how many earlier pages are visible. */
@@ -302,7 +311,7 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
           }
           const batch = p.items ?? [];
           const nextFloor = batch.length ? batch[0].seq : Infinity;
-          const mergedTail = mergeItems(batch, withoutFolded(transientPending, batch));
+          const mergedTail = mergeItems(batch, outsidePage(transientPending, batch, p.history));
           const hadOlder = Number.isFinite(nextFloor) && itemsRef.current.some((i) => i.seq < nextFloor);
           const mergeNext = (have: Item[]) => {
             if (!batch.length) return [];
@@ -458,10 +467,10 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
       if (e.history) history.current = e.history;
       if (!ready && e.history) pendingHistory = e.history;
       if (refused) endRefused(); // the watch brings the chat its first read could not
-      if (e.has_more !== undefined) {
+      if (e.has_more !== undefined || (e.from_seq === 0 && e.history?.startsWith("agy:"))) {
         // The replay of a subscribe without since_seq (the first read failed/refused, or a send reconcile) stands in for
-        // that page without wiping already-loaded contiguous older turns.
-        latestMore = e.has_more;
+        // that page without wiping already-loaded contiguous older turns. AGY also replays from zero on a rewrite.
+        latestMore = e.has_more ?? latestMore;
         setError("");
         const fresh = e.items ?? [];
         const nextFloor = fresh.length ? fresh[0].seq : Infinity;
@@ -470,9 +479,10 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
         const hadOlder = !skips && Number.isFinite(nextFloor) && cur.some((i) => i.seq < nextFloor);
         if (skips) disownReads();
         setHasMore((prev) => (hadOlder ? prev : latestMore));
-        latest = skips ? [] : withoutFolded(latest, fresh);
-        itemsRef.current = skips ? [] : withoutFolded(itemsRef.current, fresh);
-        setItems((have) => (skips ? [] : withoutFolded(have, fresh)));
+        const keep = (have: Item[]) => skips ? [] : outsidePage(have, fresh, e.history);
+        latest = keep(latest);
+        itemsRef.current = keep(itemsRef.current);
+        setItems(keep);
       }
       const gap = e.from_seq !== undefined && covered.current > 0 && e.from_seq > covered.current;
       remember(e.items ?? [], gap);
@@ -528,7 +538,8 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
         const batch = p.items ?? [];
         const replace = Boolean(keptRewrite) || !batch.length || skipsCached(batch) || Boolean(p.history && history.current && !sameHistoryFamily(p.history, history.current));
         if (replace) disownReads();
-        const refreshed = (have: Item[]) => mergeItems(mergeItems(replace ? [] : withoutFolded(have, batch), batch), withoutFolded(pendingItems, batch));
+        const pushed = outsidePage(pendingItems, batch, p.history);
+        const refreshed = (have: Item[]) => mergeItems(mergeItems(replace ? [] : outsidePage(have, batch, p.history), batch), pushed);
         itemsRef.current = refreshed(itemsRef.current);
         setItems(refreshed);
         latest = refreshed(latest);
