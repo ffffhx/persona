@@ -1,18 +1,11 @@
-// Runtime packages (docs/integrations/runtimes.md "Auto-update"): the code of a runtime's plugin as files with one hash, the same as
-// personad's (server/internal/runtimepkg). The loader (loader.js) hashes the copy it ships with, keeps the versions the
-// node sends in a store and checks every one before it runs it.
-
+// Runtime package installation and verification. See docs/integrations/runtimes.md.
 import { addPackageAliases, wirePackageName } from './compat.js'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-/**
- * The packages and the files each is made of, relative to the integrations directory (`*` only in the last segment).
- * Must stay the same as personad's runtimepkg.Packages: a file one side counts and the other does not makes every
- * hello look like another version.
- */
+/** Keep these patterns in sync with server/internal/runtimepkg.Packages for matching hashes. */
 export const PACKAGES = addPackageAliases({
   'persona-dsh-runtime': ['dsh/package.json', 'dsh/lib/*.js', 'runtime-sdk/package.json', 'runtime-sdk/index.js', 'runtime-sdk/lib/*.js'],
   'persona-pi-runtime': ['pi/package.json', 'pi/index.js', 'pi/companion.mjs', 'pi/lib/*.js', 'runtime-sdk/package.json', 'runtime-sdk/index.js', 'runtime-sdk/lib/*.js'],
@@ -44,11 +37,7 @@ export function packageHash(files) {
   return h.digest('hex')
 }
 
-/**
- * The files of a package in an integrations directory, by its patterns (what the loader ships with).
- * @param {string} root - the integrations directory (where dsh/ and runtime-sdk/ are).
- * @param {string[]} patterns
- */
+/** Read shipped files relative to the integrations root. Only the last path segment supports wildcards. */
 export function readShipped(root, patterns) {
   const files = []
   for (const pattern of patterns) {
@@ -162,25 +151,40 @@ const HASH_DIR = /^[0-9a-f]{64}$/
 export function currentHash(store) {
   try {
     const target = readlinkSync(join(store, 'current'))
-    return HASH_DIR.test(target) ? target : ''
+    const name = process.platform === 'win32' ? basename(target) : target
+    return HASH_DIR.test(name) ? name : ''
   } catch {
     return ''
   }
 }
 
-/**
- * Store a checked package and point <store>/current at it (a symlink replaced by a rename: whoever reads `current`
- * sees the old version or the new one, never neither). For a runtime whose host loads it from a fixed path
- * (pi's settings name <store>/current/pi). Keeps the version current pointed at before, removes older ones.
- * @returns {string} the version's directory.
- */
+/** Switch current to a verified package, keeping its predecessor. Windows junctions require two renames. */
 export function installCurrent(store, hash, files) {
   const dir = storeVersion(store, hash, files)
   const before = currentHash(store)
   if (before !== hash) {
     const tmp = join(store, `.current.${randomBytes(4).toString('hex')}.tmp`)
-    symlinkSync(hash, tmp)
-    renameSync(tmp, join(store, 'current'))
+    const cur = join(store, 'current')
+    if (process.platform === 'win32') symlinkSync(dir, tmp, 'junction')
+    else symlinkSync(hash, tmp)
+    try {
+      try {
+        renameSync(tmp, cur)
+      } catch (err) {
+        if (process.platform !== 'win32' || !before || currentHash(store) !== before) throw err
+        const old = tmp + '.old'
+        renameSync(cur, old)
+        try {
+          renameSync(tmp, cur)
+        } catch (swapError) {
+          renameSync(old, cur) // preserve .old if restoration itself fails
+          throw swapError
+        }
+        rmSync(old, { recursive: true, force: true })
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
   }
   for (const n of readdirSync(store)) {
     if ((HASH_DIR.test(n) && n !== hash && n !== before) || (n.startsWith('.') && n.endsWith('.tmp'))) {
@@ -190,15 +194,7 @@ export function installCurrent(store, hash, files) {
   return dir
 }
 
-/**
- * The package a module of it runs from: the directory holding its dirs (dsh/, pi/, runtime-sdk/), its hash, and —
- * when that directory is a version in a store (<store>/<hash>/, reached through <store>/current or not) — the store,
- * so the runtime may install the node's version there.
- * @param {string} url - import.meta.url of a module at <root>/<dir>/<file> (depth: how many dirs below root).
- * @param {string} name - the package (PACKAGES).
- * @param {number} [depth] - 1 for <root>/pi/index.js, 2 for <root>/pi/lib/x.js.
- * @returns {{ name: string, root: string, hash: string, store?: string }}
- */
+/** Resolve a module to its package root and optional version store. Depth counts directories below the root. */
 export function selfPackage(url, name, depth = 1) {
   name = wirePackageName(name)
   let root = dirname(fileURLToPath(url))

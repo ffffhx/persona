@@ -175,8 +175,8 @@ var agyBridgeCommand = func(ctx context.Context, rh *RuntimeHost, agyBin string)
 		return nil, err
 	}
 	cmd := exec.Command(js.Path, filepath.Join(dir, "antigravity", "companion.mjs"),
-		"--socket", rh.path, "--agy-bin", agyBin, "--no-update", "--parent-stdin")
-	cmd.Env = js.env(append(os.Environ(), "PERSONA_RUNTIME_SOCKET="+rh.path))
+		"--socket", rh.companionPath, "--agy-bin", agyBin, "--no-update", "--parent-stdin")
+	cmd.Env = js.env(append(os.Environ(), "PERSONA_RUNTIME_SOCKET="+rh.companionPath))
 	cmd.Dir = dir
 	return cmd, nil
 }

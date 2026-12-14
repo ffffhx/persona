@@ -1,4 +1,5 @@
-# Offline test. No network, executable launch, actual profile or scheduled task.
+# Offline. With -ReleaseDir, run only version and node-update-check on the built programs.
+param([string]$ReleaseDir)
 $ErrorActionPreference = 'Stop'
 $installer = Join-Path $PSScriptRoot '../deploy/install-windows.ps1'
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
@@ -40,6 +41,17 @@ try {
     catch { if ($_.Exception.Message -notlike '*damaged download: personad*') { throw } }
     try { & $installer -Repository nwverse/persona -Action Check; throw 'Upstream accepted' }
     catch { if ($_.Exception.Message -notlike '*fork release repository*') { throw } }
+    if ($ReleaseDir) {
+        $version = (Get-Content -LiteralPath (Join-Path $ReleaseDir 'VERSION') -Raw).Trim()
+        function Invoke-WebRequest([switch]$UseBasicParsing, $Uri, $OutFile) {
+            $name = ([Uri]$Uri).Segments[-1]
+            if ($Uri -ne "$base/latest/download/latest.json" -and $Uri -ne "$base/download/v$version/$name") {
+                throw "Unexpected release URL $Uri"
+            }
+            Copy-Item -LiteralPath (Join-Path $ReleaseDir $name) -Destination $OutFile
+        }
+        & $installer -Action Verify
+    }
     if (Test-Path (Join-Path $fixture '.persona')) { throw 'Check modified installation' }
     Write-Host 'Offline installer tests passed.'
 } finally {

@@ -33,10 +33,11 @@ import (
 // so the runtime asks again, with the same id, once a hub is connected. Runtimes are told when the hub comes and goes
 // (runtime.hub), so they do not wait on a phone that cannot answer.
 type RuntimeHost struct {
-	reg     *runtimeRegistry
-	path    string
-	version string
-	logger  *log.Logger
+	reg           *runtimeRegistry
+	path          string
+	companionPath string // dial address passed to child runtimes, a named pipe on Windows
+	version       string
+	logger        *log.Logger
 
 	mu   sync.Mutex
 	node *Node // the Node serving a hub connection now; nil between connections
@@ -65,7 +66,7 @@ func NewRuntimeHost(version, path string) *RuntimeHost {
 	if path == "" {
 		path = RuntimeSocketPath()
 	}
-	rh := &RuntimeHost{reg: newRuntimeRegistry(), path: path, version: version,
+	rh := &RuntimeHost{reg: newRuntimeRegistry(), path: path, companionPath: path, version: version,
 		logger: log.New(os.Stderr, "node: ", log.LstdFlags|log.Lmsgprefix)}
 	rh.reg.logf = rh.logger.Printf
 	return rh
@@ -114,7 +115,12 @@ func (rh *RuntimeHost) notifyHub(connected bool) {
 // Listen serves runtimes on the socket until ctx ends, re-creating the socket file if something removes it (an older
 // node shutting down), as the hook socket does. It dials the daemons in daemons.json beside the socket too.
 func (rh *RuntimeHost) Listen(ctx context.Context) error {
-	if _, err := rh.listenOnce(ctx); err != nil {
+	ln, err := rh.listenOnce(ctx)
+	if err != nil {
+		return err
+	}
+	if err := rh.listenCompanions(ctx); err != nil {
+		ln.Close()
 		return err
 	}
 	rh.ctx = ctx

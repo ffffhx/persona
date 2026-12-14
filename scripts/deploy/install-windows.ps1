@@ -1,7 +1,7 @@
 # Windows PowerShell 5.1 or PowerShell 7. Run as the intended desktop user.
 [CmdletBinding()]
 param(
-    [ValidateSet('Install','Check','Update','Pair','Status')]
+    [ValidateSet('Install','Check','Update','Pair','Status','Verify')]
     [string]$Action = 'Install',
     [string]$Repository = $(if ($env:PERSONA_RELEASE_REPO) { $env:PERSONA_RELEASE_REPO } else { 'ffffhx/persona' })
 )
@@ -114,6 +114,10 @@ try {
     $identity = & $newDaemon node-update-check | ConvertFrom-Json
     if ($LASTEXITCODE -or $identity.repository -cne 'ffffhx/persona' -or $identity.program -ne 'personad' -or
         $identity.os -ne 'windows' -or $identity.arch -ne 'amd64') { throw 'Unexpected distribution or architecture.' }
+    if ($Action -eq 'Verify') {
+        Write-Host 'Verified both Windows programs. No installation requested.'
+        return
+    }
     # Link stops its own job before reinstalling. The Hub's live update path uses the resident watchdog.
     Install-Link $newLink $newDaemon ($Action -eq 'Install')
     if ((& $daemon version) -cne $manifest.version -or (& $link version) -cne $manifest.version) { throw 'Installed version mismatch.' }

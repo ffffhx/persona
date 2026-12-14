@@ -12,6 +12,7 @@ concurrency:
 
 jobs:
   windows:
+    needs: package
     if: github.repository == 'ffffhx/persona' && github.ref_type == 'tag'
     runs-on: windows-latest
     steps:
@@ -22,12 +23,21 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: web/.nvmrc
+      - name: Check standard-user runtime junctions
+        run: node --test integrations/runtime-sdk/test/package.test.js integrations/runtime-sdk/test/identity.test.js
       - name: Exercise live file locks, restart and rollback
         working-directory: server
-        run: go test -count=1 ./internal/nodeupdate ./internal/update ./cmd/persona-link ./internal/node -run 'TestWindowsAgentPaths|TestWinProgName|TestWindowsNodeTakes|TestWindowsSupervisedUpdate|TestReplaceFileMoves|TestDiscardRetires|TestRetireExecutable|TestInstallOnWindows|TestForkRelease|TestRejectOtherDistribution'
-      - name: Exercise the installer without touching services
+        run: go test -count=1 ./internal/nodeupdate ./internal/update ./cmd/persona-link ./internal/node -run 'TestWindowsCompanionPipe|TestWindowsAgentPaths|TestWinProgName|TestWindowsNodeTakes|TestWindowsSupervisedUpdate|TestReplaceFileMoves|TestDiscardRetires|TestRetireExecutable|TestInstallOnWindows|TestForkRelease|TestRejectOtherDistribution'
+      - uses: actions/download-artifact@v4
+        with:
+          name: friends
+          path: release
+      - name: Verify the packaged Windows programs without installing
         shell: powershell
-        run: ./scripts/test/windows-installer.ps1
+        run: ./scripts/test/windows-installer.ps1 -ReleaseDir ./release
   package:
     if: github.repository == 'ffffhx/persona' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
