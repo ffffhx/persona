@@ -3,17 +3,17 @@
 // The Worker reads GitHub's public release list, keeps only what the page shows (version, date, a short summary of the
 // notes, and each file's name, size, checksum and direct GitHub download address) and caches that at the edge. The
 // packages themselves never pass through this site: every download address must be exactly
-// https://github.com/nwverse/persona/releases/download/<tag>/<name>, and the browser goes there directly.
+// https://github.com/ffffhx/persona/releases/download/<tag>/<name>, and the browser goes there directly.
 //
 // Within FRESH_MS the cached copy is served as is; after that GitHub is asked again, and when it cannot be reached the
 // old copy is served, marked stale, for up to KEEP_SECONDS. With no copy at all the answer is 503.
 
-export const REPOSITORY = "nwverse/persona";
+export const REPOSITORY = "ffffhx/persona";
 export const RELEASES_API = `https://api.github.com/repos/${REPOSITORY}/releases?per_page=100`;
 export const DOWNLOAD_ORIGIN = `https://github.com/${REPOSITORY}/releases/download/`;
 export const FRESH_MS = 10 * 60 * 1000;
 const KEEP_SECONDS = 30 * 24 * 3600;
-const CACHE_KEY = "https://persona-site.cache/releases/data.json?v=2";
+const CACHE_KEY = `https://persona-site.cache/releases/data.json?v=3-${REPOSITORY}`;
 
 const TAG = /^v(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?:-([0-9A-Za-z][0-9A-Za-z.-]{0,40}))?$/;
 const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/;
