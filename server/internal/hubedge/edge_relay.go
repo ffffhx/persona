@@ -156,6 +156,14 @@ func (r *relay) toClient(next func() net.Conn) {
 			if replay {
 				if nc := next(); nc != nil {
 					r.mu.Lock()
+					// Dialing can block through the whole drain. Recheck under
+					// the write lock: a POST or an overflow may have arrived.
+					if r.overflow || !replayable(r.kept) {
+						r.mu.Unlock()
+						_ = nc.Close()
+						r.closeAll()
+						return
+					}
 					_ = r.up.Close()
 					r.up = nc
 					_, werr := nc.Write(r.kept)
@@ -185,6 +193,13 @@ func replayable(sent []byte) bool {
 	}
 	for _, m := range []string{"GET ", "HEAD ", "OPTIONS "} {
 		if bytes.HasPrefix(sent, []byte(m)) {
+			// Never replay a body or pipelined request based only on the
+			// first verb. net/http also accepts bare LF line endings.
+			for _, end := range [][]byte{[]byte("\r\n\r\n"), []byte("\n\n"), []byte("\n\r\n")} {
+				if i := bytes.Index(sent, end); i >= 0 && i+len(end) < len(sent) {
+					return false
+				}
+			}
 			return true
 		}
 	}

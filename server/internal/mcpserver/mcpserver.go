@@ -381,22 +381,53 @@ var (
 	retryEvery = 500 * time.Millisecond
 )
 
-// callNode is dialNode for a tool call, tried again only while no node listens (nothing was sent): a resident node's
-// socket belongs to the Node serving the hub's connection, so it is gone for a moment while a hub restart replaces
-// that connection (docs/operations/hub-restart.md "Chats not interrupted: hosting by the resident node"). A call that reached the node is never sent twice.
-func callNode(ctx context.Context, req any) ([]byte, error) {
-	deadline := time.Now().Add(callRedialFor)
-	for {
+// A missing socket or standby rejection means nothing ran. After any
+// ambiguous failure only allowlisted reads can be sent again, including
+// when an older node reports a dropped hub connection in a tool result.
+func callNode(ctx context.Context, req map[string]any) ([]byte, error) {
+	name, _ := req["name"].(string)
+	safe := proto.IsMCPToolRetrySafe(name)
+	start := time.Now()
+	budget := callRedialFor
+	for attempt := 0; ; attempt++ {
 		line, err := dialNode(ctx, req)
-		if err == nil || !errors.Is(err, nodeclient.ErrNoNode) || time.Now().After(deadline) {
+		delay := retryEvery
+		switch {
+		case ctx.Err() != nil:
+			return line, err
+		case errors.Is(err, nodeclient.ErrNoNode):
+			// Pre-send only. Do not extend a shorter post-send deadline.
+		case safe && (proto.IsTransientRPCError(err) || err == nil && isTransientHubToolReply(line)):
+			budget = min(budget, proto.DefaultMCPRetryBudget)
+			delay = (proto.RetryBackoff{}).NextDelay(attempt, budget-time.Since(start))
+		default:
+			return line, err
+		}
+		if delay <= 0 || time.Since(start)+delay >= budget {
 			return line, err
 		}
 		select {
 		case <-ctx.Done():
-			return nil, err
-		case <-time.After(retryEvery):
+			return line, err
+		case <-time.After(delay):
+		}
+		if ctx.Err() != nil || time.Since(start) >= budget {
+			return line, err
 		}
 	}
+}
+
+func isTransientHubToolReply(line []byte) bool {
+	var res proto.ToolResult
+	if json.Unmarshal(line, &res) != nil || !res.IsError {
+		return false
+	}
+	for _, c := range res.Content {
+		if proto.IsTransientHubToolErrorText(c.Text) {
+			return true
+		}
+	}
+	return false
 }
 
 // callFailure is the tool result text for a call callNode could not complete. Only ErrNoNode means nothing was sent;

@@ -174,7 +174,7 @@ func feedKinds(h *Hub, conv string) []string {
 }
 
 // A read-only plan starts at once: a todo that remembers the conversation, its agent started with the prompt, and
-// the plan and the task in the conversation's feed.
+// the task followed by the already-started plan in the feed (assistant/tasks_plan.go).
 func TestTaskPlanReadOnlyStartsAtOnce(t *testing.T) {
 	h, tn := newTaskHub(t)
 	res, err := taskPlan(h, "conv1", planArgs(true))
@@ -200,7 +200,7 @@ func TestTaskPlanReadOnlyStartsAtOnce(t *testing.T) {
 		starts[0]["cwd"] != "/code/app" || starts[0]["permission_mode"] != "bypassPermissions" {
 		t.Fatalf("session.start = %+v", starts)
 	}
-	if got := strings.Join(feedKinds(h, "conv1"), ","); got != "plan,task" {
+	if got := strings.Join(feedKinds(h, "conv1"), ","); got != "task,plan" {
 		t.Fatalf("feed = %s", got)
 	}
 	p := loadPlan(h, todo.PlanID)
@@ -346,7 +346,7 @@ func TestTaskRetryStartsTheSameTask(t *testing.T) {
 			t.Errorf("retry's %s = %v, first start's %v", k, starts[1][k], starts[0][k])
 		}
 	}
-	if got := strings.Join(feedKinds(h, "conv1"), ","); got != "plan,task,receipt" {
+	if got := strings.Join(feedKinds(h, "conv1"), ","); got != "task,plan,receipt" {
 		t.Fatalf("feed = %s", got)
 	}
 	// Retrying a task that runs is nothing to do.
@@ -638,7 +638,7 @@ func TestTaskAnsweredAndRouted(t *testing.T) {
 	for _, it := range got.Items {
 		kinds = append(kinds, it.Kind)
 	}
-	if strings.Join(kinds, ",") != "plan,task,answered,routed" || len(got.Plans) != 1 {
+	if strings.Join(kinds, ",") != "task,plan,answered,routed" || len(got.Plans) != 1 {
 		t.Fatalf("feed = %v plans = %d", kinds, len(got.Plans))
 	}
 

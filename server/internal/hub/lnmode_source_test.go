@@ -147,6 +147,7 @@ func TestLnHeldPushSourcesPersist(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _ := lnHub(t)
+			lnMoveClock(h, time.Now().UTC()) // the restarted pusher applies retention against wall time
 			if err := h.push.setLnMode(context.Background(), true); err != nil {
 				t.Fatal(err)
 			}

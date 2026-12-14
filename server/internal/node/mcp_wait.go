@@ -85,12 +85,20 @@ func (n *Node) beginMCPWait(conn net.Conn) (string, *pendingMCPWait) {
 }
 
 func (n *Node) finishMCPWait(id string, pending *pendingMCPWait, response any) {
+	n.removeMCPWait(id, pending)
+	pending.finish(response)
+}
+
+func (n *Node) removeMCPWait(id string, pending *pendingMCPWait) {
 	n.mcpWaitMu.Lock()
 	if n.mcpWaits[id] == pending {
 		delete(n.mcpWaits, id)
 	}
 	n.mcpWaitMu.Unlock()
-	pending.finish(response)
+	// Stop even an update that already looked up this pending call.
+	pending.mu.Lock()
+	pending.interimFailed = true
+	pending.mu.Unlock()
 }
 
 // onMCPWait takes the manager's enum-only event to its one pending local call. Unknown calls are already finished;

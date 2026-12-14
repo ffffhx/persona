@@ -289,11 +289,20 @@ func runHub(ctx context.Context, b update.Build, cfg *Config, budget *shutdownBu
 	defer h.closeDatabaseAfterWorkers(cancel, database.CloseContext)
 	h.store = database
 	h.startHelloWriters()
+	// On a planned stop, give HTTP handlers a chance to finish using the
+	// workers and manager before closeDatabaseAfterWorkers cancels them.
+	// During startup there is no listener to drain, so interrupt work at once.
+	httpCtx, stopHTTP := context.WithCancel(ctx)
+	defer stopHTTP()
+	var serving atomic.Bool
 	go func() {
 		select {
 		case <-stop.Done():
 			h.beginStop()
-			cancel()
+			stopHTTP()
+			if !serving.Load() {
+				cancel()
+			}
 		case <-ctx.Done():
 		}
 	}()
@@ -348,7 +357,8 @@ func runHub(ctx context.Context, b update.Build, cfg *Config, budget *shutdownBu
 		return err
 	}
 	h.startMesh(ctx)
-	return h.serveHTTP(ctx)
+	serving.Store(true)
+	return h.serveHTTP(httpCtx)
 }
 
 // closeDatabaseAfterWorkers is runHub's real cleanup sequence. serveHTTP has already closed and joined app socket

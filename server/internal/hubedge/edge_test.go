@@ -68,6 +68,15 @@ func fakeSlot(name string) int {
 	}}
 	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/drain":
+			fmt.Fprintf(w, "%s started\n", name)
+			w.(http.Flusher).Flush()
+			select {
+			case <-s.Released():
+				fmt.Fprintf(w, "%s completed\n", name)
+			case <-r.Context().Done():
+			}
+			return
 		case "/crash":
 			os.Exit(1)
 		case "/switch":
@@ -440,14 +449,17 @@ func TestSwitchesUnderLoad(t *testing.T) {
 // Only what cannot have done anything on the released slot is replayed on the next one.
 func TestReplayable(t *testing.T) {
 	for sent, want := range map[string]bool{
-		"":                               true,
-		"\x16\x03\x01\x02\x00":           true, // TLS ClientHello: the slot never answered, so no request ran
-		"GET /api/v1/ws HTTP/1.1\r\n":    true,
-		"HEAD / HTTP/1.1\r\n":            true,
-		"OPTIONS / HTTP/1.1\r\n":         true,
-		"POST /api/v1/send HTTP/1.1\r\n": false,
-		"DELETE /x HTTP/1.1\r\n":         false,
-		"PUT /x HTTP/1.1\r\n":            false,
+		"":                                               true,
+		"\x16\x03\x01\x02\x00":                           true, // TLS ClientHello: the slot never answered, so no request ran
+		"GET /api/v1/ws HTTP/1.1\r\n":                    true,
+		"HEAD / HTTP/1.1\r\n":                            true,
+		"OPTIONS / HTTP/1.1\r\n":                         true,
+		"POST /api/v1/send HTTP/1.1\r\n":                 false,
+		"DELETE /x HTTP/1.1\r\n":                         false,
+		"PUT /x HTTP/1.1\r\n":                            false,
+		"GET / HTTP/1.1\r\nHost: test\r\n\r\n":           true,
+		"GET / HTTP/1.1\r\n\r\nPOST /write HTTP/1.1\r\n": false,
+		"HEAD / HTTP/1.1\n\nPUT /x HTTP/1.1\n":           false,
 	} {
 		if got := replayable([]byte(sent)); got != want {
 			t.Errorf("replayable(%q) = %v, want %v", sent, got, want)
@@ -588,5 +600,53 @@ func TestUpdateRestoreFailureStopsEdge(t *testing.T) {
 				t.Fatal("replayed failed restoration", calls.Load())
 			}
 		})
+	}
+}
+
+// A POST cannot be replayed by the relay. The original slot must deliver
+// the entire response even when the switch begins after the first flush.
+func TestSwitchDrainsInFlightPOST(t *testing.T) {
+	te := startEdge(t, "v1", nil)
+	resp, err := client.Post(te.url+"/drain", "text/plain", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if _, err := Switch(te.control, te.binary("v2"), te.binary("v1"), time.Minute, nil); err != nil {
+		t.Fatal(err)
+	}
+	b, err := io.ReadAll(resp.Body)
+	if err != nil || string(b) != "v1 started\nv1 completed\n" {
+		t.Fatalf("POST across switch: %q, %v", b, err)
+	}
+	te.waitFor("v2")
+}
+
+// The first check sees an empty buffer. While the edge waits for green,
+// the client supplies a write. It must never be sent to green as a retry.
+func TestRelayRechecksLatePOSTDuringSwitch(t *testing.T) {
+	_, front := tcpPair(t)
+	old, blue := tcpPair(t)
+	next, green := tcpPair(t)
+	_ = blue.Close()
+	r := &relay{client: front, up: old, keeping: true}
+	called := false
+	_ = next.SetDeadline(time.Now().Add(2 * time.Second))
+	r.toClient(func() net.Conn {
+		if called {
+			return nil
+		}
+		called = true
+		r.mu.Lock()
+		r.kept = []byte("POST /write HTTP/1.1\r\nHost: test\r\n\r\n")
+		r.mu.Unlock()
+		return next
+	})
+	if !called {
+		t.Fatal("did not attempt handover")
+	}
+	_ = green.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if n, err := green.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("replacement got a replay: %d bytes, %v", n, err)
 	}
 }

@@ -253,6 +253,7 @@ type Node struct {
 	// runtimeHost: the runtime socket this Node lists runtimes from — the resident node's, shared by its Nodes
 	// (attach.go), or its own for the one connection it serves (runtimehost.go).
 	runtimeHost    *RuntimeHost
+	residentCtx    context.Context // lifetime of the shared runtime host across hub connections
 	autoCompanions bool
 	// keeper: a resident node's conversations between hub connections (assistant_keep.go); nil without one.
 	keeper *assistantKeeper

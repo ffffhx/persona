@@ -38,8 +38,9 @@ type RuntimeHost struct {
 	version string
 	logger  *log.Logger
 
-	mu   sync.Mutex
-	node *Node // the Node serving a hub connection now; nil between connections
+	mu         sync.Mutex
+	node       *Node         // the Node serving a hub connection now; nil between connections
+	hubChanged chan struct{} // nil until first attach, replaced on every connection change
 
 	// The daemons it dials (daemons.go), by id: their ids are reserved against runtimes on the socket.
 	dmu        sync.Mutex
@@ -81,13 +82,19 @@ func (rh *RuntimeHost) current() *Node {
 // attach makes n the Node serving the hub: it lists and drives the runtimes' sessions from now on. What the last hub
 // connection watched is forgotten (the new one watches afresh); runtimes hear that a hub is there.
 func (rh *RuntimeHost) attach(n *Node) {
+	n.runtimes = rh.reg
+	if n.runtimeHost != rh {
+		n.runtimeHost = rh
+	}
+	rh.reg.setHostOff(n.engineHostOff)
+	rh.reg.resetWatches()
 	rh.mu.Lock()
 	rh.node = n
+	if rh.hubChanged != nil {
+		close(rh.hubChanged)
+	}
+	rh.hubChanged = make(chan struct{})
 	rh.mu.Unlock()
-	n.runtimes = rh.reg
-	rh.reg.setHostOff(n.engineHostOff)
-	n.runtimeHost = rh
-	rh.reg.resetWatches()
 	rh.notifyHub(true)
 }
 
@@ -99,6 +106,10 @@ func (rh *RuntimeHost) detach(n *Node) {
 		return
 	}
 	rh.node = nil
+	if rh.hubChanged != nil {
+		close(rh.hubChanged)
+	}
+	rh.hubChanged = make(chan struct{})
 	rh.mu.Unlock()
 	rh.reg.resetWatches()
 	rh.notifyHub(false)
@@ -285,10 +296,6 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 		if h.isDaemon() { // its link answers these itself; a daemon gets no phone or Persona tools
 			return nil, errUnsupportedForDaemons("Persona tools")
 		}
-		n := rh.current()
-		if n == nil || n.peer == nil {
-			return map[string]any{"tools": []proto.Tool{}}, nil
-		}
 		// The assistant's tools (ask_user, schedule_followup…) only for a runtime that runs the assistant, with the
 		// command gates' tools among them (assistant_runtime.go).
 		var p struct {
@@ -297,23 +304,33 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 			SessionID  string `json:"session_id"`
 		}
 		_ = json.Unmarshal(params, &p)
-		if p.SessionID != "" && !rh.reg.owns(h, p.SessionID) {
-			return map[string]any{"tools": []proto.Tool{}}, nil
-		}
-		assistant := p.Assistant && h.assistant()
 		var res struct {
 			Tools []proto.Tool `json:"tools"`
 		}
-		query := proto.MCPToolsRequest{Assistant: assistant, LeaderOnly: p.LeaderOnly}
-		if p.SessionID != "" {
-			query.SessionID = &p.SessionID
-			query.Guest = n.guestOf(p.SessionID) != nil
+		err := rh.callHubMCP(ctx, true, func(cur *Node) error {
+			res.Tools = nil
+			if p.SessionID != "" && !rh.reg.owns(h, p.SessionID) {
+				return nil
+			}
+			assistant := p.Assistant && h.assistant()
+			query := proto.MCPToolsRequest{Assistant: assistant, LeaderOnly: p.LeaderOnly}
+			if p.SessionID != "" {
+				query.SessionID = &p.SessionID
+				query.Guest = cur.guestOf(p.SessionID) != nil
+			}
+			if err := cur.peer.Call(ctx, "mcp.tools", query, &res); err != nil {
+				return err
+			}
+			if assistant && !p.LeaderOnly {
+				res.Tools = append(res.Tools, cur.gateTools()...)
+			}
+			return nil
+		})
+		if errors.Is(err, errHubNotConnected) {
+			return map[string]any{"tools": []proto.Tool{}}, nil
 		}
-		if err := n.peer.Call(ctx, "mcp.tools", query, &res); err != nil {
+		if err != nil {
 			return nil, err
-		}
-		if assistant && !p.LeaderOnly {
-			res.Tools = append(res.Tools, n.gateTools()...)
 		}
 		if res.Tools == nil {
 			res.Tools = []proto.Tool{}
@@ -322,10 +339,6 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 	case "mcp.call":
 		if h.isDaemon() {
 			return nil, errUnsupportedForDaemons("Persona tools")
-		}
-		n := rh.current()
-		if n == nil || n.peer == nil {
-			return proto.TextResult("Persona hub is not connected", true), nil
 		}
 		var p struct {
 			Name      string          `json:"name"`
@@ -336,23 +349,41 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, fmt.Errorf("bad mcp.call: %w", err)
 		}
-		// As the assistant only for one of the assistant's conversations that this runtime runs.
-		assistant := p.Assistant && h.assistant() && rh.reg.owns(h, p.SessionID) && n.isAssistantSession(p.SessionID)
-		if !assistant && slices.Contains(callerTools, p.Name) && !rh.reg.owns(h, p.SessionID) {
-			return proto.TextResult("Persona Agent tool requires a session owned by this runtime", true), nil
+		var (
+			localResult *proto.ToolResult
+			res         json.RawMessage
+		)
+		err := rh.callHubMCP(ctx, proto.IsMCPToolRetrySafe(p.Name), func(cur *Node) error {
+			// As the assistant only for one of the assistant's conversations that this runtime runs.
+			assistant := p.Assistant && h.assistant() && rh.reg.owns(h, p.SessionID) && cur.isAssistantSession(p.SessionID)
+			if !assistant && slices.Contains(callerTools, p.Name) && !rh.reg.owns(h, p.SessionID) {
+				r := proto.TextResult("Persona Agent tool requires a session owned by this runtime", true)
+				localResult = &r
+				return nil
+			}
+			if p.Name == toolMailSaveAttachment { // writes on this machine (mailattachment.go)
+				r := cur.saveMailAttachment(ctx, p.Args, p.SessionID, assistant, cur.guestOf(p.SessionID) != nil)
+				localResult = &r
+				return nil
+			}
+			if g := cur.gateTool(p.Name); assistant && g != nil {
+				r := cur.assistantGateTool(ctx, g, p.SessionID, p.Args)
+				localResult = &r
+				return nil
+			}
+			callParams := map[string]any{"name": p.Name, "args": p.Args, "session_id": p.SessionID, "assistant": assistant, "guest": cur.guestOf(p.SessionID) != nil}
+			if origin := cur.assistantOrigin(p.SessionID); origin != "" {
+				callParams["origin"] = origin
+			}
+			res = nil
+			return cur.peer.Call(ctx, "mcp.call", callParams, &res)
+		})
+		if localResult != nil {
+			return *localResult, nil
 		}
-		if p.Name == toolMailSaveAttachment { // writes on this machine (mailattachment.go)
-			return n.saveMailAttachment(ctx, p.Args, p.SessionID, assistant, n.guestOf(p.SessionID) != nil), nil
+		if errors.Is(err, errHubNotConnected) {
+			return proto.TextResult("Persona hub is not connected", true), nil
 		}
-		if g := n.gateTool(p.Name); assistant && g != nil {
-			return n.assistantGateTool(ctx, g, p.SessionID, p.Args), nil
-		}
-		var res json.RawMessage
-		params := map[string]any{"name": p.Name, "args": p.Args, "session_id": p.SessionID, "assistant": assistant, "guest": n.guestOf(p.SessionID) != nil}
-		if origin := n.assistantOrigin(p.SessionID); origin != "" {
-			params["origin"] = origin
-		}
-		err := n.peer.Call(ctx, "mcp.call", params, &res)
 		return res, err
 	}
 	return nil, fmt.Errorf("unknown method %s", method)

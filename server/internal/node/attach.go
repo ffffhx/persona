@@ -200,6 +200,7 @@ func AttachWithTransport(ctx context.Context, newNode func() (*Node, error), ext
 				return
 			}
 			if runtimes != nil {
+				n.residentCtx = ctx
 				n.runtimeHost = runtimes // Serve attaches it for this connection
 			}
 			n.adoptBgScans(scans)
