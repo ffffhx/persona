@@ -4,6 +4,7 @@
 // a task, quick results, the dock above the composer, the tasks' questions, the route chip, and a task's detail in the
 // side panel.
 import { lazy, memo, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
+import { chatTodo } from "../../lib/chat-todo-index";
 import { taskMeter, type TaskCardMetadata } from "../../lib/task-cards";
 import { agentRowKey, agentRowLabel, agentRowMark, agentRowTone, todoChipLabel, todoChipState } from "../../lib/task-row-status";
 import { type NeedsYouItem } from "../../lib/assistant-entries";
@@ -449,12 +450,13 @@ function itemPlan(item: FeedItem): TaskPlan | undefined {
 export const FeedLineView = memo(function FeedLineView({ item, simplified = false }: { item: FeedItem; simplified?: boolean }) {
   const plan = useFeed((s) => (item.kind === "plan" && item.ref ? s.plans[item.ref] : undefined));
   const isLater = useFeed((s) => !!s.later[item.id]);
-  const title = useStore((s) => s.todos.find((todo) => todo.id === item.ref)?.title) ?? field(item, "title") ?? t("assistant-tasks.task_fallback");
-  const known = useStore((s) => s.todos.some((t) => t.id === item.ref));
+  const todo = useStore((s) => chatTodo(s.todos, item.ref), "todos");
+  const title = todo?.title ?? field(item, "title") ?? t("assistant-tasks.task_fallback");
+  const known = !!todo;
   const planned = useFeed((s) => item.kind === "task" && Object.values(s.plans).some((p) => p.conversation === item.conversation && p.tasks.some((task) => task.todo_id === item.ref)));
   // the computer of the Agent a message started for its task (#4754): from the hub's line, else (a hub before it said) the to-do's
   const newAgent = item.kind === "routed" ? field(item, "new_agent") : undefined;
-  const newAgentMachine = useStore((s) => (newAgent ? s.todos.find((x) => x.id === item.ref)?.agents?.find((a) => a.session_id === newAgent)?.machine_id : undefined));
+  const newAgentMachine = newAgent ? todo?.agents?.find((a) => a.session_id === newAgent)?.machine_id : undefined;
   // how a task goes on (its receipts, its Agent's reports, its reviews) is its row in Needs you / In progress, never a
   // card in the chat (#8237; displayLines leaves them out too)
   if (item.kind === "receipt" || item.kind === "review" || item.kind === "report") return null;
@@ -772,7 +774,7 @@ function PlanHandoffs({ plan }: { plan: TaskPlan }) {
   const plans = useFeed((s) => s.plans);
   const handoffs = useStoreRows((s) => {
     const pending = todosSyncPending();
-    return plan.tasks.flatMap((task, i) => taskHandoffs(task.todo_id ? s.todos.find((x) => x.id === task.todo_id) : undefined, { key: `${plan.id}/${i}`, title: task.title, error: task.error, todoId: task.todo_id }, "created", plans, s.todosLoaded, pending));
+    return plan.tasks.flatMap((task, i) => taskHandoffs(chatTodo(s.todos, task.todo_id), { key: `${plan.id}/${i}`, title: task.title, error: task.error, todoId: task.todo_id }, "created", plans, s.todosLoaded, pending));
   });
   return <HandoffCards handoffs={handoffs} />;
 }
@@ -782,7 +784,7 @@ function PlanHandoffs({ plan }: { plan: TaskPlan }) {
 function TaskHandoffs({ item }: { item: FeedItem }) {
   const plans = useFeed((s) => s.plans);
   const wake = feedWake(field(item, "wake"));
-  const handoffs = useStoreRows((s) => (item.ref ? taskHandoffs(s.todos.find((x) => x.id === item.ref), { key: item.id, title: field(item, "title") ?? "", todoId: item.ref, mid: field(item, "machine_id"), sid: field(item, "session_id") }, wake, plans, s.todosLoaded, todosSyncPending()) : []));
+  const handoffs = useStoreRows((s) => (item.ref ? taskHandoffs(chatTodo(s.todos, item.ref), { key: item.id, title: field(item, "title") ?? "", todoId: item.ref, mid: field(item, "machine_id"), sid: field(item, "session_id") }, wake, plans, s.todosLoaded, todosSyncPending()) : []));
   return <HandoffCards handoffs={handoffs} />;
 }
 

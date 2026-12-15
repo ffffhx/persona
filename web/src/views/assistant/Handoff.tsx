@@ -3,6 +3,7 @@
 // own page (lib/handoff.ts), never a panel. Before its Agent is up the card stands for the task: starting, or why it
 // did not start, in plain words (lib/start-failure.ts; the task's Needs you row has Retry and Remove). It is the task's
 // only card in the chat (#8237): a turn the model service cut off shows on it too, in place, with why.
+import { chatTodo } from "../../lib/chat-todo-index";
 import { openAgent, openTask } from "../../lib/handoff";
 import { startFailure, type TaskPlan } from "../../lib/feed";
 import { startFailureCardLine } from "../../lib/start-failure";
@@ -108,7 +109,7 @@ export function HandoffCard({ handoff }: { handoff: Handoff }) {
   const { mid, sid, todo, failure, wake } = handoff;
   const agent = mid && sid ? { mid, sid } : undefined;
   const session = useStore((s) => (agent ? sessionIn(s, agent.mid, agent.sid) : undefined));
-  const closed = useStore((s) => Boolean(todo && s.todos.find((x) => x.id === todo)?.done_at));
+  const closed = useStore((s) => Boolean(chatTodo(s.todos, todo)?.done_at), "todos");
   useNow(60_000, Boolean(agent)); // "last active" moves on by the minute
   const title = session?.title?.trim() || handoff.agentTitle?.trim() || handoff.title || t("assistant-tasks.task_fallback");
   const badge = wake === "active" ? t("assistant-tasks.handoff_wake_active") : wake === "resumed" ? t("assistant-tasks.handoff_wake_resumed") : t("assistant-tasks.handoff_wake_created");

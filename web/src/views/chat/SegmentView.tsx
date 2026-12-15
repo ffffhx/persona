@@ -37,7 +37,8 @@ import { QuoteStack } from "./Quote";
 import { PathText } from "../../ui/PathLinks";
 import { Thumb } from "./Steps";
 import { useFoldScroll } from "./fold-scroll";
-import { sameManager, useLinkManager } from "../../lib/manager-choice";
+import { unreadDelivery } from "../../lib/chat-todo-index";
+import { useLinkManager } from "../../lib/manager-choice";
 import { useChatContext } from "./chat-context";
 import { useFreshWords } from "./fresh-words";
 import { Icon } from "../../ui/icons";
@@ -296,8 +297,8 @@ export const Answer = memo(function Answer({ item, streaming, mid, sid, fade, no
   const text = streaming ?? (noCloseout ? stripCloseout(full.text) : full.text);
   const rendered = useRef<HTMLDivElement>(null);
   const manager = useLinkManager();
-  const delivery = useStore(s => bar && !cut && item?.id && mid && sid ? s.todos.find(todo => sameManager(todo.manager, manager) &&
-    todo.task_results?.some(r => !r.seen && r.machine_id === mid && r.session_id === sid && r.item_id === item.id)) : undefined);
+  const delivery = useStore(s => bar && !cut && item?.id && mid && sid
+    ? unreadDelivery(s.todos, manager, mid, sid, item.id) : undefined, "todos");
   useEffect(() => {
     const el = rendered.current;
     const result = delivery?.task_results?.find(r => r.machine_id === mid && r.session_id === sid && r.item_id === item?.id);

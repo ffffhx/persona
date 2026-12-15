@@ -5,6 +5,9 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyMachine, connect, endInteraction, getState, refresh, reset, savePins, useStore } from "./store";
+import { putBoundTodos, subscribe } from "./store";
+import { runtimeSessions, setRuntimePageCounts } from "./runtime-list";
+import type { Todo } from "./todos";
 import { NO_PINS } from "./pins";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -92,6 +95,42 @@ afterEach(() => {
 });
 
 describe("hub pushes render once per frame", () => {
+  it("coalesces async list counts and rows without waking historical answer selectors", async () => {
+    const read = vi.fn();
+    function Answer() {
+      const count = useStore((s) => { read(); return s.todos.length; }, "todos");
+      return <span>{count}</span>;
+    }
+    act(() => root.render(<Answer />));
+    const node = host.firstElementChild;
+    read.mockClear();
+    const received = vi.fn();
+    const stop = subscribe(received);
+    setRuntimePageCounts(true);
+    try {
+      let n = 0;
+      vi.stubGlobal("fetch", vi.fn(async () => {
+        const revision = String(++n);
+        const counts = { total: 1, machine: {}, project: {}, group: {}, state: {}, revision };
+        return Response.json({ sessions: [session("a", revision)], remove: [], total: 1, has_more: false, revision, counts });
+      }));
+      await runtimeSessions.load();
+      await runtimeSessions.load();
+      expect(getState().sessionCounts?.revision).toBe("2");
+      expect(getState().sessionSummaries[0].last_text).toBe("2");
+      expect(received).not.toHaveBeenCalled();
+      runFrame();
+      expect(received).toHaveBeenCalledTimes(1);
+      expect(read).not.toHaveBeenCalled();
+      act(() => putBoundTodos([{ id: "t" } as Todo]));
+      expect(host.firstElementChild).toBe(node);
+      expect(node?.textContent).toBe("1");
+    } finally {
+      stop();
+      setRuntimePageCounts(false);
+    }
+  });
+
   it("a burst is in the state at once and on the page once, at the next frame", () => {
     const s = online();
     renders = 0;

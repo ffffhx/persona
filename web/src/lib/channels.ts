@@ -267,8 +267,9 @@ function readChannels(key: string) {
 
 /** The channels as the conversations need them (names for the source marks); [] on a hub without them. */
 export function useChannels(): Channel[] {
-  const has = useStore((s) => s.features.includes("channels"));
-  const key = useStore((s) => s.features.join(","));
+  const features = useStore((s) => s.features, "features");
+  const has = features.includes("channels");
+  const key = features.join(",");
   // The third argument is the server snapshot: renderToString (used by the bubble tests) needs one.
   const gen = useSyncExternalStore(subscribeGeneration, currentGeneration, currentGeneration);
   const [list, setList] = useState<Channel[]>(() => (cached && cached.key === key ? cached.list : []));

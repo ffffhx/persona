@@ -218,7 +218,18 @@ function holdSeen(next: State, patch: Partial<State>): State {
 let listedFull = new Map<string, Session>();
 const rowHints = new Map<string, Session>();
 const ROW_HINT_LIMIT = 100;
-runtimeSessions.subscribe(() => {
+// A list hint finishes asynchronously, after the socket handler has returned. Its counts,
+// summary rows and task details belong to the same frame even though each publishes separately.
+function fromList<A extends unknown[]>(apply: (...args: A) => void) {
+  return (...args: A) => {
+    const was = pushing;
+    pushing = true;
+    try { apply(...args); }
+    finally { pushing = was; }
+  };
+}
+
+runtimeSessions.subscribe(fromList(() => {
   const { rows, counts } = runtimeSessions.getSnapshot();
   if (rows !== state.sessionSummaries && !runtimeSessions.isSummary()) {
     const next = new Map(rows.map((row) => [runtimeIdentity(row), row]));
@@ -226,8 +237,8 @@ runtimeSessions.subscribe(() => {
     listedFull = next;
   }
   if (rows !== state.sessionSummaries || counts !== state.sessionCounts) set({ sessionSummaries: rows, sessionCounts: counts });
-});
-onRuntimeChanges((upsert, remove) => {
+}));
+onRuntimeChanges(fromList((upsert, remove) => {
   for (const row of upsert) if (rowHints.has(runtimeIdentity(row))) rowHints.set(runtimeIdentity(row), row);
   // Older paged hubs return complete rows. Update only details already retained; never materialize the delta backlog.
   const known = new Set(Object.values(state.sessions).flat().map(runtimeIdentity));
@@ -235,7 +246,7 @@ onRuntimeChanges((upsert, remove) => {
   applyCompleteSessions(updates, remove);
   followConversations(upsert);
   keepTaskRows(upsert, remove.map(runtimeRemoval));
-});
+}));
 
 /** What a summary row (`waiting` present) says by leaving a field out: none (docs/protocol/protocol.md "Summary rows"). */
 const SUMMARY_FLAGS = ["quiet", "awaits_reply", "starting", "awaiting_first_message", "start_error", "start_error_code",
@@ -473,7 +484,29 @@ export const subscribe = (l: () => void) => {
 // a child session's card may need its row looked up (lookUpCardSessions): checked as the cards change
 subscribe(() => void lookUpCardSessions());
 
-export function useStore<T>(select: (s: State) => T): T {
+// One subscription per immutable slice. A list refresh must not call a selector on
+// every historical answer and handoff when neither tasks nor capabilities changed.
+function sliceSubscription(key: "todos" | "features") {
+  const group = new Set<() => void>();
+  let last = state[key];
+  const announce = () => group.forEach((listener) => listener());
+  subscribe(() => {
+    if (last === state[key]) return;
+    last = state[key];
+    announce();
+  });
+  // Results without an explicit owner belong to the roster's current default.
+  if (key === "todos") onDefaultManager(announce);
+  return (listener: () => void) => {
+    group.add(listener);
+    return () => { group.delete(listener); };
+  };
+}
+const slices = { todos: sliceSubscription("todos"), features: sliceSubscription("features") };
+
+export function useStore<T, K extends keyof typeof slices>(select: (s: Pick<State, K>) => T, slice: K): T;
+export function useStore<T>(select: (s: State) => T): T;
+export function useStore<T>(select: (s: State) => T, slice?: keyof typeof slices): T {
   const last = useRef<{ v: T } | null>(null);
   const get = () => {
     const v = select(state);
@@ -481,7 +514,7 @@ export function useStore<T>(select: (s: State) => T): T {
     last.current = { v };
     return v;
   };
-  return useSyncExternalStore(subscribe, get, get); // the third: static rendering (tests)
+  return useSyncExternalStore(slice ? slices[slice] : subscribe, get, get); // the third: static rendering (tests)
 }
 
 // The page's Offline (lib/shell.ts unreachable) as one flag, followed from every change of the state whatever is drawn:
