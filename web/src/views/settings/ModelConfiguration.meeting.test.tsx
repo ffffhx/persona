@@ -531,7 +531,7 @@ describe("the meeting uses' models (#7980)", () => {
     await act(async () => picker()!.click());
     await flush();
     // not the launcher's own default: with nothing of its own it runs Main chat's model
-    expect(option("Default")!.textContent).toBe("Defaultclaude-model");
+    expect(option("Default")!.textContent).toBe("Default · claude-model");
     await act(async () => option("Default")!.click());
     await flush();
     expect(picker()!.textContent).toContain("claude-model");

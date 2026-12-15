@@ -146,6 +146,7 @@ export function liveAccounts(accounts: UsageAccount[], now = Date.now()): UsageA
   for (const row of accounts) {
     // Older hub responses put the raw DeepSeek failure in its title and did
     // not distinguish a helper timeout from a request timeout.
+    // i18n-ignore: exact legacy wire prefix, independent of the viewer’s language.
     const legacyTitle = row.name.startsWith("DeepSeek · 该档案采样失败 · ");
     const ambiguous = (legacyTitle || row.name === "DeepSeek") && row.probe?.reason === "timeout";
     const a = legacyTitle || ambiguous ? {
@@ -232,6 +233,7 @@ export function sourceNames(a: UsageAccount): string[] {
 /** The plan to write beside the name, unless the name already says it ("Codex Pro" and plan "pro"). */
 export function planNote(a: UsageAccount): string {
   const plan = (a.plan ?? "").trim();
+  // i18n-ignore: match the server’s plan identifier before translating it.
   if (a.balance && plan === "按量余额") return tr("usage.balance_plan");
   return plan && !a.name.toLowerCase().includes(plan.toLowerCase()) ? plan : "";
 }

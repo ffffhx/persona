@@ -61,8 +61,8 @@ async function click(node: HTMLElement) { await act(async () => { node.click(); 
 it("shows the hub's value, off by default, with the sentence saying what it does", async () => {
   await render();
   expect(row()!.getAttribute("aria-checked")).toBe("false");
-  expect(host.textContent).toContain("Off by default: a built-in background supervisor follows up and reviews the tasks Persona hands out");
-  expect(host.textContent).toContain("turn this on and the main chat does that itself");
+  expect(host.textContent).toContain("When off, routine reviews stay in the task list.");
+  expect(host.textContent).toContain("The main chat still receives blockers, failed reviews and decisions.");
   expect(modelLink()?.getAttribute("href")).toContain("assistant.supervise");
 });
 

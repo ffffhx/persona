@@ -14,7 +14,7 @@
   "done": "完了",
   "empty_done": "完了したタスクはありません",
   "clear": "クリア",
-  "clear_one": "「{title}」をクリア",
+  "clear_item": "「{title}」をクリア",
   "clear_all": "すべてクリア",
   "history": "過去の結果通知",
   "history_scope": "{days} 日以上前の閲覧のみの結果です。判断や検収が必要な項目は個別に確認してください。",

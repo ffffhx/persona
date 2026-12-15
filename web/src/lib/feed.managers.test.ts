@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // What a conversation's feed offers is its manager's (docs/assistant/managers.md "Clients"): a plan's Start / Don't start
 // and a briefing question's Handled name the conversation's manager, since their routes name no conversation and the
-// hub would otherwise take them to the default; the default's conversation names none, whichever assistant is current.
+// hub would otherwise take them to the default; Start explicitly stamps the default too, whichever assistant is current.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { conversationHeaders, dismissPlan, handledLater, loadFeed, startPlan, type TaskPlan } from "./feed";
 import { chooseManager, noteConversation, resetManagerChoice, setRosterDefault } from "./manager-choice";
@@ -48,11 +48,12 @@ describe("a conversation's plans and questions", () => {
     expect(named("/task-plans/p-listed/start")).toBe("m-home");
   });
 
-  it("name none for the default's conversation, even with another assistant current", async () => {
+  it("stamp the default on Start even with another assistant current", async () => {
     chooseManager("m-work");
     Object.assign(getState(), { sessions: { hub: [{ machine_id: "hub", session_id: "default-main", manager: "assistant", assistant: true } as Session] } });
     await startPlan(plan("default-main"), false);
-    expect(named("/task-plans/p-default-main/start")).toBeNull();
+    expect(named("/task-plans/p-default-main/start")).toBe("assistant");
+    expect(conversationHeaders("default-main")).toBeUndefined();
     expect(conversationHeaders("unknown")).toBeUndefined();
   });
 });

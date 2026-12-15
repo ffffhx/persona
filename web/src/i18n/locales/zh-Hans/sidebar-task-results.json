@@ -14,7 +14,7 @@
   "done": "已完成",
   "empty_done": "没有已完成的任务",
   "clear": "清除",
-  "clear_one": "清除「{title}」",
+  "clear_item": "清除「{title}」",
   "clear_all": "清除全部",
   "history": "历史只读结论",
   "history_scope": "仅列出至少 {days} 天前的只读结论。待决策和需要实际验收的卡片仍需单独处理。",
