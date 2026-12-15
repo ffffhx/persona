@@ -134,6 +134,10 @@ func (n *Node) syncCodexCards(ctx context.Context) {
 
 // codexCardsNow reads the open cards of every live Codex and compatible variants session, or of only one.
 func (n *Node) codexCardsNow(ctx context.Context, only string) []codexCard {
+	return n.codexCardsFor(ctx, only, false)
+}
+
+func (n *Node) codexCardsFor(ctx context.Context, only string, includeDeferred bool) []codexCard {
 	n.mu.Lock()
 	agents := map[string]codexAgent{}
 	for id, a := range n.agents {
@@ -165,6 +169,9 @@ func (n *Node) codexCardsNow(ctx context.Context, only string) []codexCard {
 		}
 		waiting := false
 		for _, ask := range n.cx.asks(id, path) {
+			if ask.Deferred && !includeDeferred {
+				continue
+			}
 			if ask.Async && !ask.At.IsZero() && time.Since(ask.At) > codexAskMaxAge {
 				continue
 			}
@@ -583,19 +590,25 @@ func (n *Node) codexType(ctx context.Context, pane, text string, shows func(draf
 	return uncertain(n.sendKeys(ctx, pane, "enter"))
 }
 
-// codexSubmitted confirms that a terminal send left the composer, not just that the host accepted Enter.
-// A remaining draft or another view is never cleared, submitted again, or treated as proof of delivery.
-func (n *Node) codexSubmitted(ctx context.Context, pane string) error {
+// A matching user event appended since the paste is also proof when the
+// composer is hidden. Never clear a draft or retry Enter on uncertainty.
+func (n *Node) codexSubmitted(ctx context.Context, pane string, watch *promptWatch) error {
 	ctx, cancel := context.WithTimeout(ctx, codexConfirm)
 	defer cancel()
 	for {
 		select {
 		case <-ctx.Done():
+			if watch.took() {
+				return nil
+			}
 			return uncertain(fmt.Errorf("Codex submission was not confirmed; check the computer before sending again: %w", ctx.Err()))
 		case <-time.After(codexStep):
 		}
+		if watch.took() {
+			return nil
+		}
 		s, err := n.codexScreen(ctx, pane)
-		if err != nil {
+		if err != nil && !watch.usable() {
 			return uncertain(err)
 		}
 		if s.View == screen.CodexComposer && s.Draft == "" {
@@ -639,7 +652,7 @@ func (n *Node) codexTaken(ctx context.Context, session string, card *codexCard, 
 	for deadline := time.Now().Add(codexConfirm); time.Now().Before(deadline); {
 		time.Sleep(codexPoll)
 		open := false
-		for _, c := range n.codexCardsNow(ctx, session) {
+		for _, c := range n.codexCardsFor(ctx, session, true) {
 			if c.ix.ID == card.ix.ID {
 				open = true
 			}

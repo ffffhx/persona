@@ -193,3 +193,35 @@ func TestCodexAsksDelivery(t *testing.T) {
 		t.Fatalf("overlay survived turn completion: %v", open)
 	}
 }
+
+func TestCodexAskProgressIsPerQuestion(t *testing.T) {
+	a := feed(askAsyncItem, askAsyncOut,
+		`{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"earlier","output":"finished"}}`)
+	if open := a.Open(); len(open) != 1 || open[0].Deferred {
+		t.Fatalf("an older result hid the question: %+v", open)
+	}
+	a.Feed([]byte(`{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"next"}}`))
+	a.Feed([]byte(strings.ReplaceAll(askAsyncItem, "call_a1", "call_a2")))
+	a.Feed([]byte(askSyncCall))
+	if open := a.Open(); len(open) != 3 || !open[0].Deferred || open[1].Deferred || open[2].Deferred {
+		t.Fatalf("progress hid another question: %+v", open)
+	}
+	a.Feed([]byte(userLine(CodexReplyMessage([]CodexReply{{QuestionItemID: QuestionItemID("call_a2", 0), Answer: "Blue"}}))))
+	a.Feed([]byte(askSyncOut))
+	a.Feed([]byte(`{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"Shipped."}}`))
+	if open := a.Open(); len(open) != 0 {
+		t.Fatalf("delivery resurrected a question: %+v", open)
+	}
+}
+
+func TestCodexUserEcho(t *testing.T) {
+	const want = "first line\n最后一行"
+	for _, line := range []string{
+		userLine(want),
+		`{"type":"history_mutation","payload":{"display_completions":[{"item":{"type":"UserMessage","content":[{"type":"text","text":"first line\n最后一行"}]}}]}}`,
+	} {
+		if !CodexUserEcho([]byte(line), want) || CodexUserEcho([]byte(line), "first line") {
+			t.Fatalf("wrong match for %s", line)
+		}
+	}
+}

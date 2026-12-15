@@ -634,3 +634,84 @@ func TestCodexCardTerminalState(t *testing.T) {
 		t.Fatalf("unknown screen: %v", err)
 	}
 }
+
+func TestCodexAsyncContinuedWork(t *testing.T) {
+	for _, step := range []string{
+		`{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"next"}}`,
+		`{"type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"next"}}`,
+		`{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary","content":[{"text":"Still working."}]}}`,
+	} {
+		t.Run(step, func(t *testing.T) {
+			n, f, path := codexNode(t, proto.StatusWorking, cxAsyncCall, cxAsyncOut)
+			f.setScreen(cxPane, cxEmpty)
+			var wire strings.Builder
+			n.peer = rpc.New("node", &wire)
+			card := onlyCard(t, n)
+			n.syncCodexCards(t.Context())
+			appendLine(t, path, step)
+			n.syncCodexCards(t.Context())
+			if n.cx.sent != "" || !strings.Contains(wire.String(), `"interactions":[]`) {
+				t.Fatal("continued work still advertised as waiting")
+			}
+			err := n.codexAnswer(t.Context(), cxID, card.ix.ID, proto.Resolution{Answers: map[string]string{card.ix.Questions[0].Question: "Red"}})
+			if refusalCode(err) != screen.PromptChanged || len(f.trace("pane.send_text", "pane.send_keys")) != 0 {
+				t.Fatalf("stale answer: %v", err)
+			}
+			codexConfirm = 30 * time.Millisecond
+			if n.codexTaken(t.Context(), cxID, &card, nil) == nil {
+				t.Fatal("progress is not a receipt")
+			}
+			appendLine(t, path, `{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"Waiting for your answer."}}`)
+			if onlyCard(t, n).ix.ID != card.ix.ID {
+				t.Fatal("lost unanswered question")
+			}
+			appendLine(t, path, cxUserLine("use green"))
+			if len(n.codexCardsNow(t.Context(), "")) != 0 {
+				t.Fatal("answered question came back")
+			}
+		})
+	}
+}
+
+func TestCodexAsyncRuledComposer(t *testing.T) {
+	n, f, path := codexNode(t, proto.StatusWorking, cxAsyncCall, cxAsyncOut)
+	rule := strings.Repeat("─", 54)
+	f.setScreen(cxPane, "• Working\n"+rule+"\n› Ask Codex to do anything\n"+rule+"\n  GPT-6.3 high · ~/work\n  ? for shortcuts")
+	sent := codexTUI(t, f, path)
+	card := onlyCard(t, n)
+	if err := n.codexAnswer(t.Context(), cxID, card.ix.ID, proto.Resolution{Answers: map[string]string{card.ix.Questions[0].Question: "Green"}}); err != nil || len(*sent) != 1 {
+		t.Fatalf("sent %d: %v", len(*sent), err)
+	}
+}
+
+func TestCodexSendRolloutReceipt(t *testing.T) {
+	const text = "ship only after tests"
+	for _, tc := range []struct {
+		name, line string
+		ok         bool
+	}{
+		{"completed", cxUserLine(text), true},
+		{"wire", `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"ship only after tests"}]}}`, true},
+		{"old only", "", false},
+		{"different", cxUserLine(text + " fail"), false},
+		{"echo", `{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"text":"ship only after tests"}]}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n, f, path := codexNode(t, proto.StatusWorking, cxUserLine(text))
+			codexConfirm = 100 * time.Millisecond
+			f.setScreen(cxPane, cxEmpty)
+			f.after(func(c herdrCall) {
+				if c.Method == "agent.prompt" {
+					f.setScreen(cxPane, "• Working")
+					if tc.line != "" {
+						appendLine(t, path, tc.line)
+					}
+				}
+			})
+			_, err := request(t, n, "session.send", map[string]any{"session_id": cxID, "text": text})
+			if (err == nil) != tc.ok || (!tc.ok && !strings.Contains(err.Error(), "submission was not confirmed")) || len(f.trace("agent.prompt", "pane.send_text", "pane.send_keys")) != 1 {
+				t.Fatalf("receipt %v calls %v", err, f.trace("agent.prompt", "pane.send_text", "pane.send_keys"))
+			}
+		})
+	}
+}

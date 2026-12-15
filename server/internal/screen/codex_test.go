@@ -251,3 +251,30 @@ func TestCodexDialogHeadRateLimitPicker(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexRuledComposer(t *testing.T) {
+	rule := strings.Repeat("─", 54)
+	footer := "\n  GPT-6.3-Astra high · ~/work · A long title\n  continued\n  ← for agents · ? for shortcuts  Pursuing goal (21m)"
+	for _, tc := range []struct{ body, want string }{
+		{"› Ask Codex to do anything", ""},
+		{"\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m", ""},
+		{"› hello\n  second row", "hello\nsecond row"},
+		{"›\n\n  third row", "third row"},
+		{"› [Pasted Content 1050 chars]", "[Pasted Content 1050 chars]"},
+	} {
+		view := "• Working (21m • esc to interrupt)\n" + rule + "\n" + tc.body + "\n" + rule + footer
+		if s := ReadCodex(view); s.View != CodexComposer || s.Draft != tc.want {
+			t.Errorf("%q: got %+v, want composer %q", tc.body, s, tc.want)
+		}
+	}
+	for _, bad := range []string{
+		"› history\n" + rule + footer,
+		rule + "\n› 1. Accept\n  2. Cancel\n" + rule + footer,
+		rule + "\n›\n" + rule + "\n• Working",
+		rule + "\n›\n" + rule + "\n  1. Pick\n  › 2. Cancel",
+	} {
+		if s := ReadCodex(bad); s.View == CodexComposer {
+			t.Errorf("unsafe composer: %q", bad)
+		}
+	}
+}

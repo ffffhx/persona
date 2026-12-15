@@ -228,11 +228,14 @@ const (
 // the typing, so nothing written earlier counts (the previous message, a notification), and with no tail limit (a
 // prompt with images is megabytes of base64 on one line: the tail a quick read takes never holds it whole, #6428).
 type promptWatch struct {
-	path string
-	off  int64
-	rest []byte // the start of a line not written whole yet
-	want []rune // the prompt's words (echoWords)
-	seen bool
+	// Terminal Codex sends require the exact newly appended user message.
+	codexText string
+	file      os.FileInfo
+	path      string
+	off       int64
+	rest      []byte // the start of a line not written whole yet
+	want      []rune // the prompt's words (echoWords)
+	seen      bool
 	// after filters rows when startup must attach after the transcript file appears; older matching prompts are not delivery.
 	after time.Time
 	lost  bool // the file shrank: written anew, its lines are no longer what came after the typing
@@ -276,7 +279,7 @@ func (w *promptWatch) took() bool {
 	if err != nil {
 		return false
 	}
-	if st.Size() < w.off { // written anew: what it holds now may be lines from before the typing
+	if st.Size() < w.off || w.file != nil && !os.SameFile(st, w.file) { // written anew: what it holds now may be lines from before the typing
 		w.lost = true
 		return false
 	}
@@ -302,6 +305,9 @@ func (w *promptWatch) took() bool {
 const promptWords = 24
 
 func (w *promptWatch) isPrompt(line []byte) bool {
+	if w.codexText != "" {
+		return transcript.CodexUserEcho(line, w.codexText)
+	}
 	var e struct {
 		Type      string          `json:"type"`
 		Timestamp json.RawMessage `json:"timestamp"`

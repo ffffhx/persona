@@ -61,6 +61,25 @@ afterEach(() => {
 });
 
 describe("question card submission", () => {
+  const asyncAsk: Interaction = { ...single, id: "cxq_test", agent: "codex", tool_name: "request_user_input_async" };
+  const handBack = () => host.querySelector<HTMLButtonElement>("button[data-card-answer]")!;
+
+  it("keeps hand-back disabled during the Codex option submission", async () => {
+    act(() => root.render(<InteractionCard ix={asyncAsk} />));
+    act(() => option("B").click());
+    expect(handBack().disabled).toBe(true);
+    act(() => handBack().click());
+    await flush();
+    expect(calls).toEqual([{ path: "/interactions/cxq_test/resolve", body: { answers: { "Which library?": "B" } } }]);
+  });
+
+  it("hands an async Codex card back without submitting an answer", async () => {
+    act(() => root.render(<InteractionCard ix={asyncAsk} />));
+    act(() => handBack().click());
+    await flush();
+    expect(calls).toEqual([{ path: "/interactions/cxq_test/resolve", body: { dismiss: true } }]);
+  });
+
   it("submits a single-question, single-choice answer on one option tap", async () => {
     act(() => root.render(<InteractionCard ix={single} />));
     act(() => option("A").click());

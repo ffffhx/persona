@@ -542,7 +542,9 @@ Codex has no terminal hook that can answer on its behalf ("Research" below), so 
 - Recognize async questions only from items, not `request_user_input_async` `function_call`s. Occasionally model arguments cannot be parsed by Codex (for example, `question` instead of `title`),
   the call is rejected (error output), and the model immediately retries. The rejected call has no item. Creating cards from `function_call` used to leave an unanswerable card forever (observed 2026-11-02).
 - Cards disappear when answered on the computer (reply envelope, or any other user message: 0.153 has no question panel, so users type answers directly), the turn is interrupted (`turn_aborted`), or the Agent exits.
-  Do not restore async questions older than 12 hours (node restart rereads rollout).
+  A subsequent tool invocation or progress commentary defers an async card while Codex works. The node withdraws it from the manager's list and refuses stale answers.
+  A result from earlier work or the question's own acknowledgement cannot defer it. An explicit wait or turn end can show unanswered questions again.
+  Deferral alone never confirms an answer. Do not restore async questions older than 12 hours (node restart rereads rollout).
 - The internal Codex fork shares rollout parsing (also recognizes AgentMessage / UserMessage in `history_mutation`) and screen parsing, with state inferred by the node. Not yet tested against the real fork.
 - Implementation: the node scans live Codex / internal-fork sessions every second (`node/codexask.go`; rollout reads only appended data, initially the last 8 MB). Whenever open cards change, send the complete list to the hub
   (`codex.interactions`). The manager creates a local interaction for each card (`assistant/fleet_ix_codex.go`): push new ones, end those absent from the list, and replace generic screen cards for the same session.
@@ -584,9 +586,9 @@ the main chat's row.
 
 herdr reports blocked when Codex has an unanswered async question, so `agent prompt` rejects it (`agent_blocked`). Codex messaging handles this by pasting + Enter itself (after confirming the input is empty).
 
-Terminal messaging confirms that the composer is recognized and empty after either the host prompt or the blocked-session
-fallback, waiting up to 12 seconds for consumption. An unchanged or edited draft, a dialog, an unknown screen, a failed
-read, or cancellation cannot confirm delivery: the result is `delivered: "unknown"`, not success. The check only reads;
+Version 0.177 can frame the composer with two matching horizontal rules. The rows inside them include the entire draft, even after blank lines.
+Terminal messaging waits up to 12 seconds after a host prompt or the blocked-session fallback. An empty composer or an exact user message
+appended to the same rollout after typing began confirms delivery. Without either, the result is `delivered: "unknown"`. The check only reads and
 it never clears input, pastes again, or retries Enter. The existing client message ID keeps retries from typing twice.
 Even an exact match with earlier assistant text does not authorize submitting a pre-existing draft: text equality alone
 cannot prove ownership or that an earlier message was not already delivered. App-server and Botmux sends retain their

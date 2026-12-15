@@ -25,7 +25,10 @@ import (
 type CodexAsk struct {
 	CallID string
 	// Async: request_user_input_async, answered by a reply message; else request_user_input's overlay.
-	Async     bool
+	Async bool
+	// Deferred asks remain unanswered, but Codex has continued working.
+	// They must not claim attention or count as a delivery receipt.
+	Deferred  bool
 	Questions []CodexAskQuestion
 	At        time.Time
 }
@@ -61,6 +64,8 @@ var (
 // Feed reads the next rollout line.
 func (a *CodexAsks) Feed(line []byte) {
 	interesting := len(a.open) > 0 && (bytes.Contains(line, []byte("final_answer")) ||
+		bytes.Contains(line, []byte("commentary")) || bytes.Contains(line, []byte(`"function_call"`)) ||
+		bytes.Contains(line, []byte(`"custom_tool_call"`)) ||
 		bytes.Contains(line, []byte("task_complete")) || bytes.Contains(line, []byte("closeout")))
 	for _, m := range askMarks {
 		if bytes.Contains(line, m) {
@@ -104,6 +109,10 @@ func (a *CodexAsks) Feed(line []byte) {
 	switch {
 	case l.Type == "response_item" && p.Type == "function_call" && p.Name == "request_user_input":
 		a.add(p.CallID, false, []byte(p.Arguments), l.Timestamp)
+	case l.Type == "response_item" && (p.Type == "custom_tool_call" || p.Type == "function_call") && p.Name != "request_user_input_async":
+		// A new invocation is progress. Results may be from work dispatched
+		// before the question, including the question's own accepted ack.
+		a.deferAsync(true)
 	// request_user_input_async's own function_call is not enough: a call Codex rejects (arguments it cannot parse, which
 	// the model then retries) is followed by an error, not by the async item that carries the questions.
 	case l.Type == "response_item" && (p.Type == "function_call_output" || p.Type == "custom_tool_call_output"):
@@ -111,11 +120,11 @@ func (a *CodexAsks) Feed(line []byte) {
 		a.close(func(o CodexAsk) bool { return o.CallID == p.CallID && (!o.Async || !accepted) })
 	case l.Type == "event_msg" && p.Type == "task_complete":
 		a.close(func(o CodexAsk) bool { return !o.Async })
-		a.delivery(p.LastAgentMessage, true)
+		a.delivery(p.LastAgentMessage, "final_answer")
 	case l.Type == "response_item" && p.Type == "message" && p.Role == "assistant" && p.Delivery != "async":
-		a.delivery(askText(p.Content), p.Phase == "final_answer")
+		a.delivery(askText(p.Content), p.Phase)
 	case l.Type == "event_msg" && p.Type == "agent_message" && p.Delivery != "async":
-		a.delivery(p.Message, p.Phase == "final_answer")
+		a.delivery(p.Message, p.Phase)
 	case l.Type == "event_msg" && p.Type == "turn_aborted":
 		a.open = nil
 	case l.Type == "event_msg" && p.Type == "item_completed" && p.Item != nil:
@@ -156,7 +165,7 @@ func (a *CodexAsks) item(it *askItem, at time.Time) {
 		if it.Delivery == "async" && len(it.Questions) > 0 {
 			a.add(it.ID, true, []byte(`{"questions":`+string(it.Questions)+`}`), at)
 		} else if it.Delivery != "async" {
-			a.delivery(askText(it.Content), it.Phase == "final_answer")
+			a.delivery(askText(it.Content), it.Phase)
 		}
 	case "UserMessage":
 		a.reply(askText(it.Content))
@@ -169,9 +178,19 @@ var askDoneCloseout = lazyre.New(`(?s)^<closeout\b[^>]*\bstatus\s*=\s*"done"[^>]
 
 // The async item itself can have phase final_answer, and task_complete can echo
 // the question. Only a subsequent delivery supersedes the outstanding asks.
-func (a *CodexAsks) delivery(text string, final bool) {
+func (a *CodexAsks) delivery(text, phase string) {
 	text = strings.TrimSpace(text)
-	if len(a.open) == 0 || text == "" {
+	if len(a.open) == 0 {
+		return
+	}
+	// On a real wait or turn end, restore outstanding questions unless
+	// the delivery below closes them. A progress update can only defer.
+	if phase == "final_answer" || askWaiting.MatchString(text) {
+		a.deferAsync(false)
+	} else if phase == "commentary" && text != "" {
+		a.deferAsync(true)
+	}
+	if text == "" {
 		return
 	}
 	if i := strings.LastIndex(text, "<closeout"); i >= 0 {
@@ -179,7 +198,7 @@ func (a *CodexAsks) delivery(text string, final bool) {
 			return // blocked or incomplete
 		}
 	} else {
-		if !final || AskOf(text) != "" || askWaiting.MatchString(text) {
+		if phase != "final_answer" || AskOf(text) != "" || askWaiting.MatchString(text) {
 			return
 		}
 		for _, o := range a.open {
@@ -191,6 +210,14 @@ func (a *CodexAsks) delivery(text string, final bool) {
 		}
 	}
 	a.close(func(o CodexAsk) bool { return o.Async })
+}
+
+func (a *CodexAsks) deferAsync(deferred bool) {
+	for i := range a.open {
+		if a.open[i].Async {
+			a.open[i].Deferred = deferred
+		}
+	}
 }
 
 // add opens a call from its arguments (either schema); a call seen before (the function_call and its async item
@@ -330,4 +357,42 @@ func CodexReplyMessage(replies []CodexReply) string {
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(replies)
 	return "<send_user_message_question_reply>" + strings.TrimSpace(b.String()) + "</send_user_message_question_reply>"
+}
+
+// CodexUserEcho matches a complete user input in either representation of
+// a rollout message. No prefix matching: two long instructions may differ
+// only at the end. Tool results and assistant quotes are never receipts.
+func CodexUserEcho(line []byte, want string) bool {
+	if !bytes.Contains(line, []byte(`"UserMessage"`)) && !bytes.Contains(line, []byte(`"user"`)) {
+		return false
+	}
+	var l struct {
+		Type    string
+		Payload struct {
+			Type, Role string
+			Content    []askContent
+			Item       *askItem
+			Display    []struct{ Item *askItem } `json:"display_completions"`
+		}
+	}
+	if json.Unmarshal(line, &l) != nil || want == "" {
+		return false
+	}
+	match := func(item *askItem) bool {
+		return item != nil && item.Type == "UserMessage" && askText(item.Content) == want
+	}
+	p := l.Payload
+	switch l.Type {
+	case "response_item":
+		return p.Type == "message" && p.Role == "user" && askText(p.Content) == want
+	case "event_msg":
+		return p.Type == "item_completed" && match(p.Item)
+	case "history_mutation":
+		for _, d := range p.Display {
+			if match(d.Item) {
+				return true
+			}
+		}
+	}
+	return false
 }

@@ -171,8 +171,8 @@ func ReadCodex(screen string) CodexScreen {
 	case strings.Contains(last, "main prompt"):
 		return CodexScreen{View: CodexAsyncPane}
 	}
-	if i := codexBox(plain); i >= 0 {
-		s := CodexScreen{View: CodexComposer, Draft: codexDraft(raw, plain, i, colorless(screen))}
+	if i, end := codexBox(plain); i >= 0 {
+		s := CodexScreen{View: CodexComposer, Draft: codexDraft(raw, plain, i, end, colorless(screen))}
 		for _, l := range plain[max(0, i-30):i] {
 			if t := strings.TrimSpace(l); strings.HasPrefix(t, "↳ ") {
 				s.Queued = append(s.Queued, strings.TrimPrefix(t, "↳ "))
@@ -200,28 +200,37 @@ func lastText(lines []string, n int) string {
 // codexBox finds the input box: the last row starting with "› " under which every row is indented (footer, popup,
 // the draft's own rows) and none is a picker's selected option. History rows start at the edge ("› " a sent message,
 // "• " the agent), so an older one does not pass for the box.
-func codexBox(plain []string) int {
+// 0.177 draws matching horizontal rules immediately above and below the
+// composer. Return the bottom rule as an exclusive bound (-1 for legacy).
+func codexBox(plain []string) (int, int) {
+	bottom := -1
 	for i := len(plain) - 1; i >= 0; i-- {
 		l := plain[i]
+		if bottom < 0 && strings.HasPrefix(l, "────────") && strings.Trim(l, "─") == "" {
+			bottom = i
+			continue
+		}
 		if (l != "" && l[0] != ' ' && !strings.HasPrefix(l, "›")) || selectedRE.MatchString(l) {
-			return -1 // history or a picker under any › row: no box on screen
+			return -1, -1 // history or a picker under any › row: no box on screen
 		}
 		if strings.HasPrefix(l, "› ") || l == "›" {
-			if codexNumberedRE.MatchString(l) {
-				return -1
+			if codexNumberedRE.MatchString(l) || bottom >= 0 && (i == 0 || plain[i-1] != plain[bottom]) {
+				return -1, -1
 			}
-			return i
+			return i, bottom
 		}
 	}
-	return -1
+	return -1, -1
 }
 
 // codexDraft is the box's text that is not its dim placeholder: the › row and the rows right under it (a draft of
 // several lines), up to the first blank row or the TUI's bottom status. Compact layouts omit the blank separator.
-func codexDraft(raw, plain []string, i int, noColor bool) string {
+func codexDraft(raw, plain []string, i, bottom int, noColor bool) string {
 	var rows []string
 	end := len(plain)
-	if end > i+1 && codexStatusRE.MatchString(plain[end-1]) && codexWarningRE.MatchString(plain[end-1]) {
+	if bottom >= 0 {
+		end = bottom // even blank lines inside the rules belong to the draft
+	} else if end > i+1 && codexStatusRE.MatchString(plain[end-1]) && codexWarningRE.MatchString(plain[end-1]) {
 		// 0.166 also draws one status row with a warning and no shortcuts row.
 		end--
 	} else if end > i+2 {
@@ -235,7 +244,7 @@ func codexDraft(raw, plain []string, i int, noColor bool) string {
 		}
 	}
 	for k := i; k < end; k++ {
-		if k > i && (strings.TrimSpace(plain[k]) == "" || !strings.HasPrefix(plain[k], "  ")) {
+		if bottom < 0 && k > i && (strings.TrimSpace(plain[k]) == "" || !strings.HasPrefix(plain[k], "  ")) {
 			break
 		}
 		text := plain[k]

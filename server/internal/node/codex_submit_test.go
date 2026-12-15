@@ -2,6 +2,8 @@ package node
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -118,5 +120,28 @@ func TestCodexSendPreservesMatchingDraft(t *testing.T) {
 	}
 	if calls := f.trace("agent.prompt", "pane.send_text", "pane.send_keys"); len(calls) != 0 {
 		t.Fatalf("pre-existing draft was touched: %v", calls)
+	}
+}
+
+func TestCodexReceiptRejectsReplacedRollout(t *testing.T) {
+	const msg = "continue"
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	watch := &promptWatch{path: path, off: st.Size(), file: st, codexText: msg}
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	appendLine(t, path, cxUserLine(msg))
+	if watch.took() || watch.usable() {
+		t.Fatal("a replacement file cannot confirm the send")
 	}
 }

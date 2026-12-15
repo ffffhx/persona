@@ -78,7 +78,7 @@ func (n *Node) codexStartGoal(ctx context.Context, id, pane, goal string, unlock
 		n.logf("start %s: goal not typed: %v", id, err)
 		return
 	}
-	if err := n.codexSubmitted(ctx, pane); err != nil {
+	if err := n.codexSubmitted(ctx, pane, nil); err != nil {
 		n.logf("start %s: the /goal command may still be in the input box: %v", id, err)
 		return
 	}

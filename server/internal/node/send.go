@@ -234,6 +234,14 @@ func (n *Node) send(ctx context.Context, id, text string, images []proto.Image, 
 	if kind == "claude" {
 		text = keepImagePaths(text)
 		watch = n.watchPrompt(id, text) // where the transcript ends before the typing: what comes after may be this (sendsafe_submit.go)
+	} else if (kind == "codex" || kind == traexAgent) && host.ParsePane(pane).Kind != host.Botmux && text != "" {
+		path := n.codexPath(id)
+		if kind == traexAgent {
+			path = n.traexPath(id)
+		}
+		if st, err := os.Stat(path); err == nil {
+			watch = &promptWatch{path: path, off: st.Size(), file: st, codexText: text}
+		}
 	}
 	typedAt := time.Now()
 	err = n.prompt(ctx, pane, text)
@@ -247,7 +255,7 @@ func (n *Node) send(ctx context.Context, id, text string, images []proto.Image, 
 	}
 	if err == nil {
 		if (kind == "codex" || kind == traexAgent) && host.ParsePane(pane).Kind != host.Botmux {
-			if err := n.codexSubmitted(ctx, pane); err != nil {
+			if err := n.codexSubmitted(ctx, pane, watch); err != nil {
 				return err
 			}
 		}
