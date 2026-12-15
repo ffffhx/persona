@@ -69,7 +69,9 @@ afterEach(() => {
 describe("the Persona conversation says its foreground turn exactly once (#6230)", () => {
   it("hides the dock bar across the whole working turn, keeping one in-stream indicator", async () => {
     captured.session = { machine_id: "hub", session_id: "c1", title: "Conversation", cwd: "/code", status: "working", state: "working", state_since: "2026-11-13T01:00:01Z" } as Session;
-    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    await act(async () => { root.render(<ChatView mid="hub" sid="c1" assistant />); });
+    // A cold worker may still be loading the first suspended chat child after six timer turns.
+    await act(async () => { await vi.dynamicImportSettled(); });
     await flush();
     expect(liveWorkLine()).not.toBeNull();
     expect(dockBar()).toBeNull();
