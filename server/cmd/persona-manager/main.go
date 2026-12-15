@@ -97,7 +97,7 @@ func main() {
 	// This computer's node, when the manager starts it as itself (`<self> node --stdio`), and the commands it runs. The
 	// manager starts persona-node or personad of its build beside it instead, and itself only when neither is there or
 	// with PERSONA_SPLIT_PROGRAMS=0 (devices.Machine.localNode).
-	if handled, err := nodecmd.Run(ctx, stop, args, nodecmd.Build{Version: version, Program: nodeproto.ProgramPersonad}); handled {
+	if handled, err := nodecmd.Run(ctx, stop, args, nodecmd.Build{Version: version, Channel: channel, Program: nodeproto.ProgramPersonad}); handled {
 		finish(err)
 		return
 	}

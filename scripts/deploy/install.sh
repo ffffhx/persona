@@ -624,6 +624,13 @@ place() {
 	# resident node running $DEST/$2 must never find it missing or half written.
 	cp "$tmp/$1" "$DEST/.$2.new" && chmod 755 "$DEST/.$2.new" || fail write_failed "$DEST/.$2.new"
 	sign_darwin_installed "$DEST/.$2.new" "$2"
+	case "$2" in
+	personad | persona-node)
+		if ! "$DEST/.$2.new" node-update-check >/dev/null; then
+			rm -f "$DEST/.$2.new"
+			fail install_failed "$DEST/$2"
+		fi ;;
+	esac
 	mv -f "$DEST/.$2.new" "$DEST/$2" || fail install_failed "$DEST/$2"
     compat_command "$2"
 }

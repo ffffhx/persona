@@ -140,6 +140,8 @@ class ManagerPackageScopeTests(unittest.TestCase):
         self.assertFalse((out / 'node-manifest.json').exists())
         builds = [(args, env) for args, env in calls if args[:2] == ['go', 'build']]
         self.assertEqual([env['GOOS'] for args, env in builds], ['linux', 'darwin'])
+        checks = [args[3:] for args, _ in calls if args[:3] == ['go', 'run', './internal/runtimepkg/check']]
+        self.assertEqual(checks, [[args[args.index('-o') + 1] for args, _ in builds]])
         self.assertEqual([args[args.index('-tags') + 1] for args, env in builds], ['public,ts_omit_fixture'] * 2)
         self.assertEqual(builds[0][0][builds[0][0].index('-ldflags') + 1],
                          builds[1][0][builds[1][0].index('-ldflags') + 1])

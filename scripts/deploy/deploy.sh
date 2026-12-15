@@ -185,6 +185,7 @@ sign_darwin_binaries() {
   done
 }
 sign_darwin_binaries bin
+go run ./internal/runtimepkg/check "${PLATFORMS[@]/#/bin/personad-}" "${PLATFORMS[@]/#/bin/persona-node-}"
 echo "built $VERSION"
 # The web client goes with the hub: built here with the binaries, uploaded after the hub restarts.
 if [[ " ${TARGETS[*]} " == *" $HUB "* ]]; then build_web; fi

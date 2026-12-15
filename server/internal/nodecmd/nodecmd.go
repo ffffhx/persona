@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/office"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/procs"
+	"github.com/nwverse/persona/server/internal/runtimepkg"
 	"github.com/nwverse/persona/server/internal/scriptcli"
 	"github.com/nwverse/persona/server/internal/toolcli"
 	"github.com/nwverse/persona/server/internal/update"
@@ -29,6 +30,7 @@ import (
 // Build is what the program was built as (its -X flags).
 type Build struct {
 	Version string
+	Channel string
 	Program string // nodeproto.ProgramPersonad or ProgramPersonaNode: what node.info says the node runs as
 }
 
@@ -106,6 +108,12 @@ func Run(ctx context.Context, stop func(), args []string, b Build) (handled bool
 		}
 		runSysmon(ctx, n)
 	case "node-update-check":
+		// Developer builds may intentionally omit generated files.
+		if b.Channel == update.Release || b.Channel == update.Docker {
+			if err := runtimepkg.VerifyEmbedded(); err != nil {
+				return true, err
+			}
+		}
 		return true, json.NewEncoder(os.Stdout).Encode(nodeupdate.Check{Repository: update.Repository, Version: b.Version, OS: runtime.GOOS, Arch: runtime.GOARCH, Program: b.Program, ResidentHandover: node.ResidentHandoverSupported})
 	case "node-update-watch":
 		return true, runNodeUpdateWatch(ctx, rest)
