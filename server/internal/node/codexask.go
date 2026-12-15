@@ -119,13 +119,16 @@ func (n *Node) syncCodexCards(ctx context.Context) {
 	sort.Strings(ids)
 	key := strings.Join(ids, ",")
 	changed := key != n.cx.sent
-	n.cx.sent = key
 	n.cx.mu.Unlock()
 	if changed && n.peer != nil {
 		if list == nil {
 			list = []proto.Interaction{}
 		}
-		_ = n.peer.Notify("codex.interactions", map[string]any{"interactions": list})
+		if err := n.peer.Notify("codex.interactions", map[string]any{"interactions": list}); err == nil {
+			n.cx.mu.Lock()
+			n.cx.sent = key
+			n.cx.mu.Unlock()
+		}
 	}
 }
 
@@ -135,7 +138,8 @@ func (n *Node) codexCardsNow(ctx context.Context, only string) []codexCard {
 	agents := map[string]codexAgent{}
 	for id, a := range n.agents {
 		// botmux's sessions are answered in Feishu, as its Claude Code ones: their screens are botmux's.
-		if (a.Agent == "codex" || a.Agent == traexAgent) && a.PaneID != "" && host.ParsePane(a.PaneID).Kind != host.Botmux &&
+		if a.AgentStatus != proto.StatusOffline && a.AgentStatus != proto.StatusInterrupted &&
+			(a.Agent == "codex" || a.Agent == traexAgent) && a.PaneID != "" && host.ParsePane(a.PaneID).Kind != host.Botmux &&
 			(only == "" || id == only) {
 			agents[id] = codexAgent{kind: a.Agent, pane: a.PaneID, cwd: a.Cwd, status: a.AgentStatus}
 		}
@@ -166,6 +170,15 @@ func (n *Node) codexCardsNow(ctx context.Context, only string) []codexCard {
 			}
 			if a.joined && !ask.Async {
 				continue
+			}
+			// A missing overlay output must not keep an idle composer blocked.
+			// The host alone can lag a real overlay. Async asks never own the keyboard.
+			if !ask.Async {
+				s, err := n.codexScreen(ctx, a.pane)
+				idle := a.status == proto.StatusIdle || a.status == proto.StatusDone
+				if err == nil && (s.View == screen.CodexComposer || idle && s.View != screen.CodexQuestion && s.View != screen.CodexTranscript) {
+					continue
+				}
 			}
 			waiting = waiting || !ask.Async
 			out = append(out, codexCard{ix: askCard(id, a, title, ask), pane: a.pane, ask: &ask})
@@ -530,14 +543,14 @@ func (n *Node) codexReady(ctx context.Context, pane string, strict bool) error {
 			if !strict {
 				return nil
 			}
-			return refusal(screen.DialogOpen, "没认出电脑上的 Codex 现在是哪个界面（不在输入框上），这次什么都没输入。", nil)
+			return refusal(notDelivered, "没认出电脑上的 Codex 现在是哪个界面（不在输入框上），这次什么都没输入。", nil)
 		}
 		if err != nil {
 			return err
 		}
 		time.Sleep(codexStep)
 	}
-	return refusal(screen.DialogOpen, "电脑上的 Codex 没回到输入框，这次什么都没输入。", nil)
+	return refusal(notDelivered, "电脑上的 Codex 没回到输入框，这次什么都没输入。", nil)
 }
 
 func codexDraftMessage(draft string) string {

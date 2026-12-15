@@ -4,12 +4,14 @@ package node
 
 import (
 	"context"
+	"io"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
 )
 
@@ -37,6 +39,7 @@ func toolResult(id, toolUse, text string) string {
 // answer it, and the card's answer goes through the session's inbox at priority now as the user's answers.
 func TestAnOutsideClaudesQuestionIsACard(t *testing.T) {
 	n, f, home := herdrNode(t)
+	n.peer = rpc.New("node", io.Discard)
 	noPaneEnv(t)
 	shortPeerWait(t, 3*time.Second)
 	f.reply("session.snapshot", snapshot(nil, nil, nil, nil))

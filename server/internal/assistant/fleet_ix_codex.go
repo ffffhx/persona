@@ -49,7 +49,17 @@ func (s *Service) syncCodexInteractions(machine string, params json.RawMessage) 
 	}
 	s.fleet.mu.Lock()
 	m := s.ixMapLocked()
-	var gone []string
+	// The claim removed this card from m. A withdrawal still wins over a
+	// delayed refusal, and a repeated listing must not admit a second answer.
+	for id, pd := range s.fleet.codexAnswering {
+		if pd.ix.MachineID == machine {
+			if _, ok := listed[id]; !ok {
+				delete(s.fleet.codexAnswering, id)
+			}
+			delete(listed, id)
+		}
+	}
+	var gone []*pending
 	var screens []*pending
 	for id, pd := range m {
 		if !pd.codex || pd.ix.MachineID != machine {
@@ -58,7 +68,8 @@ func (s *Service) syncCodexInteractions(machine string, params json.RawMessage) 
 		if _, ok := listed[id]; ok {
 			delete(listed, id) // already a card
 		} else {
-			gone = append(gone, id)
+			delete(m, id)
+			gone = append(gone, pd)
 		}
 	}
 	var added []proto.Interaction
@@ -96,8 +107,8 @@ func (s *Service) syncCodexInteractions(machine string, params json.RawMessage) 
 			delete(s.fleet.codexEnded, id)
 		}
 	}
-	for _, id := range gone {
-		s.fleet.codexEnded[id] = now
+	for _, pd := range gone {
+		s.fleet.codexEnded[pd.ix.ID] = now
 	}
 	for _, ix := range added {
 		_, announced := s.fleet.codexAnnounced[ix.ID]
@@ -109,13 +120,9 @@ func (s *Service) syncCodexInteractions(machine string, params json.RawMessage) 
 		s.fleet.codexAnnounced[ix.ID] = now
 	}
 	s.fleet.mu.Unlock()
-	for _, old := range screens {
+	for _, old := range append(screens, gone...) {
 		s.recordEnd(old.ix.ID, "cancelled", nil)
 		s.finished(old)
-	}
-	for _, id := range gone {
-		s.recordEnd(id, "cancelled", nil)
-		s.finishInteraction(id)
 	}
 	for _, ix := range added {
 		s.record(ix)
@@ -145,8 +152,21 @@ func (s *Service) codexPending(machine string, ix proto.Interaction) *pending {
 		defer cancel()
 		err := s.nodeCall(ctx, machine, "codex.answer", map[string]any{"session_id": ix.SessionID, "id": ix.ID, "resolution": r}, nil)
 		var re *rpc.Error
-		changed := errors.As(err, &re) && re.Code == screen.PromptChanged
-		if (err == nil || changed) && !r.Dismiss {
+		changed := errors.As(err, &re) && (re.Code == screen.PromptChanged || re.Code == proto.CodeAgentStopped || re.Code == proto.CodeNotFound)
+		retry := err != nil && !changed && !r.Dismiss
+		if retry && ix.Agent != "claude" {
+			row, ok := s.nodeSession(machine, ix.SessionID)
+			retry = ok && row.Status != proto.StatusOffline && row.Status != proto.StatusInterrupted && !stoppedAgent(row)
+		}
+		s.fleet.mu.Lock()
+		listed := s.fleet.codexAnswering[ix.ID] == p
+		if listed {
+			delete(s.fleet.codexAnswering, ix.ID)
+		}
+		back := retry && listed && s.fleet.interactions[ix.ID] == nil && (ix.ExpiresAt.IsZero() || time.Now().Before(ix.ExpiresAt))
+		if back {
+			s.fleet.interactions[ix.ID] = p
+		} else if !r.Dismiss && s.fleet.interactions[ix.ID] == nil {
 			// Answered from the phone, or Codex no longer asks it (prompt_changed): either way the card is over and no
 			// longer pending, so the node's next list does not count it as gone. It ended now: listed again after
 			// codexAskedAgain, it is Codex asking again and rings (#4105).
@@ -157,19 +177,13 @@ func (s *Service) codexPending(machine string, ix proto.Interaction) *pending {
 				// at once (#4585), with no quiet minute.
 				ended = ended.Add(-codexAskedAgain)
 			}
-			s.fleet.mu.Lock()
 			if s.fleet.codexEnded == nil {
 				s.fleet.codexEnded = map[string]time.Time{}
 			}
 			s.fleet.codexEnded[ix.ID] = ended
-			s.fleet.mu.Unlock()
 		}
-		if err != nil && !r.Dismiss && !changed {
-			s.fleet.mu.Lock()
-			if m := s.ixMapLocked(); m[ix.ID] == nil {
-				m[ix.ID] = p
-			}
-			s.fleet.mu.Unlock()
+		s.fleet.mu.Unlock()
+		if back {
 			s.show(ix)
 		}
 		return err

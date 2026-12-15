@@ -681,6 +681,12 @@ func (s *Service) resolveAnswer(ctx context.Context, id string, r proto.Resoluti
 	}
 	if p != nil && p.local != nil {
 		delete(s.fleet.interactions, id) // claimed: a second answer to the same card is not pending any more
+		if p.codex {
+			if s.fleet.codexAnswering == nil {
+				s.fleet.codexAnswering = map[string]*pending{}
+			}
+			s.fleet.codexAnswering[id] = p
+		}
 		if p.ix.Kind == proto.IxScreen && !r.Dismiss {
 			// Marked before the keys go: the node's next list may come while they are on the way (#4391).
 			if s.fleet.screenAnswered == nil {
@@ -731,7 +737,8 @@ func (s *Service) resolveAnswer(ctx context.Context, id string, r proto.Resoluti
 		if err != nil {
 			status = "failed"
 			s.fleet.mu.Lock()
-			back := s.fleet.interactions[id] == p
+			current := s.fleet.interactions[id]
+			back := current == p || p.codex && current != nil // a fresh listing also owns its own end
 			s.fleet.mu.Unlock()
 			if back { // a Codex card the node could not answer is open again (codexPending): it is not over
 				go s.InteractionResolved(context.Background(), InteractionResolved{Interaction: p.ix, Resolution: told, Status: status})
@@ -1206,6 +1213,11 @@ func (s *Service) NodeDetached(machine string) {
 
 func (s *Service) cancelMachineInteractions(machineID string) {
 	s.fleet.mu.Lock()
+	for id, p := range s.fleet.codexAnswering {
+		if p.ix.MachineID == machineID {
+			delete(s.fleet.codexAnswering, id)
+		}
+	}
 	var ids []string
 	now := time.Now()
 	for id, p := range s.fleet.interactions {
