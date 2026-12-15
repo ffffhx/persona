@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -64,6 +65,7 @@ func codexNode(t *testing.T, status string, lines ...string) (*Node, *fakeHerdr,
 	codexStep, codexPoll, codexConfirm = 5*time.Millisecond, 10*time.Millisecond, time.Second
 	t.Cleanup(func() { codexStep, codexPoll, codexConfirm = oldStep, oldPoll, oldConfirm })
 	n, f, home := herdrNode(t)
+	n.peer = rpc.New("node", io.Discard)
 	day := time.Now()
 	dir := filepath.Join(home, ".codex", "sessions", day.Format("2006"), day.Format("01"), day.Format("02"))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -575,5 +577,60 @@ func TestCodexAnsweredApprovalAskedAgainIsListedAtOnce(t *testing.T) {
 	n.syncCodexCards(context.Background())
 	if n.cx.sent != "" {
 		t.Fatalf("listed during its hold without the dialog having gone: %q", n.cx.sent)
+	}
+}
+
+func TestCodexCardCleanupRetry(t *testing.T) {
+	n, _, path := codexNode(t, proto.StatusIdle, cxAsyncCall)
+	id := onlyCard(t, n).ix.ID
+	n.peer = nil
+	var wire strings.Builder
+	n.syncCodexCards(t.Context())
+	if n.cx.sent != "" {
+		t.Error("recorded a list without a peer")
+	}
+	n.peer = rpc.New("node", &wire)
+	n.syncCodexCards(t.Context())
+	if n.cx.sent != id || !strings.Contains(wire.String(), id) {
+		t.Fatal("initial list not sent")
+	}
+	appendLine(t, path, `{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"Shipped."}}`)
+	n.peer.Close(rpc.ErrClosed)
+	n.syncCodexCards(t.Context())
+	if n.cx.sent != id {
+		t.Fatal("failed cleanup recorded as sent")
+	}
+	wire.Reset()
+	n.peer = rpc.New("node", &wire)
+	n.syncCodexCards(t.Context())
+	n.syncCodexCards(t.Context())
+	if n.cx.sent != "" || strings.Count(wire.String(), `"interactions":[]`) != 1 {
+		t.Fatalf("cleanup not retried exactly once: %s", wire.String())
+	}
+}
+
+func TestCodexCardTerminalState(t *testing.T) {
+	for _, status := range []string{proto.StatusOffline, proto.StatusInterrupted} {
+		t.Run(status, func(t *testing.T) {
+			n, f, _ := codexNode(t, status, cxAsyncCall, cxSyncCall)
+			if cards := n.codexCardsNow(t.Context(), ""); len(cards) != 0 || len(f.trace("pane.read")) != 0 {
+				t.Fatalf("stopped session: %v", cards)
+			}
+		})
+	}
+	n, f, _ := codexNode(t, proto.StatusIdle, cxAsyncCall, cxSyncCall)
+	f.setScreen(cxPane, screenFixture(t, "codex-0.163.0-plan-question-120.txt"))
+	if cards := n.codexCardsNow(t.Context(), ""); len(cards) != 2 {
+		t.Fatal("idle host hid a real question overlay")
+	}
+	f.setScreen(cxPane, cxEmpty)
+	card := onlyCard(t, n)
+	if !card.ask.Async {
+		t.Fatal("only the async question can outlive the overlay")
+	}
+	f.setScreen(cxPane, "shell % ")
+	err := n.codexAnswer(t.Context(), cxID, card.ix.ID, proto.Resolution{Answers: map[string]string{card.ix.Questions[0].Question: "Red"}})
+	if refusalCode(err) != notDelivered || len(f.trace("pane.send_text", "pane.send_keys")) != 0 {
+		t.Fatalf("unknown screen: %v", err)
 	}
 }

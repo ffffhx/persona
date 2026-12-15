@@ -82,3 +82,12 @@ func (d *DB) ReclaimClientOp(ctx context.Context, id string) (bool, error) {
 	}
 	return tag.RowsAffected() == 1, nil
 }
+
+// ReclaimFailedClientOp admits a retry only for the same failed receipt the
+// caller inspected. A concurrent retry may already have replaced that result.
+func (d *DB) ReclaimFailedClientOp(ctx context.Context, op *ClientOp) (bool, error) {
+	tag, err := d.pool.Exec(ctx, `UPDATE client_ops SET state = 'pending', result = NULL, updated_at = now()
+		WHERE id = $1 AND state = 'failed' AND digest = $2 AND device_id = $3 AND updated_at = $4 AND result = $5`,
+		op.ID, op.Digest, op.DeviceID, op.UpdatedAt, op.Result)
+	return tag.RowsAffected() == 1, err
+}

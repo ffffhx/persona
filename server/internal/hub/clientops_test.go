@@ -2,7 +2,9 @@ package hub
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -186,5 +188,89 @@ func TestClientOpsCleanupRetention(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("client operations were not cleaned up at startup")
+	}
+}
+
+func TestClientOpTerminalRetry(t *testing.T) {
+	const id = "00000000-0000-4000-8000-000000000002"
+	for _, tc := range []struct {
+		kind, code, delivered string
+		retry                 bool
+	}{
+		{"resolve", "dialog_open", "none", true},
+		{"resolve", "input_draft", "none", true},
+		{"resolve", "not_delivered", "none", true},
+		{"message", "dialog_open", "none", true},
+		{"resolve", "dialog_open", "unknown", false},
+		{"resolve", "dialog_open", "yes", false},
+		{"resolve", "prompt_changed", "none", false},
+		{"start", "dialog_open", "none", false},
+	} {
+		t.Run(tc.kind+"/"+tc.code+"/"+tc.delivered, func(t *testing.T) {
+			store := &receiptStore{ops: &clientOpsStore{ops: map[string]db.ClientOp{}}}
+			h := &Hub{store: store}
+			calls := 0
+			handler := h.withClientOp(tc.kind, func(w http.ResponseWriter, _ *http.Request) {
+				calls++
+				if calls == 1 {
+					writeErrorBody(w, http.StatusConflict, map[string]any{"code": tc.code, "delivered": tc.delivered})
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+			})
+			post := func() int {
+				r := httptest.NewRequest("POST", "/op", strings.NewReader(`{}`))
+				r.Header.Set("X-Persona-Op-Id", id)
+				w := httptest.NewRecorder()
+				handler(w, r)
+				return w.Code
+			}
+			if post() != http.StatusConflict {
+				t.Fatal("expected terminal refusal")
+			}
+			op, _ := store.ClientOp(t.Context(), id)
+			if (op == nil) != tc.retry {
+				t.Fatalf("receipt retained: %t", op != nil)
+			}
+			second, third := post(), post()
+			if tc.retry && (second != 200 || third != 200 || calls != 2) || !tc.retry && calls != 1 {
+				t.Fatalf("retry %d, replay %d, executions %d", second, third, calls)
+			}
+		})
+	}
+}
+
+// Simulate a receipt persisted by a hub before terminal refusals were released.
+func TestClientOpLegacyTerminalRetryInPostgres(t *testing.T) {
+	store := testDB(t)
+	id := fmt.Sprintf("00000000-0000-4000-8000-%x", rand.Text()[:6])
+	post, calls := resolveReceipt(store, id)
+	const body = `{"answers":{"Color?":"Red"}}`
+	// Hide the optional ForgetClientOp method to persist the old response.
+	legacy := &Hub{store: struct{ Store }{store}}
+	handler := legacy.withClientOp("resolve", func(w http.ResponseWriter, _ *http.Request) {
+		writeErrorBody(w, http.StatusConflict, map[string]any{"code": "dialog_open", "delivered": "none"})
+	})
+	r := httptest.NewRequest("POST", "/api/v1/interactions/ix_card/resolve", strings.NewReader(body))
+	r.Header.Set("X-Persona-Op-Id", id)
+	w := httptest.NewRecorder()
+	handler(w, r)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("seed: %d %s", w.Code, w.Body)
+	}
+	if w := post(`{"answers":{"Color?":"Blue"}}`); w.Code != 409 || !strings.Contains(w.Body.String(), "op_id_reused") {
+		t.Fatalf("changed answer: %d %s", w.Code, w.Body)
+	}
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			if w := post(body); w.Code != 200 {
+				t.Errorf("retry: %d %s", w.Code, w.Body)
+			}
+		})
+	}
+	wg.Wait()
+	if calls.Load() != 1 {
+		t.Fatalf("executed %d times", calls.Load())
 	}
 }

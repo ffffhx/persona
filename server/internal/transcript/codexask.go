@@ -19,7 +19,7 @@ import (
 //   - request_user_input (Plan mode): the turn waits on the TUI's overlay; the questions are the call's arguments
 //     (id, header, question, options with descriptions) and its function_call_output is the answer.
 //
-// Both close when the turn is aborted.
+// Both close on abort. Only an async question can survive a turn ending without a delivery.
 
 // CodexAsk is a question call nobody has answered yet.
 type CodexAsk struct {
@@ -60,7 +60,8 @@ var (
 
 // Feed reads the next rollout line.
 func (a *CodexAsks) Feed(line []byte) {
-	interesting := false
+	interesting := len(a.open) > 0 && (bytes.Contains(line, []byte("final_answer")) ||
+		bytes.Contains(line, []byte("task_complete")) || bytes.Contains(line, []byte("closeout")))
 	for _, m := range askMarks {
 		if bytes.Contains(line, m) {
 			interesting = true
@@ -82,12 +83,18 @@ func (a *CodexAsks) Feed(line []byte) {
 		Timestamp time.Time `json:"timestamp"`
 		Type      string    `json:"type"`
 		Payload   struct {
-			Type      string                    `json:"type"`
-			Name      string                    `json:"name"`
-			Arguments string                    `json:"arguments"`
-			CallID    string                    `json:"call_id"`
-			Item      *askItem                  `json:"item"`
-			Display   []struct{ Item *askItem } `json:"display_completions"`
+			Type             string                    `json:"type"`
+			Role             string                    `json:"role"`
+			Phase            string                    `json:"phase"`
+			Delivery         string                    `json:"delivery"`
+			Content          []askContent              `json:"content"`
+			Message          string                    `json:"message"`
+			LastAgentMessage string                    `json:"last_agent_message"`
+			Name             string                    `json:"name"`
+			Arguments        string                    `json:"arguments"`
+			CallID           string                    `json:"call_id"`
+			Item             *askItem                  `json:"item"`
+			Display          []struct{ Item *askItem } `json:"display_completions"`
 		} `json:"payload"`
 	}
 	if json.Unmarshal(line, &l) != nil {
@@ -102,6 +109,13 @@ func (a *CodexAsks) Feed(line []byte) {
 	case l.Type == "response_item" && (p.Type == "function_call_output" || p.Type == "custom_tool_call_output"):
 		accepted := bytes.Contains(line, []byte(`\"accepted\":true`))
 		a.close(func(o CodexAsk) bool { return o.CallID == p.CallID && (!o.Async || !accepted) })
+	case l.Type == "event_msg" && p.Type == "task_complete":
+		a.close(func(o CodexAsk) bool { return !o.Async })
+		a.delivery(p.LastAgentMessage, true)
+	case l.Type == "response_item" && p.Type == "message" && p.Role == "assistant" && p.Delivery != "async":
+		a.delivery(askText(p.Content), p.Phase == "final_answer")
+	case l.Type == "event_msg" && p.Type == "agent_message" && p.Delivery != "async":
+		a.delivery(p.Message, p.Phase == "final_answer")
 	case l.Type == "event_msg" && p.Type == "turn_aborted":
 		a.open = nil
 	case l.Type == "event_msg" && p.Type == "item_completed" && p.Item != nil:
@@ -115,15 +129,25 @@ func (a *CodexAsks) Feed(line []byte) {
 	}
 }
 
+type askContent struct {
+	Text string `json:"text"`
+}
+
+func askText(content []askContent) string {
+	var text strings.Builder
+	for _, c := range content {
+		text.WriteString(c.Text)
+	}
+	return text.String()
+}
+
 type askItem struct {
+	Phase     string          `json:"phase"`
 	Type      string          `json:"type"`
 	ID        string          `json:"id"`
 	Delivery  string          `json:"delivery"`
 	Questions json.RawMessage `json:"questions"`
-	Content   []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	} `json:"content"`
+	Content   []askContent    `json:"content"`
 }
 
 func (a *CodexAsks) item(it *askItem, at time.Time) {
@@ -131,14 +155,42 @@ func (a *CodexAsks) item(it *askItem, at time.Time) {
 	case "AgentMessage":
 		if it.Delivery == "async" && len(it.Questions) > 0 {
 			a.add(it.ID, true, []byte(`{"questions":`+string(it.Questions)+`}`), at)
+		} else if it.Delivery != "async" {
+			a.delivery(askText(it.Content), it.Phase == "final_answer")
 		}
 	case "UserMessage":
-		var text strings.Builder
-		for _, c := range it.Content {
-			text.WriteString(c.Text)
-		}
-		a.reply(text.String())
+		a.reply(askText(it.Content))
 	}
+}
+
+var askWaiting = lazyre.New(`(?i)\bwait(?:ing)? (?:for|on) your (?:answer|reply|input|decision|choice|confirmation)\b|等(?:待)?你(?:的)?(?:答复|回复|回答|选择|确认|决定)`)
+
+var askDoneCloseout = lazyre.New(`(?s)^<closeout\b[^>]*\bstatus\s*=\s*"done"[^>]*>.*</closeout>$`)
+
+// The async item itself can have phase final_answer, and task_complete can echo
+// the question. Only a subsequent delivery supersedes the outstanding asks.
+func (a *CodexAsks) delivery(text string, final bool) {
+	text = strings.TrimSpace(text)
+	if len(a.open) == 0 || text == "" {
+		return
+	}
+	if i := strings.LastIndex(text, "<closeout"); i >= 0 {
+		if !askDoneCloseout.MatchString(text[i:]) {
+			return // blocked or incomplete
+		}
+	} else {
+		if !final || AskOf(text) != "" || askWaiting.MatchString(text) {
+			return
+		}
+		for _, o := range a.open {
+			for _, q := range o.Questions {
+				if strings.HasPrefix(text, q.Question) {
+					return
+				}
+			}
+		}
+	}
+	a.close(func(o CodexAsk) bool { return o.Async })
 }
 
 // add opens a call from its arguments (either schema); a call seen before (the function_call and its async item

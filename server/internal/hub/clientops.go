@@ -86,6 +86,23 @@ func (h *Hub) withClientOp(kind string, next http.HandlerFunc) http.HandlerFunc 
 			writeErrorBody(w, http.StatusConflict, map[string]any{"code": "op_id_reused"})
 			return
 		}
+		if !claimed && op.State == "failed" && (kind == "resolve" || kind == "message") {
+			// Older hubs persisted terminal refusals. Claim that exact receipt
+			// once, after checking the request digest and device above.
+			var saved clientOpResult
+			if json.Unmarshal(op.Result, &saved) == nil && terminalRetry(kind, saved) {
+				if store, ok := h.store.(failedOpReclaimer); ok {
+					claimed, err = store.ReclaimFailedClientOp(r.Context(), op)
+					if err != nil {
+						writeErr(w, http.StatusServiceUnavailable, errors.New("operation receipt unavailable"))
+						return
+					}
+					if !claimed {
+						op.State = "pending" // wait for the winner, not the old refusal
+					}
+				}
+			}
+		}
 		if !claimed {
 			if h.rerunClientOp(op) { // a meeting follow-up's call a restart cut off (meeting_receipts.go)
 				h.executeClientOp(w, r, kind, id, next)
@@ -152,6 +169,26 @@ type clientOpForgetter interface {
 	ForgetClientOp(ctx context.Context, id string) error
 }
 
+type failedOpReclaimer interface {
+	ReclaimFailedClientOp(context.Context, *db.ClientOp) (bool, error)
+}
+
+// A terminal refusal before any input is safe to retry. An obsolete
+// prompt, a reused operation ID and uncertain delivery must stay fenced.
+func terminalRetry(kind string, result clientOpResult) bool {
+	if result.Status != http.StatusConflict || (kind != "resolve" && kind != "message") {
+		return false
+	}
+	var res struct {
+		Code      string `json:"code"`
+		Delivered string `json:"delivered"`
+	}
+	if json.Unmarshal(result.Body, &res) != nil || res.Delivered != "none" {
+		return false
+	}
+	return res.Code == "dialog_open" || res.Code == "input_draft" || res.Code == "not_delivered"
+}
+
 // clientOpRetry: an inbox reply or hand-off the manager never got (assistant_offline) or that was cut off on the way
 // to it (assistant_in_doubt) keeps no receipt: the same request asked again goes to the manager, whose send id has it
 // sent once (extmgr inbox_reply.go sendInboxOnce, a hand-off's session.send_once), instead of the stored refusal
@@ -200,7 +237,7 @@ func (h *Hub) executeClientOp(w http.ResponseWriter, r *http.Request, kind, id s
 	saved := clientOpResult{Status: capture.status, Body: capture.body.Bytes(), ContentType: capture.header.Get("Content-Type")}
 	result, _ = json.Marshal(saved)
 	var err error
-	if f, ok := h.store.(clientOpForgetter); ok && clientOpRetry(kind, saved.Body) {
+	if f, ok := h.store.(clientOpForgetter); ok && (terminalRetry(kind, saved) || clientOpRetry(kind, saved.Body)) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		err = f.ForgetClientOp(ctx, id)
 		cancel()

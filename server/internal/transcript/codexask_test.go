@@ -162,3 +162,34 @@ func TestCodexAsksRejectedCall(t *testing.T) {
 		t.Errorf("rejected yet open: %+v", open)
 	}
 }
+
+func TestCodexAsksDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name, line string
+		keep       bool
+	}{
+		{"bare completion", askDone, true},
+		{"explicit wait", `{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"我会等你回复后再继续。"}}`, true},
+		{"waiting for answer", `{"type":"event_msg","payload":{"type":"agent_message","phase":"final_answer","message":"Waiting for your answer."}}`, true},
+		{"question echoed", `{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"Which color should the banner be?\n- Red\n- Green\n- Blue"}}`, true},
+		{"progress", `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","phase":"commentary","content":[{"text":"Tests passed."}]}}}`, true},
+		{"async message", `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","phase":"final_answer","delivery":"async","content":[{"text":"Tests passed."}]}}}`, true},
+		{"waiting", `{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"<closeout status=\"blocked\">waiting: color</closeout>"}}`, true},
+		{"question", `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","phase":"final_answer","content":[{"text":"Which color?"}]}}}`, true},
+		{"closeout", `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","content":[{"text":"<closeout status=\"done\">did: shipped</closeout>"}]}}}`, false},
+		{"delivered", `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","phase":"final_answer","content":[{"text":"The banner shipped."}]}}}`, false},
+		{"summary", `{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"The banner shipped."}}`, false},
+		{"response", `{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"Shipped."}]}}`, false},
+		{"compatible", `{"type":"history_mutation","payload":{"display_completions":[{"item":{"type":"AgentMessage","phase":"final_answer","content":[{"text":"Shipped."}]}}]}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := feed(askAsyncItem, askAsyncOut, tc.line)
+			if open := a.Open(); (len(open) != 0) != tc.keep {
+				t.Fatalf("open %v", open)
+			}
+		})
+	}
+	if open := feed(askSyncCall, askDone).Open(); len(open) != 0 {
+		t.Fatalf("overlay survived turn completion: %v", open)
+	}
+}

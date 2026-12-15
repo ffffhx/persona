@@ -957,6 +957,7 @@ func TestCodexCardAnswerCarriesBusProvenance(t *testing.T) {
 // node says Codex no longer asks it, the card is gone.
 func TestCodexCardAnswerRefused(t *testing.T) {
 	ft, n := newCardFleet(t, false)
+	ft.d.setSessions("mac", []proto.Session{{SessionID: "s1", Agent: "codex", Status: proto.StatusIdle}})
 	s := ft.s
 	listCodex(s, proto.Interaction{ID: "cxq_1", SessionID: "s1", Kind: proto.IxQuestion, Agent: "codex", ExpiresAt: time.Now().Add(time.Hour)})
 	n.mu.Lock()
@@ -983,6 +984,7 @@ func TestCodexCardAnswerRefused(t *testing.T) {
 // over, and the bot's card for it stays open.
 func TestCodexCardRefusedStaysOnTheApps(t *testing.T) {
 	ft, n := newCardFleet(t, false)
+	ft.d.setSessions("mac", []proto.Session{{SessionID: "s1", Agent: "codex", Status: proto.StatusIdle}})
 	s := ft.s
 	ended := endedCards(s)
 	listCodex(s, proto.Interaction{ID: "cxq_1", SessionID: "s1", Kind: proto.IxQuestion, Agent: "codex", ExpiresAt: time.Now().Add(time.Hour)})
@@ -1781,5 +1783,54 @@ func TestScreenCardOffersTheBypassConfirmationsChoices(t *testing.T) {
 	}
 	if !strings.HasPrefix(ix.ID, "scr_mac_s1_") || ix.Dialog.Rev == "" {
 		t.Errorf("id %s rev %q", ix.ID, ix.Dialog.Rev)
+	}
+}
+
+func TestCodexAnswerWhileNodeUpdates(t *testing.T) {
+	for _, change := range []string{"withdrawn", "offline", "interrupted", "missing", "detached", "still listed"} {
+		t.Run(change, func(t *testing.T) {
+			ft, row := closeTestService(t, func(row *proto.Session) {
+				row.Agent = "codex"
+				row.Status, row.State = proto.StatusBlocked, proto.StateNeedsYou
+			})
+			ix := proto.Interaction{ID: "cxq_test", Agent: "codex", Kind: proto.IxQuestion, SessionID: row.SessionID,
+				ToolName: "request_user_input_async", ExpiresAt: time.Now().Add(time.Hour)}
+			listCodex(ft.s, ix)
+			ft.d.mu.Lock()
+			ft.d.machines["mac"].call = func(method string, _ json.RawMessage) (any, error) {
+				if method != "codex.answer" {
+					return nil, nil
+				}
+				switch change {
+				case "withdrawn":
+					listCodex(ft.s)
+				case "missing":
+					ft.d.setSessions("mac", nil)
+				case "detached":
+					ft.s.cancelMachineInteractions("mac")
+				case "still listed":
+					listCodex(ft.s, ix)
+					if pendingIDs(ft.s)[ix.ID] != "" {
+						t.Error("a second answer could claim the card during the first")
+					}
+				default:
+					row.Status, row.State = change, proto.StateOffline
+					ft.d.setSessions("mac", []proto.Session{row})
+				}
+				return nil, &rpc.Error{Code: screen.DialogOpen, Message: "busy"}
+			}
+			ft.d.mu.Unlock()
+			if err := ft.s.resolve(ix.ID, proto.Resolution{Answers: map[string]string{"Color?": "Red"}}); err == nil {
+				t.Fatal("expected refusal")
+			}
+			if pending := pendingIDs(ft.s)[ix.ID] != ""; pending != (change == "still listed") {
+				t.Fatalf("pending after %s: %v", change, pending)
+			}
+			if change == "withdrawn" {
+				if err := ft.s.forceArchiveConfirmation(t.Context(), "mac", row.SessionID); err != nil {
+					t.Fatalf("withdrawn question blocked force archive: %v", err)
+				}
+			}
+		})
 	}
 }
