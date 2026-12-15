@@ -265,7 +265,7 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
                   <button
                     type="button"
                     data-clear-done={item.todo.id}
-                    aria-label={t("sidebar-task-results.clear_one", { title: item.todo.title })}
+                    aria-label={t("sidebar-task-results.clear_item", { title: item.todo.title })}
                     title={t("sidebar-task-results.clear")}
                     onClick={() => clearDoneTasks([{ todo: item.todo, signature: item.signature, doneAt: item.doneAt }])}
                     className="touch-hit mr-1.5 flex size-7 shrink-0 items-center justify-center rounded-control text-ink-3 transition-colors hover:bg-hover hover:text-ink"

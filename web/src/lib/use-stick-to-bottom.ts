@@ -139,7 +139,18 @@ export function useStickToBottom(opts: StickToBottomOptions) {
     stopGlide();
     if (!sc) return;
     if (scrollBehavior() === "auto") setScroll(sc, aim());
-    else gliding.current = glide(sc.scrollTop, aim, () => { gliding.current = null; }, (top) => setScroll(sc, top));
+    else {
+      // glide already re-aims every frame. Native anchoring when a skipped segment shrinks
+      // can otherwise move scrollTop a second time and be mistaken for an upward gesture.
+      const anchor = sc.style.overflowAnchor;
+      sc.style.overflowAnchor = "none";
+      const finish = () => {
+        sc.style.overflowAnchor = anchor;
+        gliding.current = null;
+      };
+      const cancel = glide(sc.scrollTop, aim, finish, (top) => setScroll(sc, top));
+      gliding.current = () => { cancel(); finish(); };
+    }
   }, [stopGlide, setScroll]);
 
   const beginEarlier = useCallback(() => {

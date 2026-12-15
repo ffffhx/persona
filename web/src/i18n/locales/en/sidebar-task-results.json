@@ -14,7 +14,7 @@
   "done": "Done",
   "empty_done": "No completed tasks",
   "clear": "Clear",
-  "clear_one": "Clear \"{title}\"",
+  "clear_item": "Clear \"{title}\"",
   "clear_all": "Clear all",
   "history": "Historical notices",
   "history_scope": "Read-only conclusions at least {days} days old. Decisions and verification requests stay pending.",

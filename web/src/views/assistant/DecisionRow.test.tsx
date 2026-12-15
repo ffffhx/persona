@@ -4,17 +4,20 @@
 // that are no option in the ⋯ menu. An ask without options keeps the row it had.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
 import { getFeedState, loadFeed, setRoute, type FeedItem, type TaskPlan } from "../../lib/feed";
 import { clock } from "../../lib/format";
 import { setAgentOpenMode } from "../../lib/agent-open";
 import { closePanel, getPanel } from "../../lib/panel";
 import { decisionLaterKey } from "../../lib/assistant-entries";
-import { putTodo, refresh, refreshTodos, reset } from "../../lib/store";
+import { getState, putTodo, refresh, refreshTodos, reset } from "../../lib/store";
 import type { Todo, TodoAsk } from "../../lib/todos";
+import { loadPages } from "../../lib/lazy-page";
 import { AssistantActionBar } from "./Tasks";
 import * as atoms from "../../ui/atoms";
+
+beforeAll(() => loadPages(), 60_000); // The tray is loaded on demand.
 
 // where a click went as a page (set to Full page, #5096); the side panel says where it went otherwise (getPanel)
 const opened = () => location.pathname + location.search;
@@ -53,6 +56,8 @@ let host: HTMLDivElement;
 let root: Root;
 let posts: { path: string; body: unknown }[];
 let status: number;
+// A transient retry does not need the owner. An independent interruption stays actionable
+// even after dismissal (assistant-entries.test.ts).
 let turnError: boolean;
 let needsInput: boolean;
 let postGate: Promise<void> | undefined;
@@ -81,7 +86,7 @@ async function mount() {
     if (path.includes("/todos") && listStatus !== 200) return new Response("{}", { status: listStatus });
     const body = path.includes("/feed") ? { items: feed, plans: { [plan.id]: plan }, task_cards: [{ id: `plan:${plan.id}:0`, plan_id: plan.id, index: 0, todo_id: todo.id, at, updated_at: at, state: "accepted" }] }
       : path.includes("/todos") ? { todos: [todo] }
-      : path.includes("/sessions") ? { sessions: [{ machine_id: "demo", session_id: "worker", title: "Demo agent", state: needsInput ? "needs_you" : "idle", status: "idle", updated_at: at, ...(turnError ? { turn_error: "Synthetic transient error", turn_error_kind: "transient" } : {}) }] } : {};
+      : path.includes("/sessions") ? { sessions: [{ machine_id: "demo", session_id: "worker", title: "Demo agent", state: needsInput ? "needs_you" : "idle", status: "idle", updated_at: at, ...(turnError ? { turn_error: "Synthetic transient error", turn_error_kind: "transient", work: { phase: "blocked", on: "transient" } } : {}) }] } : {};
     return new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
   }));
   await act(async () => {
@@ -549,16 +554,20 @@ describe("a decision in the Needs you tray", () => {
       await loadFeed(conversation);
       await refreshTodos();
     });
+    // Only Main aggregates decisions from multiple managers.
+    Object.assign(getState(), { assistant: { main: conversation, machine_id: "demo", conversations: [] } });
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
     act(() => root.render(<AssistantActionBar conversation={conversation} />));
     act(() => host.querySelector<HTMLButtonElement>('[data-tray-entry="needs"]')!.click());
     await act(async () => void (await import("./TaskDecision")));
-    await act(async () => host.querySelector<HTMLButtonElement>('button[data-needs-row="task:todo-housing"]')?.click());
-    await act(async () => host.querySelector<HTMLButtonElement>('button[data-needs-row="task:todo-herdr"]')?.click());
-    const housingRow = () => host.querySelector<HTMLElement>('[data-needs-row="task:todo-housing"]')!;
-    const herdrRow = () => host.querySelector<HTMLElement>('[data-needs-row="task:todo-herdr"]')!;
+    const taskRow = (t: Todo) => [...host.querySelectorAll<HTMLElement>("[data-needs-row]")]
+      .find((el) => el.dataset.needsRow === JSON.stringify([t.manager, t.id]))!;
+    const housingRow = () => taskRow(housingTodo);
+    const herdrRow = () => taskRow(herdrTodo);
+    await act(async () => housingRow().click());
+    await act(async () => herdrRow().click());
     await vi.waitFor(async () => {
       await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
       expect(housingRow().querySelector("[data-decision-row]")).not.toBeNull();

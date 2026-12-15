@@ -70,6 +70,8 @@ describe("hovering sidebar rows", () => {
         </Profiler>,
       ),
     );
+    // Settle the lazy usage panel before measuring hover commits or closing the worker.
+    await act(async () => { await vi.dynamicImportSettled(); });
     await flush();
     const list = host.querySelector<HTMLElement>("[data-sidebar-rows]")!;
     const glide = list.querySelector<HTMLElement>("[data-glide]")!;

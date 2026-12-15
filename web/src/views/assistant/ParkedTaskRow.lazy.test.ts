@@ -8,7 +8,9 @@ describe("wait information stays off the first screen", () => {
   it("loads wait ordering and new detail copy only with the waiting list", () => {
     const source = readFileSync(new URL("./Tasks.tsx", import.meta.url), "utf8");
     expect(source).not.toMatch(/^import[^;]*from\s+["']\.\/ParkedTaskRow["']/m);
-    expect(source).toContain('lazyPage(() => import("./ParkedTaskRow").then((m) => m.ParkedTaskRows))');
+    expect(source).toContain('lazyPage(() => import("./TaskEntries")');
+    const tray = readFileSync(new URL("./TaskEntries.tsx", import.meta.url), "utf8");
+    expect(tray).toContain('import { ParkedTaskRow } from "./ParkedTaskRow"');
     for (const name of ["assistant-entries", "todo-triage"]) {
       const shared = readFileSync(new URL(`../../lib/${name}.ts`, import.meta.url), "utf8");
       expect(shared).not.toContain('from "./task-wait"');

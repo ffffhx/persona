@@ -1,19 +1,22 @@
 // Long tasks while a long conversation opens and a reply streams (#9795): the real app against a synthetic hub.
-// node web/e2e/chat-long-tasks.mjs <web origin> <artifact-directory> [--items <n>] [--secs <s>] [--chromium <executable>]
+// node web/e2e/chat-long-tasks.mjs <web origin> <artifact-directory> [--items <n>] [--secs <s>] [--chromium <executable>] [--interaction] [--cpu <rate>]
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
+import { historyFixture, measureInteraction } from "./chat-interaction.mjs";
 
 const args = process.argv.slice(2);
 const flag = (name, fallback) => { const i = args.indexOf(name); return i < 0 ? fallback : args[i + 1]; };
 const origin = args[0]?.replace(/\/$/, "");
 const output = args[1];
 if (!origin || !output || output.startsWith("--")) {
-  console.error("usage: node web/e2e/chat-long-tasks.mjs <web origin> <artifact-directory> [--items <n>] [--secs <s>] [--chromium <executable>]");
+  console.error("usage: node web/e2e/chat-long-tasks.mjs <web origin> <artifact-directory> [--items <n>] [--secs <s>] [--chromium <executable>] [--interaction] [--cpu <rate>]");
   process.exit(2);
 }
 mkdirSync(output, { recursive: true });
-const ITEMS = Number(flag("--items", 2000));
+const interact = args.includes("--interaction");
+const TURNS = 240;
+const ITEMS = interact ? TURNS * 5 : Number(flag("--items", 2000));
 const SECS = Number(flag("--secs", 30));
 const LONG_TASK_LIMIT_MS = 1000; // past this the page is stuck for the person using it
 const PROBE_CAP_MS = 5000; // a probe the page has not answered by then counts as a hang
@@ -21,6 +24,7 @@ const results = { origin, items: ITEMS, secs: SECS, scenarios: [], errors: [], s
 const finish = (status) => {
   results.status = status;
   writeFileSync(join(output, "results.json"), JSON.stringify(results, null, 2) + "\n");
+  if (interact) return console.log(status.toUpperCase(), "main chat interaction");
   const worst = Math.max(0, ...results.scenarios.map((s) => s.longestTask ?? 0));
   console.log(`${status.toUpperCase()} chat-long-tasks: longest task ${worst} ms; ${results.scenarios.map((s) => `${s.name} ${s.verdict}`).join(", ")}`);
 };
@@ -66,9 +70,11 @@ async function scenario(browser, name, { path, assistant, items, last, stream })
   });
   // Every hub read is answered here and every other origin refused: nothing reaches a hub, whichever serves the page.
   await context.route((url) => !url.href.startsWith(origin), (route) => route.abort());
+  let jpeg;
   await context.route("**/api/v1/**", async (route) => {
     const url = new URL(route.request().url());
     const p = url.pathname.replace(/^.*\/api\/v1/, "");
+    if (jpeg && p.endsWith("/image")) return route.fulfill({ contentType: "image/jpeg", body: jpeg });
     let body = {};
     if (p === "/machines") body = { machines: [{ id: "demo", name: "Example computer", online: true, os: "linux" }] };
     else if (p === "/sessions") body = { sessions: [session] };
@@ -97,7 +103,29 @@ async function scenario(browser, name, { path, assistant, items, last, stream })
   };
   const samples = [];
   const started = Date.now();
+  if (interact) jpeg = Buffer.from(await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 2560;
+    canvas.height = 1440;
+    canvas.getContext("2d").fillRect(0, 0, 1280, 720);
+    return canvas.toDataURL("image/jpeg").split(",")[1];
+  }), "base64");
   await page.goto(origin + path);
+  if (interact) {
+    await page.waitForSelector("[data-segment]");
+    const row = await measureInteraction(page, Number(flag("--cpu", 4)));
+    // Wall-clock measurements are for comparison on the same machine. Gate the work per interaction
+    // and geometry instead of relying on the available CPU during a parallel test run.
+    const ok = !errors.length && !outside.length && row.keys === 36 && row.segments === TURNS && row.cards >= TURNS - 1
+      && row.images === TURNS && row.loaded > 0 && !row.broken && row.ticks === "50"
+      && !row.detached && !row.blank && row.dx <= 1 && row.dh <= 1 && row.gap <= 1 && row.travel > 10000
+      && !row.collapses && row.reads <= 360;
+    const result = { name, ...row, errors, outside, verdict: ok ? "pass" : "fail" };
+    console.log(JSON.stringify(result));
+    results.scenarios.push(result);
+    await context.close();
+    return ok;
+  }
   let drawnAfter = null;
   // Until the newest message is on the page, then on for a while: a task still running is not in the list yet.
   for (let end = Date.now() + 30_000; Date.now() < end; ) {
@@ -146,16 +174,22 @@ async function scenario(browser, name, { path, assistant, items, last, stream })
 let browser;
 try {
   browser = await chromium.launch({ executablePath: flag("--chromium") ?? process.env.PERSONA_E2E_CHROMIUM ?? "/usr/bin/google-chrome", args: ["--no-sandbox", "--no-proxy-server"] });
-  const agent = await scenario(browser, "agent-open", { path: "/s/demo/demo-agent", assistant: false, items: conversation(ITEMS), last: LAST });
-  const main = await scenario(browser, "main-stream", {
-    path: "/",
-    assistant: true,
-    items: [...conversation(240), { id: "ask#0", seq: 100000, ts: ts(100000), role: "user", kind: "text", text: "Where are the branches?", client_msg_id: "ask" }],
-    last: "Where are the branches?",
-    stream: () => `## Branches\n\n${Array.from({ length: 80 }, (_, i) => `- fix/${2000 + i}-attendance-followups is pushed`).join("\n")}\n`,
-  });
-  finish(agent && main ? "pass" : "fail");
-  if (!(agent && main)) process.exitCode = 1;
+  if (interact) {
+    const ok = await scenario(browser, "interaction", { path: "/", assistant: true, items: historyFixture(TURNS, ts, say) });
+    finish(ok ? "pass" : "fail");
+    if (!ok) process.exitCode = 1;
+  } else {
+    const agent = await scenario(browser, "agent-open", { path: "/s/demo/demo-agent", assistant: false, items: conversation(ITEMS), last: LAST });
+    const main = await scenario(browser, "main-stream", {
+      path: "/",
+      assistant: true,
+      items: [...conversation(240), { id: "ask#0", seq: 100000, ts: ts(100000), role: "user", kind: "text", text: "Where are the branches?", client_msg_id: "ask" }],
+      last: "Where are the branches?",
+      stream: () => `## Branches\n\n${Array.from({ length: 80 }, (_, i) => `- fix/${2000 + i}-attendance-followups is pushed`).join("\n")}\n`,
+    });
+    finish(agent && main ? "pass" : "fail");
+    if (!(agent && main)) process.exitCode = 1;
+  }
 } catch (e) {
   results.errors.push(String(e?.stack ?? e));
   finish("fail");
