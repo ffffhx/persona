@@ -57,6 +57,7 @@ func edgeOff(b update.Build) string {
 
 // Serve is `personad hub run`: the hub behind its edge, or by itself where the edge does not run.
 func Serve(ctx context.Context, b update.Build) error {
+	claimInherited() // before anything can start a process (listen.go)
 	if runtime.GOOS == "windows" {
 		if os.Getenv("PERSONA_WAIT_FOR_HUB") == "1" {
 			os.Unsetenv("PERSONA_WAIT_FOR_HUB")
@@ -75,8 +76,7 @@ func Serve(ctx context.Context, b update.Build) error {
 			}
 		}
 	}
-	claimInherited() // before anything can start a process (listen.go)
-	procs.AtStart()  // at most procs.Max Ps here (the edge, or a hub serving by itself), and the cap for its children
+	procs.AtStart() // at most procs.Max Ps here (the edge, or a hub serving by itself), and the cap for its children
 	logger := log.New(os.Stderr, "", log.LstdFlags)
 	if why := edgeOff(b); why != "" {
 		if identity.Getenv(EnvEdge) != "" || runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
