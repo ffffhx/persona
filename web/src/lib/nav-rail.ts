@@ -214,3 +214,11 @@ export interface NavRailSource {
   total?: number;
   select: (id: string) => void | Promise<void>;
 }
+
+/** Where the chat's line wrappers (ChatLineView's `[data-line]` boxes) are: the content element's own children, or the
+ *  scroller's when it has no content element. A measure reads those children instead of querying the whole transcript
+ *  subtree, which grows with every message's markup. */
+export function lineParent(scroller: HTMLElement): Element {
+  for (const el of scroller.children) if (el instanceof HTMLElement && el.dataset.chatContent !== undefined) return el;
+  return scroller;
+}

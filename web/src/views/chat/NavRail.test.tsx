@@ -43,6 +43,7 @@ const scrollerWith = (width: number, height: number) => {
 };
 // the rail measures on requestAnimationFrame, which jsdom runs as a ~16 ms timer
 const settle = async () => {
+  await act(async () => { await import("./NavRailMarks"); });
   for (let i = 0; i < 3; i++) await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
 };
 
@@ -425,7 +426,7 @@ describe("NavRail", () => {
     expect(host.querySelector("[data-nav-preview]")).toBeNull();
   });
 
-  it("reads rows from the content's own children, and does no per-message layout reads on scroll frames", async () => {
+  it("bounds cold and resized probes, caches scroll paths and redraws only changed marks", async () => {
     const sc = scrollerWith(700, 600);
     const content = document.createElement("div");
     content.dataset.chatContent = "";
@@ -440,14 +441,37 @@ describe("NavRail", () => {
       return child;
     });
     const query = vi.spyOn(sc, "querySelectorAll");
-    act(() => root.render(<NavRail ticks={boxes.map((_, i) => tick(i))} scroller={sc} onJump={() => {}} reset="example/s1" />));
+    const label = vi.fn((i: number) => "question " + i);
+    const ticks = boxes.map((_, i) => ({ id: tick(i).id, get preview() { return label(i); } }));
+    const reads = () => boxes.reduce((n, el) => n + vi.mocked(el.getBoundingClientRect).mock.calls.length, 0);
+    const clear = () => {
+      label.mockClear();
+      for (const el of boxes) vi.mocked(el.getBoundingClientRect).mockClear();
+    };
+    act(() => root.render(<NavRail ticks={ticks} scroller={sc} onJump={() => {}} reset="example/s1" />));
     await settle();
     expect(query).not.toHaveBeenCalled(); // the measure walks the content's children, not the transcript subtree
-    for (const child of boxes) vi.mocked(child.getBoundingClientRect).mockClear();
+    expect(reads()).toBeLessThanOrEqual(6);
+    clear();
     act(() => { sc.scrollTop = 530; sc.dispatchEvent(new Event("scroll")); });
     await settle();
     expect(host.querySelector('[aria-current="true"]')?.getAttribute("data-tick")).toBe("5");
     expect(query).not.toHaveBeenCalled();
-    for (const child of boxes) expect(child.getBoundingClientRect).not.toHaveBeenCalled();
+    expect(reads()).toBeLessThanOrEqual(6);
+    expect(label.mock.calls.map(([i]) => i)).toEqual([0, 5]);
+    clear();
+    act(() => { sc.scrollTop = 531; sc.dispatchEvent(new Event("scroll")); });
+    await settle();
+    expect(reads()).toBe(0);
+    expect(label).not.toHaveBeenCalled();
+    // A card expanded inside the first row. Invalidate offsets without indexing the whole subtree.
+    for (const [i, box] of boxes.entries()) {
+      vi.mocked(box.getBoundingClientRect).mockImplementation(() => new DOMRect(0, i * 100 + (i ? 200 : 0) - sc.scrollTop, 500, 100));
+    }
+    boxes[0].append(document.createElement("div"));
+    await settle();
+    expect(host.querySelector('[aria-current="true"]')?.getAttribute("data-tick")).toBe("3");
+    expect(reads()).toBeLessThanOrEqual(6);
+    expect(label.mock.calls.map(([i]) => i)).toEqual([3, 5]);
   });
 });

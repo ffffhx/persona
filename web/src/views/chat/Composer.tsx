@@ -60,6 +60,10 @@ const SlashPalette = lazyPage(() => import("./SlashPalette").then((m) => m.Slash
 /** How long "Not sent yet" stays under the box after Enter was pressed while blocked. */
 const NUDGE_MS = 4000;
 
+// Native sizing keeps soft wraps and shrinkage in the browser's own text layout. Even a multi-line
+// draft then needs no synchronous measurement on desktop. Compact layouts still need the Expand flag.
+const nativeSizing = globalThis.CSS?.supports?.("field-sizing", "content");
+
 export interface Attachment {
   id: string;
   name: string;
@@ -462,6 +466,11 @@ export const Composer = memo(function Composer({
     const el = input.current;
     if (!el) return;
     const { line, pad, cap } = metrics.current;
+    if (nativeSizing) {
+      const over = compact && el.scrollHeight > Math.ceil(cap);
+      if (grow.cap !== cap || grow.over !== over) setGrow({ cap, over });
+      return;
+    }
     // One line cannot shrink. Native overflow still detects soft wraps and paste.
     // Above the cap, only remeasure when the draft might fit again.
     const one = Math.ceil(line + pad);
@@ -482,7 +491,7 @@ export const Composer = memo(function Composer({
     if (holder) holder.style.minHeight = held;
     const over = offersExpand(lineCount(h - pad, line), COMPOSER_LINES);
     setGrow((g) => (g.cap === cap && g.over === over ? g : { cap, over }));
-  }, [draft, compact, coarse, size, grow.over]);
+  }, [draft, compact, coarse, size, grow.over, grow.cap]);
   const showExpand = compact && grow.over && !disabled;
   useEffect(() => {
     if (!compact || disabled) setExpanded(false);
@@ -907,8 +916,7 @@ export const Composer = memo(function Composer({
             </button>
           </div>
         )}
-        <ContextChips draftKey={draftKey} />
-        <ForwardBars draftKey={draftKey} onRemove={focusInput} />
+        <DraftContexts draftKey={draftKey} focus={focusInput} />
         {quote && (
           <QuoteBars
             draftKey={draftKey}
@@ -1069,7 +1077,7 @@ export const Composer = memo(function Composer({
           placeholder={pill && hasFinePointer() ? t("chat-composer.suggestion", { suggestion: pill }) : placeholder}
           aria-label={t("chat-composer.message")}
           title={hasFinePointer() ? (onEditLastMessage ? t("composer.history_hint_edit") : t("composer.history_hint")) : undefined}
-          style={{ maxHeight: grow.cap ? `min(${grow.cap}px, ${INPUT_MAX})` : INPUT_MAX }}
+          style={{ fieldSizing: nativeSizing ? "content" : undefined, maxHeight: grow.cap ? `min(${grow.cap}px, ${INPUT_MAX})` : INPUT_MAX }}
           className={cx("min-h-6 w-full resize-none overflow-y-auto bg-transparent px-2 pt-1.5 text-[14px] leading-[21px] text-ink outline-none [@media(pointer:coarse)]:text-[16px] [@media(pointer:coarse)]:leading-[24px] [overflow-wrap:anywhere] placeholder:text-ink-3 disabled:opacity-50", showExpand && "pr-8")}
         />
         {showExpand && (
@@ -1223,6 +1231,11 @@ export const Composer = memo(function Composer({
       )}
     </div>
   );
+});
+
+// Both subscribe to the draft's context store. Typing changes neither the selected passages nor the forwards.
+const DraftContexts = memo(function DraftContexts({ draftKey, focus }: { draftKey: string; focus: () => void }) {
+  return <><ContextChips draftKey={draftKey} /><ForwardBars draftKey={draftKey} onRemove={focus} /></>;
 });
 
 // The toolbar's two looks (#5324, cindy's): bare 30 px round tools that show the model pill's frame on hover or while open,

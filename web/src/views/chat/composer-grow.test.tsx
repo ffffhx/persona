@@ -22,6 +22,13 @@ describe("composer line cap", () => {
 });
 
 // jsdom lays nothing out: a line per "\n", 24px each (the computed line height falls back to 24 there too)
+const renders = vi.hoisted(() => ({ chips: vi.fn(), forwards: vi.fn() }));
+vi.mock("../link/ContextChips", () => ({ ContextChips: () => { renders.chips(); return null; } }));
+vi.mock("./ForwardCard", async (original) => ({
+  ...await original<typeof import("./ForwardCard")>(),
+  ForwardBars: () => { renders.forwards(); return null; },
+}));
+
 const scroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
 let phone = true;
 let host: HTMLDivElement;
@@ -69,6 +76,18 @@ const expandButton = () => host.querySelector<HTMLButtonElement>('[data-testid="
 const editor = () => document.querySelector<HTMLElement>('[data-testid="composer-expanded"]');
 
 describe("the phone composer", () => {
+  it("does not rerender unrelated draft contexts for each key", () => {
+    act(() => root.render(<Composer draftKey="contexts" placeholder="" onSend={async () => true} />));
+    renders.chips.mockClear();
+    renders.forwards.mockClear();
+    for (let i = 1; i <= 36; i++) type("first\nsecond\n" + "a".repeat(i));
+    expect(renders.chips).not.toHaveBeenCalled();
+    expect(renders.forwards).not.toHaveBeenCalled();
+    act(() => root.render(<Composer draftKey="switch" placeholder="" onSend={async () => true} />));
+    expect(renders.chips).toHaveBeenCalledTimes(1);
+    expect(renders.forwards).toHaveBeenCalledTimes(1);
+  });
+
   it("skips single-line collapses and holds the parent during multiline growth and shrink", () => {
     act(() => root.render(<Composer draftKey="measure" placeholder="" onSend={async () => true} />));
     const el = box();

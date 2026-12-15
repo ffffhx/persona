@@ -107,6 +107,23 @@ const mount = async (opts: Partial<StickToBottomOptions> = {}) => {
 };
 
 describe("useStickToBottom shared state machine", () => {
+  it("lets the glide own anchoring only until landing or a real wheel interruption", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    const sc = await mount();
+    sc.style.overflowAnchor = "auto";
+    act(() => api.follow(false));
+    api.glideTo(() => sc.scrollTop);
+    expect(sc.style.overflowAnchor).toBe("none");
+    await flushRaf();
+    expect(sc.style.overflowAnchor).toBe("auto");
+    api.glideTo(() => 0);
+    expect(sc.style.overflowAnchor).toBe("none");
+    act(() => { sc.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 })); });
+    expect(api.gliding.current).toBeNull();
+    expect(sc.style.overflowAnchor).toBe("auto");
+    expect(api.atEnd.current).toBe(false);
+  });
+
   it("ignores up to one CSS pixel after clamping, including repeated resize and explicit writes", async () => {
     const sc = await mount();
     for (const gap of [0.125, 0.25, 1]) {
