@@ -37,6 +37,7 @@ flags="-s -w -X main.version=$version -X main.channel=release -X main.build=$bui
       gzip -n -6 -c "$work/$name" > "$out/$name.gz"
     done
   done
+  go run ./internal/runtimepkg/check "$work"/personad-* "$work"/persona-node-*
   go build -trimpath -tags "$tags" -o "$work/publisher" ./cmd/personad
 )
 "$work/publisher" release manifest --dir "$out" --version "$version" --build "$build" --commit "$commit" \

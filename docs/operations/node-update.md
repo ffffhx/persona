@@ -68,6 +68,19 @@ The node determines the install target from the real executable and its symlinks
 
 The confirm call follows the trust boundary of the paired hub; HTTP deploy permission is still governed by the existing authentication and role filtering, and the new node RPCs do not widen client permissions.
 
+## Checking embedded runtime packages
+
+When building a node manually, run `go generate ./internal/runtimepkg` from `server/` before compiling.
+Before installing or publishing, run `go run ./internal/runtimepkg/check <binary> ...` there with the same Go toolchain.
+It compares the actual binaries with a clean generation from `integrations/`, including the shared SDK and the Claude Code plugin.
+It works for cross-compiled targets without executing them.
+
+Release and Docker builds also unpack and validate their own embedded packages during `node-update-check`.
+A missing index, a missing or damaged archive, or a package missing a required file pattern fails before the
+candidate reports its identity. Runtime overrides cannot supply missing files for this check. Development builds
+can still run without generated packages. Older builds lack this self-check, so verify them against their matching
+source tree before installation.
+
 ## Restart and rollback
 
 The update manager belongs to the resident process and is shared by all attach connections. Ending one RPC connection only closes that stream; it cannot stand in for restarting the whole resident node. A normal switch first replies to the commit request, then closes connections and listeners, drains the resident service, and starts the new executable with the original arguments and environment.

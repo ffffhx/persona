@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"io"
 	"net"
 	"os"
@@ -142,6 +143,40 @@ func TestPersonaNodeCommandLine(t *testing.T) {
 	if out, code := run("node-update-check"); code != 0 || !strings.Contains(out, `"version":"dev"`) ||
 		!strings.Contains(out, `"program":"persona-node"`) {
 		t.Fatalf("node-update-check: %d %q", code, out)
+	}
+}
+
+// Simulate a release built without generation even when another test or build
+// already populated dist. Leave the developer's packaged runtimes untouched.
+func TestReleasePreflightRequiresEmbeddedRuntimes(t *testing.T) {
+	dir := t.TempDir()
+	index, err := filepath.Abs("../../internal/runtimepkg/dist/index.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty := filepath.Join(dir, "empty.json")
+	if err := os.WriteFile(empty, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	overlay := filepath.Join(dir, "overlay.json")
+	data, err := json.Marshal(map[string]map[string]string{"Replace": {index: empty}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(overlay, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "persona-node.exe")
+	cmd := exec.Command("go", "build", "-overlay", overlay, "-ldflags", "-X main.channel=release -X main.version=v1", "-o", bin, ".")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v: %s", err, out)
+	}
+	check := exec.Command(bin, "node-update-check")
+	check.Env = isolatedEnv(t, dir)
+	out, err := check.Output()
+	exit, ok := err.(*exec.ExitError)
+	if !ok || len(out) != 0 || !strings.Contains(string(exit.Stderr), "go generate ./internal/runtimepkg") {
+		t.Fatalf("broken release returned %q, err=%v, want actionable preflight failure", out, err)
 	}
 }
 

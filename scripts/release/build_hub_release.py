@@ -130,6 +130,8 @@ def main():
                  '-o', str(darwin), './cmd/personad'], root / 'server',
                 dict(os.environ, GOOS='darwin', GOARCH='arm64', CGO_ENABLED='0'))
             platforms.append('darwin-arm64')
+        run(['go', 'run', './internal/runtimepkg/check',
+             *[str(bin_dir / ('personad-' + platform)) for platform in platforms]], root / 'server')
         run(['python3', 'scripts/release/check_bundle_privacy.py', '--whole-short', str(bin_dir)], root)
         manifest = package_release(binary, bin_dir, out, platforms, version, args.build, sha, root)
         if args.publish_nodes:

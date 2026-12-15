@@ -225,6 +225,7 @@ for t in linux/amd64 linux/arm64 darwin/arm64 darwin/amd64; do
   (cd server && GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -tags "$TAGS" -trimpath -ldflags "$LDFLAGS" \
     -o "../$OUT/bin/persona-node-${t%/*}-${t#*/}" ./cmd/persona-node)
 done
+(cd server && go run ./internal/runtimepkg/check "../$OUT"/bin/personad-* "../$OUT"/bin/persona-node-*)
 # The independent connector also runs on Windows. The hub, manager and node programs keep their existing platforms;
 # their update feeds do not acquire Windows entries along with the connector (docs/operations/windows.md).
 for t in windows/amd64 windows/arm64; do

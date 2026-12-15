@@ -140,6 +140,7 @@ build() {
       -ldflags "-s -w -X main.version=$version" -o "$OUT/persona-node-$a" ./cmd/persona-node)
     nodes+=("$OUT/persona-node-$a")
   done
+  (cd server && go run ./internal/runtimepkg/check "${nodes[@]}")
   rm -rf "$APP"
   mkdir -p "$APP/Contents/Helpers"
   lipo -create "${helpers[@]}" -output "$APP/Contents/Helpers/persona-link"

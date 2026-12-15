@@ -56,7 +56,8 @@ def run_with_terminal(argv, env, answers, timeout=30):
 
 # A persona-node in a fake release: says it is persona-node, records what it is run with, and like the real one has no
 # hub, manager, extension or assistant (those exit 2).
-NODE_FIXTURE = (b'#!/bin/sh\nif [ "$1" = node-update-check ]; then echo \'{"version":"v","program":"persona-node"}\'; exit 0; fi\n'
+NODE_FIXTURE = (b'#!/bin/sh\nif [ "$1" = node-update-check ]; then [ -z "$BROKEN_RUNTIMES" ] || exit 1; '
+                b'echo \'{"version":"v","program":"persona-node"}\'; exit 0; fi\n'
                 b'echo "node $*" >> "$HOME/persona-node-calls"\n'
                 b'case "$1" in hub | manager | extension | assistant) exit 2 ;; esac\n'
                 b'if [ "$1" = version ]; then printf "fixture-version\\n"; fi\n')
@@ -79,7 +80,8 @@ class PersonaInstallTests(unittest.TestCase):
         name = (FORMER_NAME + 'd-' if legacy_artifacts else 'personad-') + target
         with tempfile.TemporaryDirectory() as directory:
             downloads = Path(directory)
-            data = gzip.compress(b'#!/bin/sh\necho "$*" >> "$HOME/personad-calls"\nif [ "$1" = version ]; then printf "fixture-version\\n"; fi\n'
+            data = gzip.compress(b'#!/bin/sh\nif [ "$1" = node-update-check ]; then [ -z "$BROKEN_RUNTIMES" ]; exit $?; fi\n'
+                                 b'echo "$*" >> "$HOME/personad-calls"\nif [ "$1" = version ]; then printf "fixture-version\\n"; fi\n'
                                  # the language hub setup is given (#5519)
                                  b'if [ "$1 $2" = "hub setup" ]; then echo "${PERSONA_INSTALL_LANG-unset}" >> "$HOME/personad-setup-lang"; fi\n'
                                  b'if [ "$1 $2" = "hub setup" ] && [ -n "$SETUP_FAILS" ]; then exit 1; fi\n', mtime=0)
@@ -135,6 +137,20 @@ class PersonaInstallTests(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
                 thread.join(timeout=5)
+
+    def test_failed_node_preflight_preserves_installed_program(self):
+        for program, role in [('personad', 'hub'), ('persona-node', 'node')]:
+            with self.subTest(program=program), tempfile.TemporaryDirectory() as directory:
+                home = Path(directory)
+                binary = home / '.persona/bin' / program
+                binary.parent.mkdir(parents=True)
+                binary.write_bytes(b'previous version')
+                result = self.run_install(home, node=True, link=LINK_FIXTURE,
+                                          extra={'PERSONA_ROLE': role, 'BROKEN_RUNTIMES': '1'})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('could not install ' + str(binary), result.stderr)
+                self.assertEqual(binary.read_bytes(), b'previous version')
+                self.assertFalse((binary.parent / ('.' + program + '.new')).exists())
 
     def test_new_install_and_repeated_upgrade_create_only_canonical_commands(self):
         with tempfile.TemporaryDirectory() as directory:

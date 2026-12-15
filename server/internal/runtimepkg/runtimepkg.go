@@ -382,7 +382,7 @@ func Generate(src, out string) (map[string][]File, error) {
 		}
 		res[name] = files
 		for _, group := range byDirectory(files) {
-			part := group.dir + "-" + Hash(group.files)[:16] + partSuffix
+			part := group.filename()
 			if !written[part] {
 				data, err := pack(group.files)
 				if err != nil {
@@ -495,6 +495,10 @@ func clean(out string) error {
 type partFiles struct {
 	dir   string
 	files []File
+}
+
+func (p partFiles) filename() string {
+	return p.dir + "-" + Hash(p.files)[:16] + partSuffix
 }
 
 // byDirectory groups files by their first path segment, in order of first appearance; a path listed twice is taken once.

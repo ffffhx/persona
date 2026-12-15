@@ -111,7 +111,7 @@ func main() {
 		os.Exit(sandbox.Run(os.Args[2:], os.Stderr))
 	}
 	var err error
-	if handled, nerr := nodecmd.Run(ctx, stop, os.Args[1:], nodecmd.Build{Version: version, Program: nodeproto.ProgramPersonad}); handled {
+	if handled, nerr := nodecmd.Run(ctx, stop, os.Args[1:], nodecmd.Build{Version: version, Channel: channel, Program: nodeproto.ProgramPersonad}); handled {
 		finish(nerr)
 		return
 	}
