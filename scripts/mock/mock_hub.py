@@ -29234,6 +29234,10 @@ class H(BaseHTTPRequestHandler):
         accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
         self.send_response(101, "Switching Protocols")
         self.send_header("Upgrade", "websocket"); self.send_header("Connection", "Upgrade")
+        # Browsers require the server to select an offered protocol. As in the
+        # hub, select only the public protocol, never the credential alongside it.
+        if "persona" in (p.strip() for p in self.headers.get("Sec-WebSocket-Protocol", "").split(",")):
+            self.send_header("Sec-WebSocket-Protocol", "persona")
         self.send_header("Sec-WebSocket-Accept", accept); self.end_headers(); self.wfile.flush()
         lock = threading.Lock()
 

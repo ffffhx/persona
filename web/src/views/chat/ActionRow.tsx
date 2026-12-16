@@ -1,7 +1,8 @@
 // One tool call in a work group (cindy's AgentActionRow): [status][verb][what it worked on][+N -N][›]. A command and
 // the like open in place (what went in, what came out, in full); an edit opens the changes side panel; a read opens
 // the file in the side panel.
-import { memo, useMemo } from "react";
+import { LiveView } from "./LiveView";
+import { memo, Suspense, useMemo } from "react";
 import { useExpanded } from "./expanded";
 import { diffLines, type Op } from "../../lib/compare";
 import { fileName, toolFile } from "../../lib/files";
@@ -208,7 +209,7 @@ export function argumentLines(inp: Record<string, unknown>): string {
   return keys.flatMap((k) => (shown(inp[k]) ? [`${k}: ${shown(inp[k])}`] : [])).join("\n");
 }
 
-export const ActionRow = memo(function ActionRow({ step, running, mid, sid, trace }: { step: ToolStep; running?: boolean; mid: string; sid: string; trace?: boolean }) {
+export const ActionRow = memo(function ActionRow({ step, running, mid, sid, trace, timeline }: { timeline?: boolean; step: ToolStep; running?: boolean; mid: string; sid: string; trace?: boolean }) {
   const { use, result, images } = step;
   const name = use.tool_name ?? "";
   const { tasks, scope } = useChatContext();
@@ -252,8 +253,9 @@ export const ActionRow = memo(function ActionRow({ step, running, mid, sid, trac
   const full = useFullText(result, mid, sid);
   const output = result && (trace || showsResult(name, result)) ? full.text : "";
   return (
-    <div className="flex min-w-0 flex-col" data-action-row={name} data-tool-use={call} data-items={ids.join(" ")}>
-      <button type="button" onClick={activate} aria-expanded={inPlace ? open : undefined} aria-label={label || name} title={rowTitle} className={ROW}>
+    <div className="flex min-w-0 flex-col" data-step-status={timeline ? error ? "failed" : running ? "running" : "done" : undefined} data-action-row={name} data-tool-use={call} data-items={ids.join(" ")}>
+      <button type="button" onClick={activate} aria-expanded={inPlace ? open : undefined} aria-label={timeline ? toolDisplayName(name) || name : label || name} title={timeline ? undefined : rowTitle} className={timeline ? "live-step" : ROW}>
+        {timeline ? <Suspense fallback={name}><LiveView step={step} /></Suspense> : <>
         <span role="img" aria-label={running ? t("chat-actionrow.status_running") : error ? t("chat-actionrow.status_error") : t("chat-actionrow.status_done")} className={cx(STATUS_SLOT, error && "text-red")}>
           {running ? <Spinner size={13} /> : <Icon name={error ? "x" : "check"} size={13} />}
         </span>
@@ -283,8 +285,9 @@ export const ActionRow = memo(function ActionRow({ step, running, mid, sid, trac
         <span aria-hidden className={CHEVRON_SLOT}>
           <Icon name={inPlace && open ? "chevron" : "chevronRight"} size={13} stroke={2.2} />
         </span>
+        </>}
       </button>
-      {p.raw && !open && (
+      {!timeline && p.raw && !open && (
         <div title={p.raw} className="min-w-0 truncate px-2 pb-[3px] pl-[30px] font-mono text-label leading-[1.5] text-tool-ink">
           {p.raw}
         </div>

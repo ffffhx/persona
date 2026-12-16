@@ -64,7 +64,9 @@ export async function restoreQueued(draftKey: string, session: Session, p: Queue
 /** The queued messages at the top of the composer (QueuePanel.tsx), drawn once its chunk is in. */
 export function QueueStrip(props: QueuePanelProps) {
   return (
-    <Suspense fallback={null}>
+    // The transcript can render the queue before its management panel finishes
+    // loading. Reserve the summary's height in the same layout pass as its badges.
+    <Suspense fallback={props.summary ? <div aria-hidden className="h-[45px] min-[871px]:h-[49px]" /> : null}>
       <QueuePanel {...props} />
     </Suspense>
   );

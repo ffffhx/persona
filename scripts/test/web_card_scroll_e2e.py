@@ -40,7 +40,7 @@ SIZES = [("desktop", 1440, 900), ("small-window", 1280, 720), ("phone", 390, 844
 # middle lands on it, and the card's last line (the always-allow note, the last option) likewise.
 LONG = "lark|这周先处理"  # the long cards' titles (MOCK_ASK_LONG), in English and Chinese
 STATE = """(done = []) => {
-  const long = new RegExp('""" + LONG + """');
+  const long = new RegExp('""" + LONG + """', "i");
   const card = [...document.querySelectorAll('div:has(> [data-card-actions])')].find((c) => {
     const l = c.getAttribute('aria-label') || '';
     return long.test(l) && !done.includes(l) && !c.closest('[inert]');
@@ -132,9 +132,10 @@ def check(browser, engine, base, label, w, h, shots, path="/persona", theme="lig
     first = check_card(page, cdp, touch, what, shots and os.path.join(shots, f"{where}-{engine}-{w}x{h}-{theme}-1"), [])
     if path != "/persona":
         # the agent's second long card: behind "1 more" where the cards fold (phone), else right under
-        fold = page.locator("[data-chat-cards-fold]")
+        fold = page.locator("[data-chat-cards-position][aria-expanded='false'], [data-chat-cards-fold]")
         if fold.count():
             if touch:
+                fold.first.scroll_into_view_if_needed()
                 b = fold.first.bounding_box()
                 page.touchscreen.tap(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2)
             else:
@@ -151,7 +152,7 @@ def check_card(page, cdp, touch, what, shot, done):
     """One long card a user can reach (not one already checked): full height, buttons on screen, scrolled to its last
     line (and its last option picked). Returns its title."""
     # in view in its box, as reading down to it would leave it
-    page.evaluate("""(done) => { const long = new RegExp('""" + LONG + """');
+    page.evaluate("""(done) => { const long = new RegExp('""" + LONG + """', "i");
       [...document.querySelectorAll('div:has(> [data-card-actions])')].find((c) => { const l = c.getAttribute('aria-label') || '';
         return long.test(l) && !done.includes(l) && !c.closest('[inert]'); })?.scrollIntoView({ block: 'start' }); }""", done)
     page.wait_for_timeout(1200)

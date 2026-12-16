@@ -548,6 +548,7 @@ describe("useStickToBottom shared state machine", () => {
     });
     // Cushion of 60 px keeps scrollTop strictly at 1955 (0 px visual shift).
     expect(sc.style.paddingBottom).toBe("60px");
+    expect(sc.style.getPropertyValue("--chat-sticky-bottom")).toBe("-60px");
     expect(scrollTopValue).toBe(1955);
     expect(api.away).toBe(true);
 
@@ -557,11 +558,13 @@ describe("useStickToBottom shared state machine", () => {
       for (const cb of resizeCallbacks) cb([]);
     });
     expect(sc.style.paddingBottom).toBe("20px");
+    expect(sc.style.getPropertyValue("--chat-sticky-bottom")).toBe("-20px");
     expect(scrollTopValue).toBe(1955);
 
     // Clicking Jump to bottom clears cushion immediately and scrolls to true bottom (2540 - 605 = 1935).
     await act(async () => api.toEnd());
     expect(sc.style.paddingBottom).toBe("");
+    expect(sc.style.getPropertyValue("--chat-sticky-bottom")).toBe("");
     expect(scrollTopValue).toBe(1935);
     expect(api.atEnd.current).toBe(true);
   });

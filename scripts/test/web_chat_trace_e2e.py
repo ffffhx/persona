@@ -91,12 +91,13 @@ def groups_page(page, tag, shot):
     expect(edit).to_contain_text("Provider.swift")
     expect(edit).to_contain_text("+2")
     edit.locator("button").first.click()
-    dialog = page.get_by_role("dialog")
+    # Edits now open in Changes, a side panel on desktop and a sheet on mobile.
+    dialog = page.locator("[data-changes-panel]")
     expect(dialog.locator('[data-diff-line="add"]').first).to_be_visible()
     expect(dialog.locator('[data-diff-line="del"]').first).to_be_visible()
     ok(f"{tag}: an edit shows +N -N and opens its diff, whole lines on green and red")
     shot("diff")
-    page.keyboard.press("Escape")
+    dialog.get_by_role("button", name="关闭面板").click()
     expect(dialog).to_have_count(0)
 
     second.locator("button").first.click()

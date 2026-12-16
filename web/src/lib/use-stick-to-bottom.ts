@@ -90,7 +90,12 @@ export function useStickToBottom(opts: StickToBottomOptions) {
   const setCushion = (el: HTMLDivElement | null, px: number) => {
     if (cushionPx.current === px) return;
     cushionPx.current = px;
-    if (el) el.style.paddingBottom = px ? `${px}px` : "";
+    if (el) {
+      el.style.paddingBottom = px ? `${px}px` : "";
+      // Padding also raises the sticky bottom edge. Offset it for actions in the
+      // transcript, or they jump a frame later when new content absorbs the cushion.
+      el.style.setProperty("--chat-sticky-bottom", px ? `${-px}px` : "");
+    }
   };
 
   const recordPosition = useCallback((el: HTMLDivElement) => {

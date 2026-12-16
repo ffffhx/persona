@@ -491,6 +491,10 @@ async function many(browser, theme) {
   const { context, page, run } = await open(browser, name, theme, NARROW, MANY_INPUTS, "reduce");
   try {
     await bodyWheel(page, -160);
+    // The rail initially windows the last 50 inputs. Reveal the loaded history as a reader would.
+    await page.locator(CHAT).evaluate((el) => { el.scrollTop = 1; });
+    await page.mouse.wheel(0, -500);
+    await page.waitForFunction(() => document.querySelectorAll("[data-nav-rail] button[data-tick]").length > 50);
     await check(`${name}: every loaded mark remains keyboard reachable, including the earliest`, async () => {
       await page.locator(RAIL).focus();
       await page.keyboard.press("Home");

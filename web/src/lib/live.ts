@@ -4,7 +4,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { stateOf } from "./format";
 import { isResumed } from "./reconnect";
 import { getSession, onHubEvent, useStore } from "./store";
-import type { LiveEvent, SessionLive } from "./types";
+import type { LiveEvent, Session, SessionLive } from "./types";
 
 /** A status line not read again for this long is gone (the node stopped reading, or the null was lost). */
 export const LIVE_STALE_MS = 15_000;
@@ -24,7 +24,7 @@ const notify = () => listeners.forEach((l) => l());
 /** Drops ordinary lines that went stale: their null may never come, and nothing shows them any more. A retry can
  *  wait minutes between attempts, so age alone must not expire it; normal work, null, unwatch or turn end clears it. */
 function pruneStale(now: number): void {
-  for (const [k, e] of entries) if (!e.live.retry_error && now - e.at >= LIVE_STALE_MS) entries.delete(k);
+  for (const [k, e] of entries) if (!e.live.retrying && !e.live.retry_error && now - e.at >= LIVE_STALE_MS) entries.delete(k);
 }
 
 /** Takes one `live` push. */
@@ -52,15 +52,32 @@ export function liveEntry(mid: string, sid: string): LiveEntry | undefined {
  *  between attempts and stays until normal work, null, unwatch or turn end says it is over. With the hub out of reach
  *  (`online` false) no line can arrive, so silence says nothing: the last one stays, as the last state known. */
 export function shownLive(entry: LiveEntry | undefined, working: boolean, now: number, online = true): SessionLive | null {
-  if (!entry || !working || (!entry.live.retry_error && online && now - entry.at >= LIVE_STALE_MS)) return null;
+  if (!entry || !working || (!entry.live.retrying && !entry.live.retry_error && online && now - entry.at >= LIVE_STALE_MS)) return null;
   return entry.live;
 }
 
 onHubEvent("live", (m) => receiveLive(m as unknown as LiveEvent));
+// A resumed link can miss ephemeral live pushes too. Never carry a retry across a
+// successful delta, a terminal session transition or a disconnected assistant watch.
+onHubEvent("delta", (m) => {
+  const mid = String(m.machine_id), sid = String(m.session_id);
+  if (m.text && liveEntry(mid, sid)?.live.retrying) clearLive(mid, sid);
+});
+function clearEnded(s: Session) {
+  if (s && stateOf(s) !== "working") clearLive(s.machine_id, s.session_id);
+}
+onHubEvent("session", (m) => clearEnded(m.session as Session));
+onHubEvent("sessions", (m) => (m.sessions as Session[] | undefined)?.forEach(clearEnded));
+onHubEvent("sessions_delta", (m) => {
+  (m.upsert as Session[] | undefined)?.forEach(clearEnded);
+  for (const id of (m.remove as string[] | undefined) ?? []) clearLive(String(m.machine_id), id);
+});
 // A connection that did not resume missed every push in between, the nulls included: start empty.
 onHubEvent("hello", (m) => {
-  if (isResumed(m) || entries.size === 0) return;
-  entries.clear();
+  if (!entries.size) return;
+  if (isResumed(m)) {
+    for (const [k, e] of entries) if (e.live.retrying) entries.delete(k);
+  } else entries.clear();
   notify();
 });
 
@@ -82,7 +99,7 @@ export function useSessionLive(mid: string, sid: string): SessionLive | null {
   // re-render when it goes stale
   const [, setTick] = useState(0);
   useEffect(() => {
-    if (!entry || entry.live.retry_error) return;
+    if (!entry || entry.live.retrying || entry.live.retry_error) return;
     const t = window.setTimeout(() => setTick((n) => n + 1), Math.max(0, entry.at + LIVE_STALE_MS - Date.now()) + 10);
     return () => clearTimeout(t);
   }, [entry]);

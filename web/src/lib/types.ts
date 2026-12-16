@@ -863,6 +863,8 @@ export interface SessionChildren {
 }
 
 export interface Interaction {
+  approval_target?: string;
+  approval_can_cancel?: boolean;
   id: string;
   /** The manager it belongs to (docs/protocol/protocol.md "Per-manager routing"); none: the default one. */
   manager?: string;
@@ -1031,6 +1033,9 @@ export interface MachineMetrics {
 /** What a working Claude's status line says right now (hub `live` push, feature `session_live`; docs/protocol/protocol.md
  *  "Live status"): read off its pane about once a second while someone watches. Absent fields: the line did not say. */
 export interface SessionLive {
+  retrying?: boolean;
+  retry_since?: string;
+  turn_id?: string;
   /** The spinner's verb without the ellipsis ("Frosting"). */
   verb?: string;
   /** Seconds this turn has run, as the line counts them. */

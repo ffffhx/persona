@@ -297,8 +297,8 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
       <div className={sidebar ? "flex flex-wrap gap-1 p-1" : "scrollbar-none -my-1 flex min-w-0 shrink-0 items-center gap-2 overflow-x-auto py-1"}>
         {!sidebar && ownAsks.length > 0 && (
           <button type="button" data-next-own-ask onClick={openNextOwn} className={cx(DOCK_CAPSULE, "gap-2 bg-field font-medium text-ink hover:bg-hover")}>
-            <span className="whitespace-nowrap">{t("assistant-tasks.next_unanswered")}</span>
-            <span className="tabular-nums text-ink-2">{ownAsks.length}</span>
+            <span className="whitespace-nowrap max-sm:sr-only">{t("assistant-tasks.next_unanswered")}</span>
+            <Icon name="arrowDown" size={14} className="sm:hidden" /><span className="tabular-nums text-ink-2">{ownAsks.length}</span>
           </button>
         )}
         {entryKeys.map((key) => {
@@ -314,7 +314,7 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
               aria-expanded={open}
               aria-controls={open ? trayId : undefined}
               onClick={() => setTray(open ? null : key)}
-              className={cx(DOCK_CAPSULE, "gap-2 font-medium", open ? "bg-ink text-surface" : quiet ? "bg-field text-ink-3 hover:bg-hover" : "bg-field text-ink hover:bg-hover")}
+              className={cx(DOCK_CAPSULE, "gap-2 font-medium", !sidebar && ownAsks.length > 0 && "max-sm:gap-1 max-sm:px-2", open ? "bg-ink text-surface" : quiet ? "bg-field text-ink-3 hover:bg-hover" : "bg-field text-ink hover:bg-hover")}
             >
               <span aria-hidden className={cx("size-2 shrink-0 rounded-full", quiet ? "bg-ink-3" : TRAY_DOT[key])} />
               <span>{labels[key]}</span>

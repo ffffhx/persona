@@ -23,6 +23,7 @@ export interface ChatContextValue {
    *  folded work. Only which runs there are, not their progress (each card reads that), so it seldom changes. */
   workflowCalls?: WorkflowCalls;
   /** Conversation identity; both styles share the collapsed work-line default (#2602). */
+  liveStatus?: boolean;
   lineStyle?: WorkLineStyle;
   /** What runs the chat's subagents, as its agent is called ("Claude Code", "Codex", a Paseo provider's label, #8142);
    *  unset: Claude Code. */

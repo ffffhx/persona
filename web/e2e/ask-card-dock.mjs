@@ -20,7 +20,7 @@ await mkdir(output, { recursive: true });
 const AT = "2026-01-01T10:00:00Z";
 const MAIN = "example-main";
 const MACHINE = { id: "example", name: "Computer A", online: true, os: "linux" };
-const SESSION = { machine_id: MACHINE.id, session_id: MAIN, title: "Persona", state: "needs_you", status: "needs_you", cwd: "/example", updated_at: AT, started_by_persona: true, assistant: true, capabilities: { send: true, interrupt: true } };
+const SESSION = { machine_id: MACHINE.id, session_id: MAIN, title: "Persona", state: "needs_you", status: "needs_you", cwd: "/example", updated_at: AT, started_by_persona: true, assistant: true, capabilities: { send: true, interrupt: true, approve: true } };
 const ITEMS = [
   { id: "u1", seq: 1, role: "user", kind: "text", text: "Move the example gateway to a new computer.", ts: AT },
   { id: "a1", seq: 2, role: "assistant", kind: "text", text: "The plan is ready; one thing is yours to decide.", ts: AT },

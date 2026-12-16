@@ -119,6 +119,7 @@ import { pickParts } from "./picking-parts";
 import type { MessagePick } from "../../lib/message-pick";
 import { foldHolding, lineOfItem, loadEarlierForSearch, untilStill, type ChatSearchHit, type SearchLoadOutcome } from "../../lib/chat-search";
 import { chatFiles } from "../../lib/mentions";
+import { LiveView } from "./LiveView";
 import { sameMessage } from "../../lib/queue";
 import { OutboxBubbles } from "./OutboxBubbles";
 import { MainRuntimeSlot } from "../assistant/MainRuntimeSlot";
@@ -506,7 +507,15 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
     () => (pending.length ? echoed(pending, echoUsers, describePending, new Set(claimed.current)) : null),
     [pending, echoUsers],
   );
-  const shownPending = pending.filter((p) => !echoedPending?.has(p) && (!showQueue || !queued.some((q) => sameMessage(q, p.msg.text))));
+  // Consume each own queue entry at most once. Equal messages and relays are distinct sends.
+  const unmatched = showQueue && pending.length ? queued.slice(0, Math.max(0, queued.length - (session?.queued_relayed ?? 0))) : [];
+  const shownPending = pending.filter((p) => {
+    if (echoedPending?.has(p)) return false;
+    const index = unmatched.findIndex((q) => sameMessage(q, p.msg.text));
+    if (index < 0) return true;
+    unmatched.splice(index, 1);
+    return false;
+  });
   // the owner's messages the assistant keeps after they could not go in, from the row: on every device (#10194)
   // (not one this page still draws as sending: the row can come before the send's answer)
   const keptUndelivered = shownUndelivered(session, tr.items, pending.map((p) => p.id));
@@ -535,7 +544,8 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
   itemsNow.current = tr.items;
   const readItems = useCallback(() => itemsNow.current, []);
   const voiceEntry = useVoiceEntry({ ...voiceOwner, session, items: readItems, label: voiceLabel, off: Boolean(offlineLine) || !sessionCan(session, "send") });
-  const working = state === "working" || Boolean(tr.streaming) || outgoing > 0 || awaiting;
+  const approving = isMain && (state === "needs_you" || interactions.some((ix) => ix.machine_id === mid && ix.session_id === sid && ix.kind === "permission"));
+  const working = approving || state === "working" || Boolean(tr.streaming) || outgoing > 0 || awaiting;
   const busyForSend = useRef(false);
   busyForSend.current = state === "working" || Boolean(tr.streaming) || awaiting;
   // still starting only until the conversation has anything in it: the flag the caller passes may outlive the start
@@ -947,6 +957,12 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
         a.quiet = window.setTimeout(() => (anchor.current = null), 600);
         return true;
       }
+      // The lazy queue panel can resize the composer a commit after its bubbles.
+      // Settle before paint, while respecting a reader who has already scrolled up.
+      if (isMain && showQueue && !before.current && atEnd.current && !readerAlreadyLeft(sc)) {
+        writeScroll(sc, sc.scrollHeight);
+        return true;
+      }
       if (!atEnd.current && !kept.current.place && !first.current && !trNow.current.loading && sc.scrollHeight > 0) {
         persistReadingPlace(sc);
       }
@@ -1054,6 +1070,12 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
       if (before.current.oldestKey !== oldestKey) {
         const b = before.current;
         finishBefore(b.id);
+        // A short first page fetches older turns without a user scroll. It has
+        // no reading anchor yet. Keep following the newest message in that case.
+        if (atEnd.current && !readerAlreadyLeft(el)) {
+          setScroll(el, el.scrollHeight);
+          return;
+        }
         const { child, line, offset } = b.row ?? {};
         const targetEl = child?.isConnected ? child : lineElement(el, line);
         const rect = targetEl?.getBoundingClientRect();
@@ -1082,14 +1104,14 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
     if (!atEnd.current && !gliding.current) keepPlace(el);
     if (atEnd.current && !gliding.current) {
       if (readerAlreadyLeft(el)) return;
-      if (first.current || snapNext.current || (interactionsChanged && !before.current && !landing.current && !anchor.current)) {
+      if (first.current || snapNext.current || ((interactionsChanged || (isMain && showQueue)) && !before.current && !landing.current && !anchor.current)) {
         stopFollow();
         setScroll(el, el.scrollHeight);
         snapNext.current = false;
         if (tr.items.length || earlier.stretches.length || el.scrollHeight > el.clientHeight) first.current = false;
       } else followLater();
     }
-  }, [mid, sid, tr.items, tr.loading, tr.firstRead, earlier.stretches, oldestKey, pending, outbox, tr.streaming, interactions.length, scroller, atEnd, gliding, finishBefore, tryRestoreKept, land, stopFollow, followLater, readerAlreadyLeft, keepPlace, setScroll, syncPosition]);
+  }, [mid, sid, tr.items, tr.loading, tr.firstRead, earlier.stretches, oldestKey, pending, outbox, tr.streaming, interactions.length, isMain, showQueue, session?.queued, scroller, atEnd, gliding, finishBefore, tryRestoreKept, land, stopFollow, followLater, readerAlreadyLeft, keepPlace, setScroll, syncPosition]);
 
   useEffect(() => {
     const sc = scroller.current;
@@ -1457,6 +1479,8 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
   const backgroundState = backgroundTurn(session, subagents, { streaming, outgoing: outgoing > 0, awaiting });
   const backgroundOnly = backgroundState !== null;
   const lastLive = working && !backgroundOnly && !tr.loading;
+  // A follow-up in flight must not unmount the preceding active turn while awaiting its queue receipt.
+  const foregroundLive = lastLive && (!outgoing || Boolean(isMain && (approving || streaming || state === "working") && tr.items.length));
   // the main conversation's readiness: the card for what is missing, and the send button saying it (4.4)
   const gate = useReadinessGate(isMain);
   blockedRef.current = gate.blocked;
@@ -1476,8 +1500,8 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
   const foldBackground = useStore((s) =>
     foldsBackgroundRounds(sid, s.assistant ?? (mainCache ? { main: mainCache.scope } : undefined)));
   const lines = useMemo(
-    () => stabilizeLines(lastLines.current, hydrateSentImageLines(chatLines(earlier.liveItems, { live: lastLive && !outgoing, background: foldBackground }), mid, sid)),
-    [earlier.liveItems, lastLive, outgoing, foldBackground, mid, sid, sentImageRev],
+    () => stabilizeLines(lastLines.current, hydrateSentImageLines(chatLines(earlier.liveItems, { live: foregroundLive, background: foldBackground }), mid, sid)),
+    [earlier.liveItems, foregroundLive, foldBackground, mid, sid, sentImageRev],
   );
   lastLines.current = lines;
   // Keep a stable React key across the live placeholder ("live") -> persisted segment ("seg:...") handoff so the DOM
@@ -1741,8 +1765,8 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
   // what runs its subagents: its own agent (a Paseo provider's subagent cards say "Grok", #8142)
   const harness = session && !assistant ? sessionAgentName(session) : undefined;
   const ctx = useMemo<ChatContextValue>(
-    () => ({ tasks, subagents: assistant ? NO_SUBAGENTS : (subagents ?? NO_SUBAGENTS), scope: `${mid}/${sid}:`, jumpToCall: jump, workflowCalls: wfCalls, lineStyle, harness, opening: openingId && openingOrigin ? { id: openingId, origin: openingOrigin, opened_by: openingBy, manager: openingManager } : undefined, closeoutSegment: closeoutSegment?.id, children: places, embedded }),
-    [tasks, subagents, assistant, mid, sid, jump, wfCalls, lineStyle, harness, openingId, openingOrigin, openingBy, openingManager, closeoutSegment, places, embedded],
+    () => ({ tasks, liveStatus: isMain, subagents: assistant ? NO_SUBAGENTS : (subagents ?? NO_SUBAGENTS), scope: `${mid}/${sid}:`, jumpToCall: jump, workflowCalls: wfCalls, lineStyle, harness, opening: openingId && openingOrigin ? { id: openingId, origin: openingOrigin, opened_by: openingBy, manager: openingManager } : undefined, closeoutSegment: closeoutSegment?.id, children: places, embedded }),
+    [tasks, isMain, subagents, assistant, mid, sid, jump, wfCalls, lineStyle, harness, openingId, openingOrigin, openingBy, openingManager, closeoutSegment, places, embedded],
   );
   // ── "Search in chat" (ChatSearch.tsx, Android ChatSearchState): where the reader was when it opened, going to a hit (the
   // rows that hold it open, search-reveal.ts), lit for HIT_MS, and "Back to where you were" ──
@@ -2084,8 +2108,8 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
   // the run's status. The same element while nothing in it changes: the composer is memoized.
   const hasQueue = showQueue;
   const queue = useMemo(
-    () => (session && hasQueue ? <QueueStrip session={session} draftKey={draftKey} canEdit={canCompose} compact={short} persona={assistant ? persona.name : undefined} onWithdrawn={withdrawn} photosOf={assistant ? queuedPhotos : undefined} /> : null),
-    [session, hasQueue, draftKey, canCompose, short, assistant, persona.name, withdrawn, queuedPhotos],
+    () => (session && hasQueue ? <QueueStrip summary={isMain} startedAt={foregroundLive ? runStart : undefined} session={session} draftKey={draftKey} canEdit={canCompose} compact={short} persona={assistant ? persona.name : undefined} onWithdrawn={withdrawn} photosOf={assistant ? queuedPhotos : undefined} /> : null),
+    [session, isMain, hasQueue, foregroundLive, runStart, draftKey, canCompose, short, assistant, persona.name, withdrawn, queuedPhotos],
   );
   // with the plan's pill showing, "Jump to bottom" goes beside it (over the chat, they hid each other); the pill keeps
   // one wrapper either way, so a flyout pinned open on it stays when the reader scrolls
@@ -2317,6 +2341,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
             </ChatContext.Provider>
             </LatestMessageTime.Provider>
             </LiveClockContext.Provider>
+            {showQueue && session && isMain && <Suspense fallback={null}><LiveView session={session} /></Suspense>}
             {/* what is on its way, and failed messages with nothing sent after them, in the order they were written */}
             {[...shownPending.map((p) => ({ at: p.at, el: (
               <div key={p.id} className="flex flex-col gap-3">

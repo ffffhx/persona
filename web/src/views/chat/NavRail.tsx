@@ -3,7 +3,7 @@
 import { type ComponentType, useEffect, useLayoutEffect, useState } from "react";
 import { reportBoundary } from "../../lib/error-reports";
 import { lineParent, type NavRailTick } from "../../lib/nav-rail";
-import { useFinePointer } from "../../lib/viewport";
+import { useMedia } from "../../lib/viewport";
 import { NAV_RAIL_METRICS as M } from "../../ui/nav-rail-metrics";
 
 /** Synchronously writes `--chat-nav-clearance` before paint so empty->first-message transitions never shift horizontally. */
@@ -33,7 +33,9 @@ export interface NavRailProps {
 
 export function NavRail(props: NavRailProps) {
   const { scroller, ticks } = props;
-  const fine = useFinePointer();
+  // Layout follows attached pointers. A mouse event promoted for keyboard
+  // shortcuts must not suddenly add a rail and reflow a touch-only transcript.
+  const fine = useMedia("(any-pointer: fine)");
   useLayoutEffect(() => {
     if (!scroller) return;
     syncNavClearance(scroller, fine);

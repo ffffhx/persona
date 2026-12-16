@@ -309,10 +309,23 @@ PAGED = """async () => {
   const probe = () => {
     let el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
     while (el && el !== sc && el.getBoundingClientRect().height < 4) el = el.parentElement;
+    // A gap between rows hits the whole transcript. Its top must move when older rows
+    // are prepended. Track the nearest visible exchange instead of the scrolling canvas.
+    if (el === sc || el === sc.firstElementChild) {
+      const y = r.top + r.height / 2;
+      const nearest = [...sc.querySelectorAll('section[data-segment]')].map(node => {
+        const box = node.getBoundingClientRect();
+        return {node, distance: Math.max(box.top - y, y - box.bottom, 0)};
+      }).sort((a, b) => a.distance - b.distance)[0];
+      if (!nearest || nearest.distance > r.height / 2) throw Error("no visible exchange to track");
+      return nearest.node;
+    }
     return el;
   };
   const loading = () => {
     const row = [...sc.firstElementChild.children].find((c) => c.firstElementChild?.getAttribute('role') === 'status');
+    // The current loading overlay is absolutely positioned and occupies no space.
+    if (row && getComputedStyle(row).position === 'absolute') return 0;
     let next = row?.nextElementSibling;
     while (next && getComputedStyle(next).display === 'contents') next = next.firstElementChild; // a line's wrapper
     return next ? next.getBoundingClientRect().top - row.getBoundingClientRect().top : 0;
@@ -411,7 +424,9 @@ def wide(browser, base, a, other):
     set_theme(page, "light")
 
     # From the sidebar: another Persona conversation, then back to the main one.
-    page.locator(f'aside a[href="/persona/{other["session_id"]}"]').click()
+    # The sidebar includes the owning machine in the query string.
+    address = f'/persona/{other["session_id"]}'
+    page.locator(f'aside a[href="{address}"], aside a[href^="{address}?"]').click()
     page.wait_for_function(f"location.pathname === '/persona/{other['session_id']}'")
     settled(page, "wide another Persona conversation")
     ok("wide: another Persona conversation opens")
@@ -443,6 +458,9 @@ def wide(browser, base, a, other):
 
     if a.hub:
         new_exchange_holds(page, a.hub, "wide agent chat")
+        # Finish reading before navigating away. Same-tab visits restore an unpinned reading place.
+        page.locator("[data-jump-pill]").click()
+        at_end(page, "wide agent chat, back after the new exchange")
         # The newest page first, more over a slow network. The long reply stays, so the agent chat's newest page fills
         # the view and scrolling up asks for the earlier ones.
         hub_get(a.hub, "/mock/paging?on=1")

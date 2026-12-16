@@ -22,10 +22,13 @@ import { hasFinePointer } from "../../lib/viewport";
 import { Collapse, cx, Spinner, toast } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
 import { t } from "../../i18n";
+import { ElapsedSeconds } from "./LiveHeader";
 import { restoreQueued, type QueuedImage } from "./QueueStrip";
 
 export interface QueuePanelProps {
   session: Session;
+  summary?: boolean;
+  startedAt?: string;
   draftKey: string;
   canEdit: boolean;
   /** The persona's name in a Persona chat (#4342). */
@@ -63,7 +66,7 @@ interface Drag {
   to: number;
 }
 
-export function QueuePanel({ session, draftKey, canEdit, persona, onWithdrawn, photosOf, compact }: QueuePanelProps) {
+export function QueuePanel({ summary, startedAt, session, draftKey, canEdit, persona, onWithdrawn, photosOf, compact }: QueuePanelProps) {
   const queued = useMemo(() => session.queued ?? [], [session.queued]);
   // the user's own come first; the rest came from other conversations and are only shown (#4342)
   const own = queued.length - Math.min(Math.max(session.queued_relayed ?? 0, 0), queued.length);
@@ -327,9 +330,19 @@ export function QueuePanel({ session, draftKey, canEdit, persona, onWithdrawn, p
       data-queue-panel
       data-queue-strip={compact || undefined}
       className={cx("w-full", compact ? "rounded-[12px] bg-surface p-1 shadow-card" : "border-b border-line")}
-      style={{ animation: "fade-in 160ms ease-out both" }}
+      style={summary ? undefined : { animation: "fade-in 160ms ease-out both" }}
     >
-      {compact ? (
+      {summary ? (
+        <>
+          <button type="button" className="live-bar live-line live-queue" data-queue-summary aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+            <Icon name="list" size={18} />
+            <span className="live-copy">{startedAt ? t("chat-workgroup.summary", { n: queued.length }) : t("chat-workgroup.queued", { n: queued.length })}</span>
+            {startedAt && <ElapsedSeconds since={startedAt} />}
+            <Icon name="chevronRight" size={15} />
+          </button>
+          <Collapse open={open} className="live-collapse">{rowsAndFold}</Collapse>
+        </>
+      ) : compact ? (
         <>
           <button
             type="button"

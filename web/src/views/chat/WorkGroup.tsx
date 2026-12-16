@@ -1,15 +1,16 @@
 // One folded execution summary while running or completed; manual expansion reveals its complete trace (#2602): with
 // intermediate narration, cindy's timeline of that narration and an inner summary for each run of work between (#5155).
-import { lazy, memo, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { lazy, memo, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { childSessionOf, isChildSessionStep } from "../../lib/child-cards";
 import { useSessionLive } from "../../lib/live";
 import { useStore } from "../../lib/store";
 import type { Item } from "../../lib/types";
 import { groupTitle, nestedLineDefault, togglesLiveOverride, workLineOpen, workLineOpens, isAgentStep, isPlanStep, isRowStep, isWorkflowStep, planTodos, workDuration, type AgentStatus, type ToolStep, type WorkGroupNode, type WorkLineStyle, type WorkNode } from "../../lib/work-groups";
 import type { WorkflowCalls } from "../../lib/workflows";
-import type { Step } from "../../lib/turns";
+import type { Segment, Step } from "../../lib/turns";
 import { Collapse, cx, Spinner, useNow } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
+import { LiveView } from "./LiveView";
 import { ActionRow } from "./ActionRow";
 import { LiveClockContext } from "./chat-context";
 import { useFreshWords } from "./fresh-words";
@@ -56,6 +57,7 @@ export interface WorkProps {
   lineStyle?: WorkLineStyle;
   /** The exchange these steps are of is still running. */
   turnLive?: boolean;
+  foreground?: { seg: Segment; streaming: boolean };
   /** The step that draws the exchange's plan card (work-groups.ts planCardStep; "" for none): its other plan updates are
    *  rows. Unset: every plan update draws a card. */
   plan?: string;
@@ -88,6 +90,11 @@ function LiveThinking({ mid, sid }: { mid: string; sid: string }) {
  *  draws for now. */
 export const WorkGroup = memo(function WorkGroup({ g, p, limit }: { g: WorkGroupNode; p: WorkProps; limit?: number }) {
   // an outer group whose folded steps the reader just opened: open under whatever key it has once they are in
+  const foreground = g.live && !p.nested && p.foreground;
+  // Preserve the single-line height on handoff to “worked for”. Otherwise a pinned
+  // conversation scrolls backwards when its live chip becomes a plain disclosure.
+  const occupied = useRef(false);
+  useLayoutEffect(() => { if (foreground) occupied.current = true; }, [foreground]);
   const style = p.lineStyle ?? "agents";
   const turnLive = Boolean(p.turnLive ?? g.live) && g.live && !p.nested;
   const key = `${p.scope}${g.id}`;
@@ -147,7 +154,7 @@ export const WorkGroup = memo(function WorkGroup({ g, p, limit }: { g: WorkGroup
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [foldKey, expandFold, attempt]);
   return (
-    <div className="flex w-full min-w-0 flex-col" data-work-group={g.live ? "live" : "done"} data-group-id={g.id}>
+    <div className={cx("flex w-full min-w-0 flex-col", foreground && "live-work", (foreground || occupied.current) && "min-h-11 justify-center min-[871px]:min-h-12")} data-work-group={g.live ? "live" : "done"} data-group-id={g.id}>
       <button
         type="button"
         onClick={opens ? toggle : undefined}
@@ -155,14 +162,16 @@ export const WorkGroup = memo(function WorkGroup({ g, p, limit }: { g: WorkGroup
         aria-expanded={opens ? open : undefined}
         title={g.clock ? t(g.clock === "run" ? "chat-workgroup.run_clock" : "chat-workgroup.exchange_clock") : undefined}
         // on a touch screen 40 tall, the margin taking back what it adds, so nothing around it moves
-        className={cx("flex w-full min-w-0 items-center gap-1.5 py-[2px] text-left select-none [@media(pointer:coarse)]:-my-[7.5px] [@media(pointer:coarse)]:min-h-10", opens ? "cursor-pointer transition-opacity hover:opacity-80" : "cursor-default")}
+        className={foreground ? "live-bar" : cx("flex w-full min-w-0 items-center gap-1.5 py-[2px] text-left select-none [@media(pointer:coarse)]:-my-[7.5px] [@media(pointer:coarse)]:min-h-10", opens ? "cursor-pointer transition-opacity hover:opacity-80" : "cursor-default")}
       >
+        {foreground ? <Suspense fallback={<span className="block text-sm leading-[22px] text-ink-3">{t("chat-workgroup.processing")}</span>}><LiveView mid={p.mid} sid={p.sid} {...foreground} /></Suspense> : <>
         <span className="inline-flex h-[1lh] shrink-0 items-center text-tool-ink">{g.live ? <Spinner size={14} /> : <Icon name="layers" size={14} />}</span>
         <span className="min-w-0 translate-y-[1px] truncate text-[length:var(--chat-secondary)] text-tool-ink">{groupTitle(g)}</span>
         <span className="flex-1" />
         {loading && <Spinner size={11} />}
         {g.live && g.startedAt !== undefined && <Elapsed since={g.startedAt} />}
         {opens && <Icon name="chevronRight" size={14} stroke={2.2} className="shrink-0 text-tool-ink transition-transform duration-150 motion-reduce:transition-none" style={{ transform: open ? "rotate(90deg)" : "none" }} />}
+        </>}
       </button>
       {open && failed && !loading && (
         <div className="mt-1 flex items-center gap-2 pl-[22px] text-[12px] text-ink-3" role="status">
@@ -170,8 +179,8 @@ export const WorkGroup = memo(function WorkGroup({ g, p, limit }: { g: WorkGroup
           <button type="button" onClick={() => setAttempt((n) => n + 1)} className="touch-hit rounded-control px-1.5 py-0.5 font-medium whitespace-nowrap text-accent-ink hover:bg-hover">{t("chat-workgroup.retry")}</button>
         </div>
       )}
-      <Collapse open={open} lazy>
-        <div className="mt-1 flex min-w-0 flex-col gap-2 border-l-2 border-tool-rail py-[2px] pl-3" data-work-detail>
+      <Collapse open={open} lazy className={foreground ? "live-collapse" : ""}>
+        <div className={foreground ? "live-steps" : "mt-1 flex min-w-0 flex-col gap-2 border-l-2 border-tool-rail py-[2px] pl-3"} data-work-detail>
           <WorkNodes nodes={g.children} p={inside} live={rowsLive} limit={drawn} />
           {/* once, in the innermost live group: a live timeline's last run is live too */}
           {g.live && !g.children.some((c) => c.kind === "group" && c.live) && <LiveThinking mid={p.mid} sid={p.sid} />}
@@ -201,7 +210,7 @@ export function WorkNodes({ nodes, p, live, fade, limit }: { nodes: WorkNode[]; 
         Array.isArray(run) ? (
           <div key={run[0].id} className="flex min-w-0 flex-col">
             {run.map((s) => (
-              <ActionRow key={s.id} step={s} running={live && !s.result} mid={p.mid} sid={p.sid} trace={p.trace} />
+              <ActionRow key={s.id} timeline={Boolean(p.foreground && p.nested && p.rowsLive)} step={s} running={live && !s.result} mid={p.mid} sid={p.sid} trace={p.trace} />
             ))}
           </div>
         ) : run.kind === "group" ? (
