@@ -604,7 +604,7 @@ func readAgyQuotaBalances(personaHome string, now time.Time) []proto.UsageAccoun
 			name := cmp.Or(strings.TrimSpace(b.Name), strings.TrimSpace(b.ID), "Balance")
 			probe := reporterProbe(b.Probe)
 			if b.ID == "deepseek" {
-				if strings.HasPrefix(name, "DeepSeek · 该档案采样失败 · ") {
+				if strings.HasPrefix(name, "DeepSeek · 该档案采样失败 · ") { // i18n-ignore: match the reporter’s original failure prefix
 					name = "DeepSeek"
 				}
 				if probe.Reason == "timeout" {

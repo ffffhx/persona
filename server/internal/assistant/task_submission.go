@@ -100,7 +100,7 @@ func (s *Service) readTaskSubmissions(ctx context.Context, t Todo, work time.Tim
 		if !s.taskCompletionCurrent(ctx, t, work) {
 			return
 		}
-		result := strings.Join(c.Did, "；")
+		result := strings.Join(c.Did, "；") // i18n-ignore: stored closeout delimiter
 		if result == "" {
 			result = refs[0]
 		}
@@ -115,7 +115,7 @@ func (s *Service) readTaskSubmissions(ctx context.Context, t Todo, work time.Tim
 }
 
 func submissionClaim(text string, positives, negatives []string) bool {
-	for _, clause := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return strings.ContainsRune("，。；;\n", r) }) {
+	for _, clause := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return strings.ContainsRune("，。；;\n", r) }) { // i18n-ignore: match punctuation in the original report
 		has := func(phrases []string) bool {
 			return slices.ContainsFunc(phrases, func(p string) bool { return strings.Contains(clause, p) })
 		}
@@ -127,30 +127,30 @@ func submissionClaim(text string, positives, negatives []string) bool {
 }
 
 func submissionClaimsCI(text string) bool {
-	return submissionClaim(text, []string{"ci passed", "ci green", "ci 通过", "ci通过", "ci 已通过", "ci 检查通过", "ci 全绿", "all checks passed", "checks pass"},
-		[]string{"not passed", "not all checks", "未通过", "尚未", "等待", "待确认"})
+	return submissionClaim(text, []string{"ci passed", "ci green", "ci 通过", "ci通过", "ci 已通过", "ci 检查通过", "ci 全绿", "all checks passed", "checks pass"}, // i18n-ignore: match CI claims in the original report
+		[]string{"not passed", "not all checks", "未通过", "尚未", "等待", "待确认"}) // i18n-ignore: match negative CI claims
 }
 
 func submittedReport(machine, session, result string, evidence []string, at time.Time) submissionPart {
 	p := submissionPart{Machine: machine, Session: session, At: at, Result: result, Link: submissionLink(evidence, result)}
 	text := strings.Join(append([]string{result}, evidence...), "\n")
 	p.ClaimsCI = submissionClaimsCI(text)
-	p.ClaimsLive = submissionClaim(text, []string{"已上线", "已部署", "deployed to production"}, []string{"尚未", "未上线", "未部署", "not deployed", "未确认", "待确认"})
-	p.ClaimsMerged = submissionClaim(text, []string{"已合并", "pr merged", "pr was merged"}, []string{"未合并", "not merged"})
+	p.ClaimsLive = submissionClaim(text, []string{"已上线", "已部署", "deployed to production"}, []string{"尚未", "未上线", "未部署", "not deployed", "未确认", "待确认"}) // i18n-ignore: match deployment claims
+	p.ClaimsMerged = submissionClaim(text, []string{"已合并", "pr merged", "pr was merged"}, []string{"未合并", "not merged"})                               // i18n-ignore: match merge claims
 	if c, _, ok := closeout.Parse(text); ok {
 		p.ClaimsLive = c.Deployed == proto.CloseoutYes
 		p.ClaimsMerged = c.Merged == proto.CloseoutYes
 		p.Conflict = cmp.Or(c.Missing, c.Waiting)
 		if c.Status != proto.CloseoutDone {
-			p.Conflict = "报告称已交付，交付清单仍标记为未完成"
+			p.Conflict = "报告称已交付，交付清单仍标记为未完成" // i18n-ignore: stored submission conflict
 		}
 	}
 	return p
 }
 
 func independentSubmissionReview(t Todo) bool {
-	negative := []string{"无需", "不需要", "不用", "不必", "取消", "no independent", "not required", "without independent", "not require", "optional"}
-	forms := []string{"独立验收", "独立复核", "独立评审", "独立审查", "independent review", "independent verification"}
+	negative := []string{"无需", "不需要", "不用", "不必", "取消", "no independent", "not required", "without independent", "not require", "optional"} // i18n-ignore: match negative review instructions
+	forms := []string{"独立验收", "独立复核", "独立评审", "独立审查", "independent review", "independent verification"}                                     // i18n-ignore: match independent review criteria
 	// A criterion may simply be named "independent review". In a description,
 	// require an instruction so work on a review feature is not itself a request for review.
 	for _, criterion := range t.Supervision.DoneWhen {
@@ -160,7 +160,7 @@ func independentSubmissionReview(t Todo) bool {
 	}
 	var directives []string
 	for _, form := range forms {
-		for _, prefix := range []string{"需", "需要", "要求", "必须", "请", "经过", "进行", "require ", "requires ", "require an ", "requires an ", "request ", "request an "} {
+		for _, prefix := range []string{"需", "需要", "要求", "必须", "请", "经过", "进行", "require ", "requires ", "require an ", "requires an ", "request ", "request an "} { // i18n-ignore: match explicit review requests
 			directives = append(directives, prefix+form)
 		}
 		directives = append(directives, form+" required", form+" is required")
@@ -172,7 +172,7 @@ func (s *Service) submissionEvidence(ctx context.Context, t Todo, p submissionPa
 	hold = p.Conflict
 	for _, c := range t.Supervision.Criteria {
 		if c.State == "not_met" {
-			hold = "仍有未满足的标准：" + c.Criterion
+			hold = "仍有未满足的标准：" + c.Criterion // i18n-ignore: review evidence for the conclusion prompt
 			break
 		}
 	}
@@ -200,25 +200,25 @@ func (s *Service) submissionEvidence(ctx context.Context, t Todo, p submissionPa
 	if f != nil && f.HeadOID != "" {
 		switch {
 		case f.Checks == "failure":
-			facts = "CI 检查失败（" + short(f.HeadOID) + "，" + pr + "）"
+			facts = "CI 检查失败（" + short(f.HeadOID) + "，" + pr + "）" // i18n-ignore: CI evidence for the conclusion prompt
 			if p.ClaimsCI || slices.ContainsFunc(t.Supervision.DoneWhen, submissionClaimsCI) {
-				hold = "交付说明或任务标准要求 CI 通过，PR 的 CI 检查失败"
+				hold = "交付说明或任务标准要求 CI 通过，PR 的 CI 检查失败" // i18n-ignore: stored review hold
 			}
 		case f.Checks == "success" && f.SuccessfulCheck:
-			facts = "CI 检查通过（" + short(f.HeadOID) + "，" + pr + "）"
+			facts = "CI 检查通过（" + short(f.HeadOID) + "，" + pr + "）" // i18n-ignore: CI evidence for the conclusion prompt
 		}
 		if p.ClaimsMerged && f.State == "open" {
-			hold = "交付报告称已合并，PR 仍处于打开状态"
+			hold = "交付报告称已合并，PR 仍处于打开状态" // i18n-ignore: stored review hold
 		}
 	}
 	d := s.checkDeployed(probe, pr)
 	switch {
 	case d.State == deployIn:
-		facts = strings.TrimSpace(facts + " 已上线（Hub " + short(d.Hub) + "）")
+		facts = strings.TrimSpace(facts + " 已上线（Hub " + short(d.Hub) + "）") // i18n-ignore: deployment evidence for the conclusion prompt
 	case p.ClaimsLive && d.State == deployOut:
-		hold = "交付报告称已上线，运行中的 Hub 未包含这项变更"
+		hold = "交付报告称已上线，运行中的 Hub 未包含这项变更" // i18n-ignore: stored review hold
 	case p.ClaimsMerged && d.State == deployUnmerged:
-		hold = "交付报告称已合并，PR 仍未合并"
+		hold = "交付报告称已合并，PR 仍未合并" // i18n-ignore: stored review hold
 	}
 	return
 }
@@ -342,7 +342,7 @@ func (s *Service) completeSubmissionParts(ctx context.Context, t Todo, work time
 	var results, links, observations []string
 	hold := ""
 	if independentSubmissionReview(t) {
-		hold = "任务要求独立验收"
+		hold = "任务要求独立验收" // i18n-ignore: stored review hold
 	}
 	for _, part := range required {
 		results = append(results, part.Result)
@@ -357,10 +357,10 @@ func (s *Service) completeSubmissionParts(ctx context.Context, t Todo, work time
 	}
 	if t.Supervision.Waits != nil || t.Supervision.state(t) == reviewNeedsUser || t.Supervision.state(t) == reviewParked ||
 		(t.Supervision.AutoReview != nil && t.Supervision.AutoReview.Round == t.Supervision.Round && t.Supervision.AutoReview.State != autoClean) {
-		hold = cmp.Or(hold, "任务还有待处理的决定或评审")
+		hold = cmp.Or(hold, "任务还有待处理的决定或评审") // i18n-ignore: stored review hold
 	}
 	main := s.settings(ctx).Main
-	reason := clip(strings.Join(results, "；"), 240)
+	reason := clip(strings.Join(results, "；"), 240) // i18n-ignore: stored submission delimiter
 	direction, _ := s.conclusionDirection(ctx, "", t, *v)
 	taskURL := todoLink(s.webBase(ctx), t.ID)
 	// Persona renders the delivered copy's absolute path as a file link on the receiving computer.
@@ -375,7 +375,7 @@ func (s *Service) completeSubmissionParts(ctx context.Context, t Todo, work time
 		links = append(links, t.PRURL)
 	}
 	text := prompts.RenderTaskConclusion(prompts.TaskConclusion{Submitted: true, Direction: direction, Title: clip(oneLine(t.Title), 80),
-		Reason: reason, Link: strings.Join(links, " "), TaskLink: taskURL, VerifiedFacts: strings.Join(observations, "；"), ReviewReason: hold})
+		Reason: reason, Link: strings.Join(links, " "), TaskLink: taskURL, VerifiedFacts: strings.Join(observations, "；"), ReviewReason: hold}) // i18n-ignore: conclusion prompt delimiter
 	s.tasks.completionMu.Lock()
 	cur, ok := s.todoNow(t.ID)
 	valid := ok && cur.Supervision != nil && submissionScope(cur) == scope && slices.EqualFunc(cur.Agents, t.Agents, sameSubmissionAgent) && cur.Supervision.UpdatedAt.Equal(v.UpdatedAt) && !s.closedSince(t.ID, work) && s.taskWorkCurrent(t.ID, work)
@@ -389,7 +389,7 @@ func (s *Service) completeSubmissionParts(ctx context.Context, t Todo, work time
 			if hold == "" && v.State == reviewPending {
 				v.State = ""
 			}
-			sub.At, sub.Main, sub.Notice, sub.Reason, sub.Hold = time.Now().UTC(), main, text, "Agent 已交付："+reason, hold
+			sub.At, sub.Main, sub.Notice, sub.Reason, sub.Hold = time.Now().UTC(), main, text, "Agent 已交付："+reason, hold // i18n-ignore: stored supervision reason
 			return true
 		})
 	}

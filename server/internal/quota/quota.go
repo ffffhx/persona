@@ -255,6 +255,7 @@ func responseEncodings(h http.Header) []string {
 }
 
 func readResponseBody(resp *http.Response, key string) ([]byte, bool, error) {
+	const responseTooLarge = "网关的回答太大"
 	encodings := responseEncodings(resp.Header)
 	if len(encodings) == 1 && (encodings[0] == "gzip" || encodings[0] == "x-gzip") {
 		var first [1]byte
@@ -276,7 +277,7 @@ func readResponseBody(resp *http.Response, key string) ([]byte, bool, error) {
 			return nil, false, errors.New(takeKey(err.Error(), key))
 		}
 		if len(data) > ResponseBodyMost {
-			return nil, false, errors.New("网关的回答太大")
+			return nil, false, errors.New(responseTooLarge)
 		}
 		return data, true, nil
 	}
@@ -288,7 +289,7 @@ func readResponseBody(resp *http.Response, key string) ([]byte, bool, error) {
 		return nil, false, errors.New(takeKey(err.Error(), key))
 	}
 	if len(data) > ResponseBodyMost {
-		return nil, false, errors.New("网关的回答太大")
+		return nil, false, errors.New(responseTooLarge)
 	}
 	return data, false, nil
 }
