@@ -11,7 +11,7 @@ vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
-import { connect, flushPushes, reset } from "../lib/store";
+import { connect, flushPushes, getState, reset } from "../lib/store";
 import { resetRoster, type ManagerList } from "../lib/managers";
 import { resetManagerChoice } from "../lib/manager-choice";
 import type { Machine, Session } from "../lib/types";
@@ -163,7 +163,11 @@ describe("Overview on a hub that pages its Agents list, with one assistant", () 
     counts.state = { unread: 1, idle: 1 };
     try {
       act(() => FakeSocket.last.onmessage?.({ data: JSON.stringify({ type: "sessions_list", revision: "r2" }) }));
-      await flush();
+      // The list invalidation and the batched store notification can span more than one frame.
+      await act(async () => {
+        await vi.waitFor(() => expect(getState().sessionCounts?.state.unread).toBe(1), { timeout: 3000 });
+        flushPushes();
+      });
       expect(summaryText()).toBe("1 个完成未看。");
       expect(liveRegion()).toBe("");
     } finally {

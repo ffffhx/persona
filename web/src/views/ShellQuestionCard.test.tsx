@@ -142,7 +142,7 @@ describe("a session's start", () => {
       error: "stopped on a question", uploaded: {}, startOpId: "o1", startPromptOpId: "o2", messageId: "m1",
       session: { machine_id: "mac", session_id: SID } as AgentLaunch["session"], shellWaiting: { code: "shell_waiting", ...args() } };
     act(() => root.render(<StartingAgent launch={launch} />));
-    await flush();
+    await act(async () => vi.dynamicImportSettled());
     expect(card()).not.toBeNull();
     expect(buttons()).toHaveLength(3);
     // the row's own question wins: renewed after a retry in the kept tab
