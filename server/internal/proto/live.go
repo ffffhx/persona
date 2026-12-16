@@ -6,6 +6,10 @@ package proto
 // subscribers that asked for the feature "session_live" as {type: "live", machine_id, session_id, live}. A nil
 // live means the turn is over or the line is gone (docs/protocol/protocol.md "Live status").
 type SessionLive struct {
+	// Retrying also represents a boolean-only retry notification (no reason or counters).
+	Retrying   bool   `json:"retrying,omitempty"`
+	TurnID     string `json:"turn_id,omitempty"`
+	RetrySince string `json:"retry_since,omitempty"`
 	// Verb is the spinner's word without the ellipsis ("Frosting").
 	Verb string `json:"verb,omitempty"`
 	// ElapsedS is how long this turn has run, in seconds, as the line counts it.

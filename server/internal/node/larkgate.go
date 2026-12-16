@@ -354,6 +354,7 @@ func (n *Node) confirmLark(ctx context.Context, session string, ix proto.Interac
 	if ix.ID == "" { // a gated tool's card has none yet: the ledger names the card by it
 		ix.ID = "ix_" + randHex(6)
 	}
+	ix.ApprovalTarget, ix.ApprovalCanCancel = "phone", true
 	res, ok, err := n.ask(ctx, ix)
 	if err != nil {
 		return "", "", card, err

@@ -29,6 +29,7 @@ type runtimeHub struct {
 	events   []string
 	lists    [][]proto.Session
 	items    []json.RawMessage
+	live     []json.RawMessage
 	deltas   []json.RawMessage
 	cancels  []string
 	asked    []proto.Interaction
@@ -108,6 +109,8 @@ func runtimeNodeTapped(t *testing.T, shared *RuntimeHost, tap io.Writer) (*Node,
 			end.lists = append(end.lists, p.Sessions)
 		case "session.items":
 			end.items = append(end.items, params)
+		case "session.live":
+			end.live = append(end.live, params)
 		case "session.delta":
 			end.deltas = append(end.deltas, params)
 		case "interaction.cancel":

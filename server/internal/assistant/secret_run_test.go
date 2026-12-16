@@ -251,7 +251,7 @@ func TestSecretRunRunsWithAPasswordNothingElseSees(t *testing.T) {
 	r := newSecretRig(t, nil)
 	done := r.call(secretArgs)
 	ix := r.card()
-	if ix.Kind != proto.IxPermission || ix.ToolName != "secret_run" || ix.MachineID != "server" || ix.SessionID != "s1" {
+	if ix.ApprovalTarget != "phone" || !ix.ApprovalCanCancel || ix.ToolTitle == "" || ix.Kind != proto.IxPermission || ix.ToolName != "secret_run" || ix.MachineID != "server" || ix.SessionID != "s1" {
 		t.Fatalf("card = %+v", ix)
 	}
 	if len(ix.Fields) != 1 || ix.Fields[0].Key != "password" || !ix.Fields[0].Secret || ix.Fields[0].Label == "" || ix.Fields[0].Placeholder == "" {

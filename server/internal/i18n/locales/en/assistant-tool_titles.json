@@ -1,4 +1,7 @@
 {
+  "approval_mail_send": "Send email",
+  "secret_run": "Run with password",
+  "larkx_send": "Send a Lark group message",
   "computer_run": "Computer control",
   "computer_state": "Computer view",
   "browser_run": "Browser script",

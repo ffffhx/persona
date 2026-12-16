@@ -192,6 +192,10 @@ func (n *Node) pumpLive(w *watch) {
 				return
 			}
 		}
+		if l != nil && l.RetryError != "" && n.isAssistantSession(w.id) {
+			l.Retrying = true
+			l.RetryError = retryCategory(l.RetryError)
+		}
 		n.setLive(w, l)
 	}()
 }
@@ -253,7 +257,7 @@ var liveHosts = map[string]bool{host.Herdr: true, host.HerdrCore: true, host.Orc
 func (n *Node) livePane(id string) string {
 	a, found := n.agent(id)
 	if !found || a.Agent != "claude" || a.AgentStatus != proto.StatusWorking || a.PaneID == "" ||
-		!liveHosts[n.hosts.Ref(a.PaneID).Kind] || n.isAssistantSession(id) {
+		!liveHosts[n.hosts.Ref(a.PaneID).Kind] {
 		return ""
 	}
 	return a.PaneID

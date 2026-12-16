@@ -76,6 +76,21 @@ func (n *Node) runtimeEvent(h *runtimeConn, event string, params json.RawMessage
 		if n.peer != nil {
 			_ = n.peer.Notify("session.items", n.echoedRaw(p.SessionID, params, "items")) // echo.go
 		}
+	case "session.live":
+		var p struct {
+			SessionID string             `json:"session_id"`
+			Live      *proto.SessionLive `json:"live"`
+		}
+		if json.Unmarshal(params, &p) != nil || !n.runtimes.owns(h, p.SessionID) {
+			return
+		}
+		if l := p.Live; l != nil {
+			if !l.Retrying {
+				return
+			}
+			p.Live = &proto.SessionLive{Retrying: true, RetryAttempt: max(0, l.RetryAttempt), RetryMax: max(0, l.RetryMax), RetryError: retryCategory(l.RetryError), TurnID: l.TurnID, RetrySince: l.RetrySince, At: l.At}
+		}
+		n.pushLive(p.SessionID, p.Live)
 	case "session.delta":
 		var p struct {
 			SessionID string `json:"session_id"`
@@ -317,6 +332,10 @@ func (n *Node) runtimeAsk(ctx context.Context, h *runtimeConn, params json.RawMe
 		ix.Agent, ix.AgentLabel = agent, label
 	}
 	now := time.Now().UTC()
+	// Only the AGY permission adapter explicitly maps a rejection to reject/cancel.
+	if rt != agyAgent || ix.Kind != proto.IxPermission || ix.ApprovalTarget != "phone" {
+		ix.ApprovalTarget, ix.ApprovalCanCancel = "", false
+	}
 	ix.MachineID, ix.Screen, ix.Dialog, ix.Secret = "", "", nil, false
 	// "Always allow for this session" kept by the hub for a runtime's permission card (#3974): what it grants is the node's word, never
 	// the runtime's — one key for this runtime's tool, which the manager keeps under this session id, so it never

@@ -17,6 +17,7 @@ import { nativeErrorStep } from './errors.js'
 import {
   agyModeToPersona,
   cleanUserText,
+  currentRetry,
   findStepImage,
   LABEL,
   mapToolCall,
@@ -370,6 +371,33 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   const maxSessions = options.maxSessions ?? 80
 
   const activeTurns = new Map() // personaId -> { streamingText, startedAt }
+  // Retain the last observed key after ACP progress so polling a lagging export cannot
+  // resurrect the same retry. The map is bounded by the watched sessions.
+  const retries = new Map()
+  function clearRetry(pid) {
+    const prev = retries.get(pid)
+    if (prev?.live) {
+      rt.live(pid, null)
+      prev.live = null
+    }
+  }
+  function updateRetry(pid, steps, working) {
+    const turn = promptTurns.get(pid)
+    const address = turn?.address || pid
+    if (!rt.watching(address)) return
+    const next = working && !turn?.settled && currentRetry(steps, turn?.exportedBaseMax)
+    if (!next) {
+      clearRetry(address)
+      if (!working) retries.delete(address)
+      return
+    }
+    const prev = retries.get(address)
+    if (prev?.key === next.key) return
+    const at = new Date().toISOString()
+    const live = { ...next.live, at, retry_since: prev?.live?.retry_since || at, turn_id: turn?.startedIso }
+    retries.set(address, { key: next.key, live })
+    rt.live(address, live)
+  }
   const promptTurns = new Map() // the prompt executing, before any queued successor
   const unexportedTurns = new Map() // agyId -> { baseMaxIndex, seq, steps } settled turns awaiting native transcript export
   const sentMsgIds = new Map() // `${agyId}:${stepIndex}` -> { text, clientMsgId }
@@ -812,6 +840,10 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     if (!rawId || !upd) return
     const pid = toPersonaId(rawId)
     if (pro && (upd.sessionUpdate === 'tool_call' || upd.sessionUpdate === 'tool_call_update')) pro.operation(rawId, upd)
+    if (['tool_call', 'tool_call_update'].includes(upd.sessionUpdate) ||
+        (['agent_message_chunk', 'agent_thought_chunk'].includes(upd.sessionUpdate) && upd.content?.text)) {
+      clearRetry(promptTurns.get(pid)?.address || pid)
+    }
     switch (upd.sessionUpdate) {
       case 'config_option_update':
         sessionConfiguration(rawId, upd)
@@ -876,7 +908,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
             existing.name = rawName
             existing.args = args
           } else {
-            turn.liveTools.push({ id, name: rawName, args, done: false, output: '', isError: false })
+            turn.liveTools.push({ id, started: new Date().toISOString(), name: rawName, args, done: false, output: '', isError: false })
           }
           turn.liveRev++
         }
@@ -888,6 +920,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
         if (turn && upd.toolCallId) {
           const existing = turn.liveTools.find((t) => t.id === upd.toolCallId)
           if (existing && ['completed', 'failed'].includes(upd.status)) {
+            existing.finished ??= new Date().toISOString()
             existing.done = true
             existing.isError = upd.status === 'failed'
             existing.output = Array.isArray(upd.content)
@@ -972,6 +1005,8 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
       res = await rt.ask({
         id: interactionId(address, tc.toolCallId || String(Date.now())),
         kind: 'permission',
+        approval_target: 'phone',
+        approval_can_cancel: true,
         session_id: address,
         tool_name: toolName,
         tool_input: toolInput,
@@ -1109,7 +1144,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
         type: 'PLANNER_RESPONSE',
         source: 'MODEL',
         status: tc.done ? 'DONE' : 'RUNNING',
-        created_at: turn.startedIso,
+        created_at: tc.started,
         tool_calls: [{ name: tc.name, args: tc.args }],
       })
       if (tc.done) {
@@ -1118,7 +1153,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
           type: 'GENERIC',
           source: 'MODEL',
           status: tc.isError ? 'ERROR' : 'DONE',
-          created_at: turn.startedIso,
+          created_at: tc.finished,
           content: tc.output,
           ...(tc.isError ? { error: tc.output || 'Tool failed' } : {}),
         })
@@ -1260,6 +1295,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     const native = readConversationStates().get(rawId)
     const { steps, history } = transcriptOf(rawId, native || null)
     const working = isSessionRunning(rawId, native)
+    updateRetry(pid, steps, working)
     const { items: allItems, toSeq } = stepsToItems(steps, { brainDir: bDir, full: false, clientMsgIdFor: clientMsgIdFor(rawId), working })
     const prevSeq = lastPushedSeq.get(pid) ?? 0
     const rewritten = lastPushedHistory.has(pid) && lastPushedHistory.get(pid) !== history
@@ -1287,7 +1323,12 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   function watchChanged(pid, watching, options) {
     clearInterval(watchedPolls.get(pid))
     watchedPolls.delete(pid)
-    if (!watching || options?.transcript) return
+    if (!watching || options?.transcript) {
+      retries.delete(pid)
+      return
+    }
+    const last = retries.get(pid)
+    if (last?.live) rt.live(pid, last.live)
     const timer = setInterval(() => {
       // Owned ACP turns already poll their export. Native terminal turns need the same committed-content feed.
       if (!activeTurns.has(pid)) syncTranscriptAppend(toAgyId(pid))
@@ -1701,6 +1742,8 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
       while (sentMsgIds.size > 512) sentMsgIds.delete(sentMsgIds.keys().next().value)
     }
     promptFailures.delete(rawId)
+    clearRetry(turn.address)
+    retries.delete(turn.address)
     promptTurns.set(pid, turn)
     rt.streamEnd(turn.address)
     syncTranscriptAppend(rawId)
@@ -1832,6 +1875,8 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
         })
         .finally(async () => {
           try {
+            turn.settled = true
+            if (promptTurns.get(pid) === turn) clearRetry(turn.address)
             clearTimeout(turn.thoughtTimer)
             turn.thoughtTimer = undefined
             if (!stopped && !(pro && turn.failed)) await readNativeError(rawId)

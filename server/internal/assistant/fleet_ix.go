@@ -1091,7 +1091,14 @@ func (s *Service) ownCard(ctx context.Context, ix proto.Interaction) proto.Inter
 	kept := strings.TrimSpace(ix.AlwaysLabel) != ""
 	ix.AlwaysHonored = &kept
 	if ix.ToolTitle == "" {
-		ix.ToolTitle = toolTitle(s.lang(ctx), ix.ToolName)
+		l := s.lang(ctx)
+		ix.ToolTitle = toolTitle(l, ix.ToolName)
+		if ix.ApprovalTarget == "phone" && ix.ToolName == "mail_send" {
+			ix.ToolTitle = i18n.T(l, "assistant-tool_titles.approval_mail_send")
+		}
+		if ix.ToolTitle == "" && ix.ApprovalTarget == "phone" && strings.HasPrefix(ix.ToolName, "phone_") {
+			ix.ToolTitle = i18n.T(l, "assistant-tool_titles.family_phone") + " · " + strings.ReplaceAll(strings.TrimPrefix(ix.ToolName, "phone_"), "_", " ")
+		}
 	}
 	return ix
 }

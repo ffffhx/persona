@@ -1,4 +1,7 @@
 {
+  "approval_mail_send": "发送邮件",
+  "secret_run": "使用密码运行命令",
+  "larkx_send": "发送飞书群消息",
   "computer_run": "电脑操控",
   "computer_state": "查看电脑",
   "browser_run": "浏览器脚本",

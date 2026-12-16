@@ -124,7 +124,10 @@ test('a bare generic 400 is a transient upstream_invalid_argument and nothing el
 
 async function fixture(t, options = {}) {
   const home = mkdtempSync(join(tmpdir(), 'agy-turn-error-'))
-  const config = join(home, 'config')
+  const sessionId = options.ultra ? `agy-ultra-${RAW}` : SESSION
+  const config = options.ultra
+    ? join(home, '.config/herdr-app/data/antigravity-profiles/ultra/home/.gemini/antigravity-cli')
+    : join(home, 'config')
   const logs = join(config, 'brain', RAW, '.system_generated/logs')
   mkdirSync(logs, { recursive: true })
   const transcript = join(logs, 'transcript_full.jsonl')
@@ -152,18 +155,18 @@ async function fixture(t, options = {}) {
   writeFileSync(binary, `#!/bin/sh\nexec '${process.execPath}' '${FAKE}' '${home}' "$@"\n`)
   chmodSync(binary, 0o700)
   const node = await startFakeNode(t)
-  const runtimeOptions = { home, agyDir: config, agyBin: binary, socketPath: node.path, log: () => {} }
+  const runtimeOptions = { home, agyDir: options.ultra ? undefined : config, agyBin: binary, socketPath: node.path, log: () => {} }
   let runtime = createAgyRuntime(runtimeOptions)
   t.after(async () => { await runtime.stop(); db.close(); rmSync(home, { recursive: true, force: true }) })
   runtime.start()
   await node.ready
-  const row = () => node.last('runtime.sessions')?.sessions.find((entry) => entry.session_id === SESSION)
+  const row = () => node.last('runtime.sessions')?.sessions.find((entry) => entry.session_id === sessionId)
   await until('session listed', row)
   const calls = () => readFileSync(join(home, 'calls.jsonl'), 'utf8').split('\n').filter(Boolean).map(JSON.parse)
-  const items = () => node.peer.call('session.items', { session_id: SESSION })
+  const items = () => node.peer.call('session.items', { session_id: sessionId })
   const refresh = async () => {
     const before = node.all('runtime.sessions').length
-    await node.peer.call('session.rename', { session_id: SESSION, title: 'Refreshed' })
+    await node.peer.call('session.rename', { session_id: sessionId, title: 'Refreshed' })
     await until('inventory refreshed', () => node.all('runtime.sessions').length > before)
   }
   const restart = async () => {
@@ -238,13 +241,14 @@ test('a rejected ACP prompt publishes its failure through the normal session row
   assert.equal(row().turn_error, undefined)
 })
 
-test('live retry attempts stay silent while running and append cleanly on recovery or terminal failure', async (t) => {
-  const { node, row, items, write, state, refresh } = await fixture(t, { rpcError: 'unused' })
+for (const ultra of [false, true]) test(`agy-${ultra ? 'ultra' : 'pro'} live retries stay out of the transcript until terminal failure`, async (t) => {
+  const sessionId = ultra ? `agy-ultra-${RAW}` : SESSION
+  const { node, row, items, write, state, refresh } = await fixture(t, { ultra, rpcError: 'unused' })
   const a1 = { step_index: 1, source: 'SYSTEM', type: 'ERROR_MESSAGE', status: 'DONE', created_at: '2026-01-02T12:00:05Z', error: 'API error (attempt 1): request failed: write: broken pipe' }
   const a2 = { step_index: 2, source: 'SYSTEM', type: 'ERROR_MESSAGE', status: 'DONE', created_at: '2026-01-02T12:00:10Z', error: 'API error (attempt 2): request failed: write: broken pipe' }
   const ok = { step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-01-02T12:00:15Z', content: 'Recovered cleanly.' }
 
-  await node.peer.call('session.watch', { session_id: SESSION, watching: true })
+  await node.peer.call('session.watch', { session_id: sessionId, watching: true })
   const pushesBefore = node.all('session.items').length
 
   // Turn is running and hits two transient retries: no error items are pushed and to_seq does not advance.
@@ -258,10 +262,18 @@ test('live retry attempts stay silent while running and append cleanly on recove
   assert.deepEqual(during.items.map((it) => it.text), [input.content])
   assert.equal(node.all('session.items').length, pushesBefore)
 
+  await until('live retry', () => node.all('session.live').at(-1)?.live?.retry_attempt === 2)
+  const retry = node.all('session.live').at(-1)
+  assert.equal(retry.session_id, sessionId)
+  assert.equal(retry.live.retry_error, 'network')
+  assert.equal(retry.live.retry_max, undefined)
+  assert.ok(!JSON.stringify(retry).includes('broken pipe'))
+
   // Recovery appends only the planner response with no history rewrite.
   write([input, a1, a2, ok])
   state(4, 'CASCADE_RUN_STATUS_IDLE')
   await until('recovered reply pushed', () => node.all('session.items').length > pushesBefore)
+  assert.equal(node.all('session.live').at(-1).live, null)
   const recPush = node.all('session.items').at(-1)
   assert.equal(recPush.from_seq, 1)
   assert.equal(recPush.to_seq, 4)
@@ -279,6 +291,7 @@ test('live retry attempts stay silent while running and append cleanly on recove
   const pushesBeforeIdle = node.all('session.items').length
   state(7, 'CASCADE_RUN_STATUS_IDLE')
   await until('terminal failure pushed once idle', () => node.all('session.items').length > pushesBeforeIdle)
+  assert.equal(node.all('session.live').at(-1).live, null)
   const failPush = node.all('session.items').at(-1)
   assert.equal(failPush.from_seq, 5)
   assert.equal(failPush.to_seq, 7)

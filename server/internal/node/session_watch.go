@@ -132,6 +132,7 @@ func (n *Node) watchFor(parent context.Context, id string, since int) error {
 	}
 	ctx, cancel := context.WithCancel(parent)
 	w := &watch{cancel: cancel, ctx: ctx, parent: parent, id: id, f: f, dbHistory: dbHistory}
+	p := n.procs[id]
 	n.watches[id] = w
 	if !n.pumping {
 		n.pumping = true
@@ -139,6 +140,9 @@ func (n *Node) watchFor(parent context.Context, id string, since int) error {
 	}
 	n.mu.Unlock()
 	context.AfterFunc(ctx, func() { n.watchEnded(w) })
+	if p != nil {
+		n.replayRetry(p)
+	}
 
 	// Catch up on lines appended after the hub's last seen seq, then stream. Without a seq (the hub has not seen this
 	// session since it started) the lines this Refresh appends still go out — the watch pump only pushes what

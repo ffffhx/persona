@@ -325,7 +325,7 @@ func (h *Manager) approve(ctx context.Context, by asker, tool, summary string, i
 // card that asked.
 func (h *Manager) approveCard(ctx context.Context, by asker, tool, summary string, input json.RawMessage) (proto.Resolution, string) {
 	ix := proto.Interaction{
-		ID: "ix_" + randomHex(6), MachineID: by.machine, SessionID: by.session, Kind: proto.IxPermission, ToolName: tool, Summary: summary,
+		ID: "ix_" + randomHex(6), MachineID: by.machine, SessionID: by.session, ApprovalTarget: "phone", ApprovalCanCancel: true, Kind: proto.IxPermission, ToolName: tool, Summary: summary,
 		ToolInput: input, SessionTitle: "Persona", Cwd: h.askerCwd(by), CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(15 * time.Minute).UTC(),
 	}
 	r, _ := h.waitInteraction(ctx, ix)

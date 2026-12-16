@@ -66,6 +66,7 @@ const assistantAllowedTools = "mcp__persona"
 const assistantBuiltinTools = "Bash,Read,Write,Edit,Monitor,Skill,Agent,ListAgents,SendMessage,TaskStop,WebFetch,WebSearch,ToolSearch"
 
 type assistantProc struct {
+	retry    assistantRetry
 	id       string
 	agent    string // "claude" (stream-json) or "codex" (app-server, assistant_codex.go)
 	cx       *codexConn
@@ -1000,6 +1001,7 @@ func (n *Node) storedCwd(stored string) string {
 // The structured messages themselves come from the transcript, like every other session.
 func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 	started := n
+	defer func() { p.ownerOr(started).setRetry(p, nil) }()
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
 	// While a line is handled (a result's transcript refresh and pushes can take a while), the ones behind it wait in
@@ -1020,15 +1022,18 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 		}
 		p.printed()
 		var ev struct {
-			Type     string                   `json:"type"`
-			Subtype  string                   `json:"subtype"`
-			Tasks    json.RawMessage          `json:"tasks"`
-			Tools    []string                 `json:"tools"`
-			Version  string                   `json:"claude_code_version"`
-			Response assistantControlResponse `json:"response"`
-			Command  string                   `json:"command_uuid"` // command_lifecycle: the user message it is about
-			State    string                   `json:"state"`        // and what became of it (assistant_queue.go)
-			Event    struct {
+			Type       string                   `json:"type"`
+			Subtype    string                   `json:"subtype"`
+			Attempt    int                      `json:"attempt"`
+			MaxRetries int                      `json:"max_retries"`
+			RetryError json.RawMessage          `json:"error"`
+			Tasks      json.RawMessage          `json:"tasks"`
+			Tools      []string                 `json:"tools"`
+			Version    string                   `json:"claude_code_version"`
+			Response   assistantControlResponse `json:"response"`
+			Command    string                   `json:"command_uuid"` // command_lifecycle: the user message it is about
+			State      string                   `json:"state"`        // and what became of it (assistant_queue.go)
+			Event      struct {
 				Type  string `json:"type"`
 				Delta struct {
 					Type string `json:"type"`
@@ -1066,6 +1071,15 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 			// That is no start, so the send starts the conversation again as before (awaitStart), and no turn of the
 			// conversation's: it neither fails the conversation's turn nor starts a recovery.
 			continue
+		}
+		if ev.ParentToolUseID == nil || *ev.ParentToolUseID == "" {
+			switch {
+			case ev.Type == "system" && ev.Subtype == "api_retry":
+				n.setRetry(p, &proto.SessionLive{Retrying: true, RetryAttempt: max(0, ev.Attempt), RetryMax: max(0, ev.MaxRetries), RetryError: retryCategory(string(ev.RetryError))})
+			case ev.Type == "result" || ev.Type == "assistant" || ev.Type == "system" && ev.Subtype == "init" ||
+				ev.Type == "stream_event" && (ev.Event.Type == "message_start" || ev.Event.Type == "content_block_delta"):
+				n.setRetry(p, nil)
+			}
 		}
 		switch ev.Type {
 		case "system":

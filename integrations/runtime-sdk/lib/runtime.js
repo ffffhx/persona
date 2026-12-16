@@ -39,4 +39,7 @@ async callTool(params, { signal } = {}) {
   if (params.assistant) call.assistant = true;
   return p.call("mcp.call", call, { timeoutMs: 0, signal });
 },
+live(sessionId, live) {
+  if (watched.has(sessionId)) peer?.notify('session.live', { session_id: sessionId, live })
+},
 busy:()=>[...pending.values()].some(n=>n>0),async fetchPackage(name){name=wirePackageName(name);const p=peer;if(!p)throw new Error("not connected to the node");return p.call("runtime.package",{name},{timeoutMs:6e4})},pushNow:pushSessions}}function sleep(ms,signal){return new Promise((resolve,reject)=>{const t=setTimeout(resolve,ms);signal?.addEventListener("abort",()=>{clearTimeout(t),reject(signal.reason??new Error("aborted"))},{once:!0})})}export{DEFAULT_LISTEN_PATH,PROTOCOL,createRuntime,defaultSocketPath};

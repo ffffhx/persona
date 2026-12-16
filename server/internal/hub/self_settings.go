@@ -116,7 +116,7 @@ func (h *Hub) toolPersonaSettings(ctx context.Context, from string, m *Machine, 
 		return change.summary, nil // nothing to change
 	}
 	shown, _ := json.Marshal(map[string]string{"setting": s.title, "action": a.Action})
-	ix := proto.Interaction{ID: "ix_" + randomHex(6), MachineID: m.cfg.ID, SessionID: sessionID, Kind: proto.IxPermission,
+	ix := proto.Interaction{ID: "ix_" + randomHex(6), MachineID: m.cfg.ID, SessionID: sessionID, ApprovalTarget: "phone", ApprovalCanCancel: true, Kind: proto.IxPermission,
 		ToolName: "persona_settings", Summary: change.summary, ToolInput: shown, Fields: change.fields, SessionTitle: "Persona",
 		CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(15 * time.Minute).UTC()}
 	original := *change

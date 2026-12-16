@@ -15,6 +15,7 @@ var codexLineMax = 64 * 1024 * 1024
 
 // read handles everything the app-server writes: responses, notifications, and requests to us (approvals…).
 func (c *codexConn) read(r io.Reader) {
+	defer func() { c.p.ownerOr(c.n).setRetry(c.p, nil) }()
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), codexLineMax)
 	for sc.Scan() {
@@ -99,10 +100,26 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 		return
 	}
 	c.mu.Lock()
-	thread := c.threadID
+	thread, turn := c.threadID, c.turnID
 	c.mu.Unlock()
 	if ev.ThreadID != "" && thread != "" && ev.ThreadID != thread {
 		return // a subagent's thread: its items are in the main rollout's events anyway
+	}
+	if ev.TurnID == "" || ev.TurnID == turn {
+		switch method {
+		case "error":
+			if ev.WillRetry {
+				n.setRetry(p, &proto.SessionLive{Retrying: true, TurnID: turn})
+			} else {
+				n.setRetry(p, nil)
+			}
+		case "turn/started", "item/started", "item/agentMessage/delta", "item/reasoning/textDelta", "item/reasoning/summaryTextDelta", "item/completed":
+			n.setRetry(p, nil)
+		case "turn/completed":
+			if ev.Turn.ID == turn {
+				n.setRetry(p, nil)
+			}
+		}
 	}
 	switch method {
 	case "thread/settings/updated":

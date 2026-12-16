@@ -1,4 +1,7 @@
 {
+  "approval_mail_send": "メールを送信",
+  "secret_run": "パスワードで実行",
+  "larkx_send": "Lark グループに送信",
   "computer_run": "コンピュータの操作",
   "computer_state": "コンピュータの閲覧",
   "browser_run": "ブラウザのスクリプト",

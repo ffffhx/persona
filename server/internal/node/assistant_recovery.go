@@ -271,6 +271,7 @@ func (n *Node) cancelAssistantRecovery(id string) {
 	p := n.procs[id]
 	n.mu.Unlock()
 	if held && p != nil {
+		n.setRetry(p, nil)
 		p.mu.Lock()
 		p.busy = false
 		p.mu.Unlock()
@@ -450,6 +451,10 @@ func (n *Node) recoverAssistantResultFor(p *assistantProc, expected *assistantTu
 	p.mu.Lock()
 	p.busy = true // before the goroutine can finish: the caller must never overwrite an already-published final idle
 	p.mu.Unlock()
+	if same {
+		// A real node-initiated resend. Its provider did not report an attempt number.
+		n.setRetry(p, &proto.SessionLive{Retrying: true})
+	}
 	go func() {
 		defer func() {
 			n.mu.Lock()
@@ -677,6 +682,7 @@ func (n *Node) finishAssistantRecovery(p *assistantProc, r *assistantTurnRecover
 		n.recordRecoveryExhausted(p.id, ModelRecoveryReason(r.lastResult), r.lastReset, r.triedOrder)
 	}
 	if current {
+		n.setRetry(p, nil)
 		p.mu.Lock()
 		p.busy = false
 		p.lastActive = time.Now()

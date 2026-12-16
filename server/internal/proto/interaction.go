@@ -147,6 +147,10 @@ type Interaction struct {
 	// cards: the extensions' tools, persona_settings…), so the apps offer only Allow and Deny. Absent (an older manager,
 	// and Agents sessions' cards, whose agent keeps it itself) the apps keep their own rule.
 	AlwaysHonored *bool `json:"always_honored,omitempty"`
+	// ApprovalTarget names an offered approval surface, not the device currently online.
+	ApprovalTarget string `json:"approval_target,omitempty"`
+	// ApprovalCanCancel means the target can decline without executing. Independent of question cancellation.
+	ApprovalCanCancel bool `json:"approval_can_cancel,omitempty"`
 	// ToolTitle is the tool's name for people in the user's language ("iPhone control" for iphone_do), set by the
 	// manager on its own tools' cards and on a node's card for one of Persona's own MCP tools ("Report to supervisor ·
 	// Done", #4966); the apps name the tool with it, else with ToolName as before.

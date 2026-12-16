@@ -213,7 +213,27 @@ export function cleanGenericOutput(content) {
   return content
 }
 
-const RETRY_ATTEMPT_RE = /^(?:API Error:\s*)?API error \(attempt \d+\):/i
+const RETRY_ATTEMPT_RE = /^(?:API Error:\s*)?API error \(attempt (\d+)\):/i
+
+// The native transcript is authoritative. Do not infer retries from a quiet ACP connection
+// or from a terminal transport error. Never copy provider text into a status event.
+export function currentRetry(steps, base = -1) {
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const step = steps[i]
+    if ((step.step_index ?? i) <= base || isExplicitUserInput(step) || ['PLANNER_RESPONSE', 'GENERIC'].includes(step.type)) break
+    if (step.type !== 'ERROR_MESSAGE') continue
+    const text = String(step.error || step.content || '').trim()
+    const match = RETRY_ATTEMPT_RE.exec(text)
+    if (!match) break
+    const attempt = Number(match[1])
+    const network = /\b(?:broken pipe|connection reset|connection refused|ECONNRESET|network is unreachable|unexpected EOF|request failed: EOF)\b/i.test(text)
+    return {
+      key: [step.step_index ?? i, step.created_at, match[1]].join('/'),
+      live: { retrying: true, ...(Number.isSafeInteger(attempt) && attempt > 0 ? { retry_attempt: attempt } : {}),
+        ...(network ? { retry_error: 'network' } : {}) },
+    }
+  }
+}
 
 function isExplicitUserInput(step) {
   return step?.type === 'USER_INPUT' && (!step.source || step.source === 'USER_EXPLICIT')
