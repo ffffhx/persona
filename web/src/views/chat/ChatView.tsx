@@ -1,4 +1,5 @@
 // One conversation: an agent in herdr on one of your computers, or a Persona assistant conversation.
+import type { SegmentWindow } from "./segment-window";
 import { useAssistantIdentity } from "../../lib/assistant-identity";
 import { useAssistantTitle, useManagerOffline } from "../ManagerParts";
 import { LinkManager, useShownManager } from "../../lib/manager-choice";
@@ -201,6 +202,7 @@ const NO_PLACES = new Map<string, ChildPlace[]>();
 const NO_SUBAGENTS: Subagent[] = [];
 // no fine pointer: the rail draws nothing, so its ticks are not read
 const NO_RAIL_TICKS: NavRailTick[] = [];
+const cssOnly = () => () => {};
 /** Going to a search hit: how long the rows that hold it get to open before the line it is on stands in, when to give
  *  up, and how long it stays lit (Android: 3 s). */
 const FIND_MS = 400;
@@ -986,7 +988,6 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
       before.current = null;
     }
   }, []);
-  const watchSegment = useCallback(() => () => {}, []);
 
   const tryRestoreKept = useCallback((el: HTMLDivElement): boolean => {
     const place = kept.current.place;
@@ -1549,7 +1550,16 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
   // is drawn) can stop a fling there.
   const touch = useMedia(NO_HOVER);
   const drawnLast = useMemo(() => new Set(lines.filter((l) => l.kind === "segment").slice(-2).map((l) => l.id)), [lines]);
-  const offscreen = (line: ChatLine) => (!touch && line.kind === "segment" && !line.live && !drawnLast.has(line.id) ? watchSegment : undefined);
+  // Leave short and medium chats (including image and plan-card state) mounted.
+  const longChat = lines.length > 256 && !touch;
+  const [windowed, setWindowed] = useState<SegmentWindow>();
+  useEffect(() => {
+    if (!longChat || !scrollEl) return;
+    const ctl = new AbortController();
+    void import("./segment-window").then(m => m.segmentWindow(scrollEl, ctl.signal, setWindowed), () => {});
+    return () => ctl.abort();
+  }, [longChat, scrollEl]);
+  const offscreen = (line: ChatLine) => (!touch && line.kind === "segment" && !line.live && !drawnLast.has(line.id) ? windowed?.watch ?? cssOnly : undefined);
   const linesNow = useRef(lines);
   linesNow.current = lines;
   const limitOn = limitLine ? lines.reduce((id, line) => (line.kind === "apiError" ? line.id : id), "") : "";
@@ -1807,6 +1817,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
     const sc = scroller.current;
     if (!sc) return;
     follow(false);
+    windowed?.reveal(lineElement(sc, lineOfItem(linesNow.current, trNow.current.items, itemId)));
     revealItem(ctx.scope, itemId);
     const run = ++going.current;
     void untilStill<HTMLElement>({
@@ -1836,7 +1847,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
       ring.setAttribute("data-search-hit", "");
       lit.current = { el: ring, timer: window.setTimeout(unlight, HIT_MS) };
     });
-  }, [ctx.scope, scroller, follow, setScroll, unlight, land]);
+  }, [ctx.scope, scroller, follow, setScroll, unlight, land, windowed]);
   // the work the hub folded, fetched for the search while it is open (useFoldSearch, #6281): a hit in it opens its fold
   // into the chat first, as "Jump to the step" does (jump.ts seekCall)
   const folds = useFoldSearch(mid, sid, tr.history, earlier.liveItems, search.open);

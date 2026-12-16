@@ -58,6 +58,19 @@ function outsidePage(have: Item[], page: Item[], history?: string): Item[] {
   return have.filter((i) => i.seq < first || i.seq > last);
 }
 
+// Older AGY runtimes resend the entire export on a live revision. Limit it
+// before it reaches the in-flight read, feed cache or React. Like the SDK,
+// count text + images of one prompt once and never split a native step.
+function replayTail(items: Item[]) {
+  let start = items.length, turns = 0;
+  while (start && items.length - start < 500 && turns < 2) {
+    const item = items[--start];
+    if (item.role === "user" && (item.kind === "text" || item.kind === "image")) turns++;
+    while (start && items[start - 1].seq === item.seq) start--;
+  }
+  return start ? items.slice(start) : items;
+}
+
 export interface Transcript {
   items: Item[];
   /** Identity of the currently loaded history, independent of how many earlier pages are visible. */
@@ -467,15 +480,21 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
       if (e.history) history.current = e.history;
       if (!ready && e.history) pendingHistory = e.history;
       if (refused) endRefused(); // the watch brings the chat its first read could not
-      if (e.has_more !== undefined || (e.from_seq === 0 && e.history?.startsWith("agy:"))) {
+      const reset = e.from_seq === 0 && e.history?.startsWith("agy:");
+      if (reset && e.items?.length && !e.more_after && e.has_more === undefined) {
+        const tail = replayTail(e.items);
+        if (tail !== e.items) e = { ...e, items: tail, has_more: true };
+      }
+      if (e.has_more !== undefined || reset) {
         // The replay of a subscribe without since_seq (the first read failed/refused, or a send reconcile) stands in for
         // that page without wiping already-loaded contiguous older turns. AGY also replays from zero on a rewrite.
-        latestMore = e.has_more ?? latestMore;
         setError("");
         const fresh = e.items ?? [];
         const nextFloor = fresh.length ? fresh[0].seq : Infinity;
         const cur = ready ? itemsRef.current : (cached?.items ?? []);
-        const skips = fresh.length > 0 && fresh[0].seq > (cur.at(-1)?.seq ?? Infinity);
+        const skips = fresh.length > 0 && nextFloor > (cur.at(-1)?.seq ?? Infinity) + (reset ? 1 : 0);
+        // A bounded runtime reset omits has_more. A gap now belongs to pagination.
+        latestMore = e.has_more ?? (skips || latestMore);
         const hadOlder = !skips && Number.isFinite(nextFloor) && cur.some((i) => i.seq < nextFloor);
         if (skips) disownReads();
         setHasMore((prev) => (hadOlder ? prev : latestMore));

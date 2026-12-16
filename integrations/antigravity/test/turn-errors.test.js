@@ -298,3 +298,25 @@ for (const ultra of [false, true]) test(`agy-${ultra ? 'ultra' : 'pro'} live ret
   assert.deepEqual(failPush.items.map((it) => it.text), [`API Error: ${b2.error}`])
   await until('row turn_error reflects final attempt', () => row()?.turn_error === b2.error)
 })
+
+for (const ultra of [false, true]) test(`agy-${ultra ? 'ultra' : 'pro'} bounds reset pushes without cutting stored history`, async (t) => {
+  const session_id = ultra ? `agy-ultra-${RAW}` : SESSION
+  const { node, write, state } = await fixture(t, { ultra, rpcError: 'unused' })
+  const steps = Array.from({ length: 601 }, (_, step_index) => ({ ...input, step_index, content: `Prompt ${step_index}` }))
+  state(601)
+  write(steps)
+  await node.peer.call('session.watch', { session_id, watching: true })
+  // The native summary temporarily clips the export, changing its history tag.
+  state(600)
+  await until('cut tail pushed', () => node.last('session.items')?.to_seq === 600)
+  const reset = node.last('session.items')
+  assert.equal(reset.from_seq, 0)
+  assert.match(reset.history, /:cut:600$/)
+  assert.deepEqual(reset.items.map(i => i.seq), [599, 600])
+  const earlier = await node.peer.call('session.items', { session_id, before_seq: 599, turns: 2 })
+  assert.equal(earlier.has_more, true)
+  assert.deepEqual(earlier.items.map(i => i.seq), [597, 598])
+  state(601)
+  await until('restored tail pushed', () => node.last('session.items')?.to_seq === 601)
+  assert.deepEqual(node.last('session.items').items.map(i => i.seq), [600, 601])
+})

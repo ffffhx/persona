@@ -77,6 +77,47 @@ describe("main conversation first-screen cache", () => {
   const second = { ...exported, id: "13@cccccccccccccccccccc#0", seq: 13, client_msg_id: "send-2" };
   const users = () => chatLines(shown.items, { live: true }).flatMap((line) => line.kind === "segment" && line.seg.user ? [line.seg.user.id] : []);
 
+  it.each([true, false])("bounds an old AGY full replay, including before the first HTTP page (%s)", async (early) => {
+    const old = Array.from({ length: 1000 }, (_, n) => item("u" + n, n + 1, "Question", "user"));
+    const q = item("new", 1001, "New question", "user");
+    const img: Item = { ...q, id: "photo", kind: "image" };
+    const result: Item = { ...item("tool", 1002), role: "user", kind: "tool_result" };
+    const tail = [q, img, result, item("last", 1003, "Last", "user")];
+    const page = { items: old.slice(-3), history: base, has_more: true, to_seq: 1000 };
+    render();
+    if (!early) await answer(page);
+    push({ history: base, from_seq: 0, items: [...old, ...tail], to_seq: 1003 });
+    if (early) await answer(page);
+    expect(ids()).toEqual([...page.items, ...tail].map(i => i.id));
+    expect(readFeedCache(scope)?.items).toEqual(tail);
+    expect(shown.hasMore).toBe(true);
+    expect(Math.max(...renders.map(r => r.ids.length))).toBe(7);
+    act(() => { void shown.loadEarlier(); });
+    expect(calls[0].path).toContain("before_seq=998");
+  });
+
+  it("keeps a complete step at the limit of a replay without user prompts", async () => {
+    render();
+    await answer({ items: [], history: base });
+    const items = Array.from({ length: 502 }, (_, n) => item("a" + n, Math.max(1, n)));
+    items[2].seq = 1;
+    push({ history: base, from_seq: 0, items, to_seq: 501 });
+    expect(shown.items).toHaveLength(502);
+    push({ history: base, from_seq: 0, items: [...items, item("end", 502)], to_seq: 502 });
+    expect(shown.items.at(-1)?.id).toBe("end");
+    expect(shown.hasMore).toBe(false); // the loaded start is still present
+  });
+
+  it("allows paging across a gap in a bounded AGY reset without has_more", async () => {
+    render();
+    await answer({ history: base, items: [item("first", 1)], has_more: false, to_seq: 1 });
+    push({ history: base, from_seq: 0, items: [item("last", 20)], to_seq: 20 });
+    expect(ids()).toEqual(["last"]);
+    expect(shown.hasMore).toBe(true);
+    act(() => { void shown.loadEarlier(); });
+    expect(calls[0].path).toContain("before_seq=20");
+  });
+
   it("replaces the AGY live subscribe replay when the in-flight tail read already has the native step", async () => {
     render();
     await answer({ items: saved().items, history: base, to_seq: 11 });

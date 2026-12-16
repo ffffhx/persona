@@ -22,7 +22,10 @@ function Probe({ seq, id = "fold:t2", on = true }: { seq: number; id?: string; o
   result = useFoldSearch("m", "s", "history", [fold], on);
   return null;
 }
-const render = (seq: number, id?: string, on = true) => act(() => root.render(<Probe seq={seq} id={id} on={on} />));
+const render = async (seq: number, id?: string, on = true) => {
+  act(() => root.render(<Probe seq={seq} id={id} on={on} />));
+  await act(async () => { await vi.dynamicImportSettled(); });
+};
 const flush = async () => { for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); }); };
 const answer = async (index: number, items: Item[]) => act(async () => calls.splice(index, 1)[0].resolve({ items }));
 const reject = async () => act(async () => calls.shift()!.reject(new Error("offline")));
@@ -37,6 +40,13 @@ afterEach(() => {
 });
 
 describe("folded search ranges", () => {
+  it("does not read folded history when search closes while loading the module", async () => {
+    act(() => root.render(<Probe seq={4} />));
+    await render(4, undefined, false);
+    expect(requested).toHaveLength(0);
+    expect(result.loading).toBe(false);
+  });
+
   it("refetches when through_seq or through_id grows and does not double-charge the old items", async () => {
     await render(4);
     await answer(0, [item("old", 3, "OldNeedle")]);

@@ -1300,7 +1300,17 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     const prevSeq = lastPushedSeq.get(pid) ?? 0
     const rewritten = lastPushedHistory.has(pid) && lastPushedHistory.get(pid) !== history
     if (rewritten || toSeq > prevSeq) {
-      const deltaItems = rewritten ? allItems : allItems.filter((it) => it.seq > prevSeq)
+      // Each live revision changes history. A reset asks subscribers to reconcile
+      // the tail, not to render the entire export. Match the two-turn HTTP read,
+      // with the SDK's sequence-aligned limit for exceptionally long tool runs.
+      let deltaItems
+      if (rewritten) {
+        const span = { history, toSeq }
+        const tail = allItems.length > 500 ? page(allItems, { limit: 500 }, span).items : allItems
+        deltaItems = page(tail, { turns: 2 }, span).items
+      } else {
+        deltaItems = allItems.filter((it) => it.seq > prevSeq)
+      }
       lastPushedSeq.set(pid, toSeq)
       lastPushedHistory.set(pid, history)
       const change = {

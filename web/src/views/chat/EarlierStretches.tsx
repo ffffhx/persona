@@ -7,6 +7,7 @@
 // own session's lines, built apart (no exchange crosses a switch; each later stretch opens with its switch divider),
 // drawn above the live one. Their messages keep Copy; nothing goes to the composer, and nothing rewinds, branches or
 // forwards from them: they belong to a session the conversation has left.
+import type { WatchSegment } from "./segment-window";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, errorText, sessionPath } from "../../lib/api";
 import { planStretches, sameItems, splitStretches, stretchWindows, type StretchSource } from "../../lib/engine-stretches";
@@ -30,7 +31,7 @@ const PAGE = "turns=2&fold_work=1&lazy_images=1";
 const RETRY_MS = 3000;
 const RETRY_MAX_MS = 30_000;
 
-type Offscreen = (line: ChatLine) => ((section: HTMLElement) => () => void) | undefined;
+type Offscreen = (line: ChatLine) => WatchSegment | undefined;
 
 interface Store {
   items: Item[];

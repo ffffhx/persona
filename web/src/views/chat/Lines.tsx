@@ -1,4 +1,5 @@
 // Transcript notices, recaps and model errors. Background continuation belongs to the normal execution summary.
+import type { WatchSegment } from "./segment-window";
 import { memo, Suspense, useMemo, useState } from "react";
 import { lineItemIds } from "../../lib/chat-search";
 import { useChatContext } from "./chat-context";
@@ -45,7 +46,7 @@ export interface LineProps {
   /** Inside an opened supervision trace, show complete injected inputs. */
   trace?: boolean;
   /** A finished exchange before the last two may skip drawing off screen (SegmentView `offscreen`). */
-  offscreen?: (section: HTMLElement) => () => void;
+  offscreen?: WatchSegment;
   /** The chat's last exchange while the chat is still at work (SegmentView `busy`). */
   busy?: boolean;
 }

@@ -1,12 +1,10 @@
 // Search in chat's folded work (#6281, docs/design/proposals/assistant-search.md section 8): while the panel is open, the
-// steps of the folds loaded in the chat are fetched (lib/chat-search.ts fetchFoldsForSearch, the pages a fold's own
+// steps of the folds loaded in the chat are fetched (lib/fold-search.ts fetchFoldsForSearch, the pages a fold's own
 // opening reads) and searched with the rest. Kept apart from the transcript: putting them in it would open the folds
 // (useTranscript's apply), which only going to a hit does. Kept while the chat stays the same (session and history);
 // a later go fetches only the folds not in yet, within what is left of the budget.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, sessionPath } from "../../lib/api";
-import { fetchFoldsForSearch, FOLD_SEARCH_BUDGET, foldItemsSize } from "../../lib/chat-search";
-import type { Item, ItemsPage } from "../../lib/types";
+import type { Item } from "../../lib/types";
 
 export interface FoldSearch {
   /** The fetched folds' steps. */
@@ -28,20 +26,6 @@ interface Cache {
 
 const NO_ITEMS: Item[] = [];
 
-/** A fold's steps, page by page (useTranscript's expandFold reads the same). */
-async function loadFold(mid: string, sid: string, fold: Item): Promise<Item[]> {
-  const through = fold.fold!.through_seq;
-  let from = fold.seq;
-  const out: Item[] = [];
-  for (let n = 0; n < 20; n++) {
-    const p = await api<ItemsPage>(`${sessionPath(mid, sid)}/items?from_seq=${from}&through_seq=${through}&lazy_images=1`);
-    out.push(...(p.items ?? []));
-    if (!p.more || !p.items?.length) break;
-    from = p.items[p.items.length - 1].seq + 1;
-  }
-  return out;
-}
-
 export function useFoldSearch(mid: string, sid: string, history: string | undefined, items: Item[], on: boolean): FoldSearch {
   const key = `${mid}/${sid}/${history ?? ""}`;
   const cache = useRef<Cache>({ key, fetched: new Map(), spent: 0, partial: false });
@@ -61,7 +45,7 @@ export function useFoldSearch(mid: string, sid: string, history: string | undefi
     if (!wanted.length) return;
     let stop = false;
     setLoading(true);
-    void fetchFoldsForSearch({
+    void import("../../lib/fold-search").then(({ fetchFoldsForSearch, loadFold, FOLD_SEARCH_BUDGET, foldItemsSize }) => fetchFoldsForSearch({
       folds: wanted,
       load: (f) => loadFold(mid, sid, f),
       stopped: () => stop || cache.current !== own,
@@ -72,7 +56,7 @@ export function useFoldSearch(mid: string, sid: string, history: string | undefi
         own.spent = Math.max(0, own.spent + foldItemsSize(its) - foldItemsSize(before?.items ?? []));
         setVersion((v) => v + 1);
       },
-    }).then((r) => {
+    }), () => ({ stopped: stop, failed: wanted.length, capped: false })).then((r) => {
       if (r.stopped) return;
       own.partial = r.failed > 0 || r.capped;
       setLoading(false);

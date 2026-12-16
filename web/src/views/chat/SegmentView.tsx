@@ -1,3 +1,4 @@
+import type { WatchSegment } from "./segment-window";
 import { type CSSProperties, Fragment, lazy, memo, type ReactNode, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { clock } from "../../lib/format";
 import { stripCloseout } from "../../lib/closeout";
@@ -383,7 +384,7 @@ export const SegmentView = memo(function SegmentView({
   trace?: boolean;
   /** A finished exchange before the last two: off screen it is not drawn (the `seg-cv` class), and the chat watches its
    *  height through this (ChatView `watchSegment`, returning the unwatch) to keep the view still when it changes. */
-  offscreen?: (section: HTMLElement) => () => void;
+  offscreen?: WatchSegment;
   /** The chat's last exchange while the chat is still at work (working, a message of yours on its way or being
    *  answered): drawn finished for a moment when a send drops the live line, its words get no reply bar yet, so the
    *  bar does not come and go (#5314). */
@@ -444,9 +445,11 @@ export const SegmentView = memo(function SegmentView({
   const liveRow = working && <WorkGroup g={{ kind: "group", id: `work-live-${seg.id}`, children: [], live: true, startedAt: Date.parse(turnStart ?? "") || undefined }} p={p} />;
   const imageStrip = images.length > 0 && <TurnImages images={images} mid={mid} sid={sid} cwd={getSession(mid, sid)?.cwd} />;
   const box = useRef<HTMLElement>(null);
+  const [height, setHeight] = useState(0);
   useLayoutEffect(() => {
     const el = box.current;
-    return offscreen && el ? offscreen(el) : undefined;
+    setHeight(0);
+    return offscreen && el ? offscreen(el, setHeight) : undefined;
   }, [offscreen]);
   const divided = Boolean(seg.modelChange);
   // the files this finished Agent exchange changed (cindy's TurnChangesCard): its own edits, never a Persona
@@ -464,25 +467,28 @@ export const SegmentView = memo(function SegmentView({
   const usageMs = groups.length === 1 ? groups[0].durationMs : undefined;
   const switched = Boolean(seg.engineSwitch);
   const guess = useMemo(() => (offscreen ? ({ "--seg-est": `${segmentHeight(seg.user, nodes, divided, switched) + (changes ? 12 + turnChangesHeight(changes) : 0) + (sourced ? 14 + SOURCES_HEIGHT : 0)}px` } as CSSProperties) : undefined), [offscreen, seg.user, nodes, divided, switched, changes, sourced]);
+  const parked = offscreen && height > 0;
   return (
-    <section ref={box} className={offscreen ? "seg-cv flex flex-col gap-3.5" : "flex flex-col gap-3.5"} style={guess} data-segment>
-      {/* the first message the conversation's new engine got (#5054): the switch divider above it, the user's words below */}
-      {seg.engineSwitch && <EngineSwitchDivider sw={seg.engineSwitch} id={seg.id} item={switchItem(seg)} mid={mid} sid={sid} />}
-      {trace && seg.user?.rawInput && !seg.user.promptHidden && !seg.user.sourceInTrace ? <RawInjectedInput items={seg.user.rawInput} mid={mid} sid={sid} /> : seg.user && (seg.user.source ? <SourceMessage msg={seg.user} mid={mid} sid={sid} /> : seg.user.injected ? <InjectedHint msg={seg.user} sid={sid} /> : seg.user.parts ? <MergedBubble msg={seg.user} mid={mid} sid={sid} /> : seg.user.from ? <PeerMessage msg={seg.user} /> : isLoopTick(seg.user) ? <LoopTick msg={seg.user} /> : <UserBubble msg={seg.user} mid={mid} sid={sid} />)}
-      {/* the reply below came from another model than the one before it (cindy: after the message that started it) */}
-      {seg.modelChange && <ModelChangeDivider from={seg.modelChange.from} to={seg.modelChange.to} />}
-      {/* Work stays collapsed above the single latest-text slot. */}
-      {live && <Fragment key="before-words">{beforeWords}</Fragment>}
-      <WorkNodes nodes={visibleWork} p={p} live={live} fade />
-      {/* working with no run of steps going (its words just came, or nothing yet): the live group still shows, under an
-          agent's live words while they are there (batchedWords) */}
-      {streaming === undefined && liveRow}
-      {imageStrip}
-      {!live && <Fragment key="before-words">{beforeWords}</Fragment>}
-      {streaming !== undefined && liveRow}
-      {(latestItem || streaming !== undefined) && !onlyCloseout && <div key="latest-text" data-latest-text><LatestAnswer item={latestItem} streaming={streaming} mid={mid} sid={sid} noCloseout={noCloseout || undefined} done={(!live && !busy) || undefined} cut={(!live && seg.cut) || undefined} usage={usage} usageMs={usageMs} /></div>}
-      {sourced && <Suspense key="turn-sources" fallback={null}><TurnSources steps={own} /></Suspense>}
-      {changes && <TurnChanges key="turn-changes" changes={changes} mid={mid} sid={sid} cwd={cwd} />}
+    <section ref={box} className={offscreen ? "seg-cv flex flex-col gap-3.5" : "flex flex-col gap-3.5"} style={parked ? { ...guess, height } : guess} data-segment>
+      {parked ? null : <>
+        {/* the first message the conversation's new engine got (#5054): the switch divider above it, the user's words below */}
+        {seg.engineSwitch && <EngineSwitchDivider sw={seg.engineSwitch} id={seg.id} item={switchItem(seg)} mid={mid} sid={sid} />}
+        {trace && seg.user?.rawInput && !seg.user.promptHidden && !seg.user.sourceInTrace ? <RawInjectedInput items={seg.user.rawInput} mid={mid} sid={sid} /> : seg.user && (seg.user.source ? <SourceMessage msg={seg.user} mid={mid} sid={sid} /> : seg.user.injected ? <InjectedHint msg={seg.user} sid={sid} /> : seg.user.parts ? <MergedBubble msg={seg.user} mid={mid} sid={sid} /> : seg.user.from ? <PeerMessage msg={seg.user} /> : isLoopTick(seg.user) ? <LoopTick msg={seg.user} /> : <UserBubble msg={seg.user} mid={mid} sid={sid} />)}
+        {/* the reply below came from another model than the one before it (cindy: after the message that started it) */}
+        {seg.modelChange && <ModelChangeDivider from={seg.modelChange.from} to={seg.modelChange.to} />}
+        {/* Work stays collapsed above the single latest-text slot. */}
+        {live && <Fragment key="before-words">{beforeWords}</Fragment>}
+        <WorkNodes nodes={visibleWork} p={p} live={live} fade />
+        {/* working with no run of steps going (its words just came, or nothing yet): the live group still shows, under an
+            agent's live words while they are there (batchedWords) */}
+        {streaming === undefined && liveRow}
+        {imageStrip}
+        {!live && <Fragment key="before-words">{beforeWords}</Fragment>}
+        {streaming !== undefined && liveRow}
+        {(latestItem || streaming !== undefined) && !onlyCloseout && <div key="latest-text" data-latest-text><LatestAnswer item={latestItem} streaming={streaming} mid={mid} sid={sid} noCloseout={noCloseout || undefined} done={(!live && !busy) || undefined} cut={(!live && seg.cut) || undefined} usage={usage} usageMs={usageMs} /></div>}
+        {sourced && <Suspense key="turn-sources" fallback={null}><TurnSources steps={own} /></Suspense>}
+        {changes && <TurnChanges key="turn-changes" changes={changes} mid={mid} sid={sid} cwd={cwd} />}
+      </>}
     </section>
   );
 });
