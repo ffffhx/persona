@@ -72,7 +72,7 @@ vi.mock("../assistant/AssistantChat", () => ({
   useAssistantMenu: () => ({ items: [], dialogs: null }),
 }));
 vi.mock("../assistant/Tasks", () => ({
-  DayLine: () => null,
+  DayLine: ({ date }: { date: Date }) => <span data-test-day={date.toLocaleDateString("sv")} />,
   FeedLineView: () => null,
   QuickResultCard: () => null,
   RouteChip: () => null,
@@ -654,6 +654,90 @@ describe("a message the node held back for an ultracode change (#3428)", () => {
   });
 });
 
+describe("recovering the outbox against paged history", () => {
+  const at = new Date(2026, 0, 12, 12).getTime();
+  const day = 86_400_000;
+  const turn = (seq: number, when: number, text = "Question " + seq) => [
+    { id: "u" + seq, seq, role: "user", kind: "text", text, ts: new Date(when).toISOString() },
+    { id: "a" + seq, seq: seq + 1, role: "assistant", kind: "text", text: "Answer", ts: new Date(when + 10).toISOString() },
+  ];
+  const show = async (assistant = false) => {
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant={assistant} />));
+    await flush();
+  };
+  beforeEach(() => resetOutboxClaimsForTests());
+  afterEach(() => {
+    transcript.items = [];
+    transcript.hasMore = false;
+  });
+
+  it.each([true, false])("inserts the failed day only after loading its page (assistant=%s)", async (assistant) => {
+    keepOutgoing("hub/c1", { id: "old", text: "Old failure", at: at - day, images: [], state: "failed", newId: true });
+    transcript.hasMore = true;
+    transcript.items = turn(3, at);
+    await show(assistant);
+    expect(host.querySelector("[data-outbox]")).toBeNull();
+    expect(localStorage.getItem("outbox-msg:hub/c1/old")).not.toBeNull();
+    transcript.items = [...turn(1, at - 2 * day), ...transcript.items];
+    await show(assistant);
+    const rows = [...host.querySelectorAll<HTMLElement>("[data-test-day], [data-user-bubble]")].map((n) => n.dataset.testDay ?? n.textContent);
+    expect(rows.slice(-5)).toEqual([expect.stringContaining("Question 1"), "2026-01-11", expect.stringContaining("Old failure"), "2026-01-12", expect.stringContaining("Question 3")]);
+    expect(host.querySelectorAll("[data-outbox]")).toHaveLength(1);
+  });
+
+  it("checks the original operation once, removes delivered storage and enables Retry only on a definite refusal", async () => {
+    const reads: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (!url.includes("/ops/")) return json({});
+      const id = url.split("/").at(-1)!;
+      reads.push((init?.method ?? "GET") + " " + id);
+      await gate;
+      return json({ id, kind: "message", target: { path: "/api/v1/sessions/hub/c1/messages" }, state: id });
+    }));
+    for (const id of ["done", "failed", "pending"]) keepOutgoing("hub/c1", { id, text: id, at, images: [], state: "sending" });
+    await show();
+    expect(host.querySelectorAll("[data-in-doubt]")).toHaveLength(3);
+    expect(host.querySelector("[data-outbox] [role=alert]")).toBeNull();
+    await act(async () => release());
+    transcript.items = turn(1, at);
+    await show();
+    expect(reads.sort()).toEqual(["GET done", "GET failed", "GET pending"]);
+    expect(host.querySelector('[data-outbox="done"]')).toBeNull();
+    expect(localStorage.getItem("outbox-msg:hub/c1/done")).toBeNull();
+    expect(host.querySelector('[data-outbox="failed"] [role=alert]')?.textContent).toContain(t("chat-outboxbubbles.retry"));
+    expect(host.querySelector('[data-outbox="pending"] [data-in-doubt]')?.textContent).toContain(t("chat-outboxbubbles.check"));
+    expect(transcript.reload).not.toHaveBeenCalled();
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith("/messages"))).toBe(false);
+  });
+
+  it("keeps a fresh repeat visible until another copy arrives, even within clock slack", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({})));
+    const now = Date.now();
+    transcript.items = turn(1, now - 1000, "Again");
+    await show();
+    await act(async () => void (await captured.onSend!({ text: "Again", images: [] })));
+    await flush();
+    expect(host.querySelectorAll("[data-user-bubble]")).toHaveLength(2);
+    transcript.items = [...transcript.items, ...turn(3, now + 500, "Again")];
+    await show();
+    expect(host.querySelectorAll("[data-user-bubble]")).toHaveLength(2);
+    expect(host.querySelector("[data-user-bubble][data-send-state]")).toBeNull();
+  });
+
+  it("finds untagged history beyond the last four turns and keeps a later identical send", async () => {
+    transcript.items = Array.from({ length: 7 }, (_, i) => turn(2 * i + 1, at + i * 10000)).flat();
+    keepOutgoing("hub/c1", { id: "old", text: "Question 1", at: at - 100, images: [] });
+    keepOutgoing("hub/c1", { id: "again", text: "Question 13", at: at + 60500, images: [] });
+    await show();
+    expect(localStorage.getItem("outbox-msg:hub/c1/old")).toBeNull();
+    expect(host.querySelector('[data-outbox="again"] [data-in-doubt]')).not.toBeNull();
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/ops/")).map(([url]) => String(url))).toEqual(["/api/v1/ops/again"]);
+  });
+});
+
 describe("accepted messages waiting for their transcript copy (#2792)", () => {
   let bodies: { client_msg_id: string; text: string }[];
   beforeEach(() => {
@@ -1053,7 +1137,8 @@ describe("sending in order, and with no row yet", () => {
       act(() => root.render(<ChatView mid="hub" sid="c1" />));
       await flush();
       expect(host.querySelector('[data-outbox="kept"] [data-user-bubble]')?.getAttribute("data-send-state")).toBe("failed");
-      expect(host.querySelector('[data-outbox="kept"]')?.textContent).toContain(t("chat-outboxbubbles.retry"));
+      expect(host.querySelector('[data-outbox="kept"] [data-in-doubt]')?.textContent).toContain(t("chat-outboxbubbles.check"));
+      expect(host.querySelector('[data-outbox="kept"]')?.textContent).not.toContain(t("chat-outboxbubbles.retry"));
       expect(bodies).toEqual([]);
     } finally {
       transcript.firstRead = true;

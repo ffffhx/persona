@@ -346,11 +346,18 @@ export function shownStatus(todo: Todo, status: TodoStatus): TodoStatus {
   return acceptedAtRest(todo, status) ? "done" : status;
 }
 
+/** Both explicit cancellations and older review cancellations close the task. Ignore a previous round after reopen. */
+export function todoCancelled(todo: Todo): boolean {
+  return Boolean(todo.cancelled_at && (!todo.reopened_at || Date.parse(todo.cancelled_at) >= Date.parse(todo.reopened_at)))
+    || todo.done_by === "cancelled" || Boolean(todo.done_at && todo.supervision?.state === "cancelled");
+}
+
 /** The status's label for this todo: "Auto-completed" for one the hub closed, "Accepted" for one its supervisor did
  *  (or accepted and nothing runs again). */
 export function todoStatusLabel(todo: Todo, status: TodoStatus): string {
   if (acceptedAtRest(todo, status)) return t("lib-todos.review_done");
-  if (status === "done" && isReviewDone(todo)) return todo.supervision?.state === "cancelled" ? t("lib-todos.review_cancelled") : t("lib-todos.review_done");
+  if (status === "done" && todoCancelled(todo)) return t("lib-todos.review_cancelled");
+  if (status === "done" && isReviewDone(todo)) return t("lib-todos.review_done");
   return status === "done" && isAutoDone(todo) ? t("lib-todos.auto_done") : TODO_STATUS_INFO[status].label;
 }
 
@@ -379,7 +386,7 @@ export function makeSessionLookup(sessions: Session[] | Record<string, Session[]
  */
 export function todoStatus(todo: Todo, lookup?: SessionLookup): TodoStatus {
   if (todo.start_error) return "failed";
-  if (todo.done_at) return "done";
+  if (todo.done_at || todoCancelled(todo)) return "done";
   const active = (todo.agents ?? []).filter((a) => !a.released_at);
   if (active.length === 0) return "not_started";
 

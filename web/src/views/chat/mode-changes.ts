@@ -7,6 +7,7 @@
 import { api, sessionPath } from "../../lib/api";
 import { loadedFrom } from "../../lib/feed";
 import type { Item } from "../../lib/types";
+import type { TimelineLine } from "../../lib/outbox";
 import { chatLineTime, type ChatDayRow } from "./day-dividers";
 export { ModeChangeDivider } from "./ModeChangeDivider";
 
@@ -24,7 +25,7 @@ export type ModeChange = {
 };
 
 export type ModeChangeRow = { kind: "mode"; id: string; change: ModeChange };
-export type ChatRowWithModes = ChatDayRow | ModeChangeRow;
+export type ChatRowWithModes = ChatDayRow<TimelineLine> | ModeChangeRow;
 
 /** What ChatView keeps of a session's changes: whose they are, this module (to merge and draw them) and the changes. */
 export type ModeChanges = { scope: string; kit: typeof import("./mode-changes"); changes: ModeChange[] };
@@ -39,7 +40,7 @@ export function modeChangesOf(body: unknown): ModeChange[] {
     !!c && typeof c === "object" && KINDS.has((c as ModeChange).kind) && typeof (c as ModeChange).at === "string" && !Number.isNaN(Date.parse((c as ModeChange).at)));
 }
 
-function rowTime(row: ChatDayRow): number | undefined {
+function rowTime(row: ChatDayRow<TimelineLine>): number | undefined {
   return row.kind === "day" ? row.date.getTime() : chatLineTime(row.line);
 }
 
@@ -47,7 +48,7 @@ function rowTime(row: ChatDayRow): number | undefined {
  *  first loaded item while older history is still to load (`loaded`: the items there are, given only then) waits for
  *  that page instead of piling up at the top. Keys come from each change's time and kind, numbered within the same
  *  moment, so a list that grows or loses its oldest entry keeps the others' keys. */
-export function withModeChanges(rows: readonly ChatDayRow[], changes: readonly ModeChange[], loaded?: Item[]): ChatRowWithModes[] {
+export function withModeChanges(rows: readonly ChatDayRow<TimelineLine>[], changes: readonly ModeChange[], loaded?: Item[]): ChatRowWithModes[] {
   if (changes.length === 0) return rows as ChatRowWithModes[];
   const earliest = loaded ? loadedFrom(loaded) ?? Number.POSITIVE_INFINITY : undefined;
   const sorted = changes

@@ -7,7 +7,7 @@ import { chatTodo } from "../../lib/chat-todo-index";
 import { openAgent, openTask } from "../../lib/handoff";
 import { startFailure, type TaskPlan } from "../../lib/feed";
 import { startFailureCardLine } from "../../lib/start-failure";
-import { interruption, TODO_STATUS_INFO, type Todo } from "../../lib/todos";
+import { interruption, TODO_STATUS_INFO, todoCancelled, todoStatus, todoStatusLabel, type Todo } from "../../lib/todos";
 import { ago, stateOf } from "../../lib/format";
 import { stateName } from "../../lib/state-labels";
 import { useStore, type State } from "../../lib/store";
@@ -109,7 +109,10 @@ export function HandoffCard({ handoff }: { handoff: Handoff }) {
   const { mid, sid, todo, failure, wake } = handoff;
   const agent = mid && sid ? { mid, sid } : undefined;
   const session = useStore((s) => (agent ? sessionIn(s, agent.mid, agent.sid) : undefined));
-  const closed = useStore((s) => Boolean(chatTodo(s.todos, todo)?.done_at), "todos");
+  const closed = useStore((s) => {
+    const task = chatTodo(s.todos, todo);
+    return task && todoStatus(task) === "done" ? task : undefined;
+  }, "todos");
   useNow(60_000, Boolean(agent)); // "last active" moves on by the minute
   const title = session?.title?.trim() || handoff.agentTitle?.trim() || handoff.title || t("assistant-tasks.task_fallback");
   const badge = wake === "active" ? t("assistant-tasks.handoff_wake_active") : wake === "resumed" ? t("assistant-tasks.handoff_wake_resumed") : t("assistant-tasks.handoff_wake_created");
@@ -123,7 +126,12 @@ export function HandoffCard({ handoff }: { handoff: Handoff }) {
   const cut = !closed ? interruption(session) : undefined;
   const phone = useMedia(PHONE);
   const active = lastActive(session, Date.now(), phone);
-  const meta = agent ? (
+  const meta = closed ? (
+    <span data-handoff-state="done" className="inline-flex items-center gap-1 text-[12px] leading-4 text-ink-2">
+      <Icon name={todoCancelled(closed) ? "x" : "check"} size={14} />
+      {todoStatusLabel(closed, "done")}
+    </span>
+  ) : agent ? (
     <>
       {active ? (
         <>
@@ -161,7 +169,7 @@ export function HandoffCard({ handoff }: { handoff: Handoff }) {
       <span className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="flex min-w-0 items-center gap-2">
           <span className="min-w-0 truncate text-sm leading-5 font-semibold text-ink">{title}</span>
-          <span
+          {!closed && <span
             data-handoff-wake={wake}
             className={cx(
               "shrink-0 rounded-full px-2 py-[2px] text-[10px] leading-4 font-medium tracking-[0.4px] whitespace-nowrap uppercase",
@@ -170,7 +178,7 @@ export function HandoffCard({ handoff }: { handoff: Handoff }) {
             )}
           >
             {badge}
-          </span>
+          </span>}
         </span>
         <span className="flex min-w-0 items-center gap-1.5">{meta}</span>
       </span>

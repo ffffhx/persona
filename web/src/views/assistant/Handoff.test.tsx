@@ -95,6 +95,38 @@ describe("hand-off cards", () => {
     expect(tray().getAttribute("aria-expanded")).toBe("false");
   });
 
+  it("keeps the card mounted from working through offline to done and back to an open task", async () => {
+    const item = { id: "event", conversation, at, kind: "task", ref: "task" } as const;
+    const task = linked("task", "Task", [agent]);
+    const offline = { ...agent, state: "offline", status: "offline" } as Session;
+    await show(item, [task], [agent]);
+    const [card] = cards();
+    expect(card.querySelector('[data-handoff-state="working"]')).not.toBeNull();
+    await show(item, [task], [offline]);
+    expect(card.querySelector('[data-handoff-state="offline"]')?.textContent).toContain(t("lib-state-labels.offline"));
+    expect(card.querySelector("[data-handoff-wake]")).not.toBeNull();
+    await show(item, [{ ...task, done_at: at }], [offline]);
+    expect(cards()[0]).toBe(card);
+    expect(card.querySelector('[data-handoff-state="done"]')?.textContent).toBe(t("lib-state-labels.done"));
+    expect(card.querySelector('[data-handoff-wake], [data-handoff-state="offline"]')).toBeNull();
+    await show(item, [task], [agent]);
+    expect(card.querySelector('[data-handoff-state="working"]')).not.toBeNull();
+  });
+
+  it.each<Partial<Todo>>([
+    { done_at: at, done_by: "review", supervision: { supervisor: conversation, state: "cancelled" } },
+    { done_at: at, done_by: "cancelled" },
+    { cancelled_at: at },
+  ])("shows cancellation over a stale working Agent or a released Agent (%j)", async (extra) => {
+    const item = { id: "event", conversation, at, kind: "task", ref: "task" } as const;
+    for (const sessions of [[agent], []]) {
+      await show(item, [linked("task", "Task", sessions, extra)], sessions);
+      const [card] = cards();
+      expect(card.querySelector('[data-handoff-state="done"]')?.textContent).toBe(t("lib-todos.review_cancelled"));
+      expect(card.querySelector('[data-handoff-wake], [data-handoff-state="working"]')).toBeNull();
+    }
+  });
+
   it("a task made of an Agent that was running already says Already active", async () => {
     await show({ id: "task-event", conversation, at, kind: "task", ref: "example-task", body: { wake: "active" } }, [linked("example-task", "Example task", [agent])], [agent]);
     expect(cards()[0]!.querySelector('[data-handoff-wake="active"]')?.textContent).toBe(t("assistant-tasks.handoff_wake_active"));

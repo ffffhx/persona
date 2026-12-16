@@ -543,7 +543,9 @@ export function useTranscript(mid: string, sid: string, opts: { manager?: string
         itemsRef.current = refreshed(itemsRef.current);
         setItems(refreshed);
         latest = refreshed(latest);
-        latestMore = Boolean(p.has_more);
+        // A shorter tail can overlap an older cached page. The retained first item owns the pagination boundary.
+        const keptStart = !replace && cached && cached.items[0]?.seq < batch[0].seq;
+        latestMore = keptStart ? cached.hasMore : Boolean(p.has_more);
         setHasMore(latestMore);
         if (p.history) history.current = p.history;
         save();

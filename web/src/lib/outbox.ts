@@ -16,8 +16,8 @@ import { navigate } from "./router";
 import { getState, refreshAssistant, setOutbox } from "./store";
 import { chosenManager, noteConversation, otherManager, ownerHeaders } from "./manager-choice";
 import { apiOp, isTransient, OP_OFFLINE_MS, OP_RETRY_MS } from "./ops";
-import { echoed, isEcho, type Seen, type Sent } from "./echo";
-import { parseUserText, type ChatLine, type UserMessage } from "./turns";
+import { CLOCK_SLACK_MS, echoed, isEcho, type Seen, type Sent } from "./echo";
+import { parseUserText, type ChatLine, type Segment, type UserMessage } from "./turns";
 import type { AssistantInfo, Item } from "./types";
 import { beginMessageSend, settleMessageEcho } from "./message-send";
 import { assertDelivered, isKept, showKept, type KeptReply } from "./undelivered";
@@ -74,13 +74,14 @@ export function outboxMessage(e: OutboxEntry): UserMessage {
 
 type Described = Pick<OutboxEntry, "text" | "images" | "at"> & Partial<Pick<OutboxEntry, "id" | "wordsOnly">>;
 
-const seenAs = (e: Described & Partial<Pick<OutboxEntry, "inDoubt">>): Sent => ({
-  id: e.wordsOnly ? undefined : e.id, text: parseUserText(e.text).text, images: e.images, at: e.at, inDoubt: e.inDoubt,
+const seenAs = (e: Described & Partial<Pick<OutboxEntry, "inDoubt" | "restored">>): Sent => ({
+  id: e.wordsOnly ? undefined : e.id, text: parseUserText(e.text).text, images: e.images, at: e.at, inDoubt: e.inDoubt, restored: e.restored,
 });
 
 /** The transcript has this message: one of its latest user messages, or an item the hub tied to it, is its copy (lib/echo.ts). */
 export function arrived(e: Described, users: Seen[]): boolean {
-  return users.some((u) => isEcho(seenAs(e), u));
+  const sent = seenAs(e);
+  return users.some((u) => isEcho(sent, u));
 }
 
 /** What stays once the transcript moved: arrived ones go (one copy each), and sent ones past the grace; sending and
@@ -91,7 +92,7 @@ export function arrived(e: Described, users: Seen[]): boolean {
  *  `users`: the latest user messages and the items the hub tied to a message (taggedSeen). `claimed`: the ones that
  *  already answered one, kept across calls. A definite new-id failure never settles by words alone: its Retry must stay. */
 export function settle(list: OutboxEntry[], users: Seen[], now: number, claimed = new Set<string>()): OutboxEntry[] {
-  const shown = echoed(list.filter((e) => e.state !== "failed" || (!e.newId && (e.restored || e.inDoubt))), users, seenAs, claimed);
+  const shown = echoed(list.filter((e) => e.state !== "failed" || (!e.newId && e.inDoubt)), users, seenAs, claimed);
   const tied = new Set(users.flatMap((u) => u.client_msg_id ?? []));
   return list.filter((e) => !shown.has(e) && !(e.state === "failed" && !e.wordsOnly && tied.has(e.id)) && (e.state !== "sent" || now - (e.acceptedAt ?? e.at) < SENT_GRACE_MS));
 }
@@ -106,36 +107,50 @@ export function noteWritten(id: string, at: number) {
   written.set(id, at);
 }
 
-/** When a line was written, for placeFailed: an exchange's message (this page's time for one sent from here; else the
- *  computer's, two minutes' slack for its clock, so a near tie leaves the failed message below); none for other lines. */
-function lineWritten(line: ChatLine): number | undefined {
-  if (line.kind === "supervision") return line.lines.map(lineWritten).find((at) => at !== undefined);
-  if (line.kind !== "segment" || !line.seg.user) return undefined;
-  const mine = line.seg.user.client_msg_id ? written.get(line.seg.user.client_msg_id) : undefined;
-  if (mine !== undefined) return mine;
-  const ts = Date.parse(line.seg.user.ts ?? "");
-  return Number.isNaN(ts) ? undefined : ts - 120_000;
+/** Keep the live clock allowance for a remote input, but never move a failure across midnight. */
+function lineWritten(line: ChatLine): { at: number; remote: boolean } | undefined {
+  if (line.kind === "supervision") return line.lines.map(lineWritten).find(Boolean);
+  // A notice or an exchange without an input can itself open the next calendar day.
+  if (line.kind === "recaps") return undefined;
+  const user = line.kind === "segment" ? line.seg.user : undefined;
+  const mine = user?.client_msg_id ? written.get(user.client_msg_id) : undefined;
+  const ts = line.kind === "segment" ? user?.ts ?? line.seg.start : line.item.ts;
+  const at = mine ?? Date.parse(ts ?? "");
+  return Number.isFinite(at) ? { at, remote: mine === undefined } : undefined;
 }
 
-/** Where failed messages go (#1122, ChatLines.placeFailed in the apps): one written before a message sent after it goes
- *  right before the first such message's exchange, so the chat reads in the order things were written. One with nothing
- *  after it, and every message still on its way, stay at the end (`rest`), in the order they were written. `before`: by
- *  the id of the line each goes before. */
-export function placeFailed(lines: ChatLine[], list: OutboxEntry[]): { before: Map<string, OutboxEntry[]>; rest: OutboxEntry[] } {
+/** An outbox row participates in calendar and feed ordering, never transcript matching or navigation. */
+export type OutboxLine = { kind: "outbox"; id: string; entry: OutboxEntry };
+export type TimelineLine = ChatLine | OutboxLine;
+
+/** Defer failures outside the loaded window without removing their stored copies. */
+export function placeFailed(lines: ChatLine[], list: OutboxEntry[], from?: number) {
   const ordered = [...list].sort((a, b) => a.at - b.at);
   const before = new Map<string, OutboxEntry[]>();
   if (!ordered.some((e) => e.state === "failed")) return { before, rest: ordered };
   const after = lines.flatMap((line) => {
-    const at = lineWritten(line);
-    return at === undefined ? [] : [{ id: line.id, at }];
+    const time = lineWritten(line);
+    return time ? [{ id: line.id, ...time }] : [];
   });
   const rest: OutboxEntry[] = [];
   for (const e of ordered) {
-    const next = e.state === "failed" ? after.find((l) => l.at > e.at) : undefined;
+    if (e.state === "failed" && from !== undefined && e.at < from) continue;
+    const next = e.state === "failed" ? after.find(({ at, remote }) =>
+      at > e.at && (!remote || e.restored || at - e.at > CLOCK_SLACK_MS || new Date(at).toDateString() !== new Date(e.at).toDateString())) : undefined;
     if (next) before.set(next.id, [...(before.get(next.id) ?? []), e]);
     else rest.push(e);
   }
   return { before, rest };
+}
+
+/** Insert before generating day dividers. Leave live sends and their interleaved failures in the composer's sorted tail. */
+export function outboxTimeline(lines: ChatLine[], list: OutboxEntry[], from?: number, pendingAt = Infinity) {
+  const { before, rest } = placeFailed(lines, list, from);
+  const row = (entry: OutboxEntry): OutboxLine => ({ kind: "outbox", id: `outbox:${entry.id}`, entry });
+  const timeline: TimelineLine[] = before.size ? lines.flatMap((line) => [...(before.get(line.id) ?? []).map(row), line]) : lines;
+  const split = rest.findIndex((e) => e.state !== "failed" || e.at >= pendingAt);
+  const count = split < 0 ? rest.length : split;
+  return count ? { timeline: [...timeline, ...rest.slice(0, count).map(row)], rest: rest.slice(count) } : { timeline, rest };
 }
 
 /** An uncertain send whose computer said where it is (a Claude session outside Persona's terminals, through its peer
@@ -202,14 +217,29 @@ export function resetOutboxClaimsForTests() {
   claimedBy.clear();
 }
 
-/** Drops what the transcript now has (ChatView calls it with the latest user messages and the tagged items). */
-export function settleOutbox(mid: string, sid: string, users: Seen[]) {
+/** Recent inputs and all tagged items suffice for live sends. Recovered entries may be anywhere in loaded history. */
+export function settleOutbox(mid: string, sid: string, users: Seen[], segments?: Segment[]) {
   const key = outboxKey(mid, sid);
   const before = list(key);
   if (!before.length) return;
   const claimed = claimedBy.get(key) ?? new Set<string>();
   claimedBy.set(key, claimed);
-  const after = settle(before, users, Date.now(), claimed);
+  const now = Date.now();
+  const recovering = segments && before.some((e) => e.restored && (e.inDoubt || e.state === "sent"));
+  let after: OutboxEntry[];
+  if (recovering) {
+    // Match oldest first across page boundaries, sharing claims so a repeat needs its own copy.
+    const all = [...segments.flatMap(({ user }) => user && !user.injected && !user.client_msg_id ? [user] : []),
+      ...users.filter((u) => u.client_msg_id)];
+    const remaining = new Set([
+      ...settle(before.filter((e) => e.restored), all, now, claimed),
+      ...settle(before.filter((e) => !e.restored), users, now, claimed),
+    ]);
+    after = before.filter((e) => remaining.has(e));
+    users = all;
+  } else {
+    after = settle(before, users, now, claimed);
+  }
   if (after.length !== before.length) {
     for (const e of before) if (!after.includes(e) && arrived(e, users)) settleMessageEcho(mid, sid, e.id);
     write(key, after);
@@ -322,12 +352,9 @@ function keptEntries(key: string): (Omit<Outgoing, "images"> & { lostImages: boo
 
 const restored = new Set<string>();
 
-/** After a reload: accepted messages return as sent, without resending; unconfirmed ones as failed with Retry (or Check
- *  when their outcome was uncertain) and Delete, once the transcript is in, so a message that did reach the hub is
- *  settled (settle) before it shows.
- *  `inFlight`: ids this page is sending right now, which already have their bubble. */
-export function restoreOutbox(mid: string, sid: string, inFlight: string[] = []) {
-  if (conversationDeleted(mid, sid)) return;
+/** Recover once per page. Return only ids that need a read-only receipt check after matching the loaded transcript. */
+export function restoreOutbox(mid: string, sid: string, inFlight: string[] = []): string[] {
+  if (conversationDeleted(mid, sid)) return [];
   const key = outboxKey(mid, sid);
   const first = !restored.has(key);
   restored.add(key);
@@ -344,9 +371,20 @@ export function restoreOutbox(mid: string, sid: string, inFlight: string[] = [])
     }
     return true;
   });
-  if (!back.length) return;
-  const entries = back.map(({ lostImages, ...k }): OutboxEntry => ({ ...k, images: [], state: k.state === "sent" ? "sent" : "failed", code: k.state === "sent" ? undefined : k.code, restored: true, error: k.state === "sent" ? undefined : lostImages ? t("lib-outbox.not_confirmed_images") : k.error ?? t("lib-outbox.not_confirmed") }));
+  if (!back.length) return [];
+  const entries = back.map(({ lostImages, ...k }): OutboxEntry => {
+    const sent = k.state === "sent";
+    // Only a definite refusal (newId) can safely offer Retry. A connection error is not a receipt.
+    const inDoubt = !sent && !k.newId;
+    return {
+      ...k, images: [], restored: true, state: sent ? "sent" : "failed", inDoubt,
+      code: sent ? undefined : k.code,
+      error: sent ? undefined : lostImages ? t("lib-outbox.not_confirmed_images")
+        : inDoubt && !k.inDoubt ? t("lib-outbox.delivery_unknown") : k.error ?? t("lib-outbox.not_confirmed"),
+    };
+  });
   setOutbox(key, [...list(key), ...entries]);
+  return entries.filter((e) => e.inDoubt).map((e) => e.id);
 }
 
 /** A fresh page for the tests: every conversation can restore its unconfirmed messages once again. */
@@ -486,7 +524,7 @@ function operationFailure(op: ClientOperation): Pick<OutboxEntry, "error" | "cod
 
 /** Read-only reconciliation of an uncertain send: query its original operation, then let the open transcript's ordinary
  *  echo check run. Only a saved success or a reliable echo settles it; only a saved definite failure brings Retry back. */
-export function checkOutbox(mid: string, sid: string, id: string): Promise<OutboxCheck> {
+export function checkOutbox(mid: string, sid: string, id: string, automatic = false): Promise<OutboxCheck> {
   const key = outboxKey(mid, sid), checkKey = `${key}/${id}`;
   const existing = checks.get(checkKey);
   if (existing) return existing;
@@ -495,7 +533,8 @@ export function checkOutbox(mid: string, sid: string, id: string): Promise<Outbo
   const token = getToken(), tokenOwner = credentialOwner();
   const current = () => credentialOwner() === tokenOwner && getToken() === token && list(key).find((x) => x.id === id) === e;
   const reread = () => {
-    if (!current()) return;
+    // Automatic checks already have a fresh transcript. Reloading it per receipt would reset pagination.
+    if (automatic || !current()) return;
     // Snapshot the registrations: views mounted or unmounted by a reload take part in the next Check, not this one.
     for (const recheck of [...(rechecks.get(key) ?? [])]) {
       try { recheck(); } catch {
@@ -520,6 +559,11 @@ export function checkOutbox(mid: string, sid: string, id: string): Promise<Outbo
     if (op.state === "done") {
       reread();
       if (!current()) return "stale";
+      if (e.restored) {
+        settleMessageEcho(mid, sid, id);
+        write(key, list(key).filter((entry) => entry !== e));
+        return "applied";
+      }
       update(key, id, { state: "sent", acceptedAt: Date.now(), error: undefined, code: undefined, clearable: undefined, newId: undefined, inDoubt: undefined });
       return "applied";
     }
@@ -557,7 +601,7 @@ export function retryOutboxEntry(mid: string, sid: string, id: string, clearDraf
   if (e.inDoubt) return { id, sent: checkOutbox(mid, sid, id).then((result) => result === "applied") };
   // A gap the hub never answered is retried with the same id (the hub does it at most once). A definite answer stays
   // on the old receipt, so this ordinary Retry is a new operation.
-  const next: OutboxEntry = { ...e, id: e.newId ? uuid() : e.id, newId: false, state: "sending", error: undefined, code: undefined, acceptedAt: undefined, at: Date.now() };
+  const next: OutboxEntry = { ...e, id: e.newId ? uuid() : e.id, newId: false, restored: false, state: "sending", error: undefined, code: undefined, acceptedAt: undefined, at: Date.now() };
   const flight = beginMessageSend(mid, sid, next.id, next.text);
   noteWritten(next.id, next.at);
   write(key, list(key).map((x) => (x.id === id ? next : x)));

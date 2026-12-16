@@ -18,7 +18,7 @@ vi.mock("./store", () => {
 vi.mock("./router", () => ({ navigate: vi.fn() }));
 vi.mock("../ui/atoms", async (actual) => ({ ...(await actual<typeof import("../ui/atoms")>()), toast: vi.fn() }));
 
-import { acceptOutgoing, arrived, checkOutbox, forgetOutgoing, askPersona, discardOutbox, inSendOrder, keepFailed, keepOutgoing, noteSent, noteWritten, outboxMessage, placeFailed, queueToSession, registerOutboxRecheck, resetOutboxClaimsForTests, resetRestoredForTests, restoreOutbox, retryOutbox, sendToSession, settle, settleOutbox, SENT_GRACE_MS, type OutboxEntry } from "./outbox";
+import { acceptOutgoing, arrived, checkOutbox, forgetOutgoing, askPersona, discardOutbox, inSendOrder, keepFailed, keepOutgoing, noteSent, noteWritten, outboxMessage, outboxTimeline, placeFailed, queueToSession, registerOutboxRecheck, resetOutboxClaimsForTests, resetRestoredForTests, restoreOutbox, retryOutbox, sendToSession, settle, settleOutbox, SENT_GRACE_MS, type OutboxEntry } from "./outbox";
 import { messageFeedback, resetMessageFeedback } from "./message-send";
 import type { ChatLine } from "./turns";
 import { ApiError } from "./api";
@@ -525,6 +525,27 @@ describe("where a failed message goes (#1122)", () => {
     expect(rest.map((e) => e.id)).toEqual(["s", "g"]);
   });
 
+  it("defers only failures before the first loaded timestamp and recovers them as the boundary moves", () => {
+    const old = entry({ id: "old", state: "failed", at: 1000, restored: true });
+    const edge = entry({ id: "edge", state: "failed", at: 2000, restored: true });
+    const pending = entry({ id: "pending", state: "sending", at: 500 });
+    const lines = [line("next", { ts: 3000 })];
+    const list = [old, edge, pending];
+    const page = outboxTimeline(lines, list, 2000);
+    expect(page.timeline.map((l) => l.id)).toEqual(["outbox:edge", "next"]);
+    expect(page.rest).toEqual([pending]);
+    expect(outboxTimeline([], list, Infinity)).toEqual({ timeline: [], rest: [pending] });
+    expect(outboxTimeline([line("start", { ts: 800 }), ...lines], list, 800).timeline.map((l) => l.id))
+      .toEqual(["start", "outbox:old", "outbox:edge", "next"]);
+  });
+
+  it("keeps a failure before a notice that opens the next day, even within clock slack", () => {
+    const midnight = new Date(2026, 0, 12).getTime();
+    const notice: ChatLine = { kind: "notice", id: "notice", item: { id: "n", role: "system", kind: "notice", seq: 1, ts: new Date(midnight).toISOString() } };
+    const failed = entry({ id: "f", state: "failed", at: midnight - 100 });
+    expect(outboxTimeline([notice], [failed]).timeline.map((l) => l.id)).toEqual(["outbox:f", "notice"]);
+  });
+
   it("goes by the computer's time for a message typed there, with two minutes' slack for its clock", () => {
     const failed = entry({ id: "f", state: "failed", at: 10_000_000 });
     expect(placeFailed([line("l1", { ts: 10_000_000 + 60_000 })], [failed]).rest.map((e) => e.id)).toEqual(["f"]);
@@ -567,12 +588,22 @@ describe("messages kept across a reload", () => {
     vi.stubGlobal("localStorage", fakeStorage);
   });
 
-  it.each(retryPrompts)("restores $kind after a reload, and Retry preserves the same identity and payload", async ({ text }) => {
+  it.each(retryPrompts)("checks $kind after reloading a connection gap without posting again", async ({ text }) => {
+    keepFailed("m", "s", { id: "a1", text, images: [], at: 1000, launcher: "codex" }, new TypeError("network"));
+    reload();
+    expect(restoreOutbox("m", "s")).toEqual(["a1"]);
+    expect(outbox()["m/s"]).toMatchObject([{ id: "a1", text, launcher: "codex", inDoubt: true, restored: true }]);
+    const fetcher = vi.fn().mockResolvedValueOnce(response({ id: "a1", kind: "message", state: "done", target: { path: "/api/v1/sessions/m/s/messages" } }));
+    vi.stubGlobal("fetch", fetcher);
+    expect(await retryOutbox("m", "s", "a1")).toBe(true);
+    expect(fetcher.mock.calls.map(([path]) => path)).toEqual(["/api/v1/ops/a1"]);
+    expect(store.size).toBe(0);
+  });
+
+  it.each(retryPrompts)("a live Retry of $kind preserves the same identity and payload", async ({ text }) => {
     keepFailed("m", "s", { id: "a1", text, images: [], at: 1000, launcher: "codex" }, new TypeError("network"));
     expect(store.size).toBe(1);
-    reload();
-    restoreOutbox("m", "s");
-    expect(outbox()["m/s"]).toMatchObject([{ id: "a1", text, launcher: "codex", state: "failed", restored: true }]);
+    expect(outbox()["m/s"]).toMatchObject([{ id: "a1", text, launcher: "codex", state: "failed" }]);
     const fetcher = vi.fn().mockResolvedValueOnce(response({ ok: true }));
     vi.stubGlobal("fetch", fetcher);
     expect(await retryOutbox("m", "s", "a1")).toBe(true);

@@ -110,6 +110,15 @@ describe("main conversation first-screen cache", () => {
     expect(ids()).toEqual(["question", "answer", exported.id, second.id, image.id]);
   });
 
+  it("retains the oldest loaded boundary when a shorter tail overlaps a complete cached page", async () => {
+    writeFeedCache(scope, saved({ hasMore: false }));
+    render();
+    await answer({ history: "v1", items: [item("answer", 11), item("next", 12)], has_more: true, to_seq: 12 });
+    expect(ids()).toEqual(["question", "answer", "next"]);
+    expect(shown.hasMore).toBe(false);
+    expect(readFeedCache(scope)?.hasMore).toBe(false);
+  });
+
   it("renders cached items synchronously while the latest page is pending", () => {
     writeFeedCache(scope, saved());
     render();

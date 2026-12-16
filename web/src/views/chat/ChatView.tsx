@@ -35,7 +35,7 @@ import { planProgress, workLineStyle } from "../../lib/work-groups";
 import { echoed, sameWords, taggedSeen } from "../../lib/echo";
 import { assertDelivered, isKept, keptBubble, showKept, shownUndelivered, type KeptReply } from "../../lib/undelivered";
 import { lazyPage } from "../../lib/lazy-page";
-import { acceptOutgoing, forgetOutgoing, inSendOrder, keepFailed, keepOutgoing, noteWritten, outboxKey, placeFailed, registerOutboxRecheck, relayNotice, restoreOutbox, retryOutbox, SENT_GRACE_MS, settleOutbox, type DeliveryReply } from "../../lib/outbox";
+import { acceptOutgoing, checkOutbox, forgetOutgoing, inSendOrder, keepFailed, keepOutgoing, noteWritten, outboxKey, outboxTimeline, registerOutboxRecheck, relayNotice, restoreOutbox, retryOutbox, SENT_GRACE_MS, settleOutbox, type DeliveryReply } from "../../lib/outbox";
 import { apiOp } from "../../lib/ops";
 import { beginMessageSend, observeMessageItems, settleMessageEcho, stopMessageFeedback, useMessageFeedback } from "../../lib/message-send";
 import { conversationKey, pickedLauncher, pickedModel, usePickedLauncher } from "../../lib/assistant-chat";
@@ -500,6 +500,8 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
     () => [...segs.slice(-4).flatMap((seg) => (seg.user && !seg.user.injected ? [seg.user] : [])), ...taggedSeen(tr.items)],
     [segs, tr.items],
   );
+  const visibleEchoes = useRef(echoUsers);
+  visibleEchoes.current = echoUsers;
   const echoedPending = useMemo(
     () => (pending.length ? echoed(pending, echoUsers, describePending, new Set(claimed.current)) : null),
     [pending, echoUsers],
@@ -714,10 +716,11 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
   useEffect(() => {
     // what a reload interrupted, once the hub's first page can tell what went in (a cached page cannot),
     // and not before this chat is known: a restored bubble's Retry posts without passing through deliver
-    if (tr.firstRead && !refusedNoRow) restoreOutbox(mid, sid, pending.map((p) => p.id));
+    const checks = tr.firstRead && !refusedNoRow ? restoreOutbox(mid, sid, pending.map((p) => p.id)) : [];
     observeMessageItems(mid, sid, tr.items);
     echoUsers.forEach((user) => acknowledgeLaunch(mid, sid, user));
-    settleOutbox(mid, sid, echoUsers);
+    settleOutbox(mid, sid, echoUsers, segs);
+    for (const id of checks) void checkOutbox(mid, sid, id, true);
     if (!pending.length) return;
     const shown = echoed(pending, echoUsers, describePending, claimed.current);
     const drop = new Set([...shown].map((p) => p.id));
@@ -1191,6 +1194,8 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
         toast(isStoppedAgent(row) ? t("chat-chatview.stopped_line") : sourceSubtitle(session) || t("chat-chatview.session_unavailable"), "error");
         return false;
       }
+      // A copy already on screen cannot acknowledge a new send, even within the remote clock allowance.
+      for (const user of visibleEchoes.current) if (user.id && !user.client_msg_id) claimed.current.add(user.id);
       const flight = beginMessageSend(mid, sid, id, out.text);
       // a sending bubble shows picked contexts as quote cards, like the transcript will (not the raw tags)
       const p: Pending = { id, at: Date.now(), posting: true, msg: { id: `pending:${id}`, ...parseUserText(out.text), images: out.images.map((image, i) => ({ id: `pending:${id}#${i}`, seq: 0, role: "user", kind: "image", image })) } };
@@ -1483,15 +1488,19 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
     if (liveKeyState.current.scope !== scope) liveKeyState.current = createLiveLineKeyState(scope);
     return reconcileLiveLineKeys(liveKeyState.current, lines);
   }, [mid, sid, lines]);
+  const from = transcriptFeedFrom(tr.items, tr.hasMore, tr.loading);
+  const pendingAt = Math.min(...shownPending.map((p) => p.at), ...keptUndelivered.map((m) => Date.parse(m.at)));
+  const placed = useMemo(() => outboxTimeline(lines, outbox, from ?? (tr.hasMore ? Infinity : undefined), pendingAt),
+    [lines, outbox, from, tr.hasMore, pendingAt]);
   // a DayLine over the first line of each new calendar day (#8160); day-only keys keep them stable as pages and
   // midnight arrivals land. Days the earlier stretches already open with a divider are not repeated here.
   const dayTaken = useMemo(() => new Set(earlier.stretchDays), [earlier.stretchDays]);
   const dayRows = useMemo(
-    () => withDayDividers(lines).filter((row) => {
+    () => withDayDividers(placed.timeline).filter((row) => {
       const d = dayRowKey(row);
       return d === undefined || !dayTaken.has(d);
     }),
-    [lines, dayTaken],
+    [placed.timeline, dayTaken],
   );
   // the permission mode changes the hub recorded (#10297), each among the rows at its time, read when the chat opens and
   // when its mode or a waiting restart changes, nothing else; their code and words load with an Agent's chat. While older history is
@@ -1520,12 +1529,6 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
   const linesNow = useRef(lines);
   linesNow.current = lines;
   const limitOn = limitLine ? lines.reduce((id, line) => (line.kind === "apiError" ? line.id : id), "") : "";
-  // failed messages where they were sent: before the first message written after them (lib/outbox.ts placeFailed)
-  const placed = useMemo(() => placeFailed(lines, outbox), [lines, outbox]);
-  const failedBefore = (id: string) => {
-    const list = placed.before.get(id);
-    return list ? [<OutboxBubbles key={`failed:${id}`} mid={mid} sid={sid} entries={list} canRetry={!refusedNoRow} />] : [];
-  };
   const lastTasks = useRef<TaskIndex | undefined>(undefined);
   const tasks = useMemo(() => stableValue(lastTasks.current, buildTaskIndex(tr.items)), [tr.items]);
   lastTasks.current = tasks;
@@ -2259,9 +2262,10 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
               <CardConversation.Provider value={assistant ? sid : ""}>
               {earlier.host && <Suspense fallback={null}><EarlierStretches {...earlier.host} offscreen={offscreen} /></Suspense>}
               {assistant
-                ? displayLines(lines, feed, transcriptFeedFrom(tr.items, tr.hasMore, tr.loading)).flatMap((d) => [
-                    ...failedBefore(d.kind === "chat" ? d.id : ""),
-                    d.kind === "feed" ? (
+                ? displayLines(placed.timeline, feed, from).map((d) =>
+                    d.kind === "outbox" ? (
+                      <OutboxBubbles key={d.id} mid={mid} sid={sid} entries={[d.entry]} canRetry={!refusedNoRow} />
+                    ) : d.kind === "feed" ? (
                       <FeedLineView key={d.id} item={d.item} simplified />
                     ) : d.kind === "quick" ? (
                       <QuickResultCard key={d.id} result={d.result} />
@@ -2283,13 +2287,15 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
                         offscreen={offscreen(d.line)}
                         busy={d.line.id === busySegment || undefined}
                       />
-                    ),
-                  ])
-                : chatRows.flatMap((row) => row.kind === "day" ? (
+                    )
+                  )
+                : chatRows.map((row) => row.kind === "day" ? (
                   <div key={row.id} data-day-divider={row.id}><DayLine date={row.date} /></div>
                 ) : row.kind === "mode" ? (
                   modes && <modes.kit.ModeChangeDivider key={row.id} change={row.change} session={session} />
-                ) : [...failedBefore(row.line.id), open?.line === row.line.id ? (
+                ) : row.line.kind === "outbox" ? (
+                  <OutboxBubbles key={row.id} mid={mid} sid={sid} entries={[row.line.entry]} canRetry={!refusedNoRow} />
+                ) : open?.line === row.line.id ? (
                 <OpenRecapLine key={row.line.id} open={open} onClose={dismissRecap} />
               ) : row.line.id === bannerError?.id ? null : (
                 <ChatLineView
@@ -2306,7 +2312,7 @@ function ActiveChatView({ mid, sid, manager, assistant, starting: launching, onT
                   offscreen={offscreen(row.line)}
                   busy={row.line.id === busySegment || undefined}
                 />
-              )])}
+              ))}
               </CardConversation.Provider>
             </ChatContext.Provider>
             </LatestMessageTime.Provider>

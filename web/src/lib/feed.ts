@@ -17,6 +17,7 @@ import { getInbox, itemPath } from "./inbox";
 import { closePanel, getPanel } from "./panel";
 import { BUILTIN_MANAGER, conversationManager, defaultManager, itemHeaders, MANAGER_HEADER, managerHeaderFor, routedConversationManager } from "./manager-choice";
 import type { ChatLine } from "./turns";
+import type { OutboxLine, TimelineLine } from "./outbox";
 import type { Item } from "./types";
 import { upsertTaskCards, type TaskCardMetadata } from "./task-cards";
 
@@ -948,13 +949,15 @@ export interface QuickResult {
 }
 
 export type DisplayLine =
+  | OutboxLine
   | { kind: "chat"; id: string; line: ChatLine }
   | { kind: "feed"; id: string; item: FeedItem }
   | { kind: "quick"; id: string; result: QuickResult }
   | { kind: "day"; id: string; date: Date };
 
 /** When the user sent the line's message (feed items go before the first message sent after them). */
-function inputTime(line: ChatLine): number | undefined {
+function inputTime(line: TimelineLine): number | undefined {
+  if (line.kind === "outbox") return line.entry.at;
   if (line.kind === "supervision") return line.lines.map(inputTime).find((at) => at !== undefined);
   if (line.kind !== "segment" || !line.seg.user?.ts) return undefined;
   return Date.parse(line.seg.user.ts);
@@ -964,6 +967,8 @@ function inputTime(line: ChatLine): number | undefined {
  *  so its day divider is already rendered before the first item arrives instead of shifting it down later. */
 function lineTime(l: DisplayLine, now?: number): number | undefined {
   switch (l.kind) {
+    case "outbox":
+      return l.entry.at;
     case "feed":
       return Date.parse(l.item.at);
     case "chat": {
@@ -1015,7 +1020,7 @@ export function transcriptFeedFrom(items: Item[], hasMore: boolean, loading: boo
  *  not loaded yet, the time of the oldest loaded item. The feed always holds the whole history, so its older items would
  *  stack on top of the newest page, with their day lines, and read as the conversation's start with its messages gone;
  *  they wait for the page that covers them. */
-export function displayLines(lines: ChatLine[], all: FeedItem[], from?: number): DisplayLine[] {
+export function displayLines(lines: TimelineLine[], all: FeedItem[], from?: number): DisplayLine[] {
   // the hand-offs the task cards take in are drawn there, not among the lines (#1542); how a task goes on is its row (#8237)
   const feed = from === Number.POSITIVE_INFINITY
     ? []
@@ -1030,7 +1035,7 @@ export function displayLines(lines: ChatLine[], all: FeedItem[], from?: number):
         next++;
       }
     }
-    out.push({ kind: "chat", id: line.id, line });
+    out.push(line.kind === "outbox" ? line : { kind: "chat", id: line.id, line });
     if (line.kind === "segment") {
       for (const step of line.seg.steps) {
         if (step.kind !== "tool") continue;
