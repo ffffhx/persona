@@ -162,11 +162,14 @@ type Devices struct {
 
 	metrics        metricsBook         // the machines' monitoring (metrics.go)
 	usage          usageBook           // their token usage (metrics.go)
+	ttft           ttftBook            // passive model × proxy TTFT and active egress snapshots (ttft.go)
 	yesterdayUsage yesterdayUsageCache // cached yesterday per-machine/model usage from store (usage.go)
 	// usageWrites: the usage notifications to store, in order (usage.go's usageLoop); usageWait: how long it takes the
 	// ones that come after one to store them together (usageGather as New found it).
 	usageWrites chan usageWrite
 	usageWait   time.Duration
+	// ttftWrites: passive TTFT sample batches queued for Postgres (ttft.go's ttftLoop).
+	ttftWrites chan []proto.TTFTSample
 	// metricWrites: the samples to store (metrics.go's writeMetrics); metricsWait: how long it waits for a tick's other
 	// samples (metricsGather as New found it).
 	metricWrites chan db.MachineSample
@@ -187,6 +190,7 @@ func New(o Options) *Devices {
 	}
 	d := &Devices{opts: o, logf: o.Logf, gotCh: make(chan struct{}), ready: make(chan struct{}), byID: map[string]*Machine{}, ownWait: ownListWait,
 		reportDue: make(chan struct{}, 1), usageWrites: make(chan usageWrite, 1024), usageWait: usageGather,
+		ttftWrites: make(chan []proto.TTFTSample, ttftQueueSize),
 		metricWrites: make(chan db.MachineSample, metricsQueue), metricsWait: metricsGather, reqPrefix: strconv.FormatInt(time.Now().UnixNano(), 36)}
 	// The account-pool gateways' usage windows (usagegateways.go, #2595): manager.json's usage section as it is now.
 	var usage UsageConfig
@@ -245,6 +249,7 @@ func (d *Devices) Run(ctx context.Context) error {
 		}()
 	}
 	go d.usageLoop(mctx)
+	go d.ttftLoop(mctx)
 	d.workers.Add(1)
 	go func() { defer d.workers.Done(); d.runShareIngestion(mctx) }()
 	go d.usageGW.run(ctx) // the account-pool gateways (usagegateways.go)

@@ -918,6 +918,12 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 			m.forgetIfStopped()
 		}
 		return
+	case "ttft":
+		if !m.stopped() {
+			m.d.onTTFT(m.cfg.ID, params, time.Now())
+			m.forgetIfStopped()
+		}
+		return
 	}
 	if f := m.d.opts.OnEvent; f != nil && f(m.cfg.ID, event, params) {
 		return

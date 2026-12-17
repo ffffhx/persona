@@ -2,7 +2,9 @@ package node
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
+	"fmt"
 	"io"
 	"time"
 
@@ -135,6 +137,11 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 		c.mu.Lock()
 		c.turnID = ev.Turn.ID
 		c.loop = codexCompactionLoop{}
+		if c.ttftStart.IsZero() || (ev.Turn.ID != "" && c.ttftTurnID != ev.Turn.ID) {
+			c.ttftStart = time.Now()
+			c.ttftTurnID = ev.Turn.ID
+			c.ttftStep = 1
+		}
 		c.mu.Unlock()
 		p.mu.Lock()
 		had := p.partial.Len() > 0
@@ -173,7 +180,14 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 		if had {
 			n.emitDelta(p.id, "")
 		}
+	case "item/reasoning/textDelta", "item/reasoning/summaryTextDelta":
+		if ev.Delta != "" {
+			c.recordCodexStreamTTFT(n, p)
+		}
 	case "item/agentMessage/delta":
+		if ev.Delta != "" {
+			c.recordCodexStreamTTFT(n, p)
+		}
 		p.mu.Lock()
 		p.partial.WriteString(ev.Delta)
 		text := n.partialGrewLocked(p)
@@ -189,6 +203,10 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 	case "item/completed":
 		c.mu.Lock()
 		delete(c.files, ev.Item.ID)
+		if ev.Item.Type != "" && ev.Item.Type != "agentMessage" && ev.Item.Type != "reasoning" && ev.Item.Type != "contextCompaction" {
+			c.ttftStart = time.Now()
+			c.ttftStep++
+		}
 		c.mu.Unlock()
 		if ev.Item.Type == "contextCompaction" {
 			c.compacted()
@@ -204,6 +222,7 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 		if c.turnID == ev.Turn.ID {
 			c.turnID = ""
 		}
+		c.ttftStart = time.Time{}
 		c.mu.Unlock()
 		var failure, failureKind string
 		modelServiceFailure := false
@@ -268,4 +287,30 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 			cancel()
 		}
 	}
+}
+
+func (c *codexConn) recordCodexStreamTTFT(n *Node, p *assistantProc) {
+	now := time.Now()
+	c.mu.Lock()
+	if c.ttftStart.IsZero() {
+		c.mu.Unlock()
+		return
+	}
+	ttftMS := max(1, int(now.Sub(c.ttftStart).Milliseconds()))
+	c.ttftStart = time.Time{}
+	thread := cmp.Or(c.threadID, p.id)
+	turnID := c.ttftTurnID
+	step := max(1, c.ttftStep)
+	speedModel := c.speedModel
+	c.mu.Unlock()
+
+	p.mu.Lock()
+	model := cmp.Or(speedModel, p.model.Model, "codex")
+	p.mu.Unlock()
+
+	key := fmt.Sprintf("codex:%s:%s:%d", thread, turnID, step)
+	if turnID == "" {
+		key = fmt.Sprintf("codex:%s:%d:%d", thread, now.UnixMilli(), step)
+	}
+	n.recordTTFT("codex", model, proto.TTFTPrecisionStream, ttftMS, 0, now, key, "")
 }

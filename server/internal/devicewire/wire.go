@@ -454,6 +454,7 @@ var TransferRoutes = []string{
 var MetricsRoutes = []string{
 	"GET /api/v1/metrics",
 	"GET /api/v1/metrics/usage",
+	"GET /api/v1/metrics/ttft",
 	"GET /api/v1/machines/{id}/metrics",
 	"GET /api/v1/machines/{id}/usage",
 	"GET /api/v1/usage",

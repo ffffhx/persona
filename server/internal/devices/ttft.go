@@ -1,0 +1,689 @@
+package devices
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"math"
+	"net/http"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
+)
+
+const (
+	ttftQueueSize    = 256
+	ttftWriteTimeout = 15 * time.Second
+	ttftPruneEvery   = 15 * time.Minute
+	ttftMemLimit     = 20_000
+	ttftEgressFresh  = 20 * time.Minute
+)
+
+type ttftStore interface {
+	InsertTTFTSamples(ctx context.Context, samples []proto.TTFTSample) error
+	PruneTTFTSamples(ctx context.Context, before time.Time) (int64, error)
+	QueryTTFTStats(ctx context.Context, from, to time.Time) (db.TTFTStats, error)
+}
+
+// TTFTFastestProxy highlights the fastest overseas/proxy node over the queried window.
+type TTFTFastestProxy struct {
+	ProxyNode   string `json:"proxy_node"`
+	EgressIP    string `json:"egress_ip"`
+	Region      string `json:"region,omitempty"`
+	P50MS       int    `json:"p50_ms"`
+	VsAvgPct    int    `json:"vs_avg_pct,omitempty"`
+	VsActivePct *int   `json:"vs_active_pct,omitempty"`
+}
+
+// TTFTActiveEgress reports the currently active proxy/routing snapshot of an online machine.
+type TTFTActiveEgress struct {
+	MachineID      string `json:"machine_id"`
+	MachineName    string `json:"machine_name,omitempty"`
+	Client         string `json:"client,omitempty"`
+	RoutingMode    string `json:"routing_mode,omitempty"`
+	ProxyNode      string `json:"proxy_node"`
+	EgressIP       string `json:"egress_ip,omitempty"`
+	Region         string `json:"region,omitempty"`
+	Routing        string `json:"routing"`
+	DirectEgressIP string `json:"direct_egress_ip,omitempty"`
+	DirectRegion   string `json:"direct_region,omitempty"`
+}
+
+// TTFTModelSpread summarizes the fastest vs slowest model P50 in the window.
+type TTFTModelSpread struct {
+	FastestModel string  `json:"fastest_model"`
+	FastestP50MS int     `json:"fastest_p50_ms"`
+	SlowestModel string  `json:"slowest_model"`
+	SlowestP50MS int     `json:"slowest_p50_ms"`
+	Ratio        float64 `json:"ratio"`
+}
+
+// TTFTModelProxyRow is one proxy node's performance for a specific model.
+type TTFTModelProxyRow struct {
+	ProxyNode string `json:"proxy_node"`
+	EgressIP  string `json:"egress_ip"`
+	Region    string `json:"region,omitempty"`
+	Routing   string `json:"routing"`
+	Active    bool   `json:"active,omitempty"`
+	Count     int    `json:"count"`
+	P50MS     int    `json:"p50_ms"`
+	P95MS     int    `json:"p95_ms"`
+	LastMS    int    `json:"last_ms"`
+}
+
+// TTFTModelSummary is one model's TTFT breakdown across proxy nodes.
+type TTFTModelSummary struct {
+	Model     string              `json:"model"`
+	Precision string              `json:"precision"`
+	Hub       bool                `json:"hub,omitempty"`
+	Count     int                 `json:"count"`
+	P50MS     int                 `json:"p50_ms"`
+	P95MS     int                 `json:"p95_ms"`
+	LastMS    int                 `json:"last_ms"`
+	Proxies   []TTFTModelProxyRow `json:"proxies"`
+}
+
+// TTFTProxyModelRow is one model's performance on a specific proxy node.
+type TTFTProxyModelRow struct {
+	Model     string `json:"model"`
+	Precision string `json:"precision"`
+	Hub       bool   `json:"hub,omitempty"`
+	Count     int    `json:"count"`
+	P50MS     int    `json:"p50_ms"`
+	P95MS     int    `json:"p95_ms"`
+	LastMS    int    `json:"last_ms"`
+}
+
+// TTFTProxySummary is one proxy node / egress IP's TTFT breakdown across models.
+type TTFTProxySummary struct {
+	ProxyNode string              `json:"proxy_node"`
+	EgressIP  string              `json:"egress_ip"`
+	Region    string              `json:"region,omitempty"`
+	Routing   string              `json:"routing"`
+	Active    bool                `json:"active,omitempty"`
+	Count     int                 `json:"count"`
+	P50MS     int                 `json:"p50_ms"`
+	P95MS     int                 `json:"p95_ms"`
+	LastMS    int                 `json:"last_ms"`
+	Models    []TTFTProxyModelRow `json:"models"`
+}
+
+// TTFTSummary is the response payload of GET /api/v1/metrics/ttft?range=today|7d|30d.
+type TTFTSummary struct {
+	Range           string             `json:"range"`
+	Zone            string             `json:"zone"`
+	SampleCount     int                `json:"sample_count"`
+	PrecisionCounts map[string]int     `json:"precision_counts,omitempty"`
+	FastestProxy    *TTFTFastestProxy  `json:"fastest_proxy,omitempty"`
+	ActiveEgress    *TTFTActiveEgress  `json:"active_egress,omitempty"`
+	ModelSpread     *TTFTModelSpread   `json:"model_spread,omitempty"`
+	ByModel         []TTFTModelSummary `json:"by_model"`
+	ByProxy         []TTFTProxySummary `json:"by_proxy"`
+}
+
+type ttftEgressEntry struct {
+	snap proto.EgressSnapshot
+	at   time.Time
+}
+
+type ttftBook struct {
+	mu      sync.Mutex
+	egress  map[string]ttftEgressEntry
+	samples map[string]proto.TTFTSample // fallback when no Postgres store is attached
+}
+
+func (b *ttftBook) setEgress(machine string, snap proto.EgressSnapshot, now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.egress == nil {
+		b.egress = map[string]ttftEgressEntry{}
+	}
+	snap.MachineID = machine
+	b.egress[machine] = ttftEgressEntry{snap: snap, at: now}
+}
+
+func (b *ttftBook) forget(machine string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.egress, machine)
+}
+
+func (b *ttftBook) addSamples(samples []proto.TTFTSample, now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.samples == nil {
+		b.samples = map[string]proto.TTFTSample{}
+	}
+	cutoff := now.AddDate(0, 0, -db.TTFTKeepDays).UnixMilli()
+	for _, s := range samples {
+		if s.TS < cutoff {
+			continue
+		}
+		k := s.MachineID + "\x00" + s.SampleKey
+		if prev, ok := b.samples[k]; ok {
+			if proto.TTFTPrecisionRank(prev.Precision) <= proto.TTFTPrecisionRank(s.Precision) {
+				continue
+			}
+		}
+		b.samples[k] = s
+	}
+	if len(b.samples) > ttftMemLimit {
+		for k, s := range b.samples {
+			if s.TS < cutoff {
+				delete(b.samples, k)
+			}
+		}
+		if len(b.samples) > ttftMemLimit {
+			type kv struct {
+				k  string
+				ts int64
+			}
+			all := make([]kv, 0, len(b.samples))
+			for k, s := range b.samples {
+				all = append(all, kv{k: k, ts: s.TS})
+			}
+			sort.Slice(all, func(i, j int) bool { return all[i].ts < all[j].ts })
+			for _, item := range all[:len(all)-ttftMemLimit] {
+				delete(b.samples, item.k)
+			}
+		}
+	}
+}
+
+func (b *ttftBook) activeEgressList(machines []*Machine, now time.Time) []TTFTActiveEgress {
+	onlineNames := map[string]string{}
+	for _, m := range machines {
+		if m.snapshot().Online {
+			onlineNames[m.cfg.ID] = m.cfg.Name
+		}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	type item struct {
+		out TTFTActiveEgress
+		at  time.Time
+	}
+	var list []item
+	for id, entry := range b.egress {
+		name, ok := onlineNames[id]
+		if !ok && len(onlineNames) > 0 {
+			continue
+		}
+		if now.Sub(entry.at) > ttftEgressFresh {
+			continue
+		}
+		if entry.snap.ProxyNode == "" && entry.snap.EgressIP == "" {
+			continue
+		}
+		out := TTFTActiveEgress{
+			MachineID:   id,
+			MachineName: cmp.Or(name, entry.snap.MachineName, id),
+			Client:      entry.snap.Client,
+			RoutingMode: entry.snap.RoutingMode,
+			ProxyNode:   entry.snap.ProxyNode,
+			EgressIP:    entry.snap.EgressIP,
+			Region:      entry.snap.Region,
+			Routing:     cmp.Or(entry.snap.Routing, proto.TTFTRoutingProxy),
+		}
+		if entry.snap.Direct != nil {
+			out.DirectEgressIP = entry.snap.Direct.EgressIP
+			out.DirectRegion = entry.snap.Direct.Region
+		}
+		list = append(list, item{out: out, at: entry.at})
+	}
+	slices.SortFunc(list, func(a, b item) int {
+		return cmp.Or(b.at.Compare(a.at), cmp.Compare(a.out.MachineID, b.out.MachineID))
+	})
+	res := make([]TTFTActiveEgress, len(list))
+	for i, it := range list {
+		res[i] = it.out
+	}
+	return res
+}
+
+func (b *ttftBook) queryStats(from, to time.Time) db.TTFTStats {
+	b.mu.Lock()
+	raw := make([]proto.TTFTSample, 0, len(b.samples))
+	fromMS, toMS := from.UnixMilli(), to.UnixMilli()
+	for _, s := range b.samples {
+		if s.TS >= fromMS && s.TS < toMS {
+			raw = append(raw, s)
+		}
+	}
+	b.mu.Unlock()
+	return computeTTFTStats(raw)
+}
+
+// computeTTFTStats aggregates raw samples with linear-interpolated PERCENTILE_CONT(0.5 / 0.95).
+func computeTTFTStats(samples []proto.TTFTSample) db.TTFTStats {
+	out := db.TTFTStats{PrecisionCounts: map[string]int{}}
+	if len(samples) == 0 {
+		return out
+	}
+	type proxyKey struct{ node, ip, routing string }
+	type pairKey struct{ model, node, ip, routing string }
+	type group struct {
+		values    []int
+		bestPrec  string
+		lastTS    int64
+		lastMS    int
+		region    string
+		regionTS  int64
+		hub       bool
+	}
+	addTo := func(g *group, s proto.TTFTSample) {
+		g.values = append(g.values, s.TTFTMS)
+		if g.bestPrec == "" || proto.TTFTPrecisionRank(s.Precision) < proto.TTFTPrecisionRank(g.bestPrec) {
+			g.bestPrec = s.Precision
+		}
+		if s.TS >= g.lastTS {
+			g.lastTS = s.TS
+			g.lastMS = s.TTFTMS
+		}
+		if s.Region != "" && s.TS >= g.regionTS {
+			g.region = s.Region
+			g.regionTS = s.TS
+		}
+		if s.MachineID == HubUsageMachineID || s.Agent == "hub_ai" {
+			g.hub = true
+		}
+	}
+
+	byModel := map[string]*group{}
+	byProxy := map[proxyKey]*group{}
+	byPair := map[pairKey]*group{}
+
+	for _, s := range samples {
+		out.SampleCount++
+		out.PrecisionCounts[s.Precision]++
+
+		mg := byModel[s.Model]
+		if mg == nil {
+			mg = &group{}
+			byModel[s.Model] = mg
+		}
+		addTo(mg, s)
+
+		pk := proxyKey{s.ProxyNode, s.EgressIP, s.Routing}
+		pg := byProxy[pk]
+		if pg == nil {
+			pg = &group{}
+			byProxy[pk] = pg
+		}
+		addTo(pg, s)
+
+		pairK := pairKey{s.Model, s.ProxyNode, s.EgressIP, s.Routing}
+		pairG := byPair[pairK]
+		if pairG == nil {
+			pairG = &group{}
+			byPair[pairK] = pairG
+		}
+		addTo(pairG, s)
+	}
+
+	for model, g := range byModel {
+		p50, p95 := percentilesCont(g.values)
+		out.Models = append(out.Models, db.TTFTModelRow{
+			Model:     model,
+			Precision: g.bestPrec,
+			Count:     len(g.values),
+			P50MS:     p50,
+			P95MS:     p95,
+			LastMS:    g.lastMS,
+			Hub:       g.hub,
+		})
+	}
+	for pk, g := range byProxy {
+		p50, p95 := percentilesCont(g.values)
+		out.Proxies = append(out.Proxies, db.TTFTProxyRow{
+			ProxyNode: pk.node,
+			EgressIP:  pk.ip,
+			Region:    g.region,
+			Routing:   pk.routing,
+			Count:     len(g.values),
+			P50MS:     p50,
+			P95MS:     p95,
+			LastMS:    g.lastMS,
+		})
+	}
+	for pk, g := range byPair {
+		p50, p95 := percentilesCont(g.values)
+		out.Pairs = append(out.Pairs, db.TTFTPairRow{
+			Model:     pk.model,
+			Precision: g.bestPrec,
+			ProxyNode: pk.node,
+			EgressIP:  pk.ip,
+			Region:    g.region,
+			Routing:   pk.routing,
+			Count:     len(g.values),
+			P50MS:     p50,
+			P95MS:     p95,
+			LastMS:    g.lastMS,
+			Hub:       g.hub,
+		})
+	}
+	return out
+}
+
+func percentilesCont(values []int) (p50, p95 int) {
+	if len(values) == 0 {
+		return 0, 0
+	}
+	sorted := slices.Clone(values)
+	slices.Sort(sorted)
+	calc := func(q float64) int {
+		if len(sorted) == 1 {
+			return sorted[0]
+		}
+		pos := q * float64(len(sorted)-1)
+		lo := int(math.Floor(pos))
+		hi := int(math.Ceil(pos))
+		if lo == hi {
+			return sorted[lo]
+		}
+		frac := pos - float64(lo)
+		return int(math.Round(float64(sorted[lo])*(1-frac) + float64(sorted[hi])*frac))
+	}
+	return calc(0.50), calc(0.95)
+}
+
+func (d *Devices) ttftStore() ttftStore {
+	if s, ok := d.opts.Store.(ttftStore); ok {
+		return s
+	}
+	return nil
+}
+
+// onTTFT takes a node's "ttft" notification carrying passive TTFT samples and/or its active egress snapshot.
+func (d *Devices) onTTFT(machine string, params json.RawMessage, now time.Time) {
+	var p struct {
+		Samples []proto.TTFTSample    `json:"samples"`
+		Egress  *proto.EgressSnapshot `json:"egress"`
+	}
+	if json.Unmarshal(params, &p) != nil {
+		return
+	}
+	if p.Egress != nil {
+		d.ttft.setEgress(machine, *p.Egress, now)
+	}
+	if len(p.Samples) == 0 {
+		return
+	}
+	clean := make([]proto.TTFTSample, 0, len(p.Samples))
+	for _, s := range p.Samples {
+		if s.MachineID == "" || s.MachineID != HubUsageMachineID {
+			s.MachineID = machine
+		}
+		if c, ok := db.SanitizeTTFTSample(s); ok {
+			clean = append(clean, c)
+		}
+	}
+	if len(clean) == 0 {
+		return
+	}
+	if d.ttftStore() == nil {
+		d.ttft.addSamples(clean, now)
+		return
+	}
+	select {
+	case d.ttftWrites <- clean:
+	default:
+		d.logf("[%s] ttft: %d samples dropped, write queue is full", machine, len(clean))
+	}
+}
+
+// ttftLoop persists queued TTFT sample batches to Postgres and prunes rows older than 35 days.
+func (d *Devices) ttftLoop(ctx context.Context) {
+	st := d.ttftStore()
+	if st == nil {
+		return
+	}
+	prune := time.NewTicker(ttftPruneEvery)
+	defer prune.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case batch := <-d.ttftWrites:
+			// Coalesce any immediately queued batches up to 512 samples.
+			for len(batch) < 512 {
+				select {
+				case more := <-d.ttftWrites:
+					batch = append(batch, more...)
+				default:
+					goto write
+				}
+			}
+		write:
+			wctx, cancel := context.WithTimeout(ctx, ttftWriteTimeout)
+			if err := st.InsertTTFTSamples(wctx, batch); err != nil && ctx.Err() == nil {
+				d.logf("ttft insert (%d): %v", len(batch), err)
+			}
+			cancel()
+		case <-prune.C:
+			pctx, cancel := context.WithTimeout(ctx, ttftWriteTimeout)
+			if _, err := st.PruneTTFTSamples(pctx, time.Now().AddDate(0, 0, -db.TTFTKeepDays)); err != nil && ctx.Err() == nil {
+				d.logf("ttft prune: %v", err)
+			}
+			cancel()
+		}
+	}
+}
+
+func matchesActiveEgress(active []TTFTActiveEgress, proxyNode, egressIP, routing string) bool {
+	for _, a := range active {
+		if routing == proto.TTFTRoutingProxy && a.Routing == proto.TTFTRoutingProxy {
+			if a.ProxyNode != "" && proxyNode != "" && a.ProxyNode == proxyNode {
+				if a.EgressIP == "" || egressIP == "" || a.EgressIP == egressIP {
+					return true
+				}
+			}
+			if a.ProxyNode == "" && a.EgressIP != "" && a.EgressIP == egressIP {
+				return true
+			}
+		}
+		if routing == proto.TTFTRoutingDirect && strings.EqualFold(a.RoutingMode, "direct") {
+			if a.EgressIP != "" && a.EgressIP == egressIP {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ttftSummary builds the GET /api/v1/metrics/ttft?range=today|7d|30d payload.
+func (d *Devices) ttftSummary(ctx context.Context, rangeName string, now time.Time) (TTFTSummary, error) {
+	canonical, days, ok := usageRangeSpec(rangeName)
+	if !ok {
+		return TTFTSummary{}, errors.New("range is today, 7d or 30d")
+	}
+	loc := d.location()
+	bounds := usageDayBounds(now, loc, days)
+	from, to := bounds[0], bounds[len(bounds)-1]
+
+	var stats db.TTFTStats
+	if st := d.ttftStore(); st != nil {
+		var err error
+		stats, err = st.QueryTTFTStats(ctx, from, to)
+		if err != nil {
+			return TTFTSummary{}, err
+		}
+	} else {
+		stats = d.ttft.queryStats(from, to)
+	}
+
+	activeList := d.ttft.activeEgressList(d.machinesNow(), now)
+	var activePrimary *TTFTActiveEgress
+	if len(activeList) > 0 {
+		cp := activeList[0]
+		activePrimary = &cp
+	}
+
+	out := TTFTSummary{
+		Range:           canonical,
+		Zone:            loc.String(),
+		SampleCount:     stats.SampleCount,
+		PrecisionCounts: stats.PrecisionCounts,
+		ActiveEgress:    activePrimary,
+		ByModel:         []TTFTModelSummary{},
+		ByProxy:         []TTFTProxySummary{},
+	}
+	if len(out.PrecisionCounts) == 0 {
+		out.PrecisionCounts = nil
+	}
+
+	type proxyKey struct{ node, ip, routing string }
+	pairsByModel := map[string][]TTFTModelProxyRow{}
+	pairsByProxy := map[proxyKey][]TTFTProxyModelRow{}
+
+	for _, p := range stats.Pairs {
+		active := matchesActiveEgress(activeList, p.ProxyNode, p.EgressIP, p.Routing)
+		pairsByModel[p.Model] = append(pairsByModel[p.Model], TTFTModelProxyRow{
+			ProxyNode: p.ProxyNode,
+			EgressIP:  p.EgressIP,
+			Region:    p.Region,
+			Routing:   p.Routing,
+			Active:    active,
+			Count:     p.Count,
+			P50MS:     p.P50MS,
+			P95MS:     p.P95MS,
+			LastMS:    p.LastMS,
+		})
+		pk := proxyKey{p.ProxyNode, p.EgressIP, p.Routing}
+		pairsByProxy[pk] = append(pairsByProxy[pk], TTFTProxyModelRow{
+			Model:     p.Model,
+			Precision: p.Precision,
+			Hub:       p.Hub,
+			Count:     p.Count,
+			P50MS:     p.P50MS,
+			P95MS:     p.P95MS,
+			LastMS:    p.LastMS,
+		})
+	}
+
+	for _, m := range stats.Models {
+		proxies := pairsByModel[m.Model]
+		slices.SortFunc(proxies, func(a, b TTFTModelProxyRow) int {
+			return cmp.Or(cmp.Compare(a.P50MS, b.P50MS), cmp.Compare(b.Count, a.Count), cmp.Compare(a.ProxyNode, b.ProxyNode), cmp.Compare(a.EgressIP, b.EgressIP))
+		})
+		if proxies == nil {
+			proxies = []TTFTModelProxyRow{}
+		}
+		out.ByModel = append(out.ByModel, TTFTModelSummary{
+			Model:     m.Model,
+			Precision: m.Precision,
+			Hub:       m.Hub,
+			Count:     m.Count,
+			P50MS:     m.P50MS,
+			P95MS:     m.P95MS,
+			LastMS:    m.LastMS,
+			Proxies:   proxies,
+		})
+	}
+	slices.SortFunc(out.ByModel, func(a, b TTFTModelSummary) int {
+		return cmp.Or(cmp.Compare(a.P50MS, b.P50MS), cmp.Compare(b.Count, a.Count), cmp.Compare(a.Model, b.Model))
+	})
+
+	for _, p := range stats.Proxies {
+		pk := proxyKey{p.ProxyNode, p.EgressIP, p.Routing}
+		models := pairsByProxy[pk]
+		slices.SortFunc(models, func(a, b TTFTProxyModelRow) int {
+			return cmp.Or(cmp.Compare(a.P50MS, b.P50MS), cmp.Compare(b.Count, a.Count), cmp.Compare(a.Model, b.Model))
+		})
+		if models == nil {
+			models = []TTFTProxyModelRow{}
+		}
+		out.ByProxy = append(out.ByProxy, TTFTProxySummary{
+			ProxyNode: p.ProxyNode,
+			EgressIP:  p.EgressIP,
+			Region:    p.Region,
+			Routing:   p.Routing,
+			Active:    matchesActiveEgress(activeList, p.ProxyNode, p.EgressIP, p.Routing),
+			Count:     p.Count,
+			P50MS:     p.P50MS,
+			P95MS:     p.P95MS,
+			LastMS:    p.LastMS,
+			Models:    models,
+		})
+	}
+	slices.SortFunc(out.ByProxy, func(a, b TTFTProxySummary) int {
+		return cmp.Or(cmp.Compare(a.P50MS, b.P50MS), cmp.Compare(b.Count, a.Count), cmp.Compare(a.ProxyNode, b.ProxyNode), cmp.Compare(a.EgressIP, b.EgressIP))
+	})
+
+	// Fastest overseas proxy (routing == "proxy").
+	var overseas []TTFTProxySummary
+	var activeOverseas *TTFTProxySummary
+	for i := range out.ByProxy {
+		if out.ByProxy[i].Routing == proto.TTFTRoutingProxy {
+			overseas = append(overseas, out.ByProxy[i])
+			if out.ByProxy[i].Active && activeOverseas == nil {
+				activeOverseas = &out.ByProxy[i]
+			}
+		}
+	}
+	if len(overseas) > 0 {
+		best := overseas[0]
+		fp := &TTFTFastestProxy{
+			ProxyNode: best.ProxyNode,
+			EgressIP:  best.EgressIP,
+			Region:    best.Region,
+			P50MS:     best.P50MS,
+		}
+		if len(overseas) > 1 {
+			var sum float64
+			for _, o := range overseas {
+				sum += float64(o.P50MS)
+			}
+			avg := sum / float64(len(overseas))
+			if avg > 0 {
+				fp.VsAvgPct = int(math.Round((float64(best.P50MS) - avg) / avg * 100))
+			}
+		}
+		if activeOverseas != nil && activeOverseas.P50MS > 0 &&
+			(activeOverseas.ProxyNode != best.ProxyNode || activeOverseas.EgressIP != best.EgressIP) {
+			pct := int(math.Round((float64(best.P50MS) - float64(activeOverseas.P50MS)) / float64(activeOverseas.P50MS) * 100))
+			fp.VsActivePct = &pct
+		}
+		out.FastestProxy = fp
+	}
+
+	// Model P50 spread (fastest vs slowest model).
+	if len(out.ByModel) > 0 {
+		fast := out.ByModel[0]
+		slow := out.ByModel[len(out.ByModel)-1]
+		ratio := 1.0
+		if fast.P50MS > 0 {
+			ratio = math.Round(float64(slow.P50MS)/float64(fast.P50MS)*10) / 10
+		}
+		out.ModelSpread = &TTFTModelSpread{
+			FastestModel: fast.Model,
+			FastestP50MS: fast.P50MS,
+			SlowestModel: slow.Model,
+			SlowestP50MS: slow.P50MS,
+			Ratio:        ratio,
+		}
+	}
+
+	return out, nil
+}
+
+// handleMetricsTTFT serves GET /api/v1/metrics/ttft?range=today|7d|30d.
+func (d *Devices) handleMetricsTTFT(w http.ResponseWriter, r *http.Request) {
+	rangeName := r.URL.Query().Get("range")
+	if _, _, ok := usageRangeSpec(rangeName); !ok {
+		writeErr(w, http.StatusBadRequest, errors.New("range is today, 7d or 30d"))
+		return
+	}
+	out, err := d.ttftSummary(r.Context(), rangeName, time.Now())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, map[string]any{"ttft": out})
+}

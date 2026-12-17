@@ -194,6 +194,7 @@ func (c *codexConn) deliver(ctx context.Context, live, text string, images []pro
 			ID string `json:"id"`
 		} `json:"turn"`
 	}
+	startAt := time.Now()
 	if err := c.call(ctx, "turn/start", params, &res); err != nil {
 		return err
 	}
@@ -201,6 +202,9 @@ func (c *codexConn) deliver(ctx context.Context, live, text string, images []pro
 	if res.Turn.ID != "" {
 		c.turnID = res.Turn.ID
 	}
+	c.ttftStart = startAt
+	c.ttftTurnID = res.Turn.ID
+	c.ttftStep = 1
 	c.mu.Unlock()
 	return nil
 }

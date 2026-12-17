@@ -34,6 +34,7 @@ import { useScopedMachines } from "../lib/current-assistant";
 import { t } from "../i18n";
 import type { UsageCard } from "../lib/tokens";
 import { TokenSummaryCard } from "./machines/TokenSummaryCard";
+import { TtftSummaryCard } from "./machines/TtftSummaryCard";
 
 export function Machines({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   // with several assistants, the current one's computers (docs/assistant/managers.md "Clients"); one: as before
@@ -160,6 +161,7 @@ export function Machines({ onToggleSidebar }: { onToggleSidebar: () => void }) {
         {/* two columns, three on a wide screen: the cards used to stop at 1000px and leave half a wide window empty; a full-row item takes col-span-full, since md:col-span-2 alone leaves a third of the row to the next card */}
         <div className="mx-auto grid max-w-[1560px] grid-cols-1 gap-3 px-5 py-6 sm:px-8 md:grid-cols-2 2xl:grid-cols-3">
           <TokenSummaryCard machines={machines} metrics={metrics} hubUsage={hubUsage} manager={shownManager} />
+          <TtftSummaryCard manager={shownManager} />
           {!metrics && !error && <Loading />}
           {/* a failed refresh says so even with the last numbers on screen (iOS / Android keep their notice up) */}
           {error && (

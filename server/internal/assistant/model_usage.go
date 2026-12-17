@@ -4,10 +4,15 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // modelUsageDays: Settings › Models shows each purpose's calls of the last 7 UTC days, today's included
@@ -28,6 +33,88 @@ func (s *Service) modelUsageStore() modelUsageStore {
 	return st
 }
 
+type ttftSampleStore interface {
+	InsertTTFTSamples(ctx context.Context, samples []proto.TTFTSample) error
+}
+
+var hubTTFTSeq atomic.Uint64
+
+func hubTTFTProxyMeta(baseURL, viaMachine string) (machineID, proxyNode, routing string) {
+	machineID = "__hub__"
+	if viaMachine != "" {
+		machineID = viaMachine
+	}
+	host := ""
+	if u, err := url.Parse(strings.TrimSpace(baseURL)); err == nil {
+		host = strings.ToLower(u.Hostname())
+	}
+	if isDirectHost(host) {
+		return machineID, "直连 (DIRECT)", proto.TTFTRoutingDirect
+	}
+	return machineID, "Hub 直连", proto.TTFTRoutingDirect
+}
+
+func isDirectHost(host string) bool {
+	if host == "" {
+		return true
+	}
+	for _, suffix := range []string{
+		"deepseek.com",
+		"bytedance.net",
+		"byted.org",
+		"volces.com",
+		"volcengine.com",
+		"aliyuncs.com",
+		"bigmodel.cn",
+		"moonshot.cn",
+		"siliconflow.cn",
+		".cn",
+		"localhost",
+		"127.0.0.1",
+	} {
+		if host == strings.TrimPrefix(suffix, ".") || strings.HasSuffix(host, "."+strings.TrimPrefix(suffix, ".")) || strings.HasSuffix(host, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) recordHubTTFT(purpose, route string, c ai.Config, model string, timing ai.Timing) {
+	if route == "cli" || timing.TTFTMS <= 0 || timing.TTFTMS > proto.TTFTMaxMS || model == "" {
+		return
+	}
+	if s.store == nil {
+		return
+	}
+	st, ok := s.store().(ttftSampleStore)
+	if !ok || st == nil {
+		return
+	}
+	now := time.Now()
+	machineID, proxyNode, routing := hubTTFTProxyMeta(c.BaseURL, c.ViaMachine)
+	sample := proto.TTFTSample{
+		TS:        now.UnixMilli(),
+		MachineID: machineID,
+		Agent:     "hub_ai",
+		Model:     model,
+		TTFTMS:    timing.TTFTMS,
+		TTFBMS:    timing.TTFBMS,
+		Precision: proto.TTFTPrecisionStream,
+		EgressIP:  "",
+		ProxyNode: proxyNode,
+		Region:    "",
+		Routing:   routing,
+		SampleKey: fmt.Sprintf("hub:%s:%d:%d", purpose, now.UnixNano(), hubTTFTSeq.Add(1)),
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := st.InsertTTFTSamples(ctx, []proto.TTFTSample{sample}); err != nil {
+			s.logf("model_ttft: save: %v", err)
+		}
+	}()
+}
+
 // countedClient is c's client, reporting each finished call of purpose on provider: a model_usage log line, and the
 // call added to the day's counts. A call that never ran (paused, nothing configured) or was stopped by its caller
 // (shutdown, an abandoned request; as kbCountedModel does) is neither.
@@ -38,7 +125,11 @@ func (s *Service) countedClient(purpose, operation, provider string, c ai.Config
 	} else if c.ViaMachine != "" {
 		route = "api_via_node"
 	}
-	return s.aiClient(c).WithResult(func(reply ai.Reply, err error) {
+	return s.aiClient(c).WithTiming(func(reply ai.Reply, timing ai.Timing, err error) {
+		if err == nil {
+			s.recordHubTTFT(purpose, route, c, cmp.Or(reply.Model, c.Model), timing)
+		}
+	}).WithResult(func(reply ai.Reply, err error) {
 		u := reply.Usage
 		paused, _ := modelPaused(err)
 		if u == (ai.Usage{}) && (paused || ai.IsNotConfigured(err) || errors.Is(err, context.Canceled)) {

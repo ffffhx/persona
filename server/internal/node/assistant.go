@@ -135,6 +135,13 @@ type assistantProc struct {
 	// repliedAt: when replyModel last answered (assistant_recovery.go: a transient "model does not exist" on it).
 	repliedAt time.Time
 
+	// Passive L1 TTFT state for Claude stream-json turns.
+	ttftStart    time.Time
+	ttftMsgID    string
+	ttftModel    string
+	ttftTTFBMS   int
+	ttftRecorded bool
+
 	// usageChecked: how far the transcript was checked for an impossible usage at the end of its turns
 	// (assistant_usage.go); 0: from the start.
 	usageChecked int64
@@ -1036,10 +1043,13 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 			Event      struct {
 				Type  string `json:"type"`
 				Delta struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
+					Type        string `json:"type"`
+					Text        string `json:"text"`
+					Thinking    string `json:"thinking"`
+					PartialJSON string `json:"partial_json"`
 				} `json:"delta"`
 				Message struct {
+					ID    string `json:"id"`
 					Model string `json:"model"`
 					Usage struct {
 						Input       int `json:"input_tokens"`
@@ -1099,6 +1109,7 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 				p.initSeen = true
 				if resumed {
 					p.busy, p.lastActive = true, time.Now()
+					p.ttftStart, p.ttftRecorded, p.ttftTTFBMS, p.ttftMsgID = time.Now(), false, 0, ""
 				}
 				p.mu.Unlock()
 				p.started() // a round's process's start; any other's started with its first line
@@ -1135,6 +1146,13 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 		case "command_lifecycle":
 			if p.commandLifecycle(ev.Command, ev.State) {
 				n.notifySessionsSoon() // the queue strip shows it, or no longer
+			}
+		case "user":
+			// A tool_result user message fed back to Claude starts the next model inference step.
+			if ev.ParentToolUseID == nil || *ev.ParentToolUseID == "" {
+				p.mu.Lock()
+				p.ttftStart, p.ttftRecorded, p.ttftTTFBMS, p.ttftMsgID = time.Now(), false, 0, ""
+				p.mu.Unlock()
 			}
 		case "stream_event":
 			if ev.ParentToolUseID != nil && *ev.ParentToolUseID != "" {
@@ -1176,6 +1194,14 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 					}
 					first, p.requested = !p.requested, true
 				}
+				p.ttftMsgID = ev.Event.Message.ID
+				p.ttftModel = cmp.Or(ev.Event.Message.Model, p.replyModel, p.model.Model)
+				p.ttftRecorded = false
+				if !p.ttftStart.IsZero() {
+					p.ttftTTFBMS = max(1, int(time.Since(p.ttftStart).Milliseconds()))
+				} else {
+					p.ttftTTFBMS = 0
+				}
 				p.mu.Unlock()
 				if first { // what a start costs: the history read from the prompt cache, or written again
 					n.logger.Printf("assistant %s: first request since start: %d tokens in context, %d read from the cache, %d written",
@@ -1188,6 +1214,35 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 					n.emitDelta(p.id, "")
 				}
 			case "content_block_delta":
+				if ev.Event.Delta.Text != "" || ev.Event.Delta.Thinking != "" || ev.Event.Delta.PartialJSON != "" {
+					now := time.Now()
+					var (
+						emitTTFT  bool
+						ttftMS    int
+						ttfbMS    int
+						model     string
+						sampleKey string
+						endpoint  string
+					)
+					p.mu.Lock()
+					if !p.ttftStart.IsZero() && !p.ttftRecorded {
+						p.ttftRecorded = true
+						ttftMS = max(1, int(now.Sub(p.ttftStart).Milliseconds()))
+						ttfbMS = p.ttftTTFBMS
+						model = cmp.Or(p.ttftModel, p.replyModel, p.model.Model)
+						if p.ttftMsgID != "" {
+							sampleKey = fmt.Sprintf("claude:%s:%s", p.id, p.ttftMsgID)
+						} else {
+							sampleKey = fmt.Sprintf("claude:%s:%d", p.id, now.UnixMilli())
+						}
+						endpoint = p.endpoint
+						emitTTFT = model != ""
+					}
+					p.mu.Unlock()
+					if emitTTFT {
+						n.recordTTFT("claude", model, proto.TTFTPrecisionStream, ttftMS, ttfbMS, now, sampleKey, endpoint)
+					}
+				}
 				if ev.Event.Delta.Type != "text_delta" {
 					continue
 				}

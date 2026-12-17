@@ -834,6 +834,27 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     rt.sessionsChanged()
   }
 
+  function recordTurnTtft(rawId, pid, turn) {
+    if (!turn || !turn.ttftPendingSince) return
+    const now = Date.now()
+    const ttftMs = Math.max(1, now - turn.ttftPendingSince)
+    turn.ttftPendingSince = 0
+    if (ttftMs > 300_000) return
+    const model = sessionModels.get(rawId) || configuredModel() || 'agy'
+    const step = turn.ttftStep || 1
+    try {
+      rt.ttft?.({
+        session_id: pid,
+        ts: now,
+        agent: 'agy',
+        model,
+        ttft_ms: ttftMs,
+        precision: 'stream_ttft',
+        sample_key: `agy:${rawId}:${turn.seq}:${step}`,
+      })
+    } catch {}
+  }
+
   acp.on('update', (params) => {
     const rawId = params?.sessionId
     const upd = params?.update
@@ -869,6 +890,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
         const chunk = upd.content?.text
         const turn = promptTurns.get(pid)
         if (typeof chunk === 'string' && chunk && turn) {
+          recordTurnTtft(rawId, pid, turn)
           turn.liveThinking += chunk
           turn.liveRev++
           if (!turn.thoughtTimer) {
@@ -888,6 +910,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
           if (probe) probe.text += chunk
           const turn = promptTurns.get(pid)
           if (turn) {
+            recordTurnTtft(rawId, pid, turn)
             if (turn.newMessage) turn.streamingText = ''
             turn.newMessage = false
             turn.streamingText += chunk
@@ -899,6 +922,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
       case 'tool_call': {
         const turn = promptTurns.get(pid)
         if (turn) {
+          recordTurnTtft(rawId, pid, turn)
           turn.newMessage = true
           const id = upd.toolCallId || `live-${turn.liveTools.length}`
           const rawName = upd._meta?.toolName || upd.name || upd.title || 'tool'
@@ -927,6 +951,10 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
               ? upd.content.map((b) => (b?.type === 'content' ? b.content?.text || '' : b?.text || '')).filter(Boolean).join('\n')
               : typeof upd.rawOutput === 'string' ? upd.rawOutput : ''
             turn.liveRev++
+            if (turn.liveTools.length > 0 && turn.liveTools.every((t) => t.done)) {
+              turn.ttftPendingSince = Date.now()
+              turn.ttftStep = (turn.ttftStep || 1) + 1
+            }
           }
         }
         syncTranscriptAppend(rawId)
@@ -1864,6 +1892,8 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
           if (pro && (!acp.proc || acp.generation !== generation)) throw recoveryError()
           if (archived.has(rawId)) return
           if (promptTurns.get(pid) !== turn) beginLiveTurn(rawId, pid, turn)
+          turn.ttftPendingSince = Date.now()
+          turn.ttftStep = 1
           if (pro) return acp.promptLoaded(rawId, blocks, generation)
           return acp.prompt(rawId, blocks)
         })

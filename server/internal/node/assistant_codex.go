@@ -55,6 +55,9 @@ type codexConn struct {
 	serviceTierRevision uint64
 	models              map[string]codexModelEfforts
 	loop                codexCompactionLoop // the running turn's compactions that made no room (#10278)
+	ttftStart           time.Time
+	ttftTurnID          string
+	ttftStep            int
 }
 
 type codexReply struct {

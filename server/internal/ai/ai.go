@@ -40,6 +40,7 @@ type Client struct {
 	resolve  func(context.Context) (*Client, error)
 	run      func(context.Context, Request) (Reply, error)
 	onResult func(Reply, error)
+	onTiming func(Reply, Timing, error)
 }
 
 // NewResolved resolves the execution configuration at the start of every request.
@@ -54,6 +55,19 @@ func (c *Client) Config() Config { return c.cfg }
 func (c *Client) WithResult(report func(Reply, error)) *Client {
 	copied := *c
 	copied.onResult = report
+	return &copied
+}
+
+// Timing holds passive streaming latency observations for an HTTP AI call.
+type Timing struct {
+	TTFTMS int // ms from HTTP request send to first non-empty streamed token/thinking chunk
+	TTFBMS int // ms from HTTP request send to HTTP 200 headers received
+}
+
+// WithTiming returns a client that reports passive streaming timing alongside each completed Chat call.
+func (c *Client) WithTiming(report func(Reply, Timing, error)) *Client {
+	copied := *c
+	copied.onTiming = report
 	return &copied
 }
 
@@ -179,39 +193,49 @@ type Reply struct {
 // Chat sends a conversation and returns the reply. A context with a deadline bounds the request by it instead of the
 // client's 60 seconds (a long answer).
 func (c *Client) Chat(ctx context.Context, r Request) (Reply, error) {
-	reply, err := c.chat(ctx, r)
+	reply, timing, err := c.chat(ctx, r)
 	if c.onResult != nil {
 		c.onResult(reply, err)
+	}
+	if c.onTiming != nil {
+		c.onTiming(reply, timing, err)
 	}
 	return reply, err
 }
 
-func (c *Client) chat(ctx context.Context, r Request) (Reply, error) {
+func (c *Client) chat(ctx context.Context, r Request) (Reply, Timing, error) {
 	if c.resolve != nil {
 		resolved, err := c.resolve(ctx)
 		if err != nil {
-			return Reply{}, err
+			return Reply{}, Timing{}, err
 		}
-		return resolved.Chat(ctx, r)
+		reply, timing, err := resolved.chat(ctx, r)
+		if resolved.onResult != nil {
+			resolved.onResult(reply, err)
+		}
+		if resolved.onTiming != nil {
+			resolved.onTiming(reply, timing, err)
+		}
+		return reply, timing, err
 	}
 	if c.run != nil {
 		reply, err := c.run(ctx, r)
 		reply.Model = cmp.Or(reply.Model, c.cfg.Model)
-		return reply, err
+		return reply, Timing{}, err
 	}
 	if !c.cfg.Configured() {
-		return Reply{}, errNotConfigured
+		return Reply{}, Timing{}, errNotConfigured
 	}
 	key, err := c.key()
 	if err != nil {
-		return Reply{}, err
+		return Reply{}, Timing{}, err
 	}
 	// Every client of one address and key goes through the same gate, which holds requests back while the upstream
 	// is out of quota or busy (limit.go).
 	g := gateForAPI(c.cfg.API, c.cfg.BaseURL, key)
 	t, err := g.admit(ctx)
 	if err != nil {
-		return Reply{}, err
+		return Reply{}, Timing{}, err
 	}
 	hc := c.http
 	if _, ok := ctx.Deadline(); ok && hc != nil && hc.Timeout != 0 {
@@ -239,20 +263,21 @@ func (c *Client) chat(ctx context.Context, r Request) (Reply, error) {
 		}
 	}()
 	var reply Reply
+	var timing Timing
 	var answered bool
 	switch c.cfg.API {
 	case "responses":
-		reply, answered, err = c.respond(ctx, hc, key, r)
+		reply, timing, answered, err = c.respond(ctx, hc, key, r)
 	case "chat":
-		reply, answered, err = c.chatCompletions(ctx, hc, key, r)
+		reply, timing, answered, err = c.chatCompletions(ctx, hc, key, r)
 	default:
-		reply, answered, err = c.messages(ctx, hc, key, r)
+		reply, timing, answered, err = c.messagesTimed(ctx, hc, key, r)
 	}
 	returned = true
 	if reply.Model == "" {
 		reply.Model = c.cfg.Model
 	}
-	return reply, g.done(t, finding(), answered, err)
+	return reply, timing, g.done(t, finding(), answered, err)
 }
 
 // errUnwound is what the gate is told of a request a panic unwound through: it ended, with no answer to read.
@@ -329,7 +354,12 @@ func (c *Client) setUserAgent(req *http.Request) {
 // MaxTokens. A model that thinks spends its thinking from the same MaxTokens, so a long answer can stop half written.
 // It streams (#4245): a gateway's cap on a non-streamed request's total time (often 120 s) otherwise fails every
 // answer a slow model needs longer for. A server that ignores "stream" and answers one JSON message is read as before.
-func (c *Client) messages(ctx context.Context, hc *http.Client, key string, r Request) (reply Reply, answered bool, err error) {
+func (c *Client) messages(ctx context.Context, hc *http.Client, key string, r Request) (Reply, bool, error) {
+	reply, _, answered, err := c.messagesTimed(ctx, hc, key, r)
+	return reply, answered, err
+}
+
+func (c *Client) messagesTimed(ctx context.Context, hc *http.Client, key string, r Request) (reply Reply, timing Timing, answered bool, err error) {
 	turns := make([]any, 0, len(r.Messages))
 	for _, m := range r.Messages {
 		turns = append(turns, map[string]any{"role": m.Role, "content": m.Content})
@@ -339,7 +369,7 @@ func (c *Client) messages(ctx context.Context, hc *http.Client, key string, r Re
 	body, _ := json.Marshal(bodyMap)
 	req, err := http.NewRequestWithContext(ctx, "POST", apiEndpoint(c.cfg.BaseURL, "messages"), bytes.NewReader(body))
 	if err != nil {
-		return reply, false, err
+		return reply, timing, false, err
 	}
 	req.Header.Set("content-type", "application/json")
 	req.Header.Set("accept", "text/event-stream")
@@ -350,20 +380,26 @@ func (c *Client) messages(ctx context.Context, hc *http.Client, key string, r Re
 	}
 	req.Header.Set("anthropic-version", "2023-06-01")
 	c.setGatewayHeaders(ctx, req, r)
+	reqStart := time.Now()
 	resp, err := hc.Do(req)
 	if err != nil {
-		return reply, false, fmt.Errorf("ai: %w", err)
+		return reply, timing, false, fmt.Errorf("ai: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-		return reply, false, newHTTPError(resp, raw)
+		return reply, timing, false, newHTTPError(resp, raw)
 	}
+	timing.TTFBMS = max(1, int(time.Since(reqStart).Milliseconds()))
 	in := bufio.NewReader(resp.Body)
 	if wholeMessage(in) {
-		return readMessage(in)
+		reply, answered, err = readMessage(in)
+		return reply, timing, answered, err
 	}
-	return readMessageStream(in)
+	var ttftMS int
+	reply, ttftMS, answered, err = readMessageStreamTimed(in, reqStart)
+	timing.TTFTMS = ttftMS
+	return reply, timing, answered, err
 }
 
 // wholeMessage says the answer is one JSON message rather than an event stream: its first byte past any white space
@@ -510,6 +546,11 @@ func messageReply(text, stopReason, model string, usage Usage) (Reply, bool, err
 // stop reason was cut (streamCut). An error event, read leniently (errorOf: an object or a string, with or without
 // the event's own type), is the failure it reports (messageFailure). Data that isn't JSON is skipped.
 func readMessageStream(body io.Reader) (Reply, bool, error) {
+	reply, _, answered, err := readMessageStreamTimed(body, time.Time{})
+	return reply, answered, err
+}
+
+func readMessageStreamTimed(body io.Reader, reqStart time.Time) (Reply, int, bool, error) {
 	var (
 		b              strings.Builder
 		model          string
@@ -518,7 +559,13 @@ func readMessageStream(body io.Reader) (Reply, bool, error) {
 		failed         error
 		failedAnswered bool
 		stopped        bool
+		ttftMS         int
 	)
+	noteFirstChunk := func() {
+		if ttftMS == 0 && !reqStart.IsZero() {
+			ttftMS = max(1, int(time.Since(reqStart).Milliseconds()))
+		}
+	}
 	err := SSEEvents(body, func(data string) bool {
 		var ev struct {
 			Type json.RawMessage `json:"type"`
@@ -526,13 +573,16 @@ func readMessageStream(body io.Reader) (Reply, bool, error) {
 			// Message is message_start's message, or an error's text where a relay puts it at the top.
 			Message      json.RawMessage `json:"message"`
 			ContentBlock struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
+				Type     string `json:"type"`
+				Text     string `json:"text"`
+				Thinking string `json:"thinking"`
 			} `json:"content_block"`
 			Delta struct {
-				Type       string `json:"type"`
-				Text       string `json:"text"`
-				StopReason string `json:"stop_reason"`
+				Type        string `json:"type"`
+				Text        string `json:"text"`
+				Thinking    string `json:"thinking"`
+				PartialJSON string `json:"partial_json"`
+				StopReason  string `json:"stop_reason"`
 			} `json:"delta"`
 			Usage *messageUsage   `json:"usage"`
 			Error json.RawMessage `json:"error"`
@@ -558,11 +608,21 @@ func readMessageStream(body io.Reader) (Reply, bool, error) {
 			}
 		case "content_block_start":
 			if ev.ContentBlock.Type == "text" {
+				if ev.ContentBlock.Text != "" {
+					noteFirstChunk()
+				}
 				b.WriteString(ev.ContentBlock.Text)
+			} else if ev.ContentBlock.Thinking != "" {
+				noteFirstChunk()
 			}
 		case "content_block_delta":
 			if ev.Delta.Type == "text_delta" {
+				if ev.Delta.Text != "" {
+					noteFirstChunk()
+				}
 				b.WriteString(ev.Delta.Text)
+			} else if ev.Delta.Thinking != "" || ev.Delta.PartialJSON != "" {
+				noteFirstChunk()
 			}
 		case "message_delta":
 			stop = cmp.Or(ev.Delta.StopReason, stop)
@@ -580,15 +640,16 @@ func readMessageStream(body io.Reader) (Reply, bool, error) {
 		return false
 	})
 	if err != nil {
-		return Reply{}, true, fmt.Errorf("ai: read stream: %w", err)
+		return Reply{}, 0, true, fmt.Errorf("ai: read stream: %w", err)
 	}
 	if failed != nil {
-		return Reply{}, failedAnswered, failed
+		return Reply{}, 0, failedAnswered, failed
 	}
 	if !stopped && stop == "" {
-		return Reply{}, true, streamCut(b.Len() > 0, "message")
+		return Reply{}, 0, true, streamCut(b.Len() > 0, "message")
 	}
-	return messageReply(b.String(), stop, model, usage)
+	out, answered, err := messageReply(b.String(), stop, model, usage)
+	return out, ttftMS, answered, err
 }
 
 // messagesThinkingDisabledUnsupported reports models whose Messages API rejects thinking.disabled. Match the ID
@@ -647,7 +708,7 @@ func ApplyReasoningEffort(body map[string]any, api, model, effort string) bool {
 // message rather than `instructions`, which those relays replace with their own. Events are framed as SSE
 // (SSEEvents), and a stream that ends before its terminal event (completed, incomplete or failed) was cut: an error
 // wrapping io.ErrUnexpectedEOF, not a short reply.
-func (c *Client) respond(ctx context.Context, hc *http.Client, key string, r Request) (reply Reply, answered bool, err error) {
+func (c *Client) respond(ctx context.Context, hc *http.Client, key string, r Request) (reply Reply, timing Timing, answered bool, err error) {
 	input := []any{map[string]any{"role": "developer", "content": r.System}}
 	for _, m := range r.Messages {
 		input = append(input, map[string]any{"role": m.Role, "content": m.Content})
@@ -660,28 +721,32 @@ func (c *Client) respond(ctx context.Context, hc *http.Client, key string, r Req
 	body, _ := json.Marshal(req)
 	hreq, err := http.NewRequestWithContext(ctx, "POST", apiEndpoint(c.cfg.BaseURL, "responses"), bytes.NewReader(body))
 	if err != nil {
-		return reply, false, err
+		return reply, timing, false, err
 	}
 	hreq.Header.Set("content-type", "application/json")
 	hreq.Header.Set("accept", "text/event-stream")
 	hreq.Header.Set("authorization", "Bearer "+key)
 	c.setGatewayHeaders(ctx, hreq, r)
+	reqStart := time.Now()
 	resp, err := hc.Do(hreq)
 	if err != nil {
-		return reply, false, fmt.Errorf("ai: %w", err)
+		return reply, timing, false, fmt.Errorf("ai: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-		return reply, false, newHTTPError(resp, raw)
+		return reply, timing, false, newHTTPError(resp, raw)
 	}
+	timing.TTFBMS = max(1, int(time.Since(reqStart).Milliseconds()))
+	ttftMS := 0
 	var b strings.Builder
 	refused := false // a refusal content part came: the model declined, whatever else the stream says
 	// event acts on one event's data, and done says it ended the stream, with the reply and error to return. ended
 	// returns them: a limit the stream reported is no answer, so it holds the gate like the HTTP 429 it stands for.
-	ended := func(got Reply, err error) (Reply, bool, error) {
+	ended := func(got Reply, err error) (Reply, Timing, bool, error) {
+		timing.TTFTMS = ttftMS
 		var limit *streamLimit
-		return got, !errors.As(err, &limit), err
+		return got, timing, !errors.As(err, &limit), err
 	}
 	event := func(data string) (reply Reply, done bool, err error) {
 		var ev struct {
@@ -733,8 +798,18 @@ func (c *Client) respond(ctx context.Context, hc *http.Client, key string, r Req
 		eventType := decodeErrorString(ev.Type)
 		switch eventType {
 		case "response.output_text.delta":
+			if ttftMS == 0 && ev.Delta != "" {
+				ttftMS = max(1, int(time.Since(reqStart).Milliseconds()))
+			}
 			b.WriteString(ev.Delta)
+		case "response.reasoning_text.delta", "response.reasoning_summary_text.delta", "response.function_call_arguments.delta":
+			if ttftMS == 0 && ev.Delta != "" {
+				ttftMS = max(1, int(time.Since(reqStart).Milliseconds()))
+			}
 		case "response.refusal.delta", "response.refusal.done":
+			if ttftMS == 0 && ev.Delta != "" {
+				ttftMS = max(1, int(time.Since(reqStart).Milliseconds()))
+			}
 			refused = true
 		case "response.content_part.added", "response.content_part.done":
 			if ev.Part.Type == "refusal" {
@@ -775,12 +850,12 @@ func (c *Client) respond(ctx context.Context, hc *http.Client, key string, r Req
 		got, stopped, gotErr = event(data)
 		return stopped
 	}); err != nil {
-		return reply, true, fmt.Errorf("ai: read stream: %w", err)
+		return reply, timing, true, fmt.Errorf("ai: read stream: %w", err)
 	}
 	if stopped {
 		return ended(got, gotErr)
 	}
-	return reply, true, streamCut(b.Len() > 0, "response") // no terminal event
+	return reply, timing, true, streamCut(b.Len() > 0, "response") // no terminal event
 }
 
 // JSON asks for a JSON object and decodes the first one in the reply into out.

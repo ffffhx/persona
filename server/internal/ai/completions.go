@@ -15,7 +15,7 @@ import (
 )
 
 // chatCompletions sends an ordinary system message, which is supported by local servers as well as hosted APIs.
-func (c *Client) chatCompletions(ctx context.Context, hc *http.Client, key string, r Request) (Reply, bool, error) {
+func (c *Client) chatCompletions(ctx context.Context, hc *http.Client, key string, r Request) (Reply, Timing, bool, error) {
 	turns := make([]Message, 0, len(r.Messages)+1)
 	if r.System != "" {
 		turns = append(turns, Message{Role: "system", Content: r.System})
@@ -37,15 +37,16 @@ func (c *Client) chatCompletions(ctx context.Context, hc *http.Client, key strin
 		encoded, _ := json.Marshal(body)
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiEndpoint(c.cfg.BaseURL, "chat/completions"), bytes.NewReader(encoded))
 		if err != nil {
-			return Reply{}, false, err
+			return Reply{}, Timing{}, false, err
 		}
 		req.Header.Set("content-type", "application/json")
 		req.Header.Set("accept", "text/event-stream")
 		req.Header.Set("authorization", "Bearer "+key)
 		c.setGatewayHeaders(ctx, req, r)
+		reqStart := time.Now()
 		resp, err := hc.Do(req)
 		if err != nil {
-			return Reply{}, false, fmt.Errorf("ai: %w", err)
+			return Reply{}, Timing{}, false, fmt.Errorf("ai: %w", err)
 		}
 		if resp.StatusCode != http.StatusOK {
 			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
@@ -53,7 +54,7 @@ func (c *Client) chatCompletions(ctx context.Context, hc *http.Client, key strin
 			// Recognized machine codes always win over compatibility wording: a limit or a model/context/endpoint
 			// failure must never trigger a modified request, even when its message names a rejected field.
 			if HasRecognizedErrorCode(raw) {
-				return Reply{}, false, newHTTPError(resp, raw)
+				return Reply{}, Timing{}, false, newHTTPError(resp, raw)
 			}
 			// Some models reject max_tokens and explicitly ask for the newer name, and strict compatible servers
 			// reject stream_options or reasoning_effort. Each such response leads to a modified request, not a replay
@@ -79,12 +80,13 @@ func (c *Client) chatCompletions(ctx context.Context, hc *http.Client, key strin
 				delete(body, "stream_options")
 				continue
 			}
-			return Reply{}, false, newHTTPError(resp, raw)
+			return Reply{}, Timing{}, false, newHTTPError(resp, raw)
 		}
-		reply, err := readCompletions(resp.Body)
+		ttfbMS := max(1, int(time.Since(reqStart).Milliseconds()))
+		reply, ttftMS, err := readCompletionsTimed(resp.Body, reqStart)
 		resp.Body.Close()
 		var limit *streamLimit
-		return reply, !errors.As(err, &limit), err
+		return reply, Timing{TTFTMS: ttftMS, TTFBMS: ttfbMS}, !errors.As(err, &limit), err
 	}
 }
 
@@ -379,11 +381,17 @@ func chatRejectsStreamOptions(raw []byte) bool {
 
 // readCompletions consumes SSE events, including usage-only events after the finish reason.
 func readCompletions(body io.Reader) (Reply, error) {
+	reply, _, err := readCompletionsTimed(body, time.Time{})
+	return reply, err
+}
+
+func readCompletionsTimed(body io.Reader, reqStart time.Time) (Reply, int, error) {
 	var reply Reply
 	var text strings.Builder
 	var data []string
 	finished, done := false, false
 	refusal := "" // the RefusalError reason once the model declines: refusal, or content_filter
+	ttftMS := 0
 	consume := func() error {
 		if len(data) == 0 {
 			return nil
@@ -401,8 +409,10 @@ func readCompletions(body io.Reader) (Reply, error) {
 			Choices []struct {
 				Index int `json:"index"`
 				Delta struct {
-					Content string `json:"content"`
-					Refusal string `json:"refusal"`
+					Content          string `json:"content"`
+					ReasoningContent string `json:"reasoning_content"`
+					Reasoning        string `json:"reasoning"`
+					Refusal          string `json:"refusal"`
 				} `json:"delta"`
 				FinishReason string `json:"finish_reason"`
 			} `json:"choices"`
@@ -434,6 +444,10 @@ func readCompletions(body io.Reader) (Reply, error) {
 			if choice.Index != 0 {
 				continue
 			}
+			if ttftMS == 0 && !reqStart.IsZero() &&
+				(choice.Delta.Content != "" || choice.Delta.ReasoningContent != "" || choice.Delta.Reasoning != "" || choice.Delta.Refusal != "") {
+				ttftMS = max(1, int(time.Since(reqStart).Milliseconds()))
+			}
 			text.WriteString(choice.Delta.Content)
 			if choice.FinishReason == "content_filter" {
 				refusal = "content_filter"
@@ -453,7 +467,7 @@ func readCompletions(body io.Reader) (Reply, error) {
 		line := scanner.Text()
 		if line == "" {
 			if err := consume(); err != nil {
-				return Reply{}, err
+				return Reply{}, 0, err
 			}
 			if done {
 				break
@@ -463,20 +477,20 @@ func readCompletions(body io.Reader) (Reply, error) {
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return Reply{}, fmt.Errorf("ai: read stream: %w", err)
+		return Reply{}, 0, fmt.Errorf("ai: read stream: %w", err)
 	}
 	if err := consume(); err != nil {
-		return Reply{}, err
+		return Reply{}, 0, err
 	}
 	if !done && !finished {
-		return Reply{}, fmt.Errorf("ai: stream ended without a completed reply: %w", io.ErrUnexpectedEOF)
+		return Reply{}, 0, fmt.Errorf("ai: stream ended without a completed reply: %w", io.ErrUnexpectedEOF)
 	}
 	if refusal != "" {
-		return reply, &RefusalError{StopReason: refusal}
+		return reply, ttftMS, &RefusalError{StopReason: refusal}
 	}
 	reply.Text = text.String()
 	if strings.TrimSpace(reply.Text) == "" && !reply.Truncated {
-		return Reply{}, errors.New("ai: stream ended without a reply")
+		return Reply{}, 0, errors.New("ai: stream ended without a reply")
 	}
-	return reply, nil
+	return reply, ttftMS, nil
 }
