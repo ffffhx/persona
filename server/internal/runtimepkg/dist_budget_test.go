@@ -21,7 +21,8 @@ func TestDistBudget(t *testing.T) {
 	// Implementing session.image and structured tool/user media image mapping in integrations/antigravity adds 1,076 compressed bytes.
 	// Standard Antigravity CLI fallback (decoupling from herdr-app profiles) in integrations/antigravity/lib/runtime.js adds 758 compressed bytes.
 	// Watched AGY retry events, ACP step timestamps and the runtime SDK live notification add 933 compressed bytes (86 already in budget).
-	const budget = 166_373 + 3_195 + 477 + 5_109 + 124 + 56 + 3_991 + 2_191 + 1_014 + 977 + 1_076 + 758 + 847
+	// Passive AGY/runtime-sdk TTFT monitoring and multi-tool parallel batch TTFT tracking add 729 compressed bytes.
+	const budget = 166_373 + 3_195 + 477 + 5_109 + 124 + 56 + 3_991 + 2_191 + 1_014 + 977 + 1_076 + 758 + 847 + 729
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
