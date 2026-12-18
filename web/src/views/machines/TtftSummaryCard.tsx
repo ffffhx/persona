@@ -4,8 +4,10 @@ import { useEffect, useMemo, useState } from "react";
 import { t } from "../../i18n";
 import { ApiError, errorText } from "../../lib/api";
 import {
+  computeHourScaleMax,
   computeTtftScaleMax,
   fetchMetricsTtft,
+  formatHourSlot,
   formatScaleRuler,
   formatTps,
   formatTpsTooltip,
@@ -14,6 +16,7 @@ import {
   proxyClientTitle,
   shortModelDisplayName,
   TTFT_VIEW_MODES,
+  type TtftHourSummary,
   type TtftModelSummary,
   type TtftProxySummary,
   type TtftSummary,
@@ -93,9 +96,13 @@ export function TtftSummaryCard({
 }) {
   const [view, setView] = useState<TtftViewMode>(initialView);
   const [range, setRange] = useState<TokenCardRange>("today");
+  const [hourModel, setHourModel] = useState("");
+  const [hourProxy, setHourProxy] = useState("");
   const [cache, setCache] = useState<Record<string, TtftSummary>>(() =>
     initialData ? { [`${manager}:${initialData.range}`]: initialData } : {},
   );
+  const [hourCache, setHourCache] = useState<Record<string, TtftHourSummary[]>>({});
+  const [hourLoading, setHourLoading] = useState(false);
   const [loading, setLoading] = useState(!initialData);
   const [loadError, setLoadError] = useState("");
   const [unsupported, setUnsupported] = useState(false);
@@ -103,10 +110,40 @@ export function TtftSummaryCard({
 
   const cacheKey = `${manager}:${range}`;
   const summary = initialData && range === initialData.range ? initialData : cache[cacheKey];
+  const hourFilterActive = hourModel !== "" || hourProxy !== "";
+  const hourCacheKey = `${manager}:${range}:${hourModel}:${hourProxy}`;
+  const activeHours = useMemo(() => {
+    const raw = hourFilterActive ? hourCache[hourCacheKey] : summary?.by_hour;
+    if (!raw || raw.length === 0) return [];
+    const byH = new Map<number, TtftHourSummary>();
+    for (const h of raw) byH.set(h.hour, h);
+    return Array.from({ length: 24 }, (_, hour) => byH.get(hour) ?? { hour, count: 0, p50_ms: 0, p95_ms: 0, last_ms: 0 });
+  }, [hourFilterActive, hourCache, hourCacheKey, summary]);
 
   useEffect(() => {
     setLoadError("");
   }, [range, manager]);
+
+  useEffect(() => {
+    if (view !== "hour" || !hourFilterActive) {
+      setHourLoading(false);
+      return;
+    }
+    let dead = false;
+    setHourLoading(!hourCache[hourCacheKey]);
+    fetchMetricsTtft(range, manager, { model: hourModel || undefined, proxy: hourProxy || undefined })
+      .then((data) => {
+        if (dead) return;
+        setHourCache((prev) => ({ ...prev, [hourCacheKey]: data.by_hour ?? [] }));
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!dead) setHourLoading(false);
+      });
+    return () => {
+      dead = true;
+    };
+  }, [view, range, manager, hourModel, hourProxy, hourFilterActive, hourCacheKey, retryTick]);
 
   useEffect(() => {
     if (initialData) return;
@@ -139,7 +176,22 @@ export function TtftSummaryCard({
     };
   }, [range, manager, cacheKey, retryTick, initialData]);
 
-  const scaleMax = useMemo(() => (summary ? computeTtftScaleMax(summary) : 4500), [summary]);
+  const scaleMax = useMemo(
+    () => (view === "hour" ? computeHourScaleMax(activeHours) : summary ? computeTtftScaleMax(summary) : 4500),
+    [view, activeHours, summary],
+  );
+
+  const proxyOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const p of summary?.by_proxy ?? []) {
+      if (p.proxy_node && !seen.has(p.proxy_node)) {
+        seen.add(p.proxy_node);
+        out.push(p.proxy_node);
+      }
+    }
+    return out;
+  }, [summary]);
 
   const precisionBreakdownText = useMemo(() => {
     const counts = summary?.precision_counts;
@@ -228,7 +280,11 @@ export function TtftSummaryCard({
                   view === m ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink-2",
                 )}
               >
-                {m === "model" ? t("machines-usage.ttft_view_model") : t("machines-usage.ttft_view_proxy")}
+                {m === "model"
+                  ? t("machines-usage.ttft_view_model")
+                  : m === "proxy"
+                    ? t("machines-usage.ttft_view_proxy")
+                    : t("machines-usage.ttft_view_hour")}
               </button>
             ))}
           </div>
@@ -357,7 +413,11 @@ export function TtftSummaryCard({
               {/* Subheader + legend */}
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11.5px] font-medium text-ink-2">
-                  {view === "model" ? t("machines-usage.ttft_sub_by_model") : t("machines-usage.ttft_sub_by_proxy")}
+                  {view === "model"
+                    ? t("machines-usage.ttft_sub_by_model")
+                    : view === "proxy"
+                      ? t("machines-usage.ttft_sub_by_proxy")
+                      : `${t("machines-usage.ttft_view_hour")} (00:00–23:00 · ${summary.zone})`}
                 </span>
                 <div className="flex flex-wrap items-center gap-3 text-[11px] text-ink-3">
                   <span className="inline-flex items-center gap-1">
@@ -370,15 +430,35 @@ export function TtftSummaryCard({
                   </span>
                   <span className="inline-flex items-center gap-1">
                     <span aria-hidden className="inline-block size-2 rounded-full bg-green" />
-                    {view === "model" ? t("machines-usage.ttft_legend_fastest") : t("machines-usage.ttft_legend_fastest_proxy")}
+                    {view === "model"
+                      ? t("machines-usage.ttft_legend_fastest")
+                      : view === "proxy"
+                        ? t("machines-usage.ttft_legend_fastest_proxy")
+                        : t("machines-usage.ttft_badge_fastest")}
                   </span>
                 </div>
               </div>
 
               {view === "model" ? (
                 <ByModelList models={summary.by_model} scaleMax={scaleMax} />
-              ) : (
+              ) : view === "proxy" ? (
                 <ByProxyGrid proxies={summary.by_proxy} fastestOverseasP50={fastestOverseasP50} scaleMax={scaleMax} />
+              ) : (
+                <ByHourView
+                  hours={activeHours}
+                  scaleMax={scaleMax}
+                  models={summary.by_model}
+                  proxyOptions={proxyOptions}
+                  hourModel={hourModel}
+                  hourProxy={hourProxy}
+                  loading={hourLoading}
+                  onModelChange={setHourModel}
+                  onProxyChange={setHourProxy}
+                  onClearFilters={() => {
+                    setHourModel("");
+                    setHourProxy("");
+                  }}
+                />
               )}
 
               {/* Footer note + axis ruler */}
@@ -676,6 +756,217 @@ function ByProxyGrid({
           </div>
         );
       })}
+    </div>
+  );
+}
+
+function ByHourView({
+  hours,
+  scaleMax,
+  models,
+  proxyOptions,
+  hourModel,
+  hourProxy,
+  loading,
+  onModelChange,
+  onProxyChange,
+  onClearFilters,
+}: {
+  hours: TtftHourSummary[];
+  scaleMax: number;
+  models: TtftModelSummary[];
+  proxyOptions: string[];
+  hourModel: string;
+  hourProxy: string;
+  loading: boolean;
+  onModelChange: (v: string) => void;
+  onProxyChange: (v: string) => void;
+  onClearFilters: () => void;
+}) {
+  const active = useMemo(() => hours.filter((h) => h.count > 0), [hours]);
+  const fastest = useMemo(
+    () => (active.length > 0 ? active.reduce((best, cur) => (cur.p50_ms < best.p50_ms ? cur : best)) : undefined),
+    [active],
+  );
+  const slowest = useMemo(
+    () => (active.length > 1 ? active.reduce((worst, cur) => (cur.p50_ms > worst.p50_ms ? cur : worst)) : undefined),
+    [active],
+  );
+  const hasFilter = hourModel !== "" || hourProxy !== "";
+
+  return (
+    <div className="flex flex-col gap-2.5" data-testid="machines-ttft-by-hour">
+      {/* Filter bar (model & proxy node) + fastest/slowest hour comparison */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <select
+            aria-label={t("machines-usage.model")}
+            data-testid="machines-ttft-hour-model"
+            value={hourModel}
+            onChange={(e) => onModelChange(e.target.value)}
+            className="h-7 rounded-control border border-line bg-inset px-2 text-[11.5px] text-ink"
+          >
+            <option value="">{t("machines-usage.all_models")}</option>
+            {models.map((m) => (
+              <option key={m.model} value={m.model}>
+                {ttftModelLabel(m.model)} ({m.model})
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label={t("machines-usage.ttft_view_proxy")}
+            data-testid="machines-ttft-hour-proxy"
+            value={hourProxy}
+            onChange={(e) => onProxyChange(e.target.value)}
+            className="h-7 rounded-control border border-line bg-inset px-2 text-[11.5px] text-ink"
+          >
+            <option value="">{t("machines-usage.ttft_all_proxies")}</option>
+            {proxyOptions.map((px) => (
+              <option key={px} value={px}>
+                {px}
+              </option>
+            ))}
+          </select>
+          {hasFilter && (
+            <button
+              type="button"
+              onClick={onClearFilters}
+              className="h-7 rounded-control border border-line bg-surface px-2 text-[11px] text-ink-2 hover:text-ink whitespace-nowrap"
+            >
+              {t("machines-usage.clear_filters")}
+            </button>
+          )}
+        </div>
+        {fastest && slowest && fastest.hour !== slowest.hour && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[11px] tabular-nums">
+            <span className="text-green whitespace-nowrap">
+              {t("machines-usage.ttft_badge_fastest")} {formatHourSlot(fastest.hour)} · {formatTtftSeconds(fastest.p50_ms)}
+            </span>
+            <span className="text-orange whitespace-nowrap">
+              {t("machines-usage.ttft_badge_slowest")} {formatHourSlot(slowest.hour)} · {formatTtftSeconds(slowest.p50_ms)}
+            </span>
+          </div>
+        )}
+      </div>
+
+      {loading ? (
+        <div className="py-3">
+          <Loading />
+        </div>
+      ) : active.length === 0 ? (
+        <div className="rounded-[8px] border border-line bg-inset px-3.5 py-4 text-center text-[11.5px] text-ink-3">
+          {t("machines-usage.ttft_no_data")}
+        </div>
+      ) : (
+        <>
+          {/* Compact 24-hour visual chart (00..23) */}
+          <div className="rounded-[8px] border border-line bg-inset px-2.5 py-2" data-testid="machines-ttft-hour-chart">
+            <div className="flex gap-0.5" style={{ alignItems: "flex-end", height: 72 }}>
+              {hours.map((h) => {
+                const isFastest = fastest?.hour === h.hour;
+                const isSlowest = slowest?.hour === h.hour && slowest.hour !== fastest?.hour;
+                const color = isFastest ? "var(--green)" : isSlowest ? "var(--orange)" : "var(--accent)";
+                const p50H = h.count > 0 ? Math.max(8, barPercent(h.p50_ms, scaleMax)) : 0;
+                const p95H = h.count > 0 ? Math.max(p50H, barPercent(h.p95_ms, scaleMax)) : 0;
+                const tip =
+                  h.count > 0
+                    ? `${formatHourSlot(h.hour)} · P50 ${formatTtftSeconds(h.p50_ms)} · P95 ${formatTtftSeconds(h.p95_ms)}${h.tps_p50 ? ` · TPS ${formatTps(h.tps_p50)}` : ""} · ${t("machines-usage.ttft_samples_short", { count: h.count })}`
+                    : `${formatHourSlot(h.hour)} · ${t("machines-usage.ttft_no_data")}`;
+                return (
+                  <div
+                    key={h.hour}
+                    title={tip}
+                    className="relative flex-1 min-w-0 rounded-full"
+                    style={{ height: "100%" }}
+                  >
+                    {h.count > 0 ? (
+                      <>
+                        <span
+                          aria-hidden
+                          className="absolute inset-x-0 rounded-full"
+                          style={{ bottom: 0, height: `${p95H}%`, background: color, opacity: 0.24 }}
+                        />
+                        <span
+                          aria-hidden
+                          className="absolute inset-x-0 rounded-full"
+                          style={{ bottom: 0, height: `${p50H}%`, background: color }}
+                        />
+                      </>
+                    ) : (
+                      <span
+                        aria-hidden
+                        className="absolute inset-x-0 rounded-full bg-surface"
+                        style={{ bottom: 0, height: 3, opacity: 0.6 }}
+                      />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            <div className="mt-1 flex justify-between font-mono text-[10px] text-ink-3 tabular-nums">
+              <span>00</span>
+              <span>04</span>
+              <span>08</span>
+              <span>12</span>
+              <span>16</span>
+              <span>20</span>
+              <span>23</span>
+            </div>
+          </div>
+
+          {/* Active hour breakdown rows (00:00 -> 23:00) */}
+          <div className="overflow-hidden rounded-[8px] border border-line bg-surface divide-y divide-line px-3">
+            {active.map((h) => {
+              const isFastest = fastest?.hour === h.hour;
+              const isSlowest = slowest?.hour === h.hour && slowest.hour !== fastest?.hour;
+              const color = isFastest ? "var(--green)" : isSlowest ? "var(--orange)" : "var(--accent)";
+              return (
+                <div
+                  key={h.hour}
+                  data-testid="machines-ttft-hour-row"
+                  data-hour={h.hour}
+                  className="flex flex-col gap-1 py-1.5 text-[11.5px] sm:flex-row sm:items-center sm:gap-3"
+                >
+                  <div className="flex items-center gap-1.5 shrink-0" style={{ minWidth: 112 }}>
+                    <span className="font-mono font-medium text-ink tabular-nums">{formatHourSlot(h.hour)}</span>
+                    {isFastest && (
+                      <span className="rounded bg-green-tint px-1.5 py-px text-[10px] font-medium text-green whitespace-nowrap">
+                        {t("machines-usage.ttft_badge_fastest")}
+                      </span>
+                    )}
+                    {isSlowest && (
+                      <span className="rounded bg-orange-tint px-1.5 py-px text-[10px] font-medium text-orange whitespace-nowrap">
+                        {t("machines-usage.ttft_badge_slowest")}
+                      </span>
+                    )}
+                  </div>
+
+                  <DualLatencyBar p50={h.p50_ms} p95={h.p95_ms} scaleMax={scaleMax} color={color} height={5} stackMobile />
+
+                  <div className="flex shrink-0 flex-wrap items-center justify-end gap-x-3 gap-y-0.5 font-mono text-[11.5px] tabular-nums">
+                    <span className={cx("text-right font-semibold", isFastest ? "text-green" : isSlowest ? "text-orange" : "text-ink")} style={{ minWidth: 44 }}>
+                      {formatTtftSeconds(h.p50_ms)}
+                    </span>
+                    <span className="text-right text-ink-3" style={{ minWidth: 44 }}>
+                      {formatTtftSeconds(h.p95_ms)}
+                    </span>
+                    <span
+                      className={cx("text-right whitespace-nowrap", h.tps_p50 ? "text-ink-2" : "text-ink-3")}
+                      style={{ minWidth: 74 }}
+                      title={formatTpsTooltip(h.tps_p50, h.tps_p95, h.tps_last, h.tps_count)}
+                    >
+                      {formatTps(h.tps_p50)}
+                    </span>
+                    <span className="text-right text-ink-3" style={{ minWidth: 34 }}>
+                      {t("machines-usage.ttft_samples_short", { count: h.count })}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
     </div>
   );
 }

@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { formatTps, formatTpsTooltip, type TtftSummary } from "../../lib/model-ttft";
+import { computeHourScaleMax, formatHourSlot, formatTps, formatTpsTooltip, type TtftSummary } from "../../lib/model-ttft";
 import { TtftSummaryCard } from "./TtftSummaryCard";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -119,6 +119,10 @@ const SAMPLE_TODAY: TtftSummary = {
       ],
     },
   ],
+  by_hour: [
+    { hour: 9, count: 14, p50_ms: 920, p95_ms: 1750, last_ms: 880, tps_count: 14, tps_p50: 74.2, tps_p95: 95.0, tps_last: 76.0 },
+    { hour: 21, count: 26, p50_ms: 2380, p95_ms: 4210, last_ms: 2510, tps_count: 20, tps_p50: 51.8, tps_p95: 70.4, tps_last: 49.5 },
+  ],
 };
 
 const EMPTY_SUMMARY: TtftSummary = {
@@ -191,6 +195,29 @@ describe("TtftSummaryCard", () => {
     expect(host.textContent).toContain("+55%");
     expect(host.textContent).toContain("68.5 tok/s");
 
+    // Switch to "by hour" view and verify 00..23 chart, fastest/slowest hours, and model/proxy filters
+    const hourBtn = host.querySelector<HTMLButtonElement>('[data-testid="machines-ttft-view"] button[data-view="hour"]');
+    expect(hourBtn).not.toBeNull();
+    act(() => hourBtn!.click());
+    expect(host.querySelector('[data-testid="machines-ttft-by-hour"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="machines-ttft-hour-chart"]')).not.toBeNull();
+    const hourRows = host.querySelectorAll('[data-testid="machines-ttft-hour-row"]');
+    expect(hourRows.length).toBe(2);
+    expect(host.textContent).toContain("09:00");
+    expect(host.textContent).toContain("21:00");
+    expect(host.textContent).toContain("74.2 tok/s");
+    expect(host.textContent).toContain("51.8 tok/s");
+
+    // Change model filter in "by hour" view -> triggers filtered /metrics/ttft?range=today&model=...
+    const modelSel = host.querySelector<HTMLSelectElement>('[data-testid="machines-ttft-hour-model"]');
+    expect(modelSel).not.toBeNull();
+    act(() => {
+      modelSel!.value = "gemini-4-neon-high";
+      modelSel!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/metrics/ttft?range=today&model=gemini-4-neon-high"))).toBe(true);
+
     // Switch to 7d range -> fetches /metrics/ttft?range=7d and shows friendly empty state
     const btn7d = host.querySelector<HTMLButtonElement>('[data-testid="machines-ttft-range"] button[data-range="7d"]');
     expect(btn7d).not.toBeNull();
@@ -217,5 +244,9 @@ describe("TtftSummaryCard", () => {
     expect(formatTps(124.96)).toBe("125.0 tok/s");
     expect(formatTpsTooltip(undefined, undefined, undefined, 0)).toBeUndefined();
     expect(formatTpsTooltip(68.5, 92.0, 70.1, 52)).toBe("TPS P50 68.5 tok/s · P95 92.0 tok/s · Last 70.1 tok/s · 52×");
+    expect(formatHourSlot(0)).toBe("00:00");
+    expect(formatHourSlot(9)).toBe("09:00");
+    expect(formatHourSlot(23)).toBe("23:00");
+    expect(computeHourScaleMax([{ hour: 21, count: 5, p50_ms: 2100, p95_ms: 4200, last_ms: 2000 }])).toBe(4500);
   });
 });

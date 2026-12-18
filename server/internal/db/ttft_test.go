@@ -159,6 +159,14 @@ func TestTTFTSamplesPostgresRoundTrip(t *testing.T) {
 		t.Fatalf("Models = %+v, want P50=1500ms TPSCount=1 TPSP50=80", stats.Models)
 	}
 
+	hours, err := d.QueryTTFTHourStats(ctx, now.Add(-time.Hour), now.Add(time.Hour), "Asia/Shanghai", "claude-sonnet-4-6", "JP-01")
+	if err != nil {
+		t.Fatalf("QueryTTFTHourStats: %v", err)
+	}
+	if len(hours) == 0 || hours[0].Count != 2 || hours[0].TPSCount != 1 || hours[0].TPSP50 != 80 {
+		t.Fatalf("QueryTTFTHourStats = %+v, want count=2 tps_count=1 tps_p50=80", hours)
+	}
+
 	pruned, err := d.PruneTTFTSamples(ctx, now.AddDate(0, 0, -TTFTKeepDays))
 	if err != nil {
 		t.Fatalf("PruneTTFTSamples: %v", err)

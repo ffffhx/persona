@@ -31,6 +31,16 @@ type ttftStore interface {
 	QueryTTFTStats(ctx context.Context, from, to time.Time) (db.TTFTStats, error)
 }
 
+type ttftHourStore interface {
+	QueryTTFTHourStats(ctx context.Context, from, to time.Time, tzName, model, proxyNode string) ([]db.TTFTHourRow, error)
+}
+
+type ttftSettingReader interface {
+	Setting(ctx context.Context, key string, dst any) (bool, error)
+}
+
+const defaultTTFTTimezone = "Asia/Shanghai"
+
 // TTFTFastestProxy highlights the fastest overseas/proxy node over the queried window.
 type TTFTFastestProxy struct {
 	ProxyNode   string `json:"proxy_node"`
@@ -130,7 +140,20 @@ type TTFTProxySummary struct {
 	Models    []TTFTProxyModelRow `json:"models"`
 }
 
-// TTFTSummary is the response payload of GET /api/v1/metrics/ttft?range=today|7d|30d.
+// TTFTHourSummary is one local hour bucket (0..23) of aggregated TTFT and TPS percentiles.
+type TTFTHourSummary struct {
+	Hour     int     `json:"hour"`
+	Count    int     `json:"count"`
+	P50MS    int     `json:"p50_ms"`
+	P95MS    int     `json:"p95_ms"`
+	LastMS   int     `json:"last_ms"`
+	TPSCount int     `json:"tps_count,omitempty"`
+	TPSP50   float64 `json:"tps_p50,omitempty"`
+	TPSP95   float64 `json:"tps_p95,omitempty"`
+	TPSLast  float64 `json:"tps_last,omitempty"`
+}
+
+// TTFTSummary is the response payload of GET /api/v1/metrics/ttft?range=today|7d|30d[&model=...&proxy=...].
 type TTFTSummary struct {
 	Range           string             `json:"range"`
 	Zone            string             `json:"zone"`
@@ -142,6 +165,7 @@ type TTFTSummary struct {
 	ModelSpread     *TTFTModelSpread   `json:"model_spread,omitempty"`
 	ByModel         []TTFTModelSummary `json:"by_model"`
 	ByProxy         []TTFTProxySummary `json:"by_proxy"`
+	ByHour          []TTFTHourSummary  `json:"by_hour"`
 }
 
 type ttftEgressEntry struct {
@@ -297,6 +321,87 @@ func (b *ttftBook) queryStats(from, to time.Time) db.TTFTStats {
 	}
 	b.mu.Unlock()
 	return computeTTFTStats(raw)
+}
+
+func (b *ttftBook) queryHourStats(from, to time.Time, loc *time.Location, model, proxyNode string) []db.TTFTHourRow {
+	b.mu.Lock()
+	raw := make([]proto.TTFTSample, 0, len(b.samples))
+	fromMS, toMS := from.UnixMilli(), to.UnixMilli()
+	model = strings.TrimSpace(model)
+	proxyNode = strings.TrimSpace(proxyNode)
+	for _, s := range b.samples {
+		if s.TS < fromMS || s.TS >= toMS {
+			continue
+		}
+		if model != "" && s.Model != model {
+			continue
+		}
+		if proxyNode != "" && s.ProxyNode != proxyNode {
+			continue
+		}
+		raw = append(raw, s)
+	}
+	b.mu.Unlock()
+	return computeTTFTHourStats(raw, loc)
+}
+
+func computeTTFTHourStats(samples []proto.TTFTSample, loc *time.Location) []db.TTFTHourRow {
+	if len(samples) == 0 {
+		return nil
+	}
+	type hgroup struct {
+		values    []int
+		tpsValues []float64
+		lastTS    int64
+		lastMS    int
+		lastTPSTS int64
+		lastTPS   float64
+	}
+	var buckets [24]*hgroup
+	for _, s := range samples {
+		h := time.UnixMilli(s.TS).In(loc).Hour()
+		if h < 0 || h > 23 {
+			continue
+		}
+		g := buckets[h]
+		if g == nil {
+			g = &hgroup{}
+			buckets[h] = g
+		}
+		g.values = append(g.values, s.TTFTMS)
+		if s.TS >= g.lastTS {
+			g.lastTS = s.TS
+			g.lastMS = s.TTFTMS
+		}
+		if s.TPS > 0 {
+			g.tpsValues = append(g.tpsValues, s.TPS)
+			if s.TS >= g.lastTPSTS {
+				g.lastTPSTS = s.TS
+				g.lastTPS = s.TPS
+			}
+		}
+	}
+	var out []db.TTFTHourRow
+	for h := 0; h < 24; h++ {
+		g := buckets[h]
+		if g == nil {
+			continue
+		}
+		p50, p95 := percentilesCont(g.values)
+		tpsP50, tpsP95 := percentilesContFloat(g.tpsValues)
+		out = append(out, db.TTFTHourRow{
+			Hour:     h,
+			Count:    len(g.values),
+			P50MS:    p50,
+			P95MS:    p95,
+			LastMS:   g.lastMS,
+			TPSCount: len(g.tpsValues),
+			TPSP50:   tpsP50,
+			TPSP95:   tpsP95,
+			TPSLast:  g.lastTPS,
+		})
+	}
+	return out
 }
 
 // computeTTFTStats aggregates raw samples with linear-interpolated PERCENTILE_CONT(0.5 / 0.95).
@@ -593,25 +698,91 @@ func matchesActiveEgress(active []TTFTActiveEgress, proxyNode, egressIP, routing
 	return false
 }
 
+func (d *Devices) ttftLocation(ctx context.Context) (*time.Location, string) {
+	if sr, ok := d.opts.Store.(ttftSettingReader); ok && sr != nil {
+		var cfg struct {
+			Timezone string `json:"timezone"`
+		}
+		if found, err := sr.Setting(ctx, "assistant", &cfg); err == nil && found {
+			if tz := strings.TrimSpace(cfg.Timezone); tz != "" {
+				if loc, err := time.LoadLocation(tz); err == nil {
+					return loc, tz
+				}
+			}
+		}
+	}
+	if d.opts.Location != nil {
+		if loc := d.opts.Location(); loc != nil {
+			name := strings.TrimSpace(loc.String())
+			if name != "" && name != "Local" {
+				return loc, name
+			}
+		}
+	}
+	if loc, err := time.LoadLocation(defaultTTFTTimezone); err == nil {
+		return loc, defaultTTFTTimezone
+	}
+	return time.FixedZone(defaultTTFTTimezone, 8*3600), defaultTTFTTimezone
+}
+
+func fullHourBuckets(rows []db.TTFTHourRow) []TTFTHourSummary {
+	out := make([]TTFTHourSummary, 24)
+	for h := 0; h < 24; h++ {
+		out[h].Hour = h
+	}
+	for _, r := range rows {
+		if r.Hour < 0 || r.Hour > 23 {
+			continue
+		}
+		out[r.Hour] = TTFTHourSummary{
+			Hour:     r.Hour,
+			Count:    r.Count,
+			P50MS:    r.P50MS,
+			P95MS:    r.P95MS,
+			LastMS:   r.LastMS,
+			TPSCount: r.TPSCount,
+			TPSP50:   round1(r.TPSP50),
+			TPSP95:   round1(r.TPSP95),
+			TPSLast:  round1(r.TPSLast),
+		}
+	}
+	return out
+}
+
 // ttftSummary builds the GET /api/v1/metrics/ttft?range=today|7d|30d payload.
 func (d *Devices) ttftSummary(ctx context.Context, rangeName string, now time.Time) (TTFTSummary, error) {
+	return d.ttftSummaryFiltered(ctx, rangeName, "", "", now)
+}
+
+// ttftSummaryFiltered builds the TTFT/TPS summary with optional model/proxy filters applied to by_hour.
+func (d *Devices) ttftSummaryFiltered(ctx context.Context, rangeName, hourModel, hourProxy string, now time.Time) (TTFTSummary, error) {
 	canonical, days, ok := usageRangeSpec(rangeName)
 	if !ok {
 		return TTFTSummary{}, errors.New("range is today, 7d or 30d")
 	}
-	loc := d.location()
+	loc, zoneName := d.ttftLocation(ctx)
 	bounds := usageDayBounds(now, loc, days)
 	from, to := bounds[0], bounds[len(bounds)-1]
 
 	var stats db.TTFTStats
+	var hourRows []db.TTFTHourRow
 	if st := d.ttftStore(); st != nil {
 		var err error
 		stats, err = st.QueryTTFTStats(ctx, from, to)
 		if err != nil {
 			return TTFTSummary{}, err
 		}
+		if hst, ok := d.opts.Store.(ttftHourStore); ok && hst != nil && stats.SampleCount > 0 {
+			hourRows, err = hst.QueryTTFTHourStats(ctx, from, to, zoneName, hourModel, hourProxy)
+			if err != nil {
+				return TTFTSummary{}, err
+			}
+		}
 	} else {
 		stats = d.ttft.queryStats(from, to)
+		if stats.SampleCount > 0 {
+			hourRows = d.ttft.queryHourStats(from, to, loc, hourModel, hourProxy)
+		}
 	}
 
 	activeList := d.ttft.activeEgressList(d.machinesNow(), now)
@@ -623,13 +794,14 @@ func (d *Devices) ttftSummary(ctx context.Context, rangeName string, now time.Ti
 
 	out := TTFTSummary{
 		Range:           canonical,
-		Zone:            loc.String(),
+		Zone:            zoneName,
 		SampleCount:     stats.SampleCount,
 		TPSSampleCount:  stats.TPSSampleCount,
 		PrecisionCounts: stats.PrecisionCounts,
 		ActiveEgress:    activePrimary,
 		ByModel:         []TTFTModelSummary{},
 		ByProxy:         []TTFTProxySummary{},
+		ByHour:          fullHourBuckets(hourRows),
 	}
 	if len(out.PrecisionCounts) == 0 {
 		out.PrecisionCounts = nil
@@ -786,14 +958,15 @@ func (d *Devices) ttftSummary(ctx context.Context, rangeName string, now time.Ti
 	return out, nil
 }
 
-// handleMetricsTTFT serves GET /api/v1/metrics/ttft?range=today|7d|30d.
+// handleMetricsTTFT serves GET /api/v1/metrics/ttft?range=today|7d|30d[&model=...&proxy=...].
 func (d *Devices) handleMetricsTTFT(w http.ResponseWriter, r *http.Request) {
-	rangeName := r.URL.Query().Get("range")
+	q := r.URL.Query()
+	rangeName := q.Get("range")
 	if _, _, ok := usageRangeSpec(rangeName); !ok {
 		writeErr(w, http.StatusBadRequest, errors.New("range is today, 7d or 30d"))
 		return
 	}
-	out, err := d.ttftSummary(r.Context(), rangeName, time.Now())
+	out, err := d.ttftSummaryFiltered(r.Context(), rangeName, q.Get("model"), q.Get("proxy"), time.Now())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return

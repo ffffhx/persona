@@ -64,6 +64,19 @@ type TTFTPairRow struct {
 	Hub       bool
 }
 
+// TTFTHourRow is one local hour bucket (0..23) of aggregated TTFT and TPS percentiles.
+type TTFTHourRow struct {
+	Hour     int
+	Count    int
+	P50MS    int
+	P95MS    int
+	LastMS   int
+	TPSCount int
+	TPSP50   float64
+	TPSP95   float64
+	TPSLast  float64
+}
+
 // TTFTStats is the full Postgres-aggregated TTFT/TPS snapshot for a time range.
 type TTFTStats struct {
 	SampleCount     int
@@ -435,5 +448,50 @@ func (d *DB) QueryTTFTStats(ctx context.Context, from, to time.Time) (TTFTStats,
 	}
 	pairRows.Close()
 
+	return out, nil
+}
+
+// QueryTTFTHourStats aggregates TTFT and TPS percentiles bucketed by local hour (0..23)
+// in tzName (IANA timezone name, defaulting to Asia/Shanghai) over [from, to),
+// optionally filtered by model and/or proxy_node.
+func (d *DB) QueryTTFTHourStats(ctx context.Context, from, to time.Time, tzName, model, proxyNode string) ([]TTFTHourRow, error) {
+	tz := strings.TrimSpace(tzName)
+	if tz == "" || tz == "Local" {
+		tz = "Asia/Shanghai"
+	}
+	rows, err := d.pool.Query(ctx, `SELECT
+		EXTRACT(HOUR FROM ts AT TIME ZONE $3)::int AS hour,
+		count(*)::int,
+		PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ttft_ms)::double precision,
+		PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY ttft_ms)::double precision,
+		(ARRAY_AGG(ttft_ms ORDER BY ts DESC, id DESC))[1]::int,
+		count(tps)::int,
+		COALESCE(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY tps) FILTER (WHERE tps IS NOT NULL), 0)::double precision,
+		COALESCE(PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY tps) FILTER (WHERE tps IS NOT NULL), 0)::double precision,
+		COALESCE((ARRAY_AGG(tps ORDER BY ts DESC, id DESC) FILTER (WHERE tps IS NOT NULL))[1], 0)::double precision
+		FROM model_ttft_samples
+		WHERE ts >= $1 AND ts < $2
+			AND ($4 = '' OR model = $4)
+			AND ($5 = '' OR proxy_node = $5)
+		GROUP BY 1
+		ORDER BY 1`, from.UTC(), to.UTC(), tz, strings.TrimSpace(model), strings.TrimSpace(proxyNode))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TTFTHourRow
+	for rows.Next() {
+		var r TTFTHourRow
+		var p50, p95 float64
+		if err := rows.Scan(&r.Hour, &r.Count, &p50, &p95, &r.LastMS, &r.TPSCount, &r.TPSP50, &r.TPSP95, &r.TPSLast); err != nil {
+			return nil, err
+		}
+		r.P50MS = int(math.Round(p50))
+		r.P95MS = int(math.Round(p95))
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return out, nil
 }

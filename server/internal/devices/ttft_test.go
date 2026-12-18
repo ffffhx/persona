@@ -63,6 +63,9 @@ func TestTTFTSummaryAggregationDedupAndAPI(t *testing.T) {
 	if today.SampleCount != 7 {
 		t.Fatalf("today.SampleCount = %d, want 7 (deduped L1+L3, excluding yesterday)", today.SampleCount)
 	}
+	if len(today.ByHour) != 24 || today.ByHour[14].Count != 7 || today.ByHour[14].TPSCount != 4 {
+		t.Fatalf("today.ByHour[14] = %+v (len=%d), want count=7 tps_count=4", today.ByHour[14], len(today.ByHour))
+	}
 	if today.TPSSampleCount != 4 {
 		t.Fatalf("today.TPSSampleCount = %d, want 4 (2 deepseek + 1 agy + 1 enriched claude; sub-200ms stripped)", today.TPSSampleCount)
 	}
@@ -155,5 +158,101 @@ func TestTTFTSummaryAggregationDedupAndAPI(t *testing.T) {
 	}
 	if body.TTFT.Range != "today" || body.TTFT.Zone != "Asia/Shanghai" {
 		t.Fatalf("unexpected response body: %+v", body.TTFT)
+	}
+	if len(body.TTFT.ByHour) != 24 {
+		t.Fatalf("len(ByHour) = %d, want 24", len(body.TTFT.ByHour))
+	}
+}
+
+type fakeSettingStore struct {
+	Store
+	tz string
+}
+
+func (f fakeSettingStore) Setting(_ context.Context, key string, dst any) (bool, error) {
+	if key != "assistant" || f.tz == "" {
+		return false, nil
+	}
+	raw, _ := json.Marshal(map[string]string{"timezone": f.tz})
+	return true, json.Unmarshal(raw, dst)
+}
+
+func TestTTFTHourlyBucketingTimezoneAndFilters(t *testing.T) {
+	shanghai, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Default timezone falls back to Asia/Shanghai even when Options.Location returns time.Local.
+	dDefault := New(Options{Location: func() *time.Location { return time.Local }})
+	nowSH := time.Date(2026, 12, 18, 22, 30, 0, 0, shanghai)
+	samples := []proto.TTFTSample{
+		// 09:15 Shanghai (daytime, fast)
+		{TS: time.Date(2026, 12, 18, 9, 15, 0, 0, shanghai).UnixMilli(), Agent: "agy", Model: "gemini-4-neon-high", TTFTMS: 900, OutputTokens: 200, GenDurationMS: 2000, Precision: proto.TTFTPrecisionStream, EgressIP: "203.0.113.42", ProxyNode: "JP-02", Routing: "proxy", SampleKey: "h:1"},
+		// 21:10 Shanghai (evening peak, slow, JP-02)
+		{TS: time.Date(2026, 12, 18, 21, 10, 0, 0, shanghai).UnixMilli(), Agent: "agy", Model: "gemini-4-neon-high", TTFTMS: 2400, OutputTokens: 150, GenDurationMS: 3000, Precision: proto.TTFTPrecisionStream, EgressIP: "203.0.113.42", ProxyNode: "JP-02", Routing: "proxy", SampleKey: "h:2"},
+		// 21:20 Shanghai (evening peak, US-05, different model)
+		{TS: time.Date(2026, 12, 18, 21, 20, 0, 0, shanghai).UnixMilli(), Agent: "claude", Model: "claude-sonnet-4-6", TTFTMS: 1600, Precision: proto.TTFTPrecisionStream, EgressIP: "198.51.100.25", ProxyNode: "US-05", Routing: "proxy", SampleKey: "h:3"},
+	}
+	raw, _ := json.Marshal(map[string]any{"samples": samples})
+	dDefault.onTTFT("m1", raw, nowSH)
+
+	all, err := dDefault.ttftSummaryFiltered(context.Background(), "today", "", "", nowSH)
+	if err != nil {
+		t.Fatalf("ttftSummaryFiltered(all): %v", err)
+	}
+	if all.Zone != "Asia/Shanghai" {
+		t.Fatalf("default Zone = %q, want Asia/Shanghai", all.Zone)
+	}
+	if len(all.ByHour) != 24 {
+		t.Fatalf("len(ByHour) = %d, want 24", len(all.ByHour))
+	}
+	if all.ByHour[9].Count != 1 || all.ByHour[9].P50MS != 900 || all.ByHour[9].TPSP50 != 100 {
+		t.Fatalf("hour 09 = %+v, want count=1 p50=900 tps=100", all.ByHour[9])
+	}
+	if all.ByHour[21].Count != 2 || all.ByHour[21].P50MS != 2000 || all.ByHour[21].TPSCount != 1 || all.ByHour[21].TPSP50 != 50 {
+		t.Fatalf("hour 21 = %+v, want count=2 p50=2000 tps_count=1 tps_p50=50", all.ByHour[21])
+	}
+	if all.ByHour[0].Count != 0 {
+		t.Fatalf("empty hour 00 = %+v, want count=0", all.ByHour[0])
+	}
+
+	// Filter by model + proxy via HTTP query params; by_model/by_proxy remain full while by_hour is filtered.
+	mux := http.NewServeMux()
+	dDefault.metricsRoutes(mux)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/metrics/ttft?range=30d&model=gemini-4-neon-high&proxy=JP-02", nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("filtered request status = %d", rec.Code)
+	}
+	var resp struct {
+		TTFT TTFTSummary `json:"ttft"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.TTFT.ByModel) != 2 || len(resp.TTFT.ByProxy) != 2 {
+		t.Fatalf("expected full by_model/by_proxy alongside filtered by_hour, got models=%d proxies=%d", len(resp.TTFT.ByModel), len(resp.TTFT.ByProxy))
+	}
+	if resp.TTFT.ByHour[21].Count != 1 || resp.TTFT.ByHour[21].P50MS != 2400 {
+		t.Fatalf("filtered hour 21 = %+v, want count=1 p50=2400 (claude/US-05 excluded)", resp.TTFT.ByHour[21])
+	}
+
+	// Verify settings['assistant'].timezone overrides default Asia/Shanghai.
+	// 2026-12-18 09:15 Asia/Shanghai == 2026-12-17 20:15 America/New_York (EST, UTC-5).
+	dNY := New(Options{Store: fakeSettingStore{tz: "America/New_York"}})
+	dNY.onTTFT("m1", raw, nowSH)
+	ny, err := dNY.ttftSummaryFiltered(context.Background(), "7d", "", "", nowSH)
+	if err != nil {
+		t.Fatalf("ttftSummaryFiltered(NY): %v", err)
+	}
+	if ny.Zone != "America/New_York" {
+		t.Fatalf("NY Zone = %q, want America/New_York", ny.Zone)
+	}
+	if ny.ByHour[20].Count != 1 || ny.ByHour[20].P50MS != 900 {
+		t.Fatalf("NY hour 20 = %+v, want 09:15 Shanghai sample shifted to 20:15 NY", ny.ByHour[20])
+	}
+	if ny.ByHour[8].Count != 2 {
+		t.Fatalf("NY hour 08 = %+v, want 21:xx Shanghai samples shifted to 08:xx NY", ny.ByHour[8])
 	}
 }

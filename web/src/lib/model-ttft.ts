@@ -3,8 +3,8 @@ import { api } from "./api";
 import { withManager } from "./manager-choice";
 import { classifyModel, type TokenCardRange } from "./model-usage";
 
-export type TtftViewMode = "model" | "proxy";
-export const TTFT_VIEW_MODES: readonly TtftViewMode[] = ["model", "proxy"];
+export type TtftViewMode = "model" | "proxy" | "hour";
+export const TTFT_VIEW_MODES: readonly TtftViewMode[] = ["model", "proxy", "hour"];
 
 export type TtftPrecision = "stream_ttft" | "first_item" | "first_block";
 
@@ -100,7 +100,19 @@ export interface TtftProxySummary {
   models: TtftProxyModelRow[];
 }
 
-/** GET /api/v1/metrics/ttft?range=today|7d|30d. */
+export interface TtftHourSummary {
+  hour: number;
+  count: number;
+  p50_ms: number;
+  p95_ms: number;
+  last_ms: number;
+  tps_count?: number;
+  tps_p50?: number;
+  tps_p95?: number;
+  tps_last?: number;
+}
+
+/** GET /api/v1/metrics/ttft?range=today|7d|30d[&model=...&proxy=...]. */
 export interface TtftSummary {
   range: TokenCardRange;
   zone: string;
@@ -112,10 +124,18 @@ export interface TtftSummary {
   model_spread?: TtftModelSpread;
   by_model: TtftModelSummary[];
   by_proxy: TtftProxySummary[];
+  by_hour?: TtftHourSummary[];
 }
 
-export async function fetchMetricsTtft(range: TokenCardRange, manager?: string): Promise<TtftSummary> {
-  const res = await api<{ ttft: TtftSummary }>(withManager(`/metrics/ttft?range=${range}`, manager));
+export async function fetchMetricsTtft(
+  range: TokenCardRange,
+  manager?: string,
+  filter?: { model?: string; proxy?: string },
+): Promise<TtftSummary> {
+  const qs = new URLSearchParams({ range });
+  if (filter?.model) qs.set("model", filter.model);
+  if (filter?.proxy) qs.set("proxy", filter.proxy);
+  const res = await api<{ ttft: TtftSummary }>(withManager(`/metrics/ttft?${qs.toString()}`, manager));
   return res.ttft;
 }
 
@@ -193,6 +213,25 @@ export function proxyClientTitle(client?: string): string {
     default:
       return "";
   }
+}
+
+/** Format an hour bucket (0..23) as "00:00" .. "23:00". */
+export function formatHourSlot(hour: number): string {
+  const h = Math.max(0, Math.min(23, Math.trunc(hour)));
+  return `${String(h).padStart(2, "0")}:00`;
+}
+
+/** Compute a clean rounded axis ceiling (ms) across hourly buckets. */
+export function computeHourScaleMax(hours: readonly TtftHourSummary[]): number {
+  let maxMs = 0;
+  for (const h of hours) {
+    if (h.count > 0) {
+      maxMs = Math.max(maxMs, h.p95_ms, h.p50_ms);
+    }
+  }
+  if (maxMs <= 0) return 4500;
+  const step = maxMs <= 5000 ? 500 : 1000;
+  return Math.max(1500, Math.ceil(maxMs / step) * step);
 }
 
 /** Format an axis ceiling (ms) as "4.5s" or "6s". */
