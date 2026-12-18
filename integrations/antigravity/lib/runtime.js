@@ -400,6 +400,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   }
   const promptTurns = new Map() // the prompt executing, before any queued successor
   const unexportedTurns = new Map() // agyId -> { baseMaxIndex, seq, steps } settled turns awaiting native transcript export
+  const pendingTpsTurns = new Map() // agyId -> { pid, baseMax, steps, at } settled turns awaiting transcript output_tokens
   const sentMsgIds = new Map() // `${agyId}:${stepIndex}` -> { text, clientMsgId }
   let nextTurnSeq = 1
   const createdAt = new Map() // owned sessions remain discoverable before their first transcript export
@@ -834,9 +835,17 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     rt.sessionsChanged()
   }
 
-  function recordTurnTtft(rawId, pid, turn) {
-    if (!turn || !turn.ttftPendingSince) return
+  function recordTurnTtft(rawId, pid, turn, seal = false) {
+    if (!turn) return
     const now = Date.now()
+    if (!turn.ttftPendingSince) {
+      const cur = turn.ttftSteps?.at(-1)
+      if (cur && !cur.outputSealed) {
+        cur.lastOutputAt = now
+        if (seal) cur.outputSealed = true
+      }
+      return
+    }
     const ttftMs = Math.max(1, now - turn.ttftPendingSince)
     turn.ttftPendingSince = 0
     const step = turn.ttftStep || 1
@@ -844,6 +853,8 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     turn.ttftFromTool = false
     if (ttftMs > 300_000) return
     const model = sessionModels.get(rawId) || configuredModel() || 'agy'
+    const sampleKey = `agy:${rawId}:${turn.seq}:${step}`
+    turn.ttftSteps?.push({ step, sampleKey, model, ttftMs, ts: now, firstOutputAt: now, lastOutputAt: now, outputSealed: seal })
     try {
       rt.ttft?.({
         session_id: pid,
@@ -852,9 +863,42 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
         model,
         ttft_ms: ttftMs,
         precision: 'stream_ttft',
-        sample_key: `agy:${rawId}:${turn.seq}:${step}`,
+        sample_key: sampleKey,
       })
     } catch {}
+  }
+
+  function emitTurnTps(pid, ttftSteps, baseMax, transcriptSteps) {
+    if (!ttftSteps?.length || baseMax === undefined) return false
+    const planner = transcriptSteps.filter(
+      (s) => s && s.type === 'PLANNER_RESPONSE' && s.status === 'DONE' && (typeof s.step_index === 'number' ? s.step_index : -1) > baseMax,
+    )
+    if (planner.length === 0) return false
+    if (planner.length !== ttftSteps.length) return true
+    for (let i = 0; i < ttftSteps.length; i++) {
+      const st = ttftSteps[i]
+      const ps = planner[i]
+      const outTokens = Number(ps.output_tokens)
+      const genMs = st.lastOutputAt - st.firstOutputAt
+      if (!Number.isFinite(outTokens) || outTokens <= 0 || genMs < 200 || genMs > 3_600_000) continue
+      const tps = Math.round((outTokens / (genMs / 1000)) * 100) / 100
+      if (!Number.isFinite(tps) || tps <= 0 || tps > 10_000) continue
+      try {
+        rt.ttft?.({
+          session_id: pid,
+          ts: st.ts,
+          agent: 'agy',
+          model: (typeof ps.model === 'string' && ps.model.trim()) || st.model,
+          ttft_ms: st.ttftMs,
+          precision: 'stream_ttft',
+          sample_key: st.sampleKey,
+          output_tokens: Math.trunc(outTokens),
+          gen_duration_ms: genMs,
+          tps,
+        })
+      } catch {}
+    }
+    return true
   }
 
   acp.on('update', (params) => {
@@ -928,9 +972,14 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
           // After any tool completes, a subsequent tool_call may belong to the same parallel batch
           // streamed serially by agy acp; cancel the armed timer instead of recording local dispatch gap.
           if (!turn.ttftFromTool && (turn.ttftStep || 1) === 1) {
-            recordTurnTtft(rawId, pid, turn)
+            recordTurnTtft(rawId, pid, turn, true)
           } else {
             turn.ttftPendingSince = 0
+            const cur = turn.ttftSteps?.at(-1)
+            if (cur && !cur.outputSealed) {
+              cur.lastOutputAt = Date.now()
+              cur.outputSealed = true
+            }
           }
           turn.newMessage = true
           const id = upd.toolCallId || `live-${turn.liveTools.length}`
@@ -961,6 +1010,8 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
               : typeof upd.rawOutput === 'string' ? upd.rawOutput : ''
             turn.liveRev++
             if (turn.liveTools.length > 0 && turn.liveTools.every((t) => t.done)) {
+              const cur = turn.ttftSteps?.at(-1)
+              if (cur) cur.outputSealed = true
               turn.ttftPendingSince = Date.now()
               turn.ttftFromTool = true
               if ((turn.ttftStep || 1) < 2) turn.ttftStep = 2
@@ -1331,6 +1382,14 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     const pid = toPersonaId(rawId)
     const bDir = brainDirOf(rawId)
     const native = readConversationStates().get(rawId)
+    const pendingTps = pendingTpsTurns.get(rawId)
+    if (pendingTps && !promptTurns.has(pid)) {
+      if (Date.now() - pendingTps.at > 60_000) {
+        pendingTpsTurns.delete(rawId)
+      } else if (emitTurnTps(pendingTps.pid, pendingTps.steps, pendingTps.baseMax, exportedTranscriptOf(rawId, native || null).steps)) {
+        pendingTpsTurns.delete(rawId)
+      }
+    }
     const { steps, history } = transcriptOf(rawId, native || null)
     const working = isSessionRunning(rawId, native)
     updateRetry(pid, steps, working)
@@ -1532,6 +1591,14 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     await reconcileNativeCut(rawId)
     await readNativeError(rawId)
     const native = readConversationStates().get(rawId)
+    const pendingTps = pendingTpsTurns.get(rawId)
+    if (pendingTps && !promptTurns.has(pid)) {
+      if (Date.now() - pendingTps.at > 60_000) {
+        pendingTpsTurns.delete(rawId)
+      } else if (emitTurnTps(pendingTps.pid, pendingTps.steps, pendingTps.baseMax, exportedTranscriptOf(rawId, native || null).steps)) {
+        pendingTpsTurns.delete(rawId)
+      }
+    }
     const { steps, history } = transcriptOf(rawId, native || null)
     const { toSeq } = stepsToItems(steps, {
       brainDir: brainDirOf(rawId),
@@ -1790,6 +1857,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
       while (sentMsgIds.size > 512) sentMsgIds.delete(sentMsgIds.keys().next().value)
     }
     promptFailures.delete(rawId)
+    pendingTpsTurns.delete(rawId)
     clearRetry(turn.address)
     retries.delete(turn.address)
     promptTurns.set(pid, turn)
@@ -1880,6 +1948,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
         failed: false,
         newMessage: false,
         startedAt: Date.now(),
+        ttftSteps: [],
         pollTimer,
         token: turnToken,
       }
@@ -1936,7 +2005,13 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
             cancelling.delete(rawId)
             withdrawPermissionAsks(rawId, 'the turn ended')
             if (!stopped && !turn.failed && !wasCancelled && !archived.has(rawId) && turn.exportedBaseMax !== undefined) {
-              const curMax = maxStepIndex(exportedTranscriptOf(rawId).steps)
+              const lastStep = turn.ttftSteps?.at(-1)
+              if (lastStep) lastStep.outputSealed = true
+              const exportedSteps = exportedTranscriptOf(rawId).steps
+              if (turn.ttftSteps?.length && !emitTurnTps(pid, turn.ttftSteps, turn.exportedBaseMax, exportedSteps)) {
+                pendingTpsTurns.set(rawId, { pid, baseMax: turn.exportedBaseMax, steps: turn.ttftSteps, at: Date.now() })
+              }
+              const curMax = maxStepIndex(exportedSteps)
               if (curMax <= turn.exportedBaseMax) {
                 const settled = [...turn.priorPending, ...liveTurnSteps(turn)]
                 if (turn.streamingText.trim()) {
@@ -2131,6 +2206,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     activeTurns.clear()
     promptTurns.clear()
     unexportedTurns.clear()
+    pendingTpsTurns.clear()
     const gone = acp.stop()
     return pro ? Promise.allSettled([gone, ...settling]).then(() => pro.db.close()) : gone
   }

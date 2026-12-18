@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { TtftSummary } from "../../lib/model-ttft";
+import { formatTps, formatTpsTooltip, type TtftSummary } from "../../lib/model-ttft";
 import { TtftSummaryCard } from "./TtftSummaryCard";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -11,6 +11,7 @@ const SAMPLE_TODAY: TtftSummary = {
   range: "today",
   zone: "Asia/Shanghai",
   sample_count: 342,
+  tps_sample_count: 182,
   precision_counts: { stream_ttft: 230, first_item: 112 },
   fastest_proxy: {
     proxy_node: "JP-Tokyo IEPL 02",
@@ -46,8 +47,12 @@ const SAMPLE_TODAY: TtftSummary = {
       p50_ms: 620,
       p95_ms: 1180,
       last_ms: 580,
+      tps_count: 64,
+      tps_p50: 84.6,
+      tps_p95: 112.3,
+      tps_last: 88.0,
       proxies: [
-        { proxy_node: "直连 (DIRECT)", egress_ip: "192.0.2.10", region: "CN · Beijing", routing: "direct", count: 64, p50_ms: 620, p95_ms: 1180, last_ms: 580 },
+        { proxy_node: "直连 (DIRECT)", egress_ip: "192.0.2.10", region: "CN · Beijing", routing: "direct", count: 64, p50_ms: 620, p95_ms: 1180, last_ms: 580, tps_count: 64, tps_p50: 84.6, tps_p95: 112.3, tps_last: 88.0 },
       ],
     },
     {
@@ -57,9 +62,13 @@ const SAMPLE_TODAY: TtftSummary = {
       p50_ms: 1480,
       p95_ms: 3120,
       last_ms: 1310,
+      tps_count: 118,
+      tps_p50: 62.4,
+      tps_p95: 89.1,
+      tps_last: 65.0,
       proxies: [
-        { proxy_node: "JP-Tokyo IEPL 02", egress_ip: "203.0.113.42", region: "JP · Tokyo", routing: "proxy", count: 52, p50_ms: 1290, p95_ms: 2640, last_ms: 1210 },
-        { proxy_node: "US-Home 05", egress_ip: "198.51.100.25", region: "US · Illinois", routing: "proxy", active: true, count: 66, p50_ms: 1680, p95_ms: 3410, last_ms: 1590 },
+        { proxy_node: "JP-Tokyo IEPL 02", egress_ip: "203.0.113.42", region: "JP · Tokyo", routing: "proxy", count: 52, p50_ms: 1290, p95_ms: 2640, last_ms: 1210, tps_count: 52, tps_p50: 68.5, tps_p95: 92.0, tps_last: 70.1 },
+        { proxy_node: "US-Home 05", egress_ip: "198.51.100.25", region: "US · Illinois", routing: "proxy", active: true, count: 66, p50_ms: 1680, p95_ms: 3410, last_ms: 1590, tps_count: 66, tps_p50: 57.2, tps_p95: 81.4, tps_last: 59.0 },
       ],
     },
     {
@@ -85,8 +94,12 @@ const SAMPLE_TODAY: TtftSummary = {
       p50_ms: 1240,
       p95_ms: 2680,
       last_ms: 1210,
+      tps_count: 52,
+      tps_p50: 68.5,
+      tps_p95: 92.0,
+      tps_last: 70.1,
       models: [
-        { model: "gemini-4-neon-high", precision: "stream_ttft", count: 52, p50_ms: 1290, p95_ms: 2640, last_ms: 1210 },
+        { model: "gemini-4-neon-high", precision: "stream_ttft", count: 52, p50_ms: 1290, p95_ms: 2640, last_ms: 1210, tps_count: 52, tps_p50: 68.5, tps_p95: 92.0, tps_last: 70.1 },
         { model: "gpt-6.3-astra", precision: "first_item", count: 46, p50_ms: 1790, p95_ms: 3420, last_ms: 1650 },
       ],
     },
@@ -161,7 +174,14 @@ describe("TtftSummaryCard", () => {
     expect(host.textContent).toContain("0.62s ~ 2.08s");
     expect(host.textContent).toContain("342");
     expect(host.textContent).toContain("+390ms (+30%)");
+    expect(host.textContent).toContain("84.6 tok/s");
+    expect(host.textContent).toContain("62.4 tok/s");
+    expect(host.textContent).toContain("TPS 182");
     expect(host.querySelectorAll('[data-testid="machines-ttft-model-group"]').length).toBe(3);
+    // Model without TPS renders "—" gracefully.
+    const tpsBadges = [...host.querySelectorAll('[data-testid="machines-tps-model"]')];
+    expect(tpsBadges.length).toBe(3);
+    expect(tpsBadges[2]!.textContent).toContain("—");
 
     // Switch to "by proxy IP" view
     const proxyBtn = host.querySelector<HTMLButtonElement>('[data-testid="machines-ttft-view"] button[data-view="proxy"]');
@@ -169,6 +189,7 @@ describe("TtftSummaryCard", () => {
     act(() => proxyBtn!.click());
     expect(host.querySelectorAll('[data-testid="machines-ttft-proxy-card"]').length).toBe(2);
     expect(host.textContent).toContain("+55%");
+    expect(host.textContent).toContain("68.5 tok/s");
 
     // Switch to 7d range -> fetches /metrics/ttft?range=7d and shows friendly empty state
     const btn7d = host.querySelector<HTMLButtonElement>('[data-testid="machines-ttft-range"] button[data-range="7d"]');
@@ -185,5 +206,16 @@ describe("TtftSummaryCard", () => {
     act(() => root.render(<TtftSummaryCard manager="" />));
     await flush();
     expect(host.querySelector('[data-testid="machines-ttft"]')).toBeNull();
+  });
+
+  it("formats TPS values and tooltips safely across missing/invalid inputs", () => {
+    expect(formatTps(undefined)).toBe("—");
+    expect(formatTps(0)).toBe("—");
+    expect(formatTps(-12)).toBe("—");
+    expect(formatTps(Number.NaN)).toBe("—");
+    expect(formatTps(68.44)).toBe("68.4 tok/s");
+    expect(formatTps(124.96)).toBe("125.0 tok/s");
+    expect(formatTpsTooltip(undefined, undefined, undefined, 0)).toBeUndefined();
+    expect(formatTpsTooltip(68.5, 92.0, 70.1, 52)).toBe("TPS P50 68.5 tok/s · P95 92.0 tok/s · Last 70.1 tok/s · 52×");
   });
 });

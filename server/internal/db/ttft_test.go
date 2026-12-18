@@ -56,6 +56,42 @@ func TestSanitizeTTFTSample(t *testing.T) {
 	if !ok || cleanDirect.ProxyNode != "直连 (DIRECT)" || cleanDirect.Routing != proto.TTFTRoutingDirect {
 		t.Fatalf("direct default proxy_node: %+v", cleanDirect)
 	}
+
+	// Valid TPS inputs are recomputed and preserved.
+	withTPS := base
+	withTPS.OutputTokens = 450
+	withTPS.GenDurationMS = 5000
+	cleanTPS, ok := SanitizeTTFTSample(withTPS)
+	if !ok || cleanTPS.OutputTokens != 450 || cleanTPS.GenDurationMS != 5000 || cleanTPS.TPS != 90 {
+		t.Fatalf("expected valid TPS=90, got %+v", cleanTPS)
+	}
+
+	// Sub-200ms, zero/negative tokens, excessive duration, or implausible TPS spike (>10,000 tok/s)
+	// must strip TPS fields to zero while keeping the valid TTFT sample (backward-compatible).
+	for _, tc := range []struct {
+		name  string
+		out   int
+		genMS int
+	}{
+		{"legacy_no_tps", 0, 0},
+		{"short_gen_199ms", 100, 199},
+		{"zero_tokens", 0, 2000},
+		{"negative_tokens", -10, 2000},
+		{"too_long_duration", 100, proto.TPSMaxGenDurationMS + 1},
+		{"implausible_spike", 5_000_000, 200},
+	} {
+		s := base
+		s.OutputTokens = tc.out
+		s.GenDurationMS = tc.genMS
+		s.TPS = 999.9 // spoofed client TPS must be ignored
+		got, ok := SanitizeTTFTSample(s)
+		if !ok {
+			t.Fatalf("%s: expected TTFT sample to remain valid", tc.name)
+		}
+		if got.OutputTokens != 0 || got.GenDurationMS != 0 || got.TPS != 0 {
+			t.Fatalf("%s: expected TPS fields stripped, got out=%d gen=%d tps=%v", tc.name, got.OutputTokens, got.GenDurationMS, got.TPS)
+		}
+	}
 }
 
 func TestTTFTSamplesPostgresRoundTrip(t *testing.T) {
@@ -84,6 +120,21 @@ func TestTTFTSamplesPostgresRoundTrip(t *testing.T) {
 			EgressIP: "203.0.113.10", ProxyNode: "JP-01", Region: "JP · Tokyo", Routing: "proxy",
 			SampleKey: "claude:s1:msg1",
 		},
+		// Same-precision L1 TPS enrichment for claude:s1:msg1 should fill TPS without altering TTFT.
+		{
+			TS: now.UnixMilli(), MachineID: "m1", Agent: "claude",
+			Model: "claude-sonnet-4-6", TTFTMS: 1400, TTFBMS: 200, OutputTokens: 320, GenDurationMS: 4000,
+			Precision: proto.TTFTPrecisionStream,
+			EgressIP: "203.0.113.10", ProxyNode: "JP-01", Region: "JP · Tokyo", Routing: "proxy",
+			SampleKey: "claude:s1:msg1",
+		},
+		// Legacy TTFT-only sample without TPS on the same model (must not pollute TPS count).
+		{
+			TS: now.Add(-30 * time.Second).UnixMilli(), MachineID: "m1", Agent: "claude",
+			Model: "claude-sonnet-4-6", TTFTMS: 1600, Precision: proto.TTFTPrecisionStream,
+			EgressIP: "203.0.113.10", ProxyNode: "JP-01", Region: "JP · Tokyo", Routing: "proxy",
+			SampleKey: "claude:s1:msg2-legacy",
+		},
 		// Old sample beyond 35d retention for pruning check.
 		{
 			TS: now.AddDate(0, 0, -40).UnixMilli(), MachineID: "m1", Agent: "codex",
@@ -100,11 +151,12 @@ func TestTTFTSamplesPostgresRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("QueryTTFTStats: %v", err)
 	}
-	if stats.SampleCount != 1 {
-		t.Fatalf("SampleCount = %d, want 1", stats.SampleCount)
+	if stats.SampleCount != 2 || stats.TPSSampleCount != 1 {
+		t.Fatalf("SampleCount=%d TPSSampleCount=%d, want 2 / 1", stats.SampleCount, stats.TPSSampleCount)
 	}
-	if len(stats.Models) != 1 || stats.Models[0].P50MS != 1400 || stats.Models[0].Precision != proto.TTFTPrecisionStream {
-		t.Fatalf("Models = %+v, want L1 upgraded 1400ms", stats.Models)
+	if len(stats.Models) != 1 || stats.Models[0].P50MS != 1500 || stats.Models[0].Precision != proto.TTFTPrecisionStream ||
+		stats.Models[0].TPSCount != 1 || stats.Models[0].TPSP50 != 80 || stats.Models[0].TPSP95 != 80 {
+		t.Fatalf("Models = %+v, want P50=1500ms TPSCount=1 TPSP50=80", stats.Models)
 	}
 
 	pruned, err := d.PruneTTFTSamples(ctx, now.AddDate(0, 0, -TTFTKeepDays))

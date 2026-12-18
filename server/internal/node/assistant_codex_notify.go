@@ -92,8 +92,12 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 		RequestID json.RawMessage `json:"requestId"`
 		// TokenUsage: thread/tokenUsage/updated, a request's usage and the model's window (#10278).
 		TokenUsage struct {
+			Total struct {
+				TotalTokens int64 `json:"totalTokens"`
+			} `json:"total"`
 			Last struct {
-				InputTokens int64 `json:"inputTokens"`
+				InputTokens  int64 `json:"inputTokens"`
+				OutputTokens int64 `json:"outputTokens"`
 			} `json:"last"`
 			ModelContextWindow int64 `json:"modelContextWindow"`
 		} `json:"tokenUsage"`
@@ -141,6 +145,7 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 			c.ttftStart = time.Now()
 			c.ttftTurnID = ev.Turn.ID
 			c.ttftStep = 1
+			c.pendingTPS = codexPendingTPS{}
 		}
 		c.mu.Unlock()
 		p.mu.Lock()
@@ -159,6 +164,22 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 			n.emitDelta(p.id, "")
 		}
 	case "item/started":
+		if ev.Item.Type != "" && ev.Item.Type != "agentMessage" && ev.Item.Type != "reasoning" &&
+			ev.Item.Type != "plan" && ev.Item.Type != "userMessage" && ev.Item.Type != "contextCompaction" {
+			now := time.Now()
+			c.mu.Lock()
+			if c.pendingTPS.active {
+				c.pendingTPS.toolCount++
+				if c.pendingTPS.toolCount == 1 && !c.pendingTPS.sealed {
+					c.pendingTPS.lastOutputAt = now
+					c.pendingTPS.sealed = true
+				} else if c.pendingTPS.toolCount > 1 {
+					// Multi-tool parallel/chained step: invalidate TPS to avoid overlapping tool execution distortion.
+					c.pendingTPS.active = false
+				}
+			}
+			c.mu.Unlock()
+		}
 		if ev.Item.Type == "fileChange" {
 			var paths []string
 			for _, ch := range ev.Item.Changes {
@@ -180,13 +201,13 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 		if had {
 			n.emitDelta(p.id, "")
 		}
-	case "item/reasoning/textDelta", "item/reasoning/summaryTextDelta":
+	case "item/reasoning/textDelta", "item/reasoning/summaryTextDelta", "item/plan/delta":
 		if ev.Delta != "" {
-			c.recordCodexStreamTTFT(n, p)
+			c.recordCodexStreamOutput(n, p)
 		}
 	case "item/agentMessage/delta":
 		if ev.Delta != "" {
-			c.recordCodexStreamTTFT(n, p)
+			c.recordCodexStreamOutput(n, p)
 		}
 		p.mu.Lock()
 		p.partial.WriteString(ev.Delta)
@@ -198,6 +219,7 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 		}
 	case "thread/tokenUsage/updated":
 		c.noteRequest(ev.TokenUsage.Last.InputTokens, ev.TokenUsage.ModelContextWindow, c.turnModel())
+		c.recordCodexTokenUsageTPS(n, ev.TokenUsage.Total.TotalTokens, ev.TokenUsage.Last.OutputTokens)
 	case "thread/compacted":
 		c.compacted()
 	case "item/completed":
@@ -206,6 +228,9 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 		if ev.Item.Type != "" && ev.Item.Type != "agentMessage" && ev.Item.Type != "reasoning" && ev.Item.Type != "contextCompaction" {
 			c.ttftStart = time.Now()
 			c.ttftStep++
+			// Seal pendingTPS so tool execution cannot extend lastOutputAt, while keeping it available
+			// for the delayed thread/tokenUsage/updated emitted right after tool completion.
+			c.pendingTPS.sealed = true
 		}
 		c.mu.Unlock()
 		if ev.Item.Type == "contextCompaction" {
@@ -223,6 +248,7 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 			c.turnID = ""
 		}
 		c.ttftStart = time.Time{}
+		c.pendingTPS.sealed = true
 		c.mu.Unlock()
 		var failure, failureKind string
 		modelServiceFailure := false
@@ -289,10 +315,13 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 	}
 }
 
-func (c *codexConn) recordCodexStreamTTFT(n *Node, p *assistantProc) {
+func (c *codexConn) recordCodexStreamOutput(n *Node, p *assistantProc) {
 	now := time.Now()
 	c.mu.Lock()
 	if c.ttftStart.IsZero() {
+		if c.pendingTPS.active && !c.pendingTPS.sealed {
+			c.pendingTPS.lastOutputAt = now
+		}
 		c.mu.Unlock()
 		return
 	}
@@ -312,5 +341,40 @@ func (c *codexConn) recordCodexStreamTTFT(n *Node, p *assistantProc) {
 	if turnID == "" {
 		key = fmt.Sprintf("codex:%s:%d:%d", thread, now.UnixMilli(), step)
 	}
+	c.mu.Lock()
+	c.pendingTPS = codexPendingTPS{
+		active:        true,
+		sampleKey:     key,
+		model:         model,
+		ttftMS:        ttftMS,
+		ts:            now,
+		firstOutputAt: now,
+		lastOutputAt:  now,
+	}
+	c.mu.Unlock()
 	n.recordTTFT("codex", model, proto.TTFTPrecisionStream, ttftMS, 0, now, key, "")
+}
+
+func (c *codexConn) recordCodexTokenUsageTPS(n *Node, totalTokens, lastOutputTokens int64) {
+	c.mu.Lock()
+	grew := totalTokens > c.lastTotalTokens || (totalTokens == 0 && c.lastTotalTokens == 0 && lastOutputTokens > 0)
+	if totalTokens > c.lastTotalTokens {
+		c.lastTotalTokens = totalTokens
+	}
+	if !grew {
+		c.mu.Unlock()
+		return
+	}
+	pend := c.pendingTPS
+	c.pendingTPS = codexPendingTPS{}
+	c.mu.Unlock()
+
+	if !pend.active || pend.toolCount > 1 || lastOutputTokens <= 0 || !pend.lastOutputAt.After(pend.firstOutputAt) {
+		return
+	}
+	genMS := int(pend.lastOutputAt.Sub(pend.firstOutputAt).Milliseconds())
+	if _, ok := proto.ComputeTPS(int(lastOutputTokens), genMS); !ok {
+		return
+	}
+	n.recordTTFTWithTPS("codex", pend.model, proto.TTFTPrecisionStream, pend.ttftMS, 0, int(lastOutputTokens), genMS, pend.ts, pend.sampleKey, "")
 }

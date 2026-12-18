@@ -1,5 +1,7 @@
 package proto
 
+import "math"
+
 // TTFTPrecision values classify how a passive TTFT sample was observed.
 const (
 	TTFTPrecisionStream     = "stream_ttft" // L1: request sent -> first non-empty streamed chunk
@@ -10,26 +12,50 @@ const (
 // TTFTMaxMS filters out implausible outliers (> 5 minutes).
 const TTFTMaxMS = 300_000
 
+// TPS bounds filter out sub-200ms single-chunk spikes and corrupted durations/peaks.
+const (
+	TPSMinGenDurationMS = 200
+	TPSMaxGenDurationMS = 3_600_000
+	TPSMaxValue         = 10_000.0
+)
+
 // TTFTRouting values distinguish proxied vs direct outbound channels.
 const (
 	TTFTRoutingProxy  = "proxy"
 	TTFTRoutingDirect = "direct"
 )
 
-// TTFTSample is one passive time-to-first-token observation from a node or Hub background AI call.
+// TTFTSample is one passive time-to-first-token (and optional streaming TPS) observation from a node or Hub AI call.
 type TTFTSample struct {
-	TS        int64  `json:"ts"`                   // Unix milliseconds when the sample was observed
-	MachineID string `json:"machine_id,omitempty"` // filled by manager on ingest; "__hub__" for Hub AI
-	Agent     string `json:"agent"`                // "agy" | "codex" | "claude" | "hub_ai"
-	Model     string `json:"model"`
-	TTFTMS    int    `json:"ttft_ms"`
-	TTFBMS    int    `json:"ttfb_ms,omitempty"`
-	Precision string `json:"precision"` // stream_ttft | first_item | first_block
-	EgressIP  string `json:"egress_ip"`
-	ProxyNode string `json:"proxy_node"`
-	Region    string `json:"region,omitempty"`
-	Routing   string `json:"routing"`    // "proxy" | "direct"
-	SampleKey string `json:"sample_key"` // deduplication key within machine_id
+	TS            int64   `json:"ts"`                        // Unix milliseconds when the sample was observed
+	MachineID     string  `json:"machine_id,omitempty"`      // filled by manager on ingest; "__hub__" for Hub AI
+	Agent         string  `json:"agent"`                     // "agy" | "codex" | "claude" | "hub_ai"
+	Model         string  `json:"model"`
+	TTFTMS        int     `json:"ttft_ms"`
+	TTFBMS        int     `json:"ttfb_ms,omitempty"`
+	OutputTokens  int     `json:"output_tokens,omitempty"`   // real output tokens (including thinking/reasoning)
+	GenDurationMS int     `json:"gen_duration_ms,omitempty"` // streaming output duration: last_output_at - first_output_at
+	TPS           float64 `json:"tps,omitempty"`             // output_tokens / (gen_duration_ms / 1000)
+	Precision     string  `json:"precision"`                 // stream_ttft | first_item | first_block
+	EgressIP      string  `json:"egress_ip"`
+	ProxyNode     string  `json:"proxy_node"`
+	Region        string  `json:"region,omitempty"`
+	Routing       string  `json:"routing"`    // "proxy" | "direct"
+	SampleKey     string  `json:"sample_key"` // deduplication key within machine_id
+}
+
+// ComputeTPS calculates streaming output tokens per second, enforcing anti-noise guards:
+// outputTokens must be positive, genDurationMS must be in [TPSMinGenDurationMS, TPSMaxGenDurationMS],
+// and the resulting rate must be finite and <= TPSMaxValue.
+func ComputeTPS(outputTokens, genDurationMS int) (float64, bool) {
+	if outputTokens <= 0 || genDurationMS < TPSMinGenDurationMS || genDurationMS > TPSMaxGenDurationMS {
+		return 0, false
+	}
+	tps := float64(outputTokens) / (float64(genDurationMS) / 1000.0)
+	if math.IsNaN(tps) || math.IsInf(tps, 0) || tps <= 0 || tps > TPSMaxValue {
+		return 0, false
+	}
+	return math.Round(tps*100) / 100, true
 }
 
 // EgressChannel describes one resolved outbound channel (proxy or direct) on a node.

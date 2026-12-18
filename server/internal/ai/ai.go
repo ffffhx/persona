@@ -60,8 +60,9 @@ func (c *Client) WithResult(report func(Reply, error)) *Client {
 
 // Timing holds passive streaming latency observations for an HTTP AI call.
 type Timing struct {
-	TTFTMS int // ms from HTTP request send to first non-empty streamed token/thinking chunk
-	TTFBMS int // ms from HTTP request send to HTTP 200 headers received
+	TTFTMS        int // ms from HTTP request send to first non-empty streamed token/thinking chunk
+	TTFBMS        int // ms from HTTP request send to HTTP 200 headers received
+	GenDurationMS int // ms from first non-empty streamed output chunk to last non-empty streamed output chunk
 }
 
 // WithTiming returns a client that reports passive streaming timing alongside each completed Chat call.
@@ -396,9 +397,10 @@ func (c *Client) messagesTimed(ctx context.Context, hc *http.Client, key string,
 		reply, answered, err = readMessage(in)
 		return reply, timing, answered, err
 	}
-	var ttftMS int
-	reply, ttftMS, answered, err = readMessageStreamTimed(in, reqStart)
+	var ttftMS, genMS int
+	reply, ttftMS, genMS, answered, err = readMessageStreamTimed(in, reqStart)
 	timing.TTFTMS = ttftMS
+	timing.GenDurationMS = genMS
 	return reply, timing, answered, err
 }
 
@@ -546,11 +548,11 @@ func messageReply(text, stopReason, model string, usage Usage) (Reply, bool, err
 // stop reason was cut (streamCut). An error event, read leniently (errorOf: an object or a string, with or without
 // the event's own type), is the failure it reports (messageFailure). Data that isn't JSON is skipped.
 func readMessageStream(body io.Reader) (Reply, bool, error) {
-	reply, _, answered, err := readMessageStreamTimed(body, time.Time{})
+	reply, _, _, answered, err := readMessageStreamTimed(body, time.Time{})
 	return reply, answered, err
 }
 
-func readMessageStreamTimed(body io.Reader, reqStart time.Time) (Reply, int, bool, error) {
+func readMessageStreamTimed(body io.Reader, reqStart time.Time) (Reply, int, int, bool, error) {
 	var (
 		b              strings.Builder
 		model          string
@@ -560,11 +562,19 @@ func readMessageStreamTimed(body io.Reader, reqStart time.Time) (Reply, int, boo
 		failedAnswered bool
 		stopped        bool
 		ttftMS         int
+		firstChunkAt   time.Time
+		lastChunkAt    time.Time
 	)
-	noteFirstChunk := func() {
-		if ttftMS == 0 && !reqStart.IsZero() {
-			ttftMS = max(1, int(time.Since(reqStart).Milliseconds()))
+	noteOutputChunk := func() {
+		if reqStart.IsZero() {
+			return
 		}
+		now := time.Now()
+		if firstChunkAt.IsZero() {
+			firstChunkAt = now
+			ttftMS = max(1, int(now.Sub(reqStart).Milliseconds()))
+		}
+		lastChunkAt = now
 	}
 	err := SSEEvents(body, func(data string) bool {
 		var ev struct {
@@ -609,20 +619,20 @@ func readMessageStreamTimed(body io.Reader, reqStart time.Time) (Reply, int, boo
 		case "content_block_start":
 			if ev.ContentBlock.Type == "text" {
 				if ev.ContentBlock.Text != "" {
-					noteFirstChunk()
+					noteOutputChunk()
 				}
 				b.WriteString(ev.ContentBlock.Text)
 			} else if ev.ContentBlock.Thinking != "" {
-				noteFirstChunk()
+				noteOutputChunk()
 			}
 		case "content_block_delta":
 			if ev.Delta.Type == "text_delta" {
 				if ev.Delta.Text != "" {
-					noteFirstChunk()
+					noteOutputChunk()
 				}
 				b.WriteString(ev.Delta.Text)
 			} else if ev.Delta.Thinking != "" || ev.Delta.PartialJSON != "" {
-				noteFirstChunk()
+				noteOutputChunk()
 			}
 		case "message_delta":
 			stop = cmp.Or(ev.Delta.StopReason, stop)
@@ -640,16 +650,20 @@ func readMessageStreamTimed(body io.Reader, reqStart time.Time) (Reply, int, boo
 		return false
 	})
 	if err != nil {
-		return Reply{}, 0, true, fmt.Errorf("ai: read stream: %w", err)
+		return Reply{}, 0, 0, true, fmt.Errorf("ai: read stream: %w", err)
 	}
 	if failed != nil {
-		return Reply{}, 0, failedAnswered, failed
+		return Reply{}, 0, 0, failedAnswered, failed
 	}
 	if !stopped && stop == "" {
-		return Reply{}, 0, true, streamCut(b.Len() > 0, "message")
+		return Reply{}, 0, 0, true, streamCut(b.Len() > 0, "message")
+	}
+	genMS := 0
+	if !firstChunkAt.IsZero() && lastChunkAt.After(firstChunkAt) {
+		genMS = int(lastChunkAt.Sub(firstChunkAt).Milliseconds())
 	}
 	out, answered, err := messageReply(b.String(), stop, model, usage)
-	return out, ttftMS, answered, err
+	return out, ttftMS, genMS, answered, err
 }
 
 // messagesThinkingDisabledUnsupported reports models whose Messages API rejects thinking.disabled. Match the ID
@@ -739,12 +753,24 @@ func (c *Client) respond(ctx context.Context, hc *http.Client, key string, r Req
 	}
 	timing.TTFBMS = max(1, int(time.Since(reqStart).Milliseconds()))
 	ttftMS := 0
+	var firstChunkAt, lastChunkAt time.Time
+	noteChunk := func() {
+		now := time.Now()
+		if firstChunkAt.IsZero() {
+			firstChunkAt = now
+			ttftMS = max(1, int(now.Sub(reqStart).Milliseconds()))
+		}
+		lastChunkAt = now
+	}
 	var b strings.Builder
 	refused := false // a refusal content part came: the model declined, whatever else the stream says
 	// event acts on one event's data, and done says it ended the stream, with the reply and error to return. ended
 	// returns them: a limit the stream reported is no answer, so it holds the gate like the HTTP 429 it stands for.
 	ended := func(got Reply, err error) (Reply, Timing, bool, error) {
 		timing.TTFTMS = ttftMS
+		if !firstChunkAt.IsZero() && lastChunkAt.After(firstChunkAt) {
+			timing.GenDurationMS = int(lastChunkAt.Sub(firstChunkAt).Milliseconds())
+		}
 		var limit *streamLimit
 		return got, timing, !errors.As(err, &limit), err
 	}
@@ -798,17 +824,17 @@ func (c *Client) respond(ctx context.Context, hc *http.Client, key string, r Req
 		eventType := decodeErrorString(ev.Type)
 		switch eventType {
 		case "response.output_text.delta":
-			if ttftMS == 0 && ev.Delta != "" {
-				ttftMS = max(1, int(time.Since(reqStart).Milliseconds()))
+			if ev.Delta != "" {
+				noteChunk()
 			}
 			b.WriteString(ev.Delta)
 		case "response.reasoning_text.delta", "response.reasoning_summary_text.delta", "response.function_call_arguments.delta":
-			if ttftMS == 0 && ev.Delta != "" {
-				ttftMS = max(1, int(time.Since(reqStart).Milliseconds()))
+			if ev.Delta != "" {
+				noteChunk()
 			}
 		case "response.refusal.delta", "response.refusal.done":
-			if ttftMS == 0 && ev.Delta != "" {
-				ttftMS = max(1, int(time.Since(reqStart).Milliseconds()))
+			if ev.Delta != "" {
+				noteChunk()
 			}
 			refused = true
 		case "response.content_part.added", "response.content_part.done":

@@ -83,10 +83,10 @@ func (c *Client) chatCompletions(ctx context.Context, hc *http.Client, key strin
 			return Reply{}, Timing{}, false, newHTTPError(resp, raw)
 		}
 		ttfbMS := max(1, int(time.Since(reqStart).Milliseconds()))
-		reply, ttftMS, err := readCompletionsTimed(resp.Body, reqStart)
+		reply, ttftMS, genMS, err := readCompletionsTimed(resp.Body, reqStart)
 		resp.Body.Close()
 		var limit *streamLimit
-		return reply, Timing{TTFTMS: ttftMS, TTFBMS: ttfbMS}, !errors.As(err, &limit), err
+		return reply, Timing{TTFTMS: ttftMS, TTFBMS: ttfbMS, GenDurationMS: genMS}, !errors.As(err, &limit), err
 	}
 }
 
@@ -381,17 +381,18 @@ func chatRejectsStreamOptions(raw []byte) bool {
 
 // readCompletions consumes SSE events, including usage-only events after the finish reason.
 func readCompletions(body io.Reader) (Reply, error) {
-	reply, _, err := readCompletionsTimed(body, time.Time{})
+	reply, _, _, err := readCompletionsTimed(body, time.Time{})
 	return reply, err
 }
 
-func readCompletionsTimed(body io.Reader, reqStart time.Time) (Reply, int, error) {
+func readCompletionsTimed(body io.Reader, reqStart time.Time) (Reply, int, int, error) {
 	var reply Reply
 	var text strings.Builder
 	var data []string
 	finished, done := false, false
 	refusal := "" // the RefusalError reason once the model declines: refusal, or content_filter
 	ttftMS := 0
+	var firstChunkAt, lastChunkAt time.Time
 	consume := func() error {
 		if len(data) == 0 {
 			return nil
@@ -444,9 +445,14 @@ func readCompletionsTimed(body io.Reader, reqStart time.Time) (Reply, int, error
 			if choice.Index != 0 {
 				continue
 			}
-			if ttftMS == 0 && !reqStart.IsZero() &&
+			if !reqStart.IsZero() &&
 				(choice.Delta.Content != "" || choice.Delta.ReasoningContent != "" || choice.Delta.Reasoning != "" || choice.Delta.Refusal != "") {
-				ttftMS = max(1, int(time.Since(reqStart).Milliseconds()))
+				now := time.Now()
+				if firstChunkAt.IsZero() {
+					firstChunkAt = now
+					ttftMS = max(1, int(now.Sub(reqStart).Milliseconds()))
+				}
+				lastChunkAt = now
 			}
 			text.WriteString(choice.Delta.Content)
 			if choice.FinishReason == "content_filter" {
@@ -467,7 +473,7 @@ func readCompletionsTimed(body io.Reader, reqStart time.Time) (Reply, int, error
 		line := scanner.Text()
 		if line == "" {
 			if err := consume(); err != nil {
-				return Reply{}, 0, err
+				return Reply{}, 0, 0, err
 			}
 			if done {
 				break
@@ -477,20 +483,24 @@ func readCompletionsTimed(body io.Reader, reqStart time.Time) (Reply, int, error
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return Reply{}, 0, fmt.Errorf("ai: read stream: %w", err)
+		return Reply{}, 0, 0, fmt.Errorf("ai: read stream: %w", err)
 	}
 	if err := consume(); err != nil {
-		return Reply{}, 0, err
+		return Reply{}, 0, 0, err
 	}
 	if !done && !finished {
-		return Reply{}, 0, fmt.Errorf("ai: stream ended without a completed reply: %w", io.ErrUnexpectedEOF)
+		return Reply{}, 0, 0, fmt.Errorf("ai: stream ended without a completed reply: %w", io.ErrUnexpectedEOF)
+	}
+	genMS := 0
+	if !firstChunkAt.IsZero() && lastChunkAt.After(firstChunkAt) {
+		genMS = int(lastChunkAt.Sub(firstChunkAt).Milliseconds())
 	}
 	if refusal != "" {
-		return reply, ttftMS, &RefusalError{StopReason: refusal}
+		return reply, ttftMS, genMS, &RefusalError{StopReason: refusal}
 	}
 	reply.Text = text.String()
 	if strings.TrimSpace(reply.Text) == "" && !reply.Truncated {
-		return Reply{}, 0, errors.New("ai: stream ended without a reply")
+		return Reply{}, 0, 0, errors.New("ai: stream ended without a reply")
 	}
-	return reply, ttftMS, nil
+	return reply, ttftMS, genMS, nil
 }

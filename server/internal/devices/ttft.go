@@ -66,18 +66,22 @@ type TTFTModelSpread struct {
 
 // TTFTModelProxyRow is one proxy node's performance for a specific model.
 type TTFTModelProxyRow struct {
-	ProxyNode string `json:"proxy_node"`
-	EgressIP  string `json:"egress_ip"`
-	Region    string `json:"region,omitempty"`
-	Routing   string `json:"routing"`
-	Active    bool   `json:"active,omitempty"`
-	Count     int    `json:"count"`
-	P50MS     int    `json:"p50_ms"`
-	P95MS     int    `json:"p95_ms"`
-	LastMS    int    `json:"last_ms"`
+	ProxyNode string  `json:"proxy_node"`
+	EgressIP  string  `json:"egress_ip"`
+	Region    string  `json:"region,omitempty"`
+	Routing   string  `json:"routing"`
+	Active    bool    `json:"active,omitempty"`
+	Count     int     `json:"count"`
+	P50MS     int     `json:"p50_ms"`
+	P95MS     int     `json:"p95_ms"`
+	LastMS    int     `json:"last_ms"`
+	TPSCount  int     `json:"tps_count,omitempty"`
+	TPSP50    float64 `json:"tps_p50,omitempty"`
+	TPSP95    float64 `json:"tps_p95,omitempty"`
+	TPSLast   float64 `json:"tps_last,omitempty"`
 }
 
-// TTFTModelSummary is one model's TTFT breakdown across proxy nodes.
+// TTFTModelSummary is one model's TTFT and TPS breakdown across proxy nodes.
 type TTFTModelSummary struct {
 	Model     string              `json:"model"`
 	Precision string              `json:"precision"`
@@ -86,21 +90,29 @@ type TTFTModelSummary struct {
 	P50MS     int                 `json:"p50_ms"`
 	P95MS     int                 `json:"p95_ms"`
 	LastMS    int                 `json:"last_ms"`
+	TPSCount  int                 `json:"tps_count,omitempty"`
+	TPSP50    float64             `json:"tps_p50,omitempty"`
+	TPSP95    float64             `json:"tps_p95,omitempty"`
+	TPSLast   float64             `json:"tps_last,omitempty"`
 	Proxies   []TTFTModelProxyRow `json:"proxies"`
 }
 
 // TTFTProxyModelRow is one model's performance on a specific proxy node.
 type TTFTProxyModelRow struct {
-	Model     string `json:"model"`
-	Precision string `json:"precision"`
-	Hub       bool   `json:"hub,omitempty"`
-	Count     int    `json:"count"`
-	P50MS     int    `json:"p50_ms"`
-	P95MS     int    `json:"p95_ms"`
-	LastMS    int    `json:"last_ms"`
+	Model     string  `json:"model"`
+	Precision string  `json:"precision"`
+	Hub       bool    `json:"hub,omitempty"`
+	Count     int     `json:"count"`
+	P50MS     int     `json:"p50_ms"`
+	P95MS     int     `json:"p95_ms"`
+	LastMS    int     `json:"last_ms"`
+	TPSCount  int     `json:"tps_count,omitempty"`
+	TPSP50    float64 `json:"tps_p50,omitempty"`
+	TPSP95    float64 `json:"tps_p95,omitempty"`
+	TPSLast   float64 `json:"tps_last,omitempty"`
 }
 
-// TTFTProxySummary is one proxy node / egress IP's TTFT breakdown across models.
+// TTFTProxySummary is one proxy node / egress IP's TTFT and TPS breakdown across models.
 type TTFTProxySummary struct {
 	ProxyNode string              `json:"proxy_node"`
 	EgressIP  string              `json:"egress_ip"`
@@ -111,6 +123,10 @@ type TTFTProxySummary struct {
 	P50MS     int                 `json:"p50_ms"`
 	P95MS     int                 `json:"p95_ms"`
 	LastMS    int                 `json:"last_ms"`
+	TPSCount  int                 `json:"tps_count,omitempty"`
+	TPSP50    float64             `json:"tps_p50,omitempty"`
+	TPSP95    float64             `json:"tps_p95,omitempty"`
+	TPSLast   float64             `json:"tps_last,omitempty"`
 	Models    []TTFTProxyModelRow `json:"models"`
 }
 
@@ -119,6 +135,7 @@ type TTFTSummary struct {
 	Range           string             `json:"range"`
 	Zone            string             `json:"zone"`
 	SampleCount     int                `json:"sample_count"`
+	TPSSampleCount  int                `json:"tps_sample_count,omitempty"`
 	PrecisionCounts map[string]int     `json:"precision_counts,omitempty"`
 	FastestProxy    *TTFTFastestProxy  `json:"fastest_proxy,omitempty"`
 	ActiveEgress    *TTFTActiveEgress  `json:"active_egress,omitempty"`
@@ -167,8 +184,30 @@ func (b *ttftBook) addSamples(samples []proto.TTFTSample, now time.Time) {
 		}
 		k := s.MachineID + "\x00" + s.SampleKey
 		if prev, ok := b.samples[k]; ok {
-			if proto.TTFTPrecisionRank(prev.Precision) <= proto.TTFTPrecisionRank(s.Precision) {
+			prevRank := proto.TTFTPrecisionRank(prev.Precision)
+			newRank := proto.TTFTPrecisionRank(s.Precision)
+			if prevRank < newRank {
 				continue
+			}
+			if prevRank == newRank {
+				if prev.TPS > 0 || s.TPS <= 0 {
+					continue
+				}
+				// Same-precision TPS enrichment preserves the initial TTFT/ts/egress observation.
+				prev.OutputTokens = s.OutputTokens
+				prev.GenDurationMS = s.GenDurationMS
+				prev.TPS = s.TPS
+				if prev.TTFBMS == 0 && s.TTFBMS > 0 {
+					prev.TTFBMS = s.TTFBMS
+				}
+				b.samples[k] = prev
+				continue
+			}
+			// Higher-precision upgrade preserves any previously captured TPS if the upgrade lacks it.
+			if s.TPS <= 0 && prev.TPS > 0 {
+				s.OutputTokens = prev.OutputTokens
+				s.GenDurationMS = prev.GenDurationMS
+				s.TPS = prev.TPS
 			}
 		}
 		b.samples[k] = s
@@ -270,15 +309,25 @@ func computeTTFTStats(samples []proto.TTFTSample) db.TTFTStats {
 	type pairKey struct{ model, node, ip, routing string }
 	type group struct {
 		values    []int
+		tpsValues []float64
 		bestPrec  string
 		lastTS    int64
 		lastMS    int
+		lastTPSTS int64
+		lastTPS   float64
 		region    string
 		regionTS  int64
 		hub       bool
 	}
 	addTo := func(g *group, s proto.TTFTSample) {
 		g.values = append(g.values, s.TTFTMS)
+		if s.TPS > 0 {
+			g.tpsValues = append(g.tpsValues, s.TPS)
+			if s.TS >= g.lastTPSTS {
+				g.lastTPSTS = s.TS
+				g.lastTPS = s.TPS
+			}
+		}
 		if g.bestPrec == "" || proto.TTFTPrecisionRank(s.Precision) < proto.TTFTPrecisionRank(g.bestPrec) {
 			g.bestPrec = s.Precision
 		}
@@ -301,6 +350,9 @@ func computeTTFTStats(samples []proto.TTFTSample) db.TTFTStats {
 
 	for _, s := range samples {
 		out.SampleCount++
+		if s.TPS > 0 {
+			out.TPSSampleCount++
+		}
 		out.PrecisionCounts[s.Precision]++
 
 		mg := byModel[s.Model]
@@ -329,6 +381,7 @@ func computeTTFTStats(samples []proto.TTFTSample) db.TTFTStats {
 
 	for model, g := range byModel {
 		p50, p95 := percentilesCont(g.values)
+		tpsP50, tpsP95 := percentilesContFloat(g.tpsValues)
 		out.Models = append(out.Models, db.TTFTModelRow{
 			Model:     model,
 			Precision: g.bestPrec,
@@ -336,11 +389,16 @@ func computeTTFTStats(samples []proto.TTFTSample) db.TTFTStats {
 			P50MS:     p50,
 			P95MS:     p95,
 			LastMS:    g.lastMS,
+			TPSCount:  len(g.tpsValues),
+			TPSP50:    tpsP50,
+			TPSP95:    tpsP95,
+			TPSLast:   g.lastTPS,
 			Hub:       g.hub,
 		})
 	}
 	for pk, g := range byProxy {
 		p50, p95 := percentilesCont(g.values)
+		tpsP50, tpsP95 := percentilesContFloat(g.tpsValues)
 		out.Proxies = append(out.Proxies, db.TTFTProxyRow{
 			ProxyNode: pk.node,
 			EgressIP:  pk.ip,
@@ -350,10 +408,15 @@ func computeTTFTStats(samples []proto.TTFTSample) db.TTFTStats {
 			P50MS:     p50,
 			P95MS:     p95,
 			LastMS:    g.lastMS,
+			TPSCount:  len(g.tpsValues),
+			TPSP50:    tpsP50,
+			TPSP95:    tpsP95,
+			TPSLast:   g.lastTPS,
 		})
 	}
 	for pk, g := range byPair {
 		p50, p95 := percentilesCont(g.values)
+		tpsP50, tpsP95 := percentilesContFloat(g.tpsValues)
 		out.Pairs = append(out.Pairs, db.TTFTPairRow{
 			Model:     pk.model,
 			Precision: g.bestPrec,
@@ -365,10 +428,43 @@ func computeTTFTStats(samples []proto.TTFTSample) db.TTFTStats {
 			P50MS:     p50,
 			P95MS:     p95,
 			LastMS:    g.lastMS,
+			TPSCount:  len(g.tpsValues),
+			TPSP50:    tpsP50,
+			TPSP95:    tpsP95,
+			TPSLast:   g.lastTPS,
 			Hub:       g.hub,
 		})
 	}
 	return out
+}
+
+func percentilesContFloat(values []float64) (p50, p95 float64) {
+	if len(values) == 0 {
+		return 0, 0
+	}
+	sorted := slices.Clone(values)
+	slices.Sort(sorted)
+	calc := func(q float64) float64 {
+		if len(sorted) == 1 {
+			return sorted[0]
+		}
+		pos := q * float64(len(sorted)-1)
+		lo := int(math.Floor(pos))
+		hi := int(math.Ceil(pos))
+		if lo == hi {
+			return sorted[lo]
+		}
+		frac := pos - float64(lo)
+		return sorted[lo]*(1-frac) + sorted[hi]*frac
+	}
+	return calc(0.50), calc(0.95)
+}
+
+func round1(v float64) float64 {
+	if v <= 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	return math.Round(v*10) / 10
 }
 
 func percentilesCont(values []int) (p50, p95 int) {
@@ -529,6 +625,7 @@ func (d *Devices) ttftSummary(ctx context.Context, rangeName string, now time.Ti
 		Range:           canonical,
 		Zone:            loc.String(),
 		SampleCount:     stats.SampleCount,
+		TPSSampleCount:  stats.TPSSampleCount,
 		PrecisionCounts: stats.PrecisionCounts,
 		ActiveEgress:    activePrimary,
 		ByModel:         []TTFTModelSummary{},
@@ -554,6 +651,10 @@ func (d *Devices) ttftSummary(ctx context.Context, rangeName string, now time.Ti
 			P50MS:     p.P50MS,
 			P95MS:     p.P95MS,
 			LastMS:    p.LastMS,
+			TPSCount:  p.TPSCount,
+			TPSP50:    round1(p.TPSP50),
+			TPSP95:    round1(p.TPSP95),
+			TPSLast:   round1(p.TPSLast),
 		})
 		pk := proxyKey{p.ProxyNode, p.EgressIP, p.Routing}
 		pairsByProxy[pk] = append(pairsByProxy[pk], TTFTProxyModelRow{
@@ -564,6 +665,10 @@ func (d *Devices) ttftSummary(ctx context.Context, rangeName string, now time.Ti
 			P50MS:     p.P50MS,
 			P95MS:     p.P95MS,
 			LastMS:    p.LastMS,
+			TPSCount:  p.TPSCount,
+			TPSP50:    round1(p.TPSP50),
+			TPSP95:    round1(p.TPSP95),
+			TPSLast:   round1(p.TPSLast),
 		})
 	}
 
@@ -583,6 +688,10 @@ func (d *Devices) ttftSummary(ctx context.Context, rangeName string, now time.Ti
 			P50MS:     m.P50MS,
 			P95MS:     m.P95MS,
 			LastMS:    m.LastMS,
+			TPSCount:  m.TPSCount,
+			TPSP50:    round1(m.TPSP50),
+			TPSP95:    round1(m.TPSP95),
+			TPSLast:   round1(m.TPSLast),
 			Proxies:   proxies,
 		})
 	}
@@ -609,6 +718,10 @@ func (d *Devices) ttftSummary(ctx context.Context, rangeName string, now time.Ti
 			P50MS:     p.P50MS,
 			P95MS:     p.P95MS,
 			LastMS:    p.LastMS,
+			TPSCount:  p.TPSCount,
+			TPSP50:    round1(p.TPSP50),
+			TPSP95:    round1(p.TPSP95),
+			TPSLast:   round1(p.TPSLast),
 			Models:    models,
 		})
 	}

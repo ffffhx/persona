@@ -79,7 +79,7 @@ func isDirectHost(host string) bool {
 	return false
 }
 
-func (s *Service) recordHubTTFT(purpose, route string, c ai.Config, model string, timing ai.Timing) {
+func (s *Service) recordHubTTFT(purpose, route string, c ai.Config, model string, timing ai.Timing, outputTokens int) {
 	if route == "cli" || timing.TTFTMS <= 0 || timing.TTFTMS > proto.TTFTMaxMS || model == "" {
 		return
 	}
@@ -106,6 +106,11 @@ func (s *Service) recordHubTTFT(purpose, route string, c ai.Config, model string
 		Routing:   routing,
 		SampleKey: fmt.Sprintf("hub:%s:%d:%d", purpose, now.UnixNano(), hubTTFTSeq.Add(1)),
 	}
+	if tps, ok := proto.ComputeTPS(outputTokens, timing.GenDurationMS); ok {
+		sample.OutputTokens = outputTokens
+		sample.GenDurationMS = timing.GenDurationMS
+		sample.TPS = tps
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -127,7 +132,7 @@ func (s *Service) countedClient(purpose, operation, provider string, c ai.Config
 	}
 	return s.aiClient(c).WithTiming(func(reply ai.Reply, timing ai.Timing, err error) {
 		if err == nil {
-			s.recordHubTTFT(purpose, route, c, cmp.Or(reply.Model, c.Model), timing)
+			s.recordHubTTFT(purpose, route, c, cmp.Or(reply.Model, c.Model), timing, reply.Usage.OutputTokens)
 		}
 	}).WithResult(func(reply ai.Reply, err error) {
 		u := reply.Usage

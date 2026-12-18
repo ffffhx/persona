@@ -58,6 +58,20 @@ type codexConn struct {
 	ttftStart           time.Time
 	ttftTurnID          string
 	ttftStep            int
+	lastTotalTokens     int64
+	pendingTPS          codexPendingTPS
+}
+
+type codexPendingTPS struct {
+	active        bool
+	sampleKey     string
+	model         string
+	ttftMS        int
+	ts            time.Time
+	firstOutputAt time.Time
+	lastOutputAt  time.Time
+	toolCount     int
+	sealed        bool
 }
 
 type codexReply struct {

@@ -7,6 +7,8 @@ import {
   computeTtftScaleMax,
   fetchMetricsTtft,
   formatScaleRuler,
+  formatTps,
+  formatTpsTooltip,
   formatTtftDelta,
   formatTtftSeconds,
   proxyClientTitle,
@@ -148,6 +150,9 @@ export function TtftSummaryCard({
       if (n > 0) {
         parts.push(t("machines-usage.ttft_precision_count", { label: precisionLabel(key), count: n }));
       }
+    }
+    if ((summary?.tps_sample_count ?? 0) > 0) {
+      parts.push(`TPS ${summary!.tps_sample_count}`);
     }
     return parts.length > 0 ? parts.join(" · ") : t("machines-usage.ttft_zero_extra_sub");
   }, [summary]);
@@ -476,6 +481,15 @@ function ByModelList({ models, scaleMax }: { models: TtftModelSummary[]; scaleMa
                   {formatTtftSeconds(row.p95_ms)}
                 </span>
                 <span className="text-ink-3">{t("machines-usage.ttft_last_label", { v: formatTtftSeconds(row.last_ms) })}</span>
+                <span
+                  className="text-ink whitespace-nowrap"
+                  data-testid="machines-tps-model"
+                  title={formatTpsTooltip(row.tps_p50, row.tps_p95, row.tps_last, row.tps_count)}
+                >
+                  <span className="text-[10.5px] font-sans text-ink-3 mr-0.5">TPS</span>
+                  <span className={row.tps_p50 ? "font-semibold" : "text-ink-3"}>{formatTps(row.tps_p50)}</span>
+                  {row.tps_count ? <span className="text-[10.5px] text-ink-3"> ({row.tps_count})</span> : null}
+                </span>
                 <span className="text-right text-ink-3" style={{ minWidth: 34 }}>
                   {t("machines-usage.ttft_samples_short", { count: row.count })}
                 </span>
@@ -536,6 +550,13 @@ function ByModelList({ models, scaleMax }: { models: TtftModelSummary[]; scaleMa
                         </span>
                         <span className="text-right text-ink-3" style={{ minWidth: 44 }}>
                           {formatTtftSeconds(px.p95_ms)}
+                        </span>
+                        <span
+                          className={cx("text-right whitespace-nowrap", px.tps_p50 ? "text-ink-2" : "text-ink-3")}
+                          style={{ minWidth: 74 }}
+                          title={formatTpsTooltip(px.tps_p50, px.tps_p95, px.tps_last, px.tps_count)}
+                        >
+                          {formatTps(px.tps_p50)}
                         </span>
                         <span className="text-right text-ink-3" style={{ minWidth: 34 }}>
                           {t("machines-usage.ttft_samples_short", { count: px.count })}
@@ -614,6 +635,12 @@ function ByProxyGrid({
                   {formatTtftSeconds(px.p50_ms)}
                 </div>
                 <div className="text-[10.5px] text-ink-3">P95 {formatTtftSeconds(px.p95_ms)}</div>
+                <div
+                  className={cx("text-[10.5px] whitespace-nowrap", px.tps_p50 ? "text-ink-2" : "text-ink-3")}
+                  title={formatTpsTooltip(px.tps_p50, px.tps_p95, px.tps_last, px.tps_count)}
+                >
+                  TPS {formatTps(px.tps_p50)}
+                </div>
               </div>
             </div>
 
@@ -630,9 +657,16 @@ function ByProxyGrid({
                         </span>
                       </div>
                       <DualLatencyBar p50={m.p50_ms} p95={m.p95_ms} scaleMax={scaleMax} color={cls.color} height={5} />
-                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink">
+                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink whitespace-nowrap">
                         <span className="font-medium">{formatTtftSeconds(m.p50_ms)}</span>
                         <span className="text-ink-3"> / {formatTtftSeconds(m.p95_ms)}</span>
+                        <span
+                          className={m.tps_p50 ? "text-ink-2" : "text-ink-3"}
+                          title={formatTpsTooltip(m.tps_p50, m.tps_p95, m.tps_last, m.tps_count)}
+                        >
+                          {" · "}
+                          {formatTps(m.tps_p50)}
+                        </span>
                       </span>
                     </div>
                   );

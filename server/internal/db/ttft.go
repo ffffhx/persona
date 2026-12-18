@@ -14,7 +14,7 @@ import (
 // TTFTKeepDays is how long passive TTFT samples are retained (covers the 30d window with margin).
 const TTFTKeepDays = 35
 
-// TTFTModelRow is one model's aggregated TTFT percentiles over a query window.
+// TTFTModelRow is one model's aggregated TTFT and TPS percentiles over a query window.
 type TTFTModelRow struct {
 	Model     string
 	Precision string
@@ -22,10 +22,14 @@ type TTFTModelRow struct {
 	P50MS     int
 	P95MS     int
 	LastMS    int
+	TPSCount  int
+	TPSP50    float64
+	TPSP95    float64
+	TPSLast   float64
 	Hub       bool
 }
 
-// TTFTProxyRow is one proxy node / egress IP's aggregated TTFT percentiles over a query window.
+// TTFTProxyRow is one proxy node / egress IP's aggregated TTFT and TPS percentiles over a query window.
 type TTFTProxyRow struct {
 	ProxyNode string
 	EgressIP  string
@@ -35,9 +39,13 @@ type TTFTProxyRow struct {
 	P50MS     int
 	P95MS     int
 	LastMS    int
+	TPSCount  int
+	TPSP50    float64
+	TPSP95    float64
+	TPSLast   float64
 }
 
-// TTFTPairRow is one (model, proxy_node, egress_ip, routing) cell's aggregated TTFT percentiles.
+// TTFTPairRow is one (model, proxy_node, egress_ip, routing) cell's aggregated TTFT and TPS percentiles.
 type TTFTPairRow struct {
 	Model     string
 	Precision string
@@ -49,12 +57,17 @@ type TTFTPairRow struct {
 	P50MS     int
 	P95MS     int
 	LastMS    int
+	TPSCount  int
+	TPSP50    float64
+	TPSP95    float64
+	TPSLast   float64
 	Hub       bool
 }
 
-// TTFTStats is the full Postgres-aggregated TTFT snapshot for a time range.
+// TTFTStats is the full Postgres-aggregated TTFT/TPS snapshot for a time range.
 type TTFTStats struct {
 	SampleCount     int
+	TPSSampleCount  int
 	PrecisionCounts map[string]int
 	Models          []TTFTModelRow
 	Proxies         []TTFTProxyRow
@@ -83,6 +96,13 @@ func SanitizeTTFTSample(s proto.TTFTSample) (proto.TTFTSample, bool) {
 	if s.TTFBMS < 0 || s.TTFBMS > proto.TTFTMaxMS {
 		s.TTFBMS = 0
 	}
+	if tps, ok := proto.ComputeTPS(s.OutputTokens, s.GenDurationMS); ok {
+		s.TPS = tps
+	} else {
+		s.OutputTokens = 0
+		s.GenDurationMS = 0
+		s.TPS = 0
+	}
 	if s.Routing != proto.TTFTRoutingDirect {
 		s.Routing = proto.TTFTRoutingProxy
 	}
@@ -109,34 +129,100 @@ func SanitizeTTFTSample(s proto.TTFTSample) (proto.TTFTSample, bool) {
 }
 
 const insertTTFTSampleSQL = `INSERT INTO model_ttft_samples (
-	ts, machine_id, agent, model, ttft_ms, ttfb_ms, precision, egress_ip, proxy_node, region, routing, sample_key
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+	ts, machine_id, agent, model, ttft_ms, ttfb_ms, output_tokens, gen_duration_ms, tps,
+	precision, egress_ip, proxy_node, region, routing, sample_key
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 ON CONFLICT (machine_id, sample_key) DO UPDATE SET
-	ts = EXCLUDED.ts,
-	ttft_ms = EXCLUDED.ttft_ms,
-	ttfb_ms = EXCLUDED.ttfb_ms,
-	precision = EXCLUDED.precision,
-	egress_ip = EXCLUDED.egress_ip,
-	proxy_node = EXCLUDED.proxy_node,
-	region = EXCLUDED.region,
-	routing = EXCLUDED.routing
+	ts = CASE WHEN (
+		CASE model_ttft_samples.precision WHEN 'stream_ttft' THEN 1 WHEN 'first_item' THEN 2 ELSE 3 END
+	) > (
+		CASE EXCLUDED.precision WHEN 'stream_ttft' THEN 1 WHEN 'first_item' THEN 2 ELSE 3 END
+	) THEN EXCLUDED.ts ELSE model_ttft_samples.ts END,
+	ttft_ms = CASE WHEN (
+		CASE model_ttft_samples.precision WHEN 'stream_ttft' THEN 1 WHEN 'first_item' THEN 2 ELSE 3 END
+	) > (
+		CASE EXCLUDED.precision WHEN 'stream_ttft' THEN 1 WHEN 'first_item' THEN 2 ELSE 3 END
+	) THEN EXCLUDED.ttft_ms ELSE model_ttft_samples.ttft_ms END,
+	ttfb_ms = CASE WHEN (
+		CASE model_ttft_samples.precision WHEN 'stream_ttft' THEN 1 WHEN 'first_item' THEN 2 ELSE 3 END
+	) > (
+		CASE EXCLUDED.precision WHEN 'stream_ttft' THEN 1 WHEN 'first_item' THEN 2 ELSE 3 END
+	) THEN EXCLUDED.ttfb_ms ELSE COALESCE(model_ttft_samples.ttfb_ms, EXCLUDED.ttfb_ms) END,
+	output_tokens = CASE WHEN (
+		CASE model_ttft_samples.precision WHEN 'stream_ttft' THEN 1 WHEN 'first_item' THEN 2 ELSE 3 END
+	) > (
+		CASE EXCLUDED.precision WHEN 'stream_ttft' THEN 1 WHEN 'first_item' THEN 2 ELSE 3 END
+	) THEN COALESCE(EXCLUDED.output_tokens, model_ttft_samples.output_tokens) ELSE COALESCE(model_ttft_samples.output_tokens, EXCLUDED.output_tokens) END,
+	gen_duration_ms = CASE WHEN (
+		CASE model_ttft_samples.precision WHEN 'stream_ttft' THEN 1 WHEN 'first_item' THEN 2 ELSE 3 END
+	) > (
+		CASE EXCLUDED.precision WHEN 'stream_ttft' THEN 1 WHEN 'first_item' THEN 2 ELSE 3 END
+	) THEN COALESCE(EXCLUDED.gen_duration_ms, model_ttft_samples.gen_duration_ms) ELSE COALESCE(model_ttft_samples.gen_duration_ms, EXCLUDED.gen_duration_ms) END,
+	tps = CASE WHEN (
+		CASE model_ttft_samples.precision WHEN 'stream_ttft' THEN 1 WHEN 'first_item' THEN 2 ELSE 3 END
+	) > (
+		CASE EXCLUDED.precision WHEN 'stream_ttft' THEN 1 WHEN 'first_item' THEN 2 ELSE 3 END
+	) THEN COALESCE(EXCLUDED.tps, model_ttft_samples.tps) ELSE COALESCE(model_ttft_samples.tps, EXCLUDED.tps) END,
+	precision = CASE WHEN (
+		CASE model_ttft_samples.precision WHEN 'stream_ttft' THEN 1 WHEN 'first_item' THEN 2 ELSE 3 END
+	) > (
+		CASE EXCLUDED.precision WHEN 'stream_ttft' THEN 1 WHEN 'first_item' THEN 2 ELSE 3 END
+	) THEN EXCLUDED.precision ELSE model_ttft_samples.precision END,
+	egress_ip = CASE WHEN (
+		CASE model_ttft_samples.precision WHEN 'stream_ttft' THEN 1 WHEN 'first_item' THEN 2 ELSE 3 END
+	) > (
+		CASE EXCLUDED.precision WHEN 'stream_ttft' THEN 1 WHEN 'first_item' THEN 2 ELSE 3 END
+	) THEN EXCLUDED.egress_ip ELSE model_ttft_samples.egress_ip END,
+	proxy_node = CASE WHEN (
+		CASE model_ttft_samples.precision WHEN 'stream_ttft' THEN 1 WHEN 'first_item' THEN 2 ELSE 3 END
+	) > (
+		CASE EXCLUDED.precision WHEN 'stream_ttft' THEN 1 WHEN 'first_item' THEN 2 ELSE 3 END
+	) THEN EXCLUDED.proxy_node ELSE model_ttft_samples.proxy_node END,
+	region = CASE WHEN (
+		CASE model_ttft_samples.precision WHEN 'stream_ttft' THEN 1 WHEN 'first_item' THEN 2 ELSE 3 END
+	) > (
+		CASE EXCLUDED.precision WHEN 'stream_ttft' THEN 1 WHEN 'first_item' THEN 2 ELSE 3 END
+	) THEN EXCLUDED.region ELSE model_ttft_samples.region END,
+	routing = CASE WHEN (
+		CASE model_ttft_samples.precision WHEN 'stream_ttft' THEN 1 WHEN 'first_item' THEN 2 ELSE 3 END
+	) > (
+		CASE EXCLUDED.precision WHEN 'stream_ttft' THEN 1 WHEN 'first_item' THEN 2 ELSE 3 END
+	) THEN EXCLUDED.routing ELSE model_ttft_samples.routing END
 WHERE (
-	CASE model_ttft_samples.precision
-		WHEN 'stream_ttft' THEN 1
-		WHEN 'first_item' THEN 2
-		ELSE 3
-	END
-) > (
-	CASE EXCLUDED.precision
-		WHEN 'stream_ttft' THEN 1
-		WHEN 'first_item' THEN 2
-		ELSE 3
-	END
+	(
+		CASE model_ttft_samples.precision
+			WHEN 'stream_ttft' THEN 1
+			WHEN 'first_item' THEN 2
+			ELSE 3
+		END
+	) > (
+		CASE EXCLUDED.precision
+			WHEN 'stream_ttft' THEN 1
+			WHEN 'first_item' THEN 2
+			ELSE 3
+		END
+	)
+) OR (
+	(
+		CASE model_ttft_samples.precision
+			WHEN 'stream_ttft' THEN 1
+			WHEN 'first_item' THEN 2
+			ELSE 3
+		END
+	) = (
+		CASE EXCLUDED.precision
+			WHEN 'stream_ttft' THEN 1
+			WHEN 'first_item' THEN 2
+			ELSE 3
+		END
+	)
+	AND model_ttft_samples.tps IS NULL
+	AND EXCLUDED.tps IS NOT NULL
 )`
 
-// InsertTTFTSamples stores a batch of passive TTFT samples idempotently.
-// If a higher-precision observation (e.g. L1 stream_ttft) arrives for an existing (machine_id, sample_key)
-// recorded at lower precision (e.g. L3 first_block), the higher-precision measurement replaces it.
+// InsertTTFTSamples stores a batch of passive TTFT/TPS samples idempotently.
+// A higher-precision observation replaces a lower-precision one for the same (machine_id, sample_key),
+// and a same-precision follow-up carrying TPS enriches a previously stored TTFT-only row.
 func (d *DB) InsertTTFTSamples(ctx context.Context, samples []proto.TTFTSample) error {
 	var valid []proto.TTFTSample
 	for _, s := range samples {
@@ -154,9 +240,14 @@ func (d *DB) InsertTTFTSamples(ctx context.Context, samples []proto.TTFTSample) 
 	defer func() { _ = tx.Rollback(ctx) }()
 	b := &pgx.Batch{}
 	for _, s := range valid {
-		var ttfb any
+		var ttfb, outTok, genMS, tps any
 		if s.TTFBMS > 0 {
 			ttfb = s.TTFBMS
+		}
+		if s.TPS > 0 && s.OutputTokens > 0 && s.GenDurationMS >= proto.TPSMinGenDurationMS {
+			outTok = s.OutputTokens
+			genMS = s.GenDurationMS
+			tps = s.TPS
 		}
 		b.Queue(insertTTFTSampleSQL,
 			time.UnixMilli(s.TS).UTC(),
@@ -165,6 +256,9 @@ func (d *DB) InsertTTFTSamples(ctx context.Context, samples []proto.TTFTSample) 
 			s.Model,
 			s.TTFTMS,
 			ttfb,
+			outTok,
+			genMS,
+			tps,
 			s.Precision,
 			s.EgressIP,
 			s.ProxyNode,
@@ -200,8 +294,8 @@ func (d *DB) QueryTTFTStats(ctx context.Context, from, to time.Time) (TTFTStats,
 	fromUTC, toUTC := from.UTC(), to.UTC()
 	out := TTFTStats{PrecisionCounts: map[string]int{}}
 
-	// 1. Sample counts by precision tier.
-	precRows, err := d.pool.Query(ctx, `SELECT precision, count(*)::int
+	// 1. Sample counts by precision tier (plus total rows carrying valid TPS).
+	precRows, err := d.pool.Query(ctx, `SELECT precision, count(*)::int, count(tps)::int
 		FROM model_ttft_samples
 		WHERE ts >= $1 AND ts < $2
 		GROUP BY precision`, fromUTC, toUTC)
@@ -210,13 +304,14 @@ func (d *DB) QueryTTFTStats(ctx context.Context, from, to time.Time) (TTFTStats,
 	}
 	for precRows.Next() {
 		var prec string
-		var cnt int
-		if err := precRows.Scan(&prec, &cnt); err != nil {
+		var cnt, tpsCnt int
+		if err := precRows.Scan(&prec, &cnt, &tpsCnt); err != nil {
 			precRows.Close()
 			return out, err
 		}
 		out.PrecisionCounts[prec] = cnt
 		out.SampleCount += cnt
+		out.TPSSampleCount += tpsCnt
 	}
 	if err := precRows.Err(); err != nil {
 		precRows.Close()
@@ -235,6 +330,10 @@ func (d *DB) QueryTTFTStats(ctx context.Context, from, to time.Time) (TTFTStats,
 		PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ttft_ms)::double precision,
 		PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY ttft_ms)::double precision,
 		(ARRAY_AGG(ttft_ms ORDER BY ts DESC, id DESC))[1]::int,
+		count(tps)::int,
+		COALESCE(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY tps) FILTER (WHERE tps IS NOT NULL), 0)::double precision,
+		COALESCE(PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY tps) FILTER (WHERE tps IS NOT NULL), 0)::double precision,
+		COALESCE((ARRAY_AGG(tps ORDER BY ts DESC, id DESC) FILTER (WHERE tps IS NOT NULL))[1], 0)::double precision,
 		BOOL_OR(machine_id = '__hub__' OR agent = 'hub_ai')
 		FROM model_ttft_samples
 		WHERE ts >= $1 AND ts < $2
@@ -245,7 +344,7 @@ func (d *DB) QueryTTFTStats(ctx context.Context, from, to time.Time) (TTFTStats,
 	for modelRows.Next() {
 		var r TTFTModelRow
 		var p50, p95 float64
-		if err := modelRows.Scan(&r.Model, &r.Precision, &r.Count, &p50, &p95, &r.LastMS, &r.Hub); err != nil {
+		if err := modelRows.Scan(&r.Model, &r.Precision, &r.Count, &p50, &p95, &r.LastMS, &r.TPSCount, &r.TPSP50, &r.TPSP95, &r.TPSLast, &r.Hub); err != nil {
 			modelRows.Close()
 			return out, err
 		}
@@ -268,7 +367,11 @@ func (d *DB) QueryTTFTStats(ctx context.Context, from, to time.Time) (TTFTStats,
 		count(*)::int,
 		PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ttft_ms)::double precision,
 		PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY ttft_ms)::double precision,
-		(ARRAY_AGG(ttft_ms ORDER BY ts DESC, id DESC))[1]::int
+		(ARRAY_AGG(ttft_ms ORDER BY ts DESC, id DESC))[1]::int,
+		count(tps)::int,
+		COALESCE(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY tps) FILTER (WHERE tps IS NOT NULL), 0)::double precision,
+		COALESCE(PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY tps) FILTER (WHERE tps IS NOT NULL), 0)::double precision,
+		COALESCE((ARRAY_AGG(tps ORDER BY ts DESC, id DESC) FILTER (WHERE tps IS NOT NULL))[1], 0)::double precision
 		FROM model_ttft_samples
 		WHERE ts >= $1 AND ts < $2
 		GROUP BY proxy_node, egress_ip, routing`, fromUTC, toUTC)
@@ -278,7 +381,7 @@ func (d *DB) QueryTTFTStats(ctx context.Context, from, to time.Time) (TTFTStats,
 	for proxyRows.Next() {
 		var r TTFTProxyRow
 		var p50, p95 float64
-		if err := proxyRows.Scan(&r.ProxyNode, &r.EgressIP, &r.Region, &r.Routing, &r.Count, &p50, &p95, &r.LastMS); err != nil {
+		if err := proxyRows.Scan(&r.ProxyNode, &r.EgressIP, &r.Region, &r.Routing, &r.Count, &p50, &p95, &r.LastMS, &r.TPSCount, &r.TPSP50, &r.TPSP95, &r.TPSLast); err != nil {
 			proxyRows.Close()
 			return out, err
 		}
@@ -304,6 +407,10 @@ func (d *DB) QueryTTFTStats(ctx context.Context, from, to time.Time) (TTFTStats,
 		PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ttft_ms)::double precision,
 		PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY ttft_ms)::double precision,
 		(ARRAY_AGG(ttft_ms ORDER BY ts DESC, id DESC))[1]::int,
+		count(tps)::int,
+		COALESCE(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY tps) FILTER (WHERE tps IS NOT NULL), 0)::double precision,
+		COALESCE(PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY tps) FILTER (WHERE tps IS NOT NULL), 0)::double precision,
+		COALESCE((ARRAY_AGG(tps ORDER BY ts DESC, id DESC) FILTER (WHERE tps IS NOT NULL))[1], 0)::double precision,
 		BOOL_OR(machine_id = '__hub__' OR agent = 'hub_ai')
 		FROM model_ttft_samples
 		WHERE ts >= $1 AND ts < $2
@@ -314,7 +421,7 @@ func (d *DB) QueryTTFTStats(ctx context.Context, from, to time.Time) (TTFTStats,
 	for pairRows.Next() {
 		var r TTFTPairRow
 		var p50, p95 float64
-		if err := pairRows.Scan(&r.Model, &r.Precision, &r.ProxyNode, &r.EgressIP, &r.Region, &r.Routing, &r.Count, &p50, &p95, &r.LastMS, &r.Hub); err != nil {
+		if err := pairRows.Scan(&r.Model, &r.Precision, &r.ProxyNode, &r.EgressIP, &r.Region, &r.Routing, &r.Count, &p50, &p95, &r.LastMS, &r.TPSCount, &r.TPSP50, &r.TPSP95, &r.TPSLast, &r.Hub); err != nil {
 			pairRows.Close()
 			return out, err
 		}

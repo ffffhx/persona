@@ -205,6 +205,7 @@ func (c *codexConn) deliver(ctx context.Context, live, text string, images []pro
 	c.ttftStart = startAt
 	c.ttftTurnID = res.Turn.ID
 	c.ttftStep = 1
+	c.pendingTPS = codexPendingTPS{}
 	c.mu.Unlock()
 	return nil
 }

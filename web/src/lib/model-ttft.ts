@@ -48,6 +48,10 @@ export interface TtftModelProxyRow {
   p50_ms: number;
   p95_ms: number;
   last_ms: number;
+  tps_count?: number;
+  tps_p50?: number;
+  tps_p95?: number;
+  tps_last?: number;
 }
 
 export interface TtftModelSummary {
@@ -58,6 +62,10 @@ export interface TtftModelSummary {
   p50_ms: number;
   p95_ms: number;
   last_ms: number;
+  tps_count?: number;
+  tps_p50?: number;
+  tps_p95?: number;
+  tps_last?: number;
   proxies: TtftModelProxyRow[];
 }
 
@@ -69,6 +77,10 @@ export interface TtftProxyModelRow {
   p50_ms: number;
   p95_ms: number;
   last_ms: number;
+  tps_count?: number;
+  tps_p50?: number;
+  tps_p95?: number;
+  tps_last?: number;
 }
 
 export interface TtftProxySummary {
@@ -81,6 +93,10 @@ export interface TtftProxySummary {
   p50_ms: number;
   p95_ms: number;
   last_ms: number;
+  tps_count?: number;
+  tps_p50?: number;
+  tps_p95?: number;
+  tps_last?: number;
   models: TtftProxyModelRow[];
 }
 
@@ -89,6 +105,7 @@ export interface TtftSummary {
   range: TokenCardRange;
   zone: string;
   sample_count: number;
+  tps_sample_count?: number;
   precision_counts?: Record<string, number>;
   fastest_proxy?: TtftFastestProxy;
   active_egress?: TtftActiveEgress;
@@ -109,6 +126,22 @@ export function formatTtftSeconds(ms: number): string {
   const sec = ms / 1000;
   if (sec >= 10) return `${sec.toFixed(1)}s`;
   return `${sec.toFixed(2)}s`;
+}
+
+/** Format output generation speed as "68.4 tok/s" (or "—" when unavailable). */
+export function formatTps(tps?: number): string {
+  if (tps == null || !Number.isFinite(tps) || tps <= 0) return "—";
+  return `${tps.toFixed(1)} tok/s`;
+}
+
+/** Format a compact TPS breakdown tooltip (P50 / P95 / Last / sample count). */
+export function formatTpsTooltip(p50?: number, p95?: number, last?: number, count?: number): string | undefined {
+  if (!count || count <= 0 || !p50 || p50 <= 0) return undefined;
+  const parts = [`TPS P50 ${formatTps(p50)}`];
+  if (p95 && p95 > 0) parts.push(`P95 ${formatTps(p95)}`);
+  if (last && last > 0) parts.push(`Last ${formatTps(last)}`);
+  parts.push(`${count}×`);
+  return parts.join(" · ");
 }
 
 /** Format positive latency delta vs fastest peer: "+390ms (+30%)" or "+1.25s (+62%)". */

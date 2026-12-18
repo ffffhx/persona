@@ -37,17 +37,18 @@ func TestTTFTSummaryAggregationDedupAndAPI(t *testing.T) {
 
 	samples := []proto.TTFTSample{
 		// Direct DeepSeek (fastest model overall, routing=direct so excluded from overseas fastest_proxy)
-		{TS: now.Add(-10 * time.Minute).UnixMilli(), MachineID: HubUsageMachineID, Agent: "hub_ai", Model: "deepseek-flash", TTFTMS: 580, Precision: proto.TTFTPrecisionStream, EgressIP: "192.0.2.10", ProxyNode: "直连 (DIRECT)", Region: "CN · Beijing", Routing: "direct", SampleKey: "hub:1"},
-		{TS: now.Add(-5 * time.Minute).UnixMilli(), MachineID: HubUsageMachineID, Agent: "hub_ai", Model: "deepseek-flash", TTFTMS: 660, Precision: proto.TTFTPrecisionStream, EgressIP: "192.0.2.10", ProxyNode: "直连 (DIRECT)", Region: "CN · Beijing", Routing: "direct", SampleKey: "hub:2"},
-		// AGY Neon on JP-02 (faster overseas proxy)
-		{TS: now.Add(-20 * time.Minute).UnixMilli(), Agent: "agy", Model: "gemini-4-neon-high", TTFTMS: 1200, Precision: proto.TTFTPrecisionStream, EgressIP: "203.0.113.42", ProxyNode: "JP-Tokyo-02", Region: "JP · Tokyo", Routing: "proxy", SampleKey: "agy:1"},
-		{TS: now.Add(-15 * time.Minute).UnixMilli(), Agent: "agy", Model: "gemini-4-neon-high", TTFTMS: 1400, Precision: proto.TTFTPrecisionStream, EgressIP: "203.0.113.42", ProxyNode: "JP-Tokyo-02", Region: "JP · Tokyo", Routing: "proxy", SampleKey: "agy:2"},
-		// AGY Neon on US-Home-05 (active proxy, slower)
+		{TS: now.Add(-10 * time.Minute).UnixMilli(), MachineID: HubUsageMachineID, Agent: "hub_ai", Model: "deepseek-flash", TTFTMS: 580, OutputTokens: 200, GenDurationMS: 2000, Precision: proto.TTFTPrecisionStream, EgressIP: "192.0.2.10", ProxyNode: "直连 (DIRECT)", Region: "CN · Beijing", Routing: "direct", SampleKey: "hub:1"},
+		{TS: now.Add(-5 * time.Minute).UnixMilli(), MachineID: HubUsageMachineID, Agent: "hub_ai", Model: "deepseek-flash", TTFTMS: 660, OutputTokens: 300, GenDurationMS: 2000, Precision: proto.TTFTPrecisionStream, EgressIP: "192.0.2.10", ProxyNode: "直连 (DIRECT)", Region: "CN · Beijing", Routing: "direct", SampleKey: "hub:2"},
+		// AGY Neon on JP-02 (faster overseas proxy; one valid TPS, one sub-200ms noise sample stripped)
+		{TS: now.Add(-20 * time.Minute).UnixMilli(), Agent: "agy", Model: "gemini-4-neon-high", TTFTMS: 1200, OutputTokens: 240, GenDurationMS: 3000, Precision: proto.TTFTPrecisionStream, EgressIP: "203.0.113.42", ProxyNode: "JP-Tokyo-02", Region: "JP · Tokyo", Routing: "proxy", SampleKey: "agy:1"},
+		{TS: now.Add(-15 * time.Minute).UnixMilli(), Agent: "agy", Model: "gemini-4-neon-high", TTFTMS: 1400, OutputTokens: 50, GenDurationMS: 120, Precision: proto.TTFTPrecisionStream, EgressIP: "203.0.113.42", ProxyNode: "JP-Tokyo-02", Region: "JP · Tokyo", Routing: "proxy", SampleKey: "agy:2"},
+		// AGY Neon on US-Home-05 (active proxy, slower; legacy TTFT-only samples without TPS)
 		{TS: now.Add(-8 * time.Minute).UnixMilli(), Agent: "agy", Model: "gemini-4-neon-high", TTFTMS: 1700, Precision: proto.TTFTPrecisionStream, EgressIP: "198.51.100.25", ProxyNode: "US-Home-05", Region: "US · Chicago", Routing: "proxy", SampleKey: "agy:3"},
 		{TS: now.Add(-3 * time.Minute).UnixMilli(), Agent: "agy", Model: "gemini-4-neon-high", TTFTMS: 1900, Precision: proto.TTFTPrecisionStream, EgressIP: "198.51.100.25", ProxyNode: "US-Home-05", Region: "US · Chicago", Routing: "proxy", SampleKey: "agy:4"},
-		// Claude L3 first_block then upgraded by L1 stream_ttft for same sample_key
+		// Claude L3 first_block then upgraded by L1 stream_ttft, then enriched with TPS on the same sample_key
 		{TS: now.Add(-4 * time.Minute).UnixMilli(), Agent: "claude", Model: "claude-sonnet-4-6", TTFTMS: 3100, Precision: proto.TTFTPrecisionFirstBlock, EgressIP: "203.0.113.42", ProxyNode: "JP-Tokyo-02", Region: "JP · Tokyo", Routing: "proxy", SampleKey: "claude:s1:m1"},
 		{TS: now.Add(-4 * time.Minute).UnixMilli(), Agent: "claude", Model: "claude-sonnet-4-6", TTFTMS: 1500, Precision: proto.TTFTPrecisionStream, EgressIP: "203.0.113.42", ProxyNode: "JP-Tokyo-02", Region: "JP · Tokyo", Routing: "proxy", SampleKey: "claude:s1:m1"},
+		{TS: now.Add(-3 * time.Minute).UnixMilli(), Agent: "claude", Model: "claude-sonnet-4-6", TTFTMS: 9999, OutputTokens: 210, GenDurationMS: 3000, Precision: proto.TTFTPrecisionStream, EgressIP: "203.0.113.42", ProxyNode: "JP-Tokyo-02", Region: "JP · Tokyo", Routing: "proxy", SampleKey: "claude:s1:m1"},
 		// Codex L2 yesterday (should only show in 7d/30d, not today)
 		{TS: now.Add(-30 * time.Hour).UnixMilli(), Agent: "codex", Model: "gpt-6.3-astra", TTFTMS: 2100, Precision: proto.TTFTPrecisionFirstItem, EgressIP: "198.51.100.25", ProxyNode: "US-Home-05", Region: "US · Chicago", Routing: "proxy", SampleKey: "codex:yest"},
 	}
@@ -61,6 +62,9 @@ func TestTTFTSummaryAggregationDedupAndAPI(t *testing.T) {
 	}
 	if today.SampleCount != 7 {
 		t.Fatalf("today.SampleCount = %d, want 7 (deduped L1+L3, excluding yesterday)", today.SampleCount)
+	}
+	if today.TPSSampleCount != 4 {
+		t.Fatalf("today.TPSSampleCount = %d, want 4 (2 deepseek + 1 agy + 1 enriched claude; sub-200ms stripped)", today.TPSSampleCount)
 	}
 	if today.PrecisionCounts[proto.TTFTPrecisionStream] != 7 {
 		t.Fatalf("today.PrecisionCounts = %+v, want 7 stream_ttft", today.PrecisionCounts)
@@ -83,6 +87,25 @@ func TestTTFTSummaryAggregationDedupAndAPI(t *testing.T) {
 	// Sorted fastest P50 -> slowest P50.
 	if today.ByModel[0].Model != "deepseek-flash" || today.ByModel[1].Model != "claude-sonnet-4-6" || today.ByModel[2].Model != "gemini-4-neon-high" {
 		t.Fatalf("unexpected model sort order: %+v", today.ByModel)
+	}
+	// Verify TPS percentiles and enrichment preservation (Claude TTFT stays 1500ms while TPS=70.0 is enriched).
+	if today.ByModel[0].TPSCount != 2 || today.ByModel[0].TPSP50 != 125 || today.ByModel[0].TPSP95 != 147.5 || today.ByModel[0].TPSLast != 150 {
+		t.Fatalf("deepseek TPS = %+v, want count=2 p50=125 p95=147.5 last=150", today.ByModel[0])
+	}
+	if today.ByModel[1].P50MS != 1500 || today.ByModel[1].TPSCount != 1 || today.ByModel[1].TPSP50 != 70 {
+		t.Fatalf("claude enriched TPS = %+v, want TTFT P50=1500 TPSCount=1 TPSP50=70", today.ByModel[1])
+	}
+	if today.ByModel[2].TPSCount != 1 || today.ByModel[2].TPSP50 != 80 {
+		t.Fatalf("agy TPS = %+v, want TPSCount=1 TPSP50=80 (sub-200ms & legacy excluded)", today.ByModel[2])
+	}
+	// US-Home-05 had only legacy TTFT-only samples so its TPSCount must be 0.
+	for _, p := range today.ByProxy {
+		if p.ProxyNode == "US-Home-05" && (p.TPSCount != 0 || p.TPSP50 != 0) {
+			t.Fatalf("expected US-Home-05 to have zero TPS for legacy samples, got %+v", p)
+		}
+		if p.ProxyNode == "JP-Tokyo-02" && (p.TPSCount != 2 || p.TPSP50 != 75) {
+			t.Fatalf("JP-Tokyo-02 TPS = %+v, want count=2 p50=75", p)
+		}
 	}
 	// Active proxy flag should be true on US-Home-05 and false on JP-Tokyo-02.
 	foundUSActive := false

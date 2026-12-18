@@ -34,12 +34,17 @@ async function fixture(t) {
   }
   const promptCount = (count) => until(`${count} prompts started`, () => calls().filter((r) => r.method === 'session/prompt').length === count, 15_000)
   const ttfts = () => node.all('runtime.ttft')
+  const writeTranscript = (steps) => {
+    const logDir = join(directory, 'config/brain', RAW, '.system_generated/logs')
+    mkdirSync(logDir, { recursive: true })
+    writeFileSync(join(logDir, 'transcript.jsonl'), steps.map((s) => JSON.stringify(s)).join('\n') + '\n')
+  }
   const finishTurn = async () => {
     const before = node.all('session.delta').length
     update({ end: true })
     await until('turn ended', () => node.all('session.delta').length > before && node.last('session.delta')?.text === '', 15_000)
   }
-  return { node, update, promptCount, ttfts, finishTurn }
+  return { node, update, promptCount, ttfts, writeTranscript, finishTurn }
 }
 
 test('step=1 records exactly one TTFT for first agent_thought_chunk, agent_message_chunk, or tool_call', { timeout: 20_000 }, async (t) => {
@@ -255,4 +260,114 @@ test('concurrent tools arm TTFT only after the last in-flight tool finishes and 
     [`agy:${RAW}:1:1`, `agy:${RAW}:1:2`, `agy:${RAW}:1:3`],
   )
   assert.ok(ttfts()[2].ttft_ms >= 35, `expected round 3 TTFT >= 35ms, got ${ttfts()[2].ttft_ms}`)
+})
+
+test('streaming turn enriches TTFT sample with real TPS from transcript output_tokens and excludes TTFT wait', { timeout: 20_000 }, async (t) => {
+  const { node, update, promptCount, ttfts, writeTranscript, finishTurn } = await fixture(t)
+
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Explain TPS.' })
+  await promptCount(1)
+  await sleep(120) // TTFT wait (must be excluded from gen_duration_ms)
+
+  update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Reasoning...' } })
+  await until('initial TTFT', () => ttfts().length === 1, 15_000)
+  await sleep(260) // streaming output generation time
+  update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Answer.' } })
+  await until('final delta', () => node.last('session.delta')?.text === 'Answer.', 15_000)
+
+  // Write native transcript with real output_tokens before turn completes.
+  writeTranscript([
+    { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: new Date().toISOString(), content: 'Explain TPS.' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: new Date().toISOString(), model: 'gemini-4-neon-high', output_tokens: 180, content: 'Answer.' },
+  ])
+  await finishTurn()
+
+  await until('TPS enrichment emitted', () => ttfts().some((s) => s.tps > 0), 15_000)
+  const enriched = ttfts().find((s) => s.tps > 0)
+  assert.equal(enriched.sample_key, `agy:${RAW}:1:1`)
+  assert.equal(enriched.output_tokens, 180)
+  assert.equal(enriched.model, 'gemini-4-neon-high')
+  assert.ok(enriched.gen_duration_ms >= 200 && enriched.gen_duration_ms < 1500, `unexpected gen_duration_ms=${enriched.gen_duration_ms}`)
+  const expectedTps = Math.round((180 / (enriched.gen_duration_ms / 1000)) * 100) / 100
+  assert.equal(enriched.tps, expectedTps)
+})
+
+test('multi-tool parallel batch freezes step 1 output end before tool execution and enriches both steps cleanly', { timeout: 20_000 }, async (t) => {
+  const { node, update, promptCount, ttfts, writeTranscript, finishTurn } = await fixture(t)
+
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Parallel tools + answer.' })
+  await promptCount(1)
+  await sleep(30)
+
+  // Step 1 streams thought for ~240ms, then dispatches a serial parallel tool batch whose tools take ~300ms total.
+  update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Planning...' } })
+  await until('step 1 TTFT', () => ttfts().length === 1, 15_000)
+  await sleep(240)
+  update({ sessionUpdate: 'tool_call', toolCallId: 'p1', title: 'Read 1' })
+  await sleep(160) // tool 1 execution (MUST be excluded from step 1 gen_duration_ms)
+  update({ sessionUpdate: 'tool_call_update', toolCallId: 'p1', status: 'completed', rawOutput: 'a' })
+  update({ sessionUpdate: 'tool_call', toolCallId: 'p2', title: 'Read 2' })
+  await sleep(160) // tool 2 execution (MUST be excluded from step 1 gen_duration_ms)
+  update({ sessionUpdate: 'tool_call_update', toolCallId: 'p2', status: 'completed', rawOutput: 'b' })
+
+  // Step 2 streams final answer over ~240ms.
+  await sleep(40)
+  update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Part 1 ' } })
+  await until('step 2 TTFT', () => ttfts().length === 2, 15_000)
+  await sleep(240)
+  update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Part 2.' } })
+  await until('step 2 delta', () => node.last('session.delta')?.text === 'Part 1 Part 2.', 15_000)
+
+  writeTranscript([
+    { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: new Date().toISOString(), content: 'Parallel tools + answer.' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: new Date().toISOString(), model: 'gemini-4-neon-high', output_tokens: 150, thinking: 'Planning...' },
+    { step_index: 2, type: 'GENERIC', source: 'MODEL', status: 'DONE', created_at: new Date().toISOString(), content: 'a' },
+    { step_index: 3, type: 'GENERIC', source: 'MODEL', status: 'DONE', created_at: new Date().toISOString(), content: 'b' },
+    { step_index: 4, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: new Date().toISOString(), model: 'gemini-4-neon-high', output_tokens: 200, content: 'Part 1 Part 2.' },
+  ])
+  await finishTurn()
+
+  await until('both TPS enrichments emitted', () => ttfts().filter((s) => s.tps > 0).length === 2, 15_000)
+  const tpsList = ttfts().filter((s) => s.tps > 0)
+  assert.equal(tpsList[0].sample_key, `agy:${RAW}:1:1`)
+  assert.equal(tpsList[0].output_tokens, 150)
+  // Step 1 must exclude the ~320ms of tool execution time.
+  assert.ok(tpsList[0].gen_duration_ms >= 200 && tpsList[0].gen_duration_ms < 480, `step 1 gen_duration_ms leaked tool time: ${tpsList[0].gen_duration_ms}`)
+  assert.equal(tpsList[1].sample_key, `agy:${RAW}:1:2`)
+  assert.equal(tpsList[1].output_tokens, 200)
+  assert.ok(tpsList[1].gen_duration_ms >= 200, `step 2 gen_duration_ms=${tpsList[1].gen_duration_ms}`)
+})
+
+test('TPS is skipped on sub-200ms short output, missing output_tokens, and misaligned transcript step count', { timeout: 20_000 }, async (t) => {
+  const { node, update, promptCount, ttfts, writeTranscript, finishTurn } = await fixture(t)
+
+  // Turn 1: sub-200ms single chunk -> TTFT recorded, NO TPS.
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Quick.' })
+  await promptCount(1)
+  await sleep(30)
+  update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OK' } })
+  await until('turn 1 delta', () => node.last('session.delta')?.text === 'OK', 15_000)
+  writeTranscript([
+    { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: new Date().toISOString(), content: 'Quick.' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: new Date().toISOString(), model: 'gemini-4-neon-high', output_tokens: 20, content: 'OK' },
+  ])
+  await finishTurn()
+  assert.equal(ttfts().filter((s) => s.tps > 0).length, 0)
+
+  // Turn 2: >=250ms stream, but missing output_tokens in transcript -> NO TPS.
+  await node.peer.call('session.send', { session_id: SESSION, text: 'No usage.' })
+  await promptCount(2)
+  await sleep(25)
+  update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Hello ' } })
+  await sleep(240)
+  update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'there' } })
+  await until('turn 2 delta', () => node.last('session.delta')?.text === 'Hello there', 15_000)
+  writeTranscript([
+    { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: new Date().toISOString(), content: 'Quick.' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: new Date().toISOString(), model: 'gemini-4-neon-high', output_tokens: 20, content: 'OK' },
+    { step_index: 2, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: new Date().toISOString(), content: 'No usage.' },
+    { step_index: 3, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: new Date().toISOString(), model: 'gemini-4-neon-high', content: 'Hello there' },
+  ])
+  await finishTurn()
+  assert.equal(ttfts().filter((s) => s.tps > 0).length, 0)
 })

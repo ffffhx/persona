@@ -22,13 +22,18 @@ const (
 	ttftDiskMaxRead       = 16 << 20
 )
 
+type ttftSeenEntry struct {
+	rank   int
+	hasTPS bool
+}
+
 type ttftCollector struct {
-	mu              sync.Mutex
-	pending         []proto.TTFTSample
-	seen            map[string]int // sample_key -> best precision rank sent/queued
-	lastEgressSent  string
-	lastEgressAt    time.Time
-	files           map[string]*ttftDiskFile
+	mu             sync.Mutex
+	pending        []proto.TTFTSample
+	seen           map[string]ttftSeenEntry // sample_key -> best precision rank & TPS status sent/queued
+	lastEgressSent string
+	lastEgressAt   time.Time
+	files          map[string]*ttftDiskFile
 }
 
 type ttftDiskFile struct {
@@ -50,6 +55,12 @@ func (n *Node) egressResolver() *egressResolver {
 
 // recordTTFT queues one passive TTFT sample after stamping it with the resolved egress channel.
 func (n *Node) recordTTFT(agent, model, precision string, ttftMS, ttfbMS int, ts time.Time, sampleKey, endpoint string) {
+	n.recordTTFTWithTPS(agent, model, precision, ttftMS, ttfbMS, 0, 0, ts, sampleKey, endpoint)
+}
+
+// recordTTFTWithTPS queues one passive TTFT sample with optional streaming TPS metrics.
+// Invalid or sub-threshold TPS inputs are silently omitted while still recording valid TTFT.
+func (n *Node) recordTTFTWithTPS(agent, model, precision string, ttftMS, ttfbMS, outputTokens, genDurationMS int, ts time.Time, sampleKey, endpoint string) {
 	if ttftMS <= 0 || ttftMS > proto.TTFTMaxMS || strings.TrimSpace(model) == "" || strings.TrimSpace(sampleKey) == "" {
 		return
 	}
@@ -73,6 +84,11 @@ func (n *Node) recordTTFT(agent, model, precision string, ttftMS, ttfbMS int, ts
 		Routing:   ch.Routing,
 		SampleKey: strings.TrimSpace(sampleKey),
 	}
+	if tps, ok := proto.ComputeTPS(outputTokens, genDurationMS); ok {
+		sample.OutputTokens = outputTokens
+		sample.GenDurationMS = genDurationMS
+		sample.TPS = tps
+	}
 	n.ttft.enqueue(sample)
 }
 
@@ -80,16 +96,52 @@ func (c *ttftCollector) enqueue(s proto.TTFTSample) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.seen == nil {
-		c.seen = map[string]int{}
+		c.seen = map[string]ttftSeenEntry{}
 	}
 	rank := proto.TTFTPrecisionRank(s.Precision)
-	if prevRank, ok := c.seen[s.SampleKey]; ok && prevRank <= rank {
-		return
+	hasTPS := s.TPS > 0
+	if prev, ok := c.seen[s.SampleKey]; ok {
+		if prev.rank < rank {
+			return
+		}
+		if prev.rank == rank && (prev.hasTPS || !hasTPS) {
+			return
+		}
 	}
 	if len(c.seen) >= ttftMaxSeenKeys {
 		clear(c.seen)
 	}
-	c.seen[s.SampleKey] = rank
+	prev := c.seen[s.SampleKey]
+	c.seen[s.SampleKey] = ttftSeenEntry{
+		rank:   rank,
+		hasTPS: hasTPS || (prev.rank == rank && prev.hasTPS),
+	}
+	// If the earlier observation is still queued locally, merge/upgrade it in-place to save wire traffic.
+	for i := range c.pending {
+		if c.pending[i].SampleKey != s.SampleKey {
+			continue
+		}
+		existingRank := proto.TTFTPrecisionRank(c.pending[i].Precision)
+		if existingRank == rank && hasTPS && c.pending[i].TPS <= 0 {
+			c.pending[i].OutputTokens = s.OutputTokens
+			c.pending[i].GenDurationMS = s.GenDurationMS
+			c.pending[i].TPS = s.TPS
+			if c.pending[i].TTFBMS == 0 && s.TTFBMS > 0 {
+				c.pending[i].TTFBMS = s.TTFBMS
+			}
+			return
+		}
+		if existingRank > rank {
+			if !hasTPS && c.pending[i].TPS > 0 {
+				s.OutputTokens = c.pending[i].OutputTokens
+				s.GenDurationMS = c.pending[i].GenDurationMS
+				s.TPS = c.pending[i].TPS
+			}
+			c.pending[i] = s
+			return
+		}
+		return
+	}
 	if len(c.pending) >= ttftPendingMax {
 		// Drop oldest when overflowing so memory remains strictly bounded.
 		copy(c.pending, c.pending[1:])
@@ -124,18 +176,21 @@ func (c *ttftCollector) requeue(samples []proto.TTFTSample) {
 }
 
 type runtimeTTFTPayload struct {
-	SessionID string `json:"session_id"`
-	TS        int64  `json:"ts"`
-	Agent     string `json:"agent"`
-	Model     string `json:"model"`
-	TTFTMS    int    `json:"ttft_ms"`
-	TTFBMS    int    `json:"ttfb_ms"`
-	Precision string `json:"precision"`
-	SampleKey string `json:"sample_key"`
-	Endpoint  string `json:"endpoint"`
+	SessionID     string  `json:"session_id"`
+	TS            int64   `json:"ts"`
+	Agent         string  `json:"agent"`
+	Model         string  `json:"model"`
+	TTFTMS        int     `json:"ttft_ms"`
+	TTFBMS        int     `json:"ttfb_ms"`
+	OutputTokens  int     `json:"output_tokens"`
+	GenDurationMS int     `json:"gen_duration_ms"`
+	TPS           float64 `json:"tps"`
+	Precision     string  `json:"precision"`
+	SampleKey     string  `json:"sample_key"`
+	Endpoint      string  `json:"endpoint"`
 }
 
-// runtimeTTFTReport ingests L1 TTFT events sent by companion runtimes (e.g., AGY runtime.js) over runtime.sock.
+// runtimeTTFTReport ingests L1 TTFT/TPS events sent by companion runtimes (e.g., AGY runtime.js) over runtime.sock.
 func (n *Node) runtimeTTFTReport(h *runtimeConn, params json.RawMessage, now time.Time) {
 	var p runtimeTTFTPayload
 	if json.Unmarshal(params, &p) != nil || p.SessionID == "" || p.Model == "" || len(p.Model) > 256 {
@@ -159,7 +214,7 @@ func (n *Node) runtimeTTFTReport(h *runtimeConn, params json.RawMessage, now tim
 	if p.TS > 0 {
 		ts = time.UnixMilli(p.TS)
 	}
-	n.recordTTFT(agent, p.Model, prec, p.TTFTMS, p.TTFBMS, ts, p.SampleKey, p.Endpoint)
+	n.recordTTFTWithTPS(agent, p.Model, prec, p.TTFTMS, p.TTFBMS, p.OutputTokens, p.GenDurationMS, ts, p.SampleKey, p.Endpoint)
 }
 
 // meterTTFT runs on the same 10-second cadence as meterUsage in its own goroutine so egress probes never block usage reports.
@@ -276,7 +331,7 @@ func (n *Node) scanOneTTFTFile(f usagePath, agent string, cutoff, now time.Time)
 		case tokenuse.Codex:
 			if ev, ok := df.codex.Line(line, df.session); ok {
 				if !ev.ts.Before(cutoff) && !ev.ts.After(now.Add(time.Minute)) {
-					n.recordTTFT(tokenuse.Codex, ev.model, proto.TTFTPrecisionFirstItem, ev.ttftMS, 0, ev.ts, ev.sampleKey, "")
+					n.recordTTFTWithTPS(tokenuse.Codex, ev.model, proto.TTFTPrecisionFirstItem, ev.ttftMS, 0, ev.outputTokens, ev.genDurationMS, ev.ts, ev.sampleKey, "")
 				}
 			}
 		case tokenuse.Claude:
@@ -291,18 +346,34 @@ func (n *Node) scanOneTTFTFile(f usagePath, agent string, cutoff, now time.Time)
 }
 
 type parsedTTFTSample struct {
-	model     string
-	ttftMS    int
-	ts        time.Time
-	sampleKey string
+	model         string
+	ttftMS        int
+	outputTokens  int
+	genDurationMS int
+	ts            time.Time
+	sampleKey     string
+}
+
+type codexRolloutPendingTPS struct {
+	valid            bool
+	model            string
+	ttftMS           int
+	ts               time.Time
+	sampleKey        string
+	firstStartedAtMS int64
+	lastTextEndMS    int64
+	hasTool          bool
 }
 
 // codexRolloutTTFTParser parses Codex rollout JSONL lines for L2 TTFT:
 // trigger timestamp (user message or tool output) -> first item_completed(Reasoning | AgentMessage).started_at_ms.
 // Turns where the model emits a direct tool call with no started_at_ms are explicitly skipped.
+// On tool-free turns with started_at_ms, a following token_count with grown total_tokens enriches the sample with TPS.
 type codexRolloutTTFTParser struct {
-	model         string
-	lastTriggerMS int64
+	model           string
+	lastTriggerMS   int64
+	lastTotalTokens int64
+	pendingTPS      codexRolloutPendingTPS
 }
 
 func (p *codexRolloutTTFTParser) Line(line []byte, sessionID string) (parsedTTFTSample, bool) {
@@ -341,15 +412,18 @@ func (p *codexRolloutTTFTParser) Line(line []byte, sessionID string) (parsedTTFT
 				if ts, err := time.Parse(time.RFC3339Nano, rec.Timestamp); err == nil {
 					p.lastTriggerMS = ts.UnixMilli()
 				}
+				p.pendingTPS = codexRolloutPendingTPS{}
 			}
 		case "custom_tool_call_output", "function_call_output":
 			if ts, err := time.Parse(time.RFC3339Nano, rec.Timestamp); err == nil {
 				p.lastTriggerMS = ts.UnixMilli()
 			}
+			p.pendingTPS = codexRolloutPendingTPS{}
 		case "custom_tool_call", "function_call":
 			// Pure tool-call turns without preceding Reasoning/AgentMessage have no started_at_ms:
 			// clear lastTriggerMS so we never misattribute a completion time or pair with a later turn.
 			p.lastTriggerMS = 0
+			p.pendingTPS.hasTool = true
 		}
 		return parsedTTFTSample{}, false
 
@@ -361,9 +435,40 @@ func (p *codexRolloutTTFTParser) Line(line []byte, sessionID string) (parsedTTFT
 				ID          string `json:"id"`
 				StartedAtMS int64  `json:"started_at_ms"`
 			} `json:"item"`
+			Info *struct {
+				Total struct {
+					Total int64 `json:"total_tokens"`
+				} `json:"total_token_usage"`
+				Last struct {
+					Output int64 `json:"output_tokens"`
+				} `json:"last_token_usage"`
+			} `json:"info"`
 		}
 		if json.Unmarshal(rec.Payload, &ev) != nil {
 			return parsedTTFTSample{}, false
+		}
+		if ev.Type == "token_count" {
+			if ev.Info == nil || ev.Info.Total.Total <= p.lastTotalTokens {
+				return parsedTTFTSample{}, false
+			}
+			p.lastTotalTokens = ev.Info.Total.Total
+			pend := p.pendingTPS
+			p.pendingTPS = codexRolloutPendingTPS{}
+			if !pend.valid || pend.hasTool || ev.Info.Last.Output <= 0 {
+				return parsedTTFTSample{}, false
+			}
+			genMS := int(pend.lastTextEndMS - pend.firstStartedAtMS)
+			if _, ok := proto.ComputeTPS(int(ev.Info.Last.Output), genMS); !ok {
+				return parsedTTFTSample{}, false
+			}
+			return parsedTTFTSample{
+				model:         pend.model,
+				ttftMS:        pend.ttftMS,
+				outputTokens:  int(ev.Info.Last.Output),
+				genDurationMS: genMS,
+				ts:            pend.ts,
+				sampleKey:     pend.sampleKey,
+			}, true
 		}
 		if ev.Type != "item_completed" && ev.Type != "item/completed" {
 			return parsedTTFTSample{}, false
@@ -374,9 +479,20 @@ func (p *codexRolloutTTFTParser) Line(line []byte, sessionID string) (parsedTTFT
 			if ev.Item.StartedAtMS <= 0 {
 				p.lastTriggerMS = 0
 			}
+			if itemType != "usermessage" && itemType != "user_message" {
+				p.pendingTPS.hasTool = true
+			}
 			return parsedTTFTSample{}, false
 		}
-		if ev.Item.StartedAtMS <= 0 || p.lastTriggerMS <= 0 {
+		recTS, tsErr := time.Parse(time.RFC3339Nano, rec.Timestamp)
+		if p.lastTriggerMS <= 0 {
+			// Subsequent Reasoning/AgentMessage in the same turn: advance generation end time if no tool intervened.
+			if p.pendingTPS.valid && !p.pendingTPS.hasTool && tsErr == nil && recTS.UnixMilli() > p.pendingTPS.lastTextEndMS {
+				p.pendingTPS.lastTextEndMS = recTS.UnixMilli()
+			}
+			return parsedTTFTSample{}, false
+		}
+		if ev.Item.StartedAtMS <= 0 {
 			p.lastTriggerMS = 0
 			return parsedTTFTSample{}, false
 		}
@@ -390,10 +506,24 @@ func (p *codexRolloutTTFTParser) Line(line []byte, sessionID string) (parsedTTFT
 			model = "codex"
 		}
 		key := fmt.Sprintf("codex-rollout:%s:%d", sessionID, ev.Item.StartedAtMS)
+		ts := time.UnixMilli(ev.Item.StartedAtMS)
+		endMS := ev.Item.StartedAtMS
+		if tsErr == nil && recTS.UnixMilli() > endMS {
+			endMS = recTS.UnixMilli()
+		}
+		p.pendingTPS = codexRolloutPendingTPS{
+			valid:            true,
+			model:            model,
+			ttftMS:           deltaMS,
+			ts:               ts,
+			sampleKey:        key,
+			firstStartedAtMS: ev.Item.StartedAtMS,
+			lastTextEndMS:    endMS,
+		}
 		return parsedTTFTSample{
 			model:     model,
 			ttftMS:    deltaMS,
-			ts:        time.UnixMilli(ev.Item.StartedAtMS),
+			ts:        ts,
 			sampleKey: key,
 		}, true
 	}
