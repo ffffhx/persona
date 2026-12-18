@@ -1082,7 +1082,8 @@ function WaitingTaskRow({ rowKey, todo, status, countsOpenAttr }: { rowKey?: str
   const pendingReview = !cutOff && todo.supervision?.state === "pending_review";
   const leadNow = task?.lead ? taskNow(task.lead, stateOf(task.lead) === "working") : undefined;
   const fallbackDetail = leadNow?.kind === "words" ? plainMarkdown(leadNow.text) : undefined;
-  const line = cut ? cut.reason : undefined;
+  const orphan = cutOff ? undefined : orphanedLine(todo);
+  const line = cut ? cut.reason : orphan ? (orphan.reason ? `${orphan.lead} · ${orphan.reason}` : orphan.lead) : stoppedReason(todo, status) || undefined;
   return (
     <div data-needs-row={rowKey} {...countsOpenAttr} data-waiting-task={todo.id} className={cx("flex flex-col gap-1.5 rounded-control px-3 py-2 text-sm", cutOff ? "bg-danger-wash" : "bg-field")}>
       <div className="flex min-w-0 items-center gap-2">

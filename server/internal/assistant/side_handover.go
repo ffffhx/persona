@@ -31,28 +31,91 @@ import (
 // main conversation's follow-up.
 var sideReviewAfter = 30 * time.Minute
 
-// handOverUnreviewed, from the supervision loop's watch (superviseWatch): the tasks that waited for a side conversation's review past
-// sideReviewAfter go to the main conversation's follow-up (handOverReview).
+// isFreshRunConversation reports whether sid is an ephemeral conversation created for a recurring scheduled task
+// with FreshEachRun enabled. Such runs are replaced on the next firing and must not remain permanent task supervisors.
+func (s *Service) isFreshRunConversation(ctx context.Context, sid string) bool {
+	if sid == "" {
+		return false
+	}
+	taskRef := ""
+	b := &s.origins
+	b.mu.Lock()
+	if s.originsLocked(ctx) {
+		if o := b.m[sid]; o != nil && o.Origin == OriginTask && o.Ref != "" {
+			taskRef = o.Ref
+		}
+	}
+	b.mu.Unlock()
+	sc, err := s.lockedSchedule(ctx)
+	if err != nil {
+		return false
+	}
+	defer sc.mu.Unlock()
+	for _, t := range sc.tasks {
+		if !t.FreshEachRun || t.Repeat == repeatOnce {
+			continue
+		}
+		if t.RunSessionID == sid || (taskRef != "" && t.ID == taskRef) {
+			return true
+		}
+	}
+	return false
+}
+
+// handOverUnreviewed, from the supervision loop's watch (superviseWatch): tasks that waited for a side conversation's
+// review past sideReviewAfter, or became orphaned under an away/ephemeral side supervisor, go to the main
+// conversation's follow-up (handOverReview / handOverOrphan).
 func (s *Service) handOverUnreviewed(ctx context.Context, now time.Time) {
 	cfg := s.settings(ctx)
 	if cfg.Main == "" || cfg.MachineID == "" {
 		return
 	}
-	away := map[string]bool{} // each side conversation is asked after once
+	away := map[string]bool{}  // each side conversation is asked after once
+	fresh := map[string]bool{} // whether a side conversation is an ephemeral fresh_each_run chat
+	isFresh := func(side string) bool {
+		if v, ok := fresh[side]; ok {
+			return v
+		}
+		v := s.isFreshRunConversation(ctx, side)
+		fresh[side] = v
+		return v
+	}
+	isAway := func(side string) bool {
+		if v, ok := away[side]; ok {
+			return v
+		}
+		v := s.conversationAway(ctx, cfg, side)
+		away[side] = v
+		return v
+	}
 	for _, t := range s.todosOf(ctx, "*") {
 		v := t.Supervision
-		if v == nil || t.DoneAt != nil || v.state(t) != reviewPending || now.Sub(v.UpdatedAt) < sideReviewAfter {
+		if v == nil || t.DoneAt != nil {
 			continue
 		}
 		side := v.Supervisor
 		if !s.sideSupervisor(ctx, cfg, side) {
 			continue
 		}
-		if _, asked := away[side]; !asked {
-			away[side] = s.conversationAway(ctx, cfg, side)
-		}
-		if away[side] {
-			s.handOverReview(ctx, t, side, cfg.Main, now)
+		switch st := v.state(t); st {
+		case reviewPending:
+			if !isFresh(side) && now.Sub(v.UpdatedAt) < sideReviewAfter {
+				continue
+			}
+			if isAway(side) {
+				s.handOverReview(ctx, t, side, cfg.Main, now)
+			}
+		case "", reviewRework:
+			o, ok := s.orphanOf(t.ID)
+			if !ok {
+				continue
+			}
+			if !isFresh(side) && now.Sub(o.Since) < sideReviewAfter {
+				continue
+			}
+			if isAway(side) {
+				s.handOverOrphan(ctx, t, side, cfg.Main, o, now)
+			}
 		}
 	}
 }
@@ -65,12 +128,15 @@ func (s *Service) sideSupervisor(ctx context.Context, cfg Settings, supervisor s
 }
 
 // conversationAway: conversation id of the assistant's machine is not in a turn, as far as the machine can say: it is
-// listed and neither working nor starting (a turn may be the review itself, and what is queued behind a turn goes in
-// when it ends), it is no assistant conversation any more, or it is gone from the list. A machine that cannot say now
-// says nothing: neither does a list with no assistant conversation at all, which is what the manager has from its
-// start until the node has connected and listed (backgroundThere).
+// archived, listed and neither working nor starting (a turn may be the review itself, and what is queued behind a turn
+// goes in when it ends), it is no assistant conversation any more, or it is gone from the list. A machine that cannot
+// say now says nothing: neither does a list with no assistant conversation at all, which is what the manager has from
+// its start until the node has connected and listed (backgroundThere).
 func (s *Service) conversationAway(ctx context.Context, cfg Settings, id string) bool {
-	inTurn := func(c proto.Session) bool { return c.Assistant && (c.Status == proto.StatusWorking || c.Starting) }
+	if s.isArchived(id) {
+		return true
+	}
+	inTurn := func(c proto.Session) bool { return c.Assistant && !c.Archived && (c.Status == proto.StatusWorking || c.Starting) }
 	if c, ok := s.session(ctx, cfg.MachineID, id); ok {
 		return !inTurn(c)
 	}
@@ -89,6 +155,42 @@ func (s *Service) conversationAway(ctx context.Context, cfg Settings, id string)
 		listed = listed || c.Assistant
 	}
 	return listed
+}
+
+// handOverOrphan moves an orphaned task supervised by away/ephemeral side conversation side to conversation to (the
+// main one) and re-emits sigOrphaned once so the main conversation can verify, close, or surface it to the owner.
+func (s *Service) handOverOrphan(ctx context.Context, t Todo, side, to string, o TodoOrphan, now time.Time) {
+	_, changed, err := s.updateSupervision(ctx, t.ID, func(v *Supervision) bool {
+		if v.Supervisor != side {
+			return false
+		}
+		if st := v.state(t); st != "" && st != reviewRework {
+			return false
+		}
+		v.Supervisor = to
+		return true
+	})
+	if err != nil {
+		s.logf("task %s: hand orphaned task over to the main conversation: %v", t.ID, err)
+		return
+	}
+	if !changed {
+		return
+	}
+	s.logf("task %s: orphaned (%s) under side conversation %s for %s; the main conversation's follow-up takes it over",
+		t.ID, o.Reason, short(side), now.Sub(o.Since).Round(time.Minute))
+	g := superviseSignal{Todo: t.ID, Kind: sigOrphaned, Key: o.key, Machine: o.machine, Session: o.session,
+		Detail: o.detail, Orphan: o.Reason}
+	b := &s.supervise
+	b.dedupMu.Lock()
+	s.forgetSupervision(ctx, []superviseSignal{g}, s.webBase(ctx))
+	b.mu.Lock()
+	if b.sent[g.id()] == g.Key {
+		delete(b.sent, g.id())
+	}
+	b.mu.Unlock()
+	b.dedupMu.Unlock()
+	s.signal(g)
 }
 
 // handOverReview makes conversation to (the main one) the supervisor of task t, which waited for side conversation

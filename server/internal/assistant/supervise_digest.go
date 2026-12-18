@@ -164,7 +164,8 @@ func (s *Service) sendDigest(ctx context.Context) {
 					gone[to] = !s.backgroundThere(ctx, here, to)
 				} else {
 					c, ok := s.session(ctx, here.MachineID, to)
-					gone[to] = !ok || !c.Assistant
+					gone[to] = !ok || !c.Assistant || c.Archived || s.isArchived(to) ||
+						(s.isFreshRunConversation(ctx, to) && c.Status != proto.StatusWorking && !c.Starting)
 				}
 			}
 			if gone[to] {
@@ -216,6 +217,12 @@ func (s *Service) routineTaskUpdate(g superviseSignal) bool {
 	case sigReview:
 		t, ok := s.todoNow(g.Todo)
 		if !ok || t.Supervision == nil {
+			return false
+		}
+		// Side/routine tasks whose review reached Main (e.g. via side handover or fresh_each_run) must not be
+		// silently dropped into list-only updates when routine supervision is off.
+		ctx := context.Background()
+		if cfg := s.settings(ctx); t.Origin != "" && t.Origin != cfg.Main && !s.isLeader(ctx, t.Origin) {
 			return false
 		}
 		v := t.Supervision

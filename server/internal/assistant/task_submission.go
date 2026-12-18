@@ -42,7 +42,7 @@ func submissionScope(t Todo) string {
 func (s *Service) workerSubmitsToMain(ctx context.Context, t Todo) bool {
 	cfg := s.settings(ctx)
 	return t.Supervision != nil && !t.isConcern() && cfg.Main != "" && s.listRoutineUpdates(cfg) &&
-		(t.Origin == cfg.Main || s.isLeader(ctx, t.Origin)) &&
+		(t.Origin == cfg.Main || s.isLeader(ctx, t.Origin) || s.isFreshRunConversation(ctx, t.Origin)) &&
 		(t.Supervision.Supervisor == cfg.Main || s.isLeader(ctx, t.Supervision.Supervisor))
 }
 

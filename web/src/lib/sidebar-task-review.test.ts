@@ -104,3 +104,23 @@ it("folds only the historical conclusion round, preserving independent results a
   expect(placement({ ...history, task_results: [{ ...notice, ask_round: now }] }).rule).toBe("R07");
   expect(placement({ ...history, done_at: null, supervision: { state: "needs_user", supervisor: "main", updated_at: now } }).group).toBe("needs");
 });
+
+it("moves open orphaned or stopped-incomplete tasks out of In progress into Needs you while preserving active waits", () => {
+  const closed = { state: "offline", status: "offline" } as Partial<Session>;
+  const orphaned = { reason: "closed" as const, since: old };
+  // Orphaned open tasks with closed/offline agents belong in Needs you, never In progress.
+  expect(placement({ orphaned }, [closed])).toMatchObject({ group: "needs", rule: "R01" });
+  expect(placement({ orphaned, check: { verdict: "waiting", reason: "No judge", at: now } }, [closed])).toMatchObject({ group: "needs", rule: "R01" });
+  expect(placement({ orphaned, supervision: { supervisor: "main", state: "rework", updated_at: now } }, [closed])).toMatchObject({ group: "needs", rule: "R01" });
+  // Even before orphaned arrives, a stopped/offline agent with an incomplete check or open concern moves to Needs you.
+  expect(placement({ check: { verdict: "not_done", at: now } }, [closed])).toMatchObject({ group: "needs", rule: "R01" });
+  expect(placement({ kind: "concern" }, [closed])).toMatchObject({ group: "needs", rule: "R01" });
+  // An offline session with stale work.phase=blocked is not actively waiting in In progress.
+  expect(placement({}, [{ ...closed, work: { phase: "blocked", on: "external" } }])).toMatchObject({ group: "hidden", rule: "R10" });
+  // Guardrails: live running sibling, active PR review wait, parked task, or delivered unread task keep their own buckets.
+  expect(placement({ orphaned }, [closed, { state: "working", status: "working" }])).toMatchObject({ group: "running", rule: "R04" });
+  const pr = "https://github.com/example/app/pull/9";
+  expect(placement({ orphaned, pr_url: pr, pr_status: { url: pr, state: "open", draft: false, review: "required", checks: "success", conflicts: false, checked_at: now } }, [closed])).toMatchObject({ group: "running", rule: "R05" });
+  expect(placement({ orphaned, supervision: { supervisor: "main", state: "parked", parked: { reason: "Wait", until: now, waiting_on: "date", count: 1 }, updated_at: now } }, [closed])).toMatchObject({ group: "hidden", rule: "R05p" });
+  expect(placement({ orphaned, check: { verdict: "done", at: now }, task_results: [{ id: "r1", text: "Done" }] }, [closed])).toMatchObject({ group: "done", rule: "R07" });
+});

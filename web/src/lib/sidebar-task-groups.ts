@@ -92,9 +92,6 @@ export function taskPlacement(t: Todo, sessions: Session[], asks: Interaction[],
   const retry = failure && !superseded && !archive && !queued && !remedying && !w && now - failedAt < SHELVE_AFTER_MS;
   // Completed verification asks ("Please verify" / user_check, whose only action is Pass) belong in Done, not Needs you.
   const verifyAsk = Boolean(ask && (!ask.outcome || ask.outcome === "verify" || ask.outcome === "user_check"));
-  const q = !!(ask && (ask.outcome === "cannot" || ask.outcome === "decide" && !done && !dismissed)
-    || !archive && !final && (asks.length || agents.some(needsOwner) || state === "needs_user" && !dismissed
-      || supervision?.waits && current(supervision.waits.at) || check === "needs_user" || held && delivery?.unblock === "user") || retry);
   const accepted = state === "accepted" && (final || review?.verdict === "accepted");
   const delivered = final || accepted || delivery?.state === "live" || check === "done" || ask?.outcome === "done" || verifyAsk;
   const somedayAt = t.someday_until ? Date.parse(t.someday_until) : NaN;
@@ -104,12 +101,21 @@ export function taskPlacement(t: Todo, sessions: Session[], asks: Interaction[],
   const paused = !delivered && (state === "parked" || state === "paused" || somedayActive);
   const prs = openMergePRs(t, now);
   const external = prs.some(p => p.review === "required" || p.review === "changes_requested" || p.checks !== "pending");
-  const wait = delivered || paused ? undefined : state === "pending_review" ? "review" : external ? "external" : undefined;
+  const prPending = !delivered && prs.some(p => p.checks === "pending");
   const dispatchAt = Date.parse(dispatch.at || t.updated_at || t.created_at);
   const freshDispatch = !done && !failure && !t.agents?.length && !!t.plan_id && (Number.isNaN(dispatchAt) || now - dispatchAt < SHELVE_AFTER_MS);
-  const incomplete = remedying || queued || freshDispatch || !delivered && prs.some(p => p.checks === "pending") || state === "rework" || ["not_done", "waiting", "undelivered"].includes(check || "")
-    || held || t.kind === "concern" && !final || agents.some(s => s.background_waiting || usageLimitAgent(s, now)
-      || s.work?.phase === "blocked" && s.work.on !== "user");
+  const liveWaiting = agents.some(s => foldedState(s) !== "offline" && (s.background_waiting || usageLimitAgent(s, now)
+    || s.work?.phase === "blocked" && s.work.on !== "user"));
+  const stoppedIncomplete = ["not_done", "waiting", "undelivered"].includes(check || "") || held || t.kind === "concern" && !final;
+  // Open tasks with no running/waiting agent whose agents are orphaned (or stopped while incomplete) need the owner instead of In progress.
+  const stoppedNeedsOwner = !archive && !final && !paused && !delivered && !(w || remedying || queued || freshDispatch || external || prPending || liveWaiting)
+    && (!!t.orphaned || stoppedIncomplete && (t.agents ?? []).some(a => !a.released_at && !a.start_error) && agents.every(s => foldedState(s) === "offline"));
+  const q = !!(ask && (ask.outcome === "cannot" || ask.outcome === "decide" && !done && !dismissed)
+    || !archive && !final && (asks.length || agents.some(needsOwner) || state === "needs_user" && !dismissed
+      || supervision?.waits && current(supervision.waits.at) || check === "needs_user" || held && delivery?.unblock === "user")
+    || retry || stoppedNeedsOwner);
+  const wait = delivered || paused ? undefined : state === "pending_review" ? "review" : external ? "external" : undefined;
+  const incomplete = remedying || queued || freshDispatch || prPending || state === "rework" || stoppedIncomplete || liveWaiting;
   const allResults = t.task_results ?? [];
   const results = t.conclusion_hidden_round
     ? allResults.filter(result => result.ask_round !== t.conclusion_hidden_round)

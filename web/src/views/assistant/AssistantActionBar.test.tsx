@@ -930,6 +930,31 @@ describe("Assistant 3-state status capsules (In progress / Needs you / Done)", (
     expect(row()?.textContent).not.toContain(t("assistant-tasks.progress_stopped"));
   });
 
+  it("moves an open orphaned/closed task out of In progress into Needs you with its orphaned detail", async () => {
+    const orphanedTodo: Todo = {
+      id: "open-orphaned", title: "Routine read-only check", origin: conversation, created_at: at, updated_at: at,
+      agents: [{ machine_id: "demo", session_id: "closed-worker", linked_at: at }],
+      check: { verdict: "waiting", reason: "Model not configured", at },
+      orphaned: { reason: "closed", since: at },
+    };
+    moreTodos = [orphanedTodo];
+    await act(async () => {
+      await refreshTodos();
+      upsertSession({ machine_id: "demo", session_id: "closed-worker", title: "Closed agent", cwd: "/demo", state: "offline", status: "offline", updated_at: at });
+    });
+    // Only the live working Demo task stays in In progress; the orphaned/closed task moves to Needs you.
+    expect(entries().map((button) => button.textContent)).toEqual([`${label.running}1`, `${label.needs}1`, label.done]);
+    act(() => entry("running").click());
+    expect(host.textContent).not.toContain("Routine read-only check");
+    act(() => entry("needs").click());
+    const needsRow = host.querySelector<HTMLElement>('[data-waiting-task="open-orphaned"]')!;
+    expect(needsRow).not.toBeNull();
+    expect(needsRow.textContent).toContain("Routine read-only check");
+    expect(needsRow.textContent).toContain(`${t("lib-todos.orphaned")} · ${t("lib-todos.orphaned_closed")}`);
+    act(() => needsRow.querySelector<HTMLButtonElement>("button")!.click());
+    expect(getPanel()).toEqual({ kind: "task", todo: "open-orphaned" });
+  });
+
   it("supports clearing single and all completed tasks in Done with persistence across remount and without deleting history", async () => {
     moreTodos = [
       { id: "done-a", title: "Finished A", origin: conversation, created_at: at, updated_at: at, done_at: at, done_by: "review", supervision: { supervisor: conversation, state: "accepted", updated_at: at, reviews: [{ at, verdict: "accepted" }] } },
