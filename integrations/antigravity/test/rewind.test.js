@@ -180,3 +180,21 @@ test('a companion restart preserves an empty native trajectory with no steps fie
   assert.deepEqual(page.items, [])
   assert.ok(page.history.endsWith(':cut:0'))
 })
+
+test('reconcileNativeCut skips running sessions and uses cached bounded step checks when idle', async (t) => {
+  const { node, db, calls } = await fixture(t)
+  // Running session whose summary step_count lags behind the live transcript must not query native trajectory.
+  db.prepare('UPDATE conversation_summaries SET status = ?, step_count = ?, last_modified_time = ?').run('CASCADE_RUN_STATUS_RUNNING', 2, '2025-01-01T00:00:00Z')
+  const runningPage = await node.peer.call('session.items', { session_id: SESSION })
+  assert.equal(runningPage.items.length, 4)
+  assert.equal(calls().some((c) => c.method === 'GetCascadeTrajectory' || c.method === 'GetCascadeTrajectorySteps'), false)
+
+  // Idle session whose summary lags behind the native trajectory uses bounded GetCascadeTrajectorySteps once and caches the negative check.
+  db.prepare('UPDATE conversation_summaries SET status = ?, step_count = ?, last_modified_time = ?').run('CASCADE_RUN_STATUS_IDLE', 2, '2025-01-01T00:00:00Z')
+  await node.peer.call('session.items', { session_id: SESSION })
+  await node.peer.call('session.items', { session_id: SESSION })
+  assert.equal(calls().some((c) => c.method === 'GetCascadeTrajectory'), false)
+  const stepCalls = calls().filter((c) => c.method === 'GetCascadeTrajectorySteps')
+  assert.equal(stepCalls.length, 1)
+  assert.deepEqual(stepCalls[0].params, { cascadeId: RAW, stepOffset: 1, disableRehydration: true })
+})

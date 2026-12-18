@@ -1332,28 +1332,37 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   // Native rewind restores older summary timestamps. Verify a shorter summary against the native trajectory so
   // restarts keep the cut, while a stale idle summary cannot hide a newer external input.
   async function reconcileNativeCut(rawId, native = readConversationStates().get(rawId)) {
+    if (isSessionRunning(rawId, native)) return
     const transcript = readTranscript(brainDirOf(rawId), true)
     const count = native?.step_count
     if (!Number.isInteger(count) || count < 0 || !transcript.steps.some((step) => step.step_index >= count) ||
         cutMatches(nativeCuts.get(rawId), transcript)) return
-    if (cutChecks.has(rawId)) return cutChecks.get(rawId)
-    const check = withAcp(async () => {
+    const key = `${transcript.branch}:${transcript.steps.at(-1)?.step_index ?? -1}:${count}`
+    const previous = cutChecks.get(rawId)
+    if (previous?.key === key && (!previous.retryAt || Date.now() < previous.retryAt)) return previous.pending
+    const entry = { key }
+    cutChecks.set(rawId, entry)
+    entry.pending = withAcp(async () => {
       try {
         await acp.ensureSessionLoaded(rawId, sessionCwds.get(rawId) || home, [])
-        const snapshot = await acp.nativeRequest('GetCascadeTrajectory', { cascadeId: rawId, disableRehydration: true })
-        if (snapshot.trajectory?.cascadeId === rawId && (snapshot.trajectory.steps || []).length === count) {
+        // Fetch only the boundary step(s) instead of the entire trajectory (which can exceed 200 MB on long sessions).
+        const offset = count > 0 ? count - 1 : 0
+        const expected = count > 0 ? 1 : 0
+        const result = await acp.nativeRequest('GetCascadeTrajectorySteps', { cascadeId: rawId, stepOffset: offset, disableRehydration: true })
+        if (cutChecks.get(rawId) !== entry || stopped) return
+        if ((result.steps || []).length === expected) {
           rememberCut(rawId, transcript, count)
           syncTranscriptAppend(rawId)
           rt.sessionsChanged()
         }
       } catch (error) {
+        if (cutChecks.get(rawId) === entry) entry.retryAt = Date.now() + 30_000
         log(`agy rewind history: ${error.message}`)
       } finally {
-        cutChecks.delete(rawId)
+        entry.pending = undefined
       }
     })
-    cutChecks.set(rawId, check)
-    return check
+    return entry.pending
   }
 
   function readConversationStates() {
