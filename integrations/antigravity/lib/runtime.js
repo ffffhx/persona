@@ -38,6 +38,38 @@ import {
 const UNKNOWN_MODEL = /\bunknown model\b|\bmodel_not_found\b/i
 const SIGNED_OUT = /\b(?:sign(?:ed)?|log(?:ged)?)[ -]?in\b/i
 
+export const AGY_TPS_MIN_GEN_MS = 1_500
+export const AGY_TPS_THINKING_MIN_GEN_MS = 6_000
+const AGY_TPS_MAX_GEN_MS = 3_600_000
+const AGY_TPS_MAX_VALUE = 10_000
+
+/**
+ * Align AGY's combined PLANNER_RESPONSE.output_tokens (which includes hidden thinking tokens, thought summaries,
+ * visible text, and tool call JSON; audited transcripts expose no separate thought_tokens field) with the observed
+ * ACP streaming window (firstOutputAt -> lastOutputAt, including agent_thought_chunk).
+ *
+ * Hidden thinking before firstOutputAt elapses inside ttft_ms (producing measured TPS ~= R + H/T), so short bursts
+ * inflate P50 (~196.9 -> ~144.6 tok/s on historical samples). Accept a step for TPS only when either:
+ *  - streaming dominates TTFT (genMs >= 1500ms and genMs >= 2 * ttftMs), preserving fast non-thinking streams while
+ *    filtering silent-thinking + short-visible-tail bursts; or
+ *  - ACP streamed thinking chunks (st.hasThought) across a long enough window (genMs >= 6000ms and 2 * genMs >= ttftMs)
+ *    so the denominator covers thinking and pre-first-chunk hidden token bias H/(R*T) stays bounded.
+ */
+export function computeAgyStepTps(st, ps) {
+  const outTokens = Number(ps?.output_tokens)
+  const genMs = Number(st?.lastOutputAt) - Number(st?.firstOutputAt)
+  const ttftMs = Number(st?.ttftMs)
+  if (!Number.isFinite(outTokens) || outTokens <= 0) return null
+  if (!Number.isFinite(genMs) || !Number.isFinite(ttftMs) || ttftMs <= 0) return null
+  if (genMs < AGY_TPS_MIN_GEN_MS || genMs > AGY_TPS_MAX_GEN_MS) return null
+  const streamingDominatesTtft = genMs >= ttftMs * 2
+  const alignedThinkingStream = Boolean(st?.hasThought) && genMs >= AGY_TPS_THINKING_MIN_GEN_MS && genMs * 2 >= ttftMs
+  if (!streamingDominatesTtft && !alignedThinkingStream) return null
+  const tps = Math.round((outTokens / (genMs / 1000)) * 100) / 100
+  if (!Number.isFinite(tps) || tps <= 0 || tps > AGY_TPS_MAX_VALUE) return null
+  return { outputTokens: Math.trunc(outTokens), genMs, tps }
+}
+
 const checkProfileLock = `
 import fcntl, os, sys
 try:
@@ -835,13 +867,14 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     rt.sessionsChanged()
   }
 
-  function recordTurnTtft(rawId, pid, turn, seal = false) {
+  function recordTurnTtft(rawId, pid, turn, seal = false, thought = false) {
     if (!turn) return
     const now = Date.now()
     if (!turn.ttftPendingSince) {
       const cur = turn.ttftSteps?.at(-1)
       if (cur && !cur.outputSealed) {
         cur.lastOutputAt = now
+        if (thought) cur.hasThought = true
         if (seal) cur.outputSealed = true
       }
       return
@@ -854,7 +887,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     if (ttftMs > 300_000) return
     const model = sessionModels.get(rawId) || configuredModel() || 'agy'
     const sampleKey = `agy:${rawId}:${turn.seq}:${step}`
-    turn.ttftSteps?.push({ step, sampleKey, model, ttftMs, ts: now, firstOutputAt: now, lastOutputAt: now, outputSealed: seal })
+    turn.ttftSteps?.push({ step, sampleKey, model, ttftMs, ts: now, firstOutputAt: now, lastOutputAt: now, outputSealed: seal, hasThought: thought })
     try {
       rt.ttft?.({
         session_id: pid,
@@ -878,11 +911,8 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     for (let i = 0; i < ttftSteps.length; i++) {
       const st = ttftSteps[i]
       const ps = planner[i]
-      const outTokens = Number(ps.output_tokens)
-      const genMs = st.lastOutputAt - st.firstOutputAt
-      if (!Number.isFinite(outTokens) || outTokens <= 0 || genMs < 200 || genMs > 3_600_000) continue
-      const tps = Math.round((outTokens / (genMs / 1000)) * 100) / 100
-      if (!Number.isFinite(tps) || tps <= 0 || tps > 10_000) continue
+      const metric = computeAgyStepTps(st, ps)
+      if (!metric) continue
       try {
         rt.ttft?.({
           session_id: pid,
@@ -892,9 +922,9 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
           ttft_ms: st.ttftMs,
           precision: 'stream_ttft',
           sample_key: st.sampleKey,
-          output_tokens: Math.trunc(outTokens),
-          gen_duration_ms: genMs,
-          tps,
+          output_tokens: metric.outputTokens,
+          gen_duration_ms: metric.genMs,
+          tps: metric.tps,
         })
       } catch {}
     }
@@ -942,7 +972,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
         const chunk = upd.content?.text
         const turn = promptTurns.get(pid)
         if (typeof chunk === 'string' && chunk && turn) {
-          recordTurnTtft(rawId, pid, turn)
+          recordTurnTtft(rawId, pid, turn, false, true)
           turn.liveThinking += chunk
           turn.liveRev++
           if (!turn.thoughtTimer) {
