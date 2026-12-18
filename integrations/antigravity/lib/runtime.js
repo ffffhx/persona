@@ -839,9 +839,11 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     const now = Date.now()
     const ttftMs = Math.max(1, now - turn.ttftPendingSince)
     turn.ttftPendingSince = 0
+    const step = turn.ttftStep || 1
+    turn.ttftStep = step + 1
+    turn.ttftFromTool = false
     if (ttftMs > 300_000) return
     const model = sessionModels.get(rawId) || configuredModel() || 'agy'
-    const step = turn.ttftStep || 1
     try {
       rt.ttft?.({
         session_id: pid,
@@ -922,7 +924,14 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
       case 'tool_call': {
         const turn = promptTurns.get(pid)
         if (turn) {
-          recordTurnTtft(rawId, pid, turn)
+          // Only step 1 (initial prompt -> first model output) may record TTFT on a tool_call.
+          // After any tool completes, a subsequent tool_call may belong to the same parallel batch
+          // streamed serially by agy acp; cancel the armed timer instead of recording local dispatch gap.
+          if (!turn.ttftFromTool && (turn.ttftStep || 1) === 1) {
+            recordTurnTtft(rawId, pid, turn)
+          } else {
+            turn.ttftPendingSince = 0
+          }
           turn.newMessage = true
           const id = upd.toolCallId || `live-${turn.liveTools.length}`
           const rawName = upd._meta?.toolName || upd.name || upd.title || 'tool'
@@ -943,7 +952,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
         const turn = promptTurns.get(pid)
         if (turn && upd.toolCallId) {
           const existing = turn.liveTools.find((t) => t.id === upd.toolCallId)
-          if (existing && ['completed', 'failed'].includes(upd.status)) {
+          if (existing && !existing.done && ['completed', 'failed'].includes(upd.status)) {
             existing.finished ??= new Date().toISOString()
             existing.done = true
             existing.isError = upd.status === 'failed'
@@ -953,7 +962,8 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
             turn.liveRev++
             if (turn.liveTools.length > 0 && turn.liveTools.every((t) => t.done)) {
               turn.ttftPendingSince = Date.now()
-              turn.ttftStep = (turn.ttftStep || 1) + 1
+              turn.ttftFromTool = true
+              if ((turn.ttftStep || 1) < 2) turn.ttftStep = 2
             }
           }
         }
@@ -1894,6 +1904,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
           if (promptTurns.get(pid) !== turn) beginLiveTurn(rawId, pid, turn)
           turn.ttftPendingSince = Date.now()
           turn.ttftStep = 1
+          turn.ttftFromTool = false
           if (pro) return acp.promptLoaded(rawId, blocks, generation)
           return acp.prompt(rawId, blocks)
         })
