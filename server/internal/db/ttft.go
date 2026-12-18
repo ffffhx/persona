@@ -458,6 +458,8 @@ func (d *DB) QueryTTFTHourStats(ctx context.Context, from, to time.Time, tzName,
 	tz := strings.TrimSpace(tzName)
 	if tz == "" || tz == "Local" {
 		tz = "Asia/Shanghai"
+	} else if _, err := time.LoadLocation(tz); err != nil {
+		tz = "Asia/Shanghai"
 	}
 	rows, err := d.pool.Query(ctx, `SELECT
 		EXTRACT(HOUR FROM ts AT TIME ZONE $3)::int AS hour,

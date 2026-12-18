@@ -186,6 +186,10 @@ func TestTTFTHourlyBucketingTimezoneAndFilters(t *testing.T) {
 	dDefault := New(Options{Location: func() *time.Location { return time.Local }})
 	nowSH := time.Date(2026, 12, 18, 22, 30, 0, 0, shanghai)
 	samples := []proto.TTFTSample{
+		// Midnight crossing in Asia/Shanghai: 2026-12-17 15:50 UTC == 2026-12-17 23:50 Asia/Shanghai (yesterday -> excluded from today, bucket 23 in 7d)
+		{TS: time.Date(2026, 12, 17, 15, 50, 0, 0, time.UTC).UnixMilli(), Agent: "agy", Model: "gemini-4-neon-high", TTFTMS: 1800, Precision: proto.TTFTPrecisionStream, EgressIP: "203.0.113.42", ProxyNode: "JP-02", Routing: "proxy", SampleKey: "h:prev23"},
+		// Midnight crossing in Asia/Shanghai: 2026-12-17 16:15 UTC == 2026-12-18 00:15 Asia/Shanghai (today -> bucket 00, NOT UTC hour 16)
+		{TS: time.Date(2026, 12, 17, 16, 15, 0, 0, time.UTC).UnixMilli(), Agent: "agy", Model: "gemini-4-neon-high", TTFTMS: 1100, OutputTokens: 160, GenDurationMS: 2000, Precision: proto.TTFTPrecisionStream, EgressIP: "203.0.113.42", ProxyNode: "JP-02", Routing: "proxy", SampleKey: "h:midnight00"},
 		// 09:15 Shanghai (daytime, fast)
 		{TS: time.Date(2026, 12, 18, 9, 15, 0, 0, shanghai).UnixMilli(), Agent: "agy", Model: "gemini-4-neon-high", TTFTMS: 900, OutputTokens: 200, GenDurationMS: 2000, Precision: proto.TTFTPrecisionStream, EgressIP: "203.0.113.42", ProxyNode: "JP-02", Routing: "proxy", SampleKey: "h:1"},
 		// 21:10 Shanghai (evening peak, slow, JP-02)
@@ -206,14 +210,29 @@ func TestTTFTHourlyBucketingTimezoneAndFilters(t *testing.T) {
 	if len(all.ByHour) != 24 {
 		t.Fatalf("len(ByHour) = %d, want 24", len(all.ByHour))
 	}
+	if all.ByHour[0].Count != 1 || all.ByHour[0].P50MS != 1100 || all.ByHour[0].TPSP50 != 80 {
+		t.Fatalf("midnight hour 00 = %+v, want count=1 p50=1100 tps=80 (UTC 16:15 prev day -> CST 00:15)", all.ByHour[0])
+	}
+	if all.ByHour[16].Count != 0 || all.ByHour[23].Count != 0 {
+		t.Fatalf("expected hour 16 (UTC) and hour 23 (yesterday CST) to be empty in today, got h16=%+v h23=%+v", all.ByHour[16], all.ByHour[23])
+	}
 	if all.ByHour[9].Count != 1 || all.ByHour[9].P50MS != 900 || all.ByHour[9].TPSP50 != 100 {
 		t.Fatalf("hour 09 = %+v, want count=1 p50=900 tps=100", all.ByHour[9])
 	}
 	if all.ByHour[21].Count != 2 || all.ByHour[21].P50MS != 2000 || all.ByHour[21].TPSCount != 1 || all.ByHour[21].TPSP50 != 50 {
 		t.Fatalf("hour 21 = %+v, want count=2 p50=2000 tps_count=1 tps_p50=50", all.ByHour[21])
 	}
-	if all.ByHour[0].Count != 0 {
-		t.Fatalf("empty hour 00 = %+v, want count=0", all.ByHour[0])
+	if all.ByHour[1].Count != 0 {
+		t.Fatalf("empty hour 01 = %+v, want count=0", all.ByHour[1])
+	}
+
+	// 7d includes yesterday's 23:50 Asia/Shanghai sample in bucket 23 (not UTC hour 15).
+	weekAll, err := dDefault.ttftSummaryFiltered(context.Background(), "7d", "", "", nowSH)
+	if err != nil {
+		t.Fatalf("ttftSummaryFiltered(7d): %v", err)
+	}
+	if weekAll.ByHour[23].Count != 1 || weekAll.ByHour[23].P50MS != 1800 || weekAll.ByHour[15].Count != 0 {
+		t.Fatalf("7d midnight-crossing hour 23 = %+v (hour 15 = %+v), want h23 count=1 p50=1800", weekAll.ByHour[23], weekAll.ByHour[15])
 	}
 
 	// Filter by model + proxy via HTTP query params; by_model/by_proxy remain full while by_hour is filtered.

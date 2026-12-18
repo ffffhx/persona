@@ -207,16 +207,31 @@ describe("TtftSummaryCard", () => {
     expect(host.textContent).toContain("21:00");
     expect(host.textContent).toContain("74.2 tok/s");
     expect(host.textContent).toContain("51.8 tok/s");
+    expect(hourRows[0]!.textContent).toContain("最快");
+    expect(hourRows[1]!.textContent).toContain("最慢");
 
-    // Change model filter in "by hour" view -> triggers filtered /metrics/ttft?range=today&model=...
+    // Change model + proxy filters in "by hour" view -> triggers filtered /metrics/ttft?range=today&model=...&proxy=...
     const modelSel = host.querySelector<HTMLSelectElement>('[data-testid="machines-ttft-hour-model"]');
+    const proxySel = host.querySelector<HTMLSelectElement>('[data-testid="machines-ttft-hour-proxy"]');
     expect(modelSel).not.toBeNull();
+    expect(proxySel).not.toBeNull();
     act(() => {
       modelSel!.value = "gemini-4-neon-high";
       modelSel!.dispatchEvent(new Event("change", { bubbles: true }));
     });
     await flush();
     expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/metrics/ttft?range=today&model=gemini-4-neon-high"))).toBe(true);
+    act(() => {
+      proxySel!.value = "JP-Tokyo IEPL 02";
+      proxySel!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+    expect(
+      fetchMock.mock.calls.some(([u]) => {
+        const s = String(u);
+        return s.includes("/metrics/ttft?range=today") && s.includes("model=gemini-4-neon-high") && s.includes("proxy=JP-Tokyo");
+      }),
+    ).toBe(true);
 
     // Switch to 7d range -> fetches /metrics/ttft?range=7d and shows friendly empty state
     const btn7d = host.querySelector<HTMLButtonElement>('[data-testid="machines-ttft-range"] button[data-range="7d"]');
