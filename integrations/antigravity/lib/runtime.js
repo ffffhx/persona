@@ -905,6 +905,12 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     const rawId = params?.sessionId
     const upd = params?.update
     if (!rawId || !upd) return
+    // session/load replays the entire historical turn log as session/update events; ignore historical turn
+    // chunks and tool calls while loading so large transcripts do not spin syncTranscriptAppend() thousands of times.
+    if (acp.isLoadingSession?.(rawId) &&
+        ['tool_call', 'tool_call_update', 'agent_thought_chunk', 'agent_message_chunk', 'user_message_chunk'].includes(upd.sessionUpdate)) {
+      return
+    }
     const pid = toPersonaId(rawId)
     if (pro && (upd.sessionUpdate === 'tool_call' || upd.sessionUpdate === 'tool_call_update')) pro.operation(rawId, upd)
     if (['tool_call', 'tool_call_update'].includes(upd.sessionUpdate) ||

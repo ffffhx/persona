@@ -27,12 +27,14 @@ export class AgyAcpClient extends EventEmitter {
     this.nextId = 1
     this.pending = new Map()
     this.loadedSessions = new Map() // sessionId -> boolean (hasMcp)
+    this.loadingSessions = new Map() // sessionId -> { child, hasMcp, promise }
     this.availableModels = null
     this.agentVersion = ''
     // Counts the agy processes started: a model list read from one carries its generation (#10368).
     this.generation = 0
     this.closed = false
     this.initTimeoutMs = options.initTimeoutMs ?? 60_000
+    this.loadTimeoutMs = options.loadTimeoutMs ?? 120_000
     // How long a stopped agy gets to exit on SIGTERM before it is killed.
     this.killGraceMs = options.killGraceMs ?? 3_000
     // Kills in flight: each resolves once its agy is gone. stop() waits for all of them, so an agy dropped earlier (a
@@ -96,6 +98,7 @@ export class AgyAcpClient extends EventEmitter {
     }) : Promise.resolve(child.pid)
     this.nativeLogs.set(child, { directory, file: nativeLog })
     this.loadedSessions.clear()
+    this.loadingSessions.clear()
     // A missing binary ('exit' never comes then) or a failed kill: without a listener the companion would crash.
     child.on('error', (err) => {
       this.log(`agy acp process error: ${err.message}`)
@@ -177,6 +180,7 @@ export class AgyAcpClient extends EventEmitter {
     this.procPid = null
     this.readyPromise = null
     this.loadedSessions.clear()
+    this.loadingSessions.clear()
     if (this.profileDir) this.emit('disconnect', loaded)
     this.availableModels = null
     this.agentVersion = ''
@@ -418,20 +422,42 @@ export class AgyAcpClient extends EventEmitter {
     return res
   }
 
+  isLoadingSession(sessionId) {
+    return this.loadingSessions.has(sessionId)
+  }
+
   async ensureSessionLoaded(sessionId, cwd, mcpServers = []) {
-    await this.ensureStarted()
-    if (this.loadedSessions.has(sessionId) && (mcpServers.length === 0 || this.loadedSessions.get(sessionId))) {
-      return
+    const wantMcp = mcpServers.length > 0
+    while (true) {
+      await this.ensureStarted()
+      if (this.loadedSessions.has(sessionId) && (!wantMcp || this.loadedSessions.get(sessionId))) {
+        return
+      }
+      const child = this.proc
+      const inflight = this.loadingSessions.get(sessionId)
+      if (inflight && inflight.child === child) {
+        if (!wantMcp || inflight.hasMcp) return inflight.promise
+        await inflight.promise.catch(() => {})
+        continue
+      }
+      const params = { sessionId, cwd: cwd || process.env.HOME || '/tmp', mcpServers }
+      const promise = (async () => {
+        try {
+          const method = this.profileDir && this.canLoad ? 'session/load' : 'session/resume'
+          const res = await this._rawCall(method, params, this.loadTimeoutMs)
+          if (this.profileDir && child !== this.proc) throw new Error(`${this.profileLabel} ACP changed while loading the session`)
+          this.loadedSessions.set(sessionId, wantMcp)
+          if (res?.models?.availableModels) this.availableModels = res.models.availableModels
+          return res
+        } finally {
+          if (this.loadingSessions.get(sessionId)?.promise === promise) {
+            this.loadingSessions.delete(sessionId)
+          }
+        }
+      })()
+      this.loadingSessions.set(sessionId, { child, hasMcp: wantMcp, promise })
+      return promise
     }
-    const child = this.proc
-    const params = { sessionId, cwd: cwd || process.env.HOME || '/tmp', mcpServers }
-    const res = this.profileDir
-      ? await this._rawCall(this.canLoad ? 'session/load' : 'session/resume', params, 30_000)
-      : await this.call('session/resume', params, 30_000)
-    if (this.profileDir && child !== this.proc) throw new Error(`${this.profileLabel} ACP changed while loading the session`)
-    this.loadedSessions.set(sessionId, mcpServers.length > 0)
-    if (res?.models?.availableModels) this.availableModels = res.models.availableModels
-    return res
   }
 
   async setModel(sessionId, modelId, timeoutMs = 15_000) {

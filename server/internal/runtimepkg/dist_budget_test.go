@@ -23,7 +23,8 @@ func TestDistBudget(t *testing.T) {
 	// Watched AGY retry events, ACP step timestamps and the runtime SDK live notification add 933 compressed bytes (86 already in budget).
 	// Passive AGY/runtime-sdk TTFT monitoring and multi-tool parallel batch TTFT tracking add 729 compressed bytes.
 	// Passive AGY streaming TPS tracking and 1-to-1 transcript output_tokens enrichment add 895 compressed bytes.
-	const budget = 166_373 + 3_195 + 477 + 5_109 + 124 + 56 + 3_991 + 2_191 + 1_014 + 977 + 1_076 + 758 + 847 + 729 + 895
+	// AGY session/load deduplication, 120s load timeout, and historical replay suppression add 348 compressed bytes.
+	const budget = 166_373 + 3_195 + 477 + 5_109 + 124 + 56 + 3_991 + 2_191 + 1_014 + 977 + 1_076 + 758 + 847 + 729 + 895 + 348
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
