@@ -704,7 +704,7 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
 
   function isUltraLockHeld() {
     if (!existsSync(join(agyDir, '.persona-agy.lock'))) return false
-    const result = spawnSync('python3', ['-c', checkProfileLock, agyDir], { timeout: 3000 })
+    const result = spawnSync('python3', ['-c', checkProfileLock, agyDir], { timeout: 3000, windowsHide: true })
     return result.status !== 0
   }
 
