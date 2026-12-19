@@ -13,7 +13,6 @@ import { isResumed } from "./reconnect";
 import type { TaskBrief } from "./brief";
 import type { RuleSuggestion } from "./rule-suggestion";
 import { deleteTodo, type Todo, type TodoAsk } from "./todos";
-import { getInbox, itemPath } from "./inbox";
 import { closePanel, getPanel } from "./panel";
 import { BUILTIN_MANAGER, conversationManager, defaultManager, itemHeaders, MANAGER_HEADER, managerHeaderFor, routedConversationManager } from "./manager-choice";
 import type { ChatLine } from "./turns";
@@ -263,6 +262,11 @@ export function field(it: FeedItem, key: string): string | undefined {
   return typeof v === "string" ? v : undefined;
 }
 
+/** Whether a `message` feed card is a standalone outgoing draft (sent via /assistant/feed/{id}/send). */
+export function isOutgoingDraft(it: FeedItem): boolean {
+  return it.kind === "message" && Boolean(field(it, "chat_id") || field(it, "tool"));
+}
+
 /** `notice`: a line the hub wrote in the user's language (#4305), e.g. a routine running again once the computer and
  *  model are ready; undefined when it has no words. */
 export function feedNotice(it: FeedItem): string | undefined {
@@ -424,7 +428,18 @@ let feedRevision = 0;
 const itemRevisions = new Map<string, number>();
 const draftOwners = new WeakMap<FeedItem, string>();
 const feedKey = (item: FeedItem) => `${item.conversation}/${item.id}`;
-const currentCard = (card: FeedItem) => st.feeds[card.conversation]?.find((it) => it.id === card.id) ?? card;
+export function draftOwnerOf(card: FeedItem): string | undefined {
+  return draftOwners.get(card);
+}
+export function noteDraftOwner(card: FeedItem, owner: string) {
+  draftOwners.set(card, owner);
+}
+export function setFeedBusy(id: string, busy: boolean) {
+  set({ busy: { ...st.busy, [id]: busy } });
+}
+export function receiveFeedItems(items: FeedItem[]) {
+  received(items);
+}
 const listeners = new Set<() => void>();
 function set(patch: Partial<FeedState>, owner?: string, bindNewStarted = false) {
   const before = st.plans;
@@ -491,11 +506,6 @@ export function cardDismissed(it: FeedItem): { at: string; id: string } | undefi
   const at = field(it, "dismissed_at");
   const id = field(it, "dismissal_id");
   return at && !cardSent(it) ? { at, id: id ?? "" } : undefined;
-}
-
-/** A blank a draft leaves to fill in (a phrase in full-width lenticular brackets, {{link}}): it would go out as it is. */
-export function draftPlaceholder(text: string): string | undefined {
-  return /【[^】\n]*】|\{\{[^}\n]*\}\}/.exec(text)?.[0];
 }
 
 function received(items: FeedItem[], plans?: Record<string, TaskPlan>, owner?: string, bindNewStarted = false) {
@@ -857,82 +867,7 @@ export async function sendRouted(conversation: string, text: string): Promise<bo
   return true;
 }
 
-/**
- * "Send" on a message card: the (edited) draft goes out through the inbox, which files the item as done and records it
- * on the card (the hub sends once per card, however many taps or devices). The card shows it sent once the hub says
- * so; taps while it is on its way do nothing. A draft with a blank to fill in is not sent.
- */
-export async function sendMessage(card: FeedItem, text: string) {
-  const itemId = card.ref;
-  const latest = () => st.feeds[card.conversation]?.find((i) => i.id === card.id) ?? card;
-  // Handled elsewhere (#5095): the hub would refuse it, so nothing goes out.
-  if (!itemId || st.busy[card.id] || cardSent(latest()) || cardFiled(latest()) || cardDismissed(latest())) return;
-  const blank = draftPlaceholder(text);
-  if (blank) throw new Error(t("lib-feed.draft_blank", { blank }));
-  set({ busy: { ...st.busy, [card.id]: true } });
-  try {
-    // the item is in the inbox of the card's conversation's manager (the one its page noted), else of the one manager
-    // whose list has that id (docs/assistant/managers.md "Clients"); none: the default's
-    const listed = getInbox().items.filter((it) => it.id === itemId);
-    const manager = conversationManager(card.conversation) ?? (listed.length === 1 ? listed[0].manager : undefined);
-    await api(`${itemPath(itemId)}/reply`, { method: "POST", json: { text, card: card.id }, headers: draftHeaders(card, manager) });
-    // The hub's assistant_feed event brings the card as it recorded it; this draws it sent without waiting.
-    const now = latest();
-    if (!cardSent(now)) received([{ ...now, body: { ...now.body, sent_at: new Date().toISOString(), sent: text } }]);
-    return true;
-  } finally {
-    set({ busy: { ...st.busy, [card.id]: false } });
-  }
-}
-
-function draftHeaders(card: FeedItem, fallback?: string): Record<string, string> {
-  const owner = draftOwners.get(currentCard(card)) ?? draftOwners.get(card) ?? conversationManager(card.conversation)
-    ?? Object.values(getState().sessions).flat().find((s) => s.session_id === card.conversation)?.manager ?? fallback ?? defaultManager();
-  // Include the default explicitly: otherwise api() inserts a later assistant selection.
-  return { [MANAGER_HEADER]: owner };
-}
-
-function applyDraftReceipt(card: FeedItem, beforeBody: string | undefined, item: FeedItem, owner: string) {
-  if (JSON.stringify(currentCard(card).body) !== beforeBody) return;
-  draftOwners.set(item, owner);
-  received([item]);
-}
-
-/** Resolve only this draft on the hub. Send and dismiss share a synchronous admission guard. */
-export async function dismissMessage(card: FeedItem): Promise<string | undefined> {
-  const latest = st.feeds[card.conversation]?.find((it) => it.id === card.id) ?? card;
-  if (card.kind !== "message" || st.busy[card.id] || cardSent(latest) || cardFiled(latest) || cardDismissed(latest)) return;
-  const headers = draftHeaders(card);
-  const beforeBody = JSON.stringify(currentCard(card).body);
-  set({ busy: { ...st.busy, [card.id]: true } });
-  try {
-    const result = await api<{ item: FeedItem; dismissal_id: string }>(`/assistant/feed/${enc(card.id)}/dismiss`, {
-      method: "POST", json: { draft: field(card, "draft") ?? "" }, headers,
-    });
-    applyDraftReceipt(card, beforeBody, result.item, headers[MANAGER_HEADER]);
-    return result.dismissal_id;
-  } finally {
-    set({ busy: { ...st.busy, [card.id]: false } });
-  }
-}
-
-/** Undo names the dismissal receipt, so a newer draft or decision cannot be overwritten. */
-export async function undoDismissMessage(card: FeedItem, dismissalId: string): Promise<boolean> {
-  if (!dismissalId || st.busy[card.id]) return false;
-  const headers = draftHeaders(card);
-  const beforeBody = JSON.stringify(currentCard(card).body);
-  set({ busy: { ...st.busy, [card.id]: true } });
-  try {
-    const result = await api<{ item: FeedItem }>(`/assistant/feed/${enc(card.id)}/undo-dismiss`, {
-      method: "POST", json: { dismissal_id: dismissalId }, headers,
-    });
-    applyDraftReceipt(card, beforeBody, result.item, headers[MANAGER_HEADER]);
-    const now = currentCard(card);
-    return !cardDismissed(now) && !cardSent(now) && !cardFiled(now);
-  } finally {
-    set({ busy: { ...st.busy, [card.id]: false } });
-  }
-}
+export { dismissMessage, draftPlaceholder, sendMessage, undoDismissMessage } from "./feed-drafts";
 
 export function later(itemId: string, deferred = true) {
   set({ later: { ...st.later, [itemId]: deferred } });

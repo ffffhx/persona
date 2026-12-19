@@ -1,5 +1,7 @@
 import { useId, useState } from "react";
-import { cardDismissed, cardFiled, cardSent, dismissMessage, draftPlaceholder, field, later, sendMessage, undoDismissMessage, useFeed, type FeedItem } from "../../lib/feed";
+import { errorText } from "../../lib/api";
+import { cardDismissed, cardFiled, cardSent, field, isOutgoingDraft, later, useFeed, type FeedItem } from "../../lib/feed";
+import { dismissMessage, draftPlaceholder, sendMessage, undoDismissMessage } from "../../lib/feed-drafts";
 import { TODO_STATUS_INFO } from "../../lib/todos";
 import { clock } from "../../lib/format";
 import { Button, cx, toast } from "../../ui/atoms";
@@ -9,6 +11,30 @@ import type { ComponentType } from "react";
 import type { Todo, TodoStatus } from "../../lib/todos";
 import type { Session } from "../../lib/types";
 
+interface MessageMention {
+  id?: string;
+  name?: string;
+}
+
+function draftMentions(it: FeedItem): MessageMention[] {
+  const raw = it.body?.mentions;
+  if (!Array.isArray(raw)) return [];
+  const out: MessageMention[] = [];
+  for (const entry of raw) {
+    if (typeof entry === "string") {
+      const name = entry.trim().replace(/^@+/, "");
+      if (name) out.push({ name });
+      continue;
+    }
+    if (!entry || typeof entry !== "object") continue;
+    const o = entry as Record<string, unknown>;
+    const id = typeof o.id === "string" ? o.id.trim() : typeof o.user_id === "string" ? o.user_id.trim() : "";
+    const name = typeof o.name === "string" ? o.name.trim().replace(/^@+/, "") : "";
+    if (id || name) out.push({ ...(id ? { id } : {}), ...(name ? { name } : {}) });
+  }
+  return out;
+}
+
 export interface DraftTaskHelpers {
   useTodo: (id: string | undefined) => Todo | undefined;
   useTaskNow: (todo: Todo | undefined) => { status: TodoStatus; lead?: Session } | undefined;
@@ -17,53 +43,105 @@ export interface DraftTaskHelpers {
   openTask: (id: string) => void;
 }
 
+function sourceLabel(item: FeedItem): string | undefined {
+  const src = (field(item, "source") ?? "").toLowerCase();
+  if (src === "larkx" || src === "lark" || src === "feishu") return t("assistant-task-actions.source_lark");
+  if (src === "mail") return t("assistant-task-actions.source_mail");
+  return field(item, "account") || field(item, "source");
+}
+
 // Loaded only when a draft/history card is opened, not by the collapsed first-screen tray.
 export default function MessageDraft({ item, tasks }: { item: FeedItem; tasks: DraftTaskHelpers }) {
   const { useTodo, useTaskNow, progressOf, TaskMark, openTask } = tasks;
   const todo = useTodo(field(item, "todo_id"));
   const now = useTaskNow(todo);
+  const outgoing = isOutgoingDraft(item);
   const sent = cardSent(item);
   // handled without a reply from here: nothing left to edit or send
   const filed = cardFiled(item);
   const dismissed = cardDismissed(item);
   const resolved = !!(sent || filed || dismissed);
-  const busy = useFeed((s) => !!s.busy[item.id]);
+  const feedBusy = useFeed((s) => !!s.busy[item.id]);
+  const [acting, setActing] = useState<"send" | "dismiss" | null>(null);
+  const busy = feedBusy || acting !== null;
   const [text, setText] = useState<string | null>(null);
   const headingId = useId();
   const draft = text ?? field(item, "draft") ?? "";
   const blank = resolved ? undefined : draftPlaceholder(draft);
+  const mentions = draftMentions(item);
+  const quoteText = field(item, "text")?.trim();
+  const note = field(item, "note")?.trim();
+  const chat = field(item, "chat") || field(item, "chat_id");
+  const sender = field(item, "sender");
+  const replyTo = field(item, "reply_to");
+  const headerText = outgoing
+    ? [sourceLabel(item), sender, chat].filter((v, i, arr) => Boolean(v) && arr.indexOf(v) === i).join(" · ")
+    : [sender, chat].filter(Boolean).join(" · ");
   const dismiss = async () => {
+    if (busy) return;
+    setActing("dismiss");
     try {
       const receipt = await dismissMessage(item);
       if (!receipt) return;
-      toast(t("assistant-task-actions.dismissed_not_sent"), "ok", {
+      toast(t(outgoing ? "assistant-task-actions.discarded_not_sent" : "assistant-task-actions.dismissed_not_sent"), "ok", {
         label: t("assistant-task-actions.undo_dismiss"),
         run: () => {
           void undoDismissMessage(item, receipt).then(
             (restored) => restored && toast(t("assistant-task-actions.dismiss_undone"), "ok"),
-            (e) => toast(t("assistant-task-actions.undo_dismiss_failed", { error: String(e instanceof Error ? e.message : e) }), "error"),
+            (e) => toast(t("assistant-task-actions.undo_dismiss_failed", { error: errorText(e) }), "error"),
           );
         },
       });
     } catch (e) {
-      toast(t("assistant-task-actions.dismiss_failed", { error: String(e instanceof Error ? e.message : e) }), "error");
+      toast(t("assistant-task-actions.dismiss_failed", { error: errorText(e) }), "error");
+    } finally {
+      setActing(null);
     }
   };
   const send = async () => {
+    if (busy) return;
+    setActing("send");
     try {
-      if (await sendMessage(item, draft)) toast(t("assistant-task-actions.sent_done"), "ok");
+      if (await sendMessage(item, draft)) toast(t(outgoing ? "assistant-task-actions.outgoing_sent_done" : "assistant-task-actions.sent_done"), "ok");
     } catch (e) {
-      toast(t("assistant-task-actions.send_failed", { error: String(e instanceof Error ? e.message : e) }), "error");
+      toast(t("assistant-task-actions.send_failed", { error: errorText(e) }), "error");
+    } finally {
+      setActing(null);
     }
   };
   const status = now?.status;
+  const draftHeading = sent
+    ? t(outgoing ? "assistant-task-actions.sent_as_you" : "assistant-task-actions.replied_as_you")
+    : dismissed
+      ? t(outgoing ? "assistant-task-actions.discard_draft" : "assistant-task-actions.dismiss_draft")
+      : filed
+        ? t("assistant-task-actions.filed_title")
+        : t(outgoing ? "assistant-task-actions.outgoing_draft_title" : "assistant-task-actions.draft_from_progress");
   return (
-    <div className="flex flex-col gap-2.5 rounded-card bg-surface p-4 shadow-card" data-testid="message-card">
-      <div className="flex items-center gap-1.5 text-[12px] font-medium text-ink-2">
-        <Icon name={field(item, "source") === "mail" ? "mail" : "chat"} size={13} className="text-accent" />
-        {[field(item, "sender"), field(item, "chat")].filter(Boolean).join(" · ")}
+    <div className="flex flex-col gap-2.5 rounded-card bg-surface p-4 shadow-card" data-testid="message-card" data-outgoing-draft={outgoing ? "true" : undefined}>
+      <div className="flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-ink-2">
+        <Icon name={field(item, "source") === "mail" ? "mail" : "chat"} size={13} className="shrink-0 text-accent" />
+        <span className="min-w-0 truncate">{headerText}</span>
+        {replyTo && (
+          <span className="ml-auto shrink-0 rounded-full bg-field px-2 py-0.5 text-[11px] text-ink-2" data-testid="draft-reply-to">
+            {t("assistant-task-actions.reply_in_thread")}
+          </span>
+        )}
       </div>
-      <div className="border-l-[3px] border-accent pl-3 text-[14.5px]">{field(item, "text")}</div>
+      {mentions.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5" data-testid="draft-mentions">
+          {mentions.map((m, idx) => (
+            <span
+              key={`${m.id ?? ""}:${m.name ?? ""}:${idx}`}
+              data-testid="draft-mention"
+              className="inline-flex items-center rounded-full bg-accent-tint px-2 py-0.5 text-[11.5px] font-medium text-accent"
+            >
+              @{m.name || m.id}
+            </span>
+          ))}
+        </div>
+      )}
+      {quoteText && <div className="border-l-[3px] border-accent pl-3 text-[14.5px]">{quoteText}</div>}
       {todo && status && (
         <button type="button" onClick={() => openTask(todo.id)} className="flex items-center gap-2 rounded-control bg-field px-3 py-2 text-left text-[12.5px] hover:bg-hover">
           <TaskMark status={status} />
@@ -76,35 +154,39 @@ export default function MessageDraft({ item, tasks }: { item: FeedItem; tasks: D
       <div className={cx("flex flex-col gap-1 rounded-control p-3", sent ? "bg-green-tint" : filed || dismissed ? "bg-field" : "bg-accent-tint")}>
         <span id={headingId} className={cx("flex items-center gap-1 text-[12px] font-semibold", sent ? "text-green" : filed || dismissed ? "text-ink-2" : "text-accent")}>
           <Icon name={sent ? "check" : filed || dismissed ? "archive" : "pencil"} size={12} />
-          {sent ? t("assistant-task-actions.replied_as_you") : dismissed ? t("assistant-task-actions.dismiss_draft") : filed ? t("assistant-task-actions.filed_title") : t("assistant-task-actions.draft_from_progress")}
+          {draftHeading}
           {sent && <span className="ml-auto font-normal text-ink-3">{clock(sent.at)}</span>}
         </span>
         {!resolved ? (
           // Named by the visible heading above it; the global focus ring covers only buttons and links, so it draws its own.
           <textarea
             value={draft}
+            disabled={busy}
             onChange={(e) => setText(e.target.value)}
             aria-labelledby={headingId}
-            rows={Math.min(6, Math.max(2, draft.split("\n").length))}
-            className="-mx-1.5 resize-none rounded-control bg-transparent px-1.5 text-[14.5px] outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            rows={Math.min(8, Math.max(2, draft.split("\n").length))}
+            className="-mx-1.5 resize-none rounded-control bg-transparent px-1.5 text-[14.5px] outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
           />
         ) : (
           <div className="whitespace-pre-line text-[14.5px]">{sent ? sent.text : draft}</div>
         )}
       </div>
+      {note && !resolved && <div className="text-[12px] text-ink-2 [overflow-wrap:anywhere]" data-testid="draft-note">{note}</div>}
       {blank && <div className="text-[12px] text-red">{t("assistant-task-actions.draft_blank", { blank })}</div>}
       {filed && <div className="text-[12px] text-ink-2">{t("assistant-task-actions.filed_not_sent")}</div>}
-      {dismissed && <div className="text-[12px] text-ink-2">{t("assistant-task-actions.dismissed_not_sent")}</div>}
+      {dismissed && <div className="text-[12px] text-ink-2">{t(outgoing ? "assistant-task-actions.discarded_not_sent" : "assistant-task-actions.dismissed_not_sent")}</div>}
       {!resolved && (
         <div className="flex flex-col gap-2 sm:flex-row">
-          <Button tone="accent" busy={busy} disabled={!!blank || !draft.trim()} onClick={send} className="min-h-11 flex-1">
+          <Button tone="accent" busy={acting === "send" || (feedBusy && acting !== "dismiss")} disabled={busy || !!blank || !draft.trim()} onClick={send} className="min-h-11 flex-1">
             {t("assistant-task-actions.send")}
           </Button>
-          <Button disabled={busy} onClick={() => later(item.id)} className="min-h-11">
-            {t("assistant-task-actions.later")}
-          </Button>
-          <Button disabled={busy} onClick={dismiss} className="min-h-11">
-            {t("assistant-task-actions.dismiss_draft")}
+          {!outgoing && (
+            <Button disabled={busy} onClick={() => later(item.id)} className="min-h-11">
+              {t("assistant-task-actions.later")}
+            </Button>
+          )}
+          <Button busy={acting === "dismiss"} disabled={busy} onClick={dismiss} className="min-h-11">
+            {t(outgoing ? "assistant-task-actions.discard_draft" : "assistant-task-actions.dismiss_draft")}
           </Button>
         </div>
       )}

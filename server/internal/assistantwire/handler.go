@@ -143,17 +143,53 @@ type InteractionRaised struct {
 	Interaction proto.Interaction `json:"interaction"`
 }
 
-// MessageCard is a message the inbox's AI twin drafted a reply to, about one of the user's tasks: what the card in the
-// task's conversation shows until the item is sent or done (the app sends the draft through the inbox, by the item's
-// id).
+// MessageMention is one @-mention carried on an outgoing message draft (e.g. Feishu / larkx).
+// UnmarshalJSON accepts either {"id":"...","name":"..."} (with optional "user_id" alias) or a plain "@Name" string.
+type MessageMention struct {
+	ID   string `json:"id,omitempty"`
+	Name string `json:"name,omitempty"`
+}
+
+func (m *MessageMention) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err == nil {
+		m.ID = ""
+		m.Name = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
+		return nil
+	}
+	var obj struct {
+		ID     string `json:"id"`
+		UserID string `json:"user_id"`
+		Name   string `json:"name"`
+	}
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return err
+	}
+	m.ID = strings.TrimSpace(obj.ID)
+	if m.ID == "" {
+		m.ID = strings.TrimSpace(obj.UserID)
+	}
+	m.Name = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(obj.Name), "@"))
+	return nil
+}
+
+// MessageCard is a pending message draft in a conversation's Needs you tray: either a reply drafted by the inbox's AI
+// twin about one of the user's tasks (sent through the inbox by item id), or a standalone outgoing message draft
+// created via inbox_draft with a target chat_id / connector tool (sent through POST /api/v1/assistant/feed/{id}/send).
 type MessageCard struct {
-	TodoID  string `json:"todo_id"`
-	Source  string `json:"source"`            // lark | mail | …
-	Account string `json:"account,omitempty"` // Lark / the mail address
-	Chat    string `json:"chat"`              // the chat's name / the mail's subject
-	Sender  string `json:"sender,omitempty"`
-	Text    string `json:"text"` // the message, clipped
-	Draft   string `json:"draft"`
+	TodoID   string           `json:"todo_id,omitempty"`
+	Source   string           `json:"source"`              // larkx | lark | mail | …
+	Account  string           `json:"account,omitempty"`   // Lark / the mail address
+	Chat     string           `json:"chat"`                // the chat's name / the mail's subject
+	ChatID   string           `json:"chat_id,omitempty"`   // target chat / thread id for standalone outgoing drafts
+	ReplyTo  string           `json:"reply_to,omitempty"`  // optional message id to reply to in thread
+	Mentions []MessageMention `json:"mentions,omitempty"`  // @-mentions to include when sending
+	Tool     string           `json:"tool,omitempty"`      // connector action tool (e.g. "larkx_send")
+	ToolArgs json.RawMessage  `json:"tool_args,omitempty"` // optional extra connector tool arguments
+	Note     string           `json:"note,omitempty"`      // optional context note from the assistant
+	Sender   string           `json:"sender,omitempty"`
+	Text     string           `json:"text"` // the incoming message, clipped (empty for standalone outgoing drafts)
+	Draft    string           `json:"draft"`
 	// MessageVersion and ProgressVersion identify the source message and task
 	// progress used to produce the draft, independently of its wording.
 	MessageVersion  string `json:"message_version,omitempty"`
@@ -168,6 +204,12 @@ type MessageCard struct {
 	DismissedAt        *time.Time `json:"dismissed_at,omitempty"`
 	DismissalID        string     `json:"dismissal_id,omitempty"`
 	DismissalUpdatedAt *time.Time `json:"dismissal_updated_at,omitempty"`
+}
+
+// IsOutgoing reports whether this card is a standalone outgoing message draft (sent directly through its connector
+// action rather than replying to an existing inbox item).
+func (m MessageCard) IsOutgoing() bool {
+	return strings.TrimSpace(m.ChatID) != "" || strings.TrimSpace(m.Tool) != ""
 }
 
 // APIErrorMarkers start what Claude Code answers when the model call itself failed (an error card in the app). Both

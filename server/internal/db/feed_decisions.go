@@ -64,3 +64,17 @@ func (d *DB) ApplyFeedDecision(ctx context.Context, before FeedRow, body json.Ra
 	})
 	return changed && err == nil, err
 }
+
+// ReplaceFeedBody compares and replaces one message feed item's exact stored body (for standalone outgoing draft
+// send/dismiss/undo without a linked to-do decision row), keeping sent_at and updated_at in sync for incremental sync.
+func (d *DB) ReplaceFeedBody(ctx context.Context, before FeedRow, body json.RawMessage, at time.Time) (bool, error) {
+	tag, err := d.pool.Exec(ctx, `UPDATE assistant_feed SET body = $3,
+			sent_at = ($3::jsonb->>'sent_at')::timestamptz,
+			updated_at = $4
+		WHERE id = $1 AND kind = 'message' AND body = $2::jsonb`,
+		before.ID, []byte(before.Body), []byte(body), at)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}

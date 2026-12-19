@@ -721,6 +721,15 @@ func (h *Manager) ConnectorTool(name string) bool {
 	return h.connectors != nil && h.connectors.Offers(name)
 }
 
+// RunConnectorAction executes an owner-confirmed connector action directly (no second confirmation card), used when
+// the user explicitly clicks Send on a pending outgoing draft card in Needs you.
+func (h *Manager) RunConnectorAction(ctx context.Context, name string, args json.RawMessage) (proto.ToolResult, bool) {
+	if !h.ready(ctx) || h.connectors == nil || !h.connectors.Offers(name) {
+		return proto.ToolResult{}, false
+	}
+	return h.connectors.Run(ctx, name, args), true
+}
+
 // ToolAccess classifies every tool CallTool can dispatch, without running it. Connector reads are declared by the
 // connector; its Actions are writes. Subscription dry runs only read, while save/run can change or notify. Computer,
 // browser and iPhone control are actions for this policy even when an individual invocation only observes.
