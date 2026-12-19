@@ -279,6 +279,14 @@ export default function MessageDraft({ item, tasks }: { item: FeedItem; tasks: D
           <Icon name="chevronRight" size={13} className="text-ink-3" />
         </button>
       )}
+      {note && !resolved && (
+        <div
+          data-testid="draft-note"
+          className="max-h-48 overflow-y-auto whitespace-pre-wrap rounded-control border-l-[3px] border-line-strong bg-field px-3 py-2 text-[12.5px] leading-[19px] text-ink-2 [overflow-wrap:anywhere]"
+        >
+          {note}
+        </div>
+      )}
       {/* handled elsewhere: no longer a draft waiting on you, so not drawn like one (#5095) */}
       <div className={cx("flex flex-col gap-1 rounded-control p-3", sent ? "bg-green-tint" : filed || dismissed ? "bg-field" : "bg-accent-tint")}>
         <span id={headingId} className={cx("flex items-center gap-1 text-[12px] font-semibold", sent ? "text-green" : filed || dismissed ? "text-ink-2" : "text-accent")}>
@@ -346,7 +354,6 @@ export default function MessageDraft({ item, tasks }: { item: FeedItem; tasks: D
           })}
         </div>
       )}
-      {note && !resolved && <div className="text-[12px] text-ink-2 [overflow-wrap:anywhere]" data-testid="draft-note">{note}</div>}
       {blank && <div className="text-[12px] text-red">{t("assistant-task-actions.draft_blank", { blank })}</div>}
       {filed && <div className="text-[12px] text-ink-2">{t("assistant-task-actions.filed_not_sent")}</div>}
       {dismissed && <div className="text-[12px] text-ink-2">{t(outgoing ? "assistant-task-actions.discarded_not_sent" : "assistant-task-actions.dismissed_not_sent")}</div>}

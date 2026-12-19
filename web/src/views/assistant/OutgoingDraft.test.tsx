@@ -108,7 +108,12 @@ describe("outgoing drafts in the existing Needs you capsule", () => {
     expect(card.textContent).toContain("Release Group");
     expect(card.querySelector('[data-testid="draft-reply-to"]')?.textContent).toBe(t("assistant-task-actions.reply_in_thread"));
     expect([...card.querySelectorAll('[data-testid="draft-mention"]')].map((el) => el.textContent)).toEqual(["@Alice", "@Bob"]);
-    expect(card.querySelector('[data-testid="draft-note"]')?.textContent).toContain("ETA");
+    const noteEl = card.querySelector<HTMLElement>('[data-testid="draft-note"]')!;
+    expect(noteEl.textContent).toContain("ETA");
+    expect(noteEl.className).toContain("whitespace-pre-wrap");
+    // Context note renders above the draft editor so the user reads the original quote before reviewing the reply.
+    const textareaForOrder = card.querySelector("textarea")!;
+    expect(noteEl.compareDocumentPosition(textareaForOrder) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     // Outgoing draft offers Send and Discard (no Later), and nothing is sent before explicit click.
     const sendBtn = buttonByText(card, t("assistant-task-actions.send"))!;
@@ -247,10 +252,11 @@ describe("outgoing drafts in the existing Needs you capsule", () => {
     const { DRAFT_TEXTAREA_MAX_HEIGHT, DRAFT_TEXTAREA_MIN_HEIGHT } = await import("./MessageDraft");
     const wrappedParagraph =
       "@Alice @Bob 刚刚把评估页面的草稿高度问题修复并验证完成了，常规 3-8 行飞书草稿现在无需滚动就能一眼看完，超长草稿超过上限后才内部滚动。";
+    const multiLineNote = "回复【Alice 16:30】原话：「发版进度和草稿高度修好了吗？」\n附：已通过单测与防跳动 E2E";
     getFeedState().feeds[conversation] = [
       makeDraft({
         id: "draft-auto-height",
-        body: { ...makeDraft().body, draft: wrappedParagraph },
+        body: { ...makeDraft().body, note: multiLineNote, draft: wrappedParagraph },
       }),
     ];
 
@@ -268,8 +274,12 @@ describe("outgoing drafts in the existing Needs you capsule", () => {
       await vi.waitFor(() => expect(host.querySelector('[data-testid="message-card"] textarea')).not.toBeNull());
 
       const card = host.querySelector<HTMLElement>('[data-testid="message-card"]')!;
+      const noteEl = card.querySelector<HTMLElement>('[data-testid="draft-note"]')!;
       const textarea = card.querySelector<HTMLTextAreaElement>("textarea")!;
       const actions = card.querySelector<HTMLElement>("[data-draft-actions]")!;
+      expect(noteEl.textContent).toBe(multiLineNote);
+      expect(noteEl.className).toContain("whitespace-pre-wrap");
+      expect(noteEl.compareDocumentPosition(textarea) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(actions.className).toContain("sticky");
 
       // Initial render expands immediately to fit wrapped multi-line content without internal scrollbar.
