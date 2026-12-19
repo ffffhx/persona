@@ -26,7 +26,8 @@ func TestDistBudget(t *testing.T) {
 	// AGY session/load deduplication, 120s load timeout, and historical replay suppression add 348 compressed bytes.
 	// Bounded cached reconcileNativeCut (skipping running turns and using GetCascadeTrajectorySteps) adds 107 compressed bytes.
 	// AGY TPS thinking/streaming alignment guard (tracking hasThought and filtering silent-thinking burst bias) adds 743 compressed bytes.
-	const budget = 166_373 + 3_195 + 477 + 5_109 + 124 + 56 + 3_991 + 2_191 + 1_014 + 977 + 1_076 + 758 + 847 + 729 + 895 + 348 + 107 + 743
+	// AGY isolated ACP model discovery fallback when `agy models` fails (plus Windows console hiding and auto-update suppression) adds 1,018 compressed bytes.
+	const budget = 166_373 + 3_195 + 477 + 5_109 + 124 + 56 + 3_991 + 2_191 + 1_014 + 977 + 1_076 + 758 + 847 + 729 + 895 + 348 + 107 + 743 + 1_018
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
