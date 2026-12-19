@@ -24,7 +24,7 @@ export function runPersonaLink(command: LinkCommand, executable = personaLinkExe
   const parsed = linkArguments(command);
   if (!parsed) return Promise.resolve({ ok: false, stdout: "", stderr: "Unsupported Link command." });
   return new Promise(resolve => {
-    const child = spawn(executable, parsed.args, { shell: false, env: { ...process.env }, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(executable, parsed.args, { shell: false, windowsHide: true, env: { ...process.env }, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "", stderr = "";
     const timer = setTimeout(() => { child.kill("SIGTERM"); }, 120_000);
     child.stdout.on("data", data => { if (stdout.length < 64 * 1024) stdout += data.toString("utf8").slice(0, 64 * 1024 - stdout.length); });

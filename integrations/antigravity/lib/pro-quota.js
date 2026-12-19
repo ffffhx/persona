@@ -58,7 +58,7 @@ finally:
 
 export function writeRuntimeSnapshot(dir, identity, target, payload, label = 'Runtime') {
   const result = spawnSync('python3', ['-c', replaceSnapshot, dir, String(identity.dev), String(identity.ino), String(process.pid), target],
-    { input: JSON.stringify(payload), timeout: 3000 })
+    { input: JSON.stringify(payload), timeout: 3000, windowsHide: true })
   if (result.status === 2) return false
   if (result.status !== 0) throw new Error(`${label} runtime snapshot write failed`)
   return true

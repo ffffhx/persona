@@ -27,7 +27,7 @@ const DISPATCH_TOOL = {
 }
 
 const [command, ...args] = process.argv.slice(2)
-const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'inherit'] })
+const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true })
 child.on('error', (err) => {
   process.stderr.write(`persona mcp proxy: ${err.message}\n`)
   process.exit(1)

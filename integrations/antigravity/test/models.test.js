@@ -31,6 +31,17 @@ test('discoverModels falls back to ACP on eligibility/CLI errors but not when si
   assert.equal(fallbackSeen.length, 1)
   assert.equal(fallbackSeen[0].options.env.AGY_CLI_DISABLE_AUTO_UPDATE, 'true')
 
+  // Caller-provided AGY_CLI_DISABLE_AUTO_UPDATE overrides the default.
+  const overrideSeen = []
+  await discoverModels('agy', {
+    env: { AGY_CLI_DISABLE_AUTO_UPDATE: 'false' },
+    runner: async (_bin, _args, options) => {
+      overrideSeen.push(options)
+      return { stdout: 'gemini-future-high\tGemini Future (high)\n' }
+    },
+  })
+  assert.equal(overrideSeen[0].env.AGY_CLI_DISABLE_AUTO_UPDATE, 'false')
+
   // Signed-out errors must not trigger ACP fallback.
   let fallbackCalled = false
   await assert.rejects(

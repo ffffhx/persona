@@ -77,11 +77,13 @@ export class AgyAcpClient extends EventEmitter {
       args = ['-c', ownerExec, this.profileDir, String(identity.dev), String(identity.ino), this.recordQuotaOwner ? this.ownerToken : '', bin, ...args, '--process-per-session=false']
       bin = 'python3'
     }
+    const childEnv = { ...process.env, PATH: `${extraPath}${delimiter}${process.env.PATH || ''}`, ...this.env }
+    childEnv.AGY_CLI_DISABLE_AUTO_UPDATE ??= 'true'
     const child = spawn(bin, args, {
       windowsHide: true,
       stdio: this.profileDir ? ['pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'],
       detached: Boolean(this.profileDir),
-      env: { ...process.env, PATH: `${extraPath}${delimiter}${process.env.PATH || ''}`, ...this.env },
+      env: childEnv,
     })
     this.proc = child
     this.procPid = this.profileDir ? null : child.pid
