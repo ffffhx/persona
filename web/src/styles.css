@@ -80,8 +80,9 @@
 [data-chat-dock]:has(.assistant-action-tray[data-expanded]) > [data-chat-dock-above],
 [data-assistant-actionbar]:has(> .assistant-action-tray[data-expanded]),
 .assistant-action-tray[data-expanded] { flex-grow: 1; }
-/* a plan card's Start row, stuck to the tray's bottom edge, keeps a hairline over what scrolls under it */
-.assistant-action-tray [data-plan-actions] { box-shadow: 0 -1px 0 var(--line); }
+/* a plan or draft card's action row, stuck to the tray's bottom edge, keeps a hairline over what scrolls under it */
+.assistant-action-tray [data-plan-actions],
+.assistant-action-tray [data-draft-actions] { box-shadow: 0 -1px 0 var(--line); }
 .task-count-meter { height: var(--task-count-meter-height); }
 @media (forced-colors: active) {
   .task-count-meter { border: 1px solid CanvasText; }

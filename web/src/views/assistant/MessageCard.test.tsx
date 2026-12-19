@@ -15,6 +15,9 @@ describe("a message card", () => {
     const html = renderToStaticMarkup(<MessageDraft tasks={draftTasks} item={card()} />);
     expect(html).toContain("按任务进度起草的回复");
     expect(html).toContain("<textarea");
+    expect(html).toMatch(/<textarea[^>]*rows="4"/);
+    expect(html).toContain("min-height:96px");
+    expect(html).toContain("max-height:min(320px, calc(var(--kb-h, 100dvh) * 0.4))");
     expect(html).toContain("发送");
   });
 

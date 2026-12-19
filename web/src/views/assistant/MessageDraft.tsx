@@ -1,4 +1,4 @@
-import { Suspense, useId, useState } from "react";
+import { Suspense, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { errorText } from "../../lib/api";
 import { cardDismissed, cardFiled, cardSent, field, isOutgoingDraft, later, useFeed, type FeedItem } from "../../lib/feed";
 import { dismissMessage, draftMediaURL, draftPlaceholder, sendMessage, undoDismissMessage } from "../../lib/feed-drafts";
@@ -14,6 +14,36 @@ import type { Session } from "../../lib/types";
 import type { ViewerImage } from "../chat/ImageViewer";
 
 const LazyImageViewer = lazyPage(() => import("../chat/ImageViewer").then((m) => m.ImageViewer));
+
+/** Comfortably shows 3–4 lines (~4 × 22px + 8px vertical padding) before growing with content. */
+export const DRAFT_TEXTAREA_MIN_HEIGHT = 96;
+/** Caps auto-growth (~14 lines) so long drafts scroll internally without pushing card actions out of view. */
+export const DRAFT_TEXTAREA_MAX_HEIGHT = 320;
+const DRAFT_TEXTAREA_MAX_CSS = `min(${DRAFT_TEXTAREA_MAX_HEIGHT}px, calc(var(--kb-h, 100dvh) * 0.4))`;
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+function syncDraftTextareaHeight(el: HTMLTextAreaElement) {
+  // Hold the wrapper's current height during the 0px measurement pass so neither the
+  // tray scroller nor the chat scroller above jumps or re-clamps its scroll position.
+  const holder = el.parentElement;
+  const heldMinHeight = holder?.style.minHeight ?? "";
+  const holderHeight = holder?.getBoundingClientRect().height ?? 0;
+  if (holder && holderHeight > 0) holder.style.minHeight = `${holderHeight}px`;
+
+  const computedMax = parseFloat(getComputedStyle(el).maxHeight);
+  const maxHeight = Number.isFinite(computedMax) && computedMax > 0
+    ? Math.min(DRAFT_TEXTAREA_MAX_HEIGHT, computedMax)
+    : DRAFT_TEXTAREA_MAX_HEIGHT;
+
+  el.style.height = "0px";
+  const contentHeight = el.scrollHeight;
+  const targetHeight = Math.min(maxHeight, Math.max(DRAFT_TEXTAREA_MIN_HEIGHT, contentHeight));
+  el.style.height = `${targetHeight}px`;
+  el.style.overflowY = contentHeight > maxHeight ? "auto" : "hidden";
+
+  if (holder) holder.style.minHeight = heldMinHeight;
+}
 
 interface MessageMention {
   id?: string;
@@ -122,9 +152,43 @@ export default function MessageDraft({ item, tasks }: { item: FeedItem; tasks: D
   const [text, setText] = useState<string | null>(null);
   const [previewIdx, setPreviewIdx] = useState<number | null>(null);
   const [brokenImages, setBrokenImages] = useState<Record<number, boolean>>({});
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const headingId = useId();
   const draft = text ?? field(item, "draft") ?? "";
   const blank = resolved ? undefined : draftPlaceholder(draft);
+
+  useIsomorphicLayoutEffect(() => {
+    if (resolved) return;
+    const el = textareaRef.current;
+    if (el) syncDraftTextareaHeight(el);
+  }, [draft, resolved]);
+
+  useEffect(() => {
+    if (resolved) return;
+    const el = textareaRef.current;
+    if (!el) return;
+    let lastWidth = el.clientWidth;
+    const sync = () => {
+      const node = textareaRef.current;
+      if (node) syncDraftTextareaHeight(node);
+    };
+    const ro = typeof ResizeObserver !== "undefined"
+      ? new ResizeObserver(() => {
+          const node = textareaRef.current;
+          if (!node || node.clientWidth === lastWidth) return;
+          lastWidth = node.clientWidth;
+          syncDraftTextareaHeight(node);
+        })
+      : null;
+    ro?.observe(el);
+    window.addEventListener("resize", sync);
+    window.visualViewport?.addEventListener("resize", sync);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", sync);
+      window.visualViewport?.removeEventListener("resize", sync);
+    };
+  }, [resolved]);
   const mentions = draftMentions(item);
   const images = draftImages(item);
   const viewerImages: ViewerImage[] = images.map((img, idx) => ({
@@ -225,12 +289,14 @@ export default function MessageDraft({ item, tasks }: { item: FeedItem; tasks: D
         {!resolved ? (
           // Named by the visible heading above it; the global focus ring covers only buttons and links, so it draws its own.
           <textarea
+            ref={textareaRef}
             value={draft}
             disabled={busy}
             onChange={(e) => setText(e.target.value)}
             aria-labelledby={headingId}
-            rows={Math.min(8, Math.max(2, draft.split("\n").length))}
-            className="-mx-1.5 resize-none rounded-control bg-transparent px-1.5 text-[14.5px] outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
+            rows={Math.min(12, Math.max(4, draft.split("\n").length))}
+            style={{ minHeight: DRAFT_TEXTAREA_MIN_HEIGHT, maxHeight: DRAFT_TEXTAREA_MAX_CSS }}
+            className="-mx-1.5 resize-none rounded-control bg-transparent px-1.5 py-1 text-[14.5px] leading-[22px] outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60 [@media(pointer:coarse)]:text-[16px] [@media(pointer:coarse)]:leading-[24px]"
           />
         ) : (
           <div className="whitespace-pre-line text-[14.5px]">{sent ? sent.text : draft}</div>
@@ -285,7 +351,10 @@ export default function MessageDraft({ item, tasks }: { item: FeedItem; tasks: D
       {filed && <div className="text-[12px] text-ink-2">{t("assistant-task-actions.filed_not_sent")}</div>}
       {dismissed && <div className="text-[12px] text-ink-2">{t(outgoing ? "assistant-task-actions.discarded_not_sent" : "assistant-task-actions.dismissed_not_sent")}</div>}
       {!resolved && (
-        <div className="flex flex-col gap-2 sm:flex-row">
+        <div
+          data-draft-actions
+          className="sticky bottom-[var(--chat-sticky-bottom,0px)] z-[1] -mx-4 -mt-1 -mb-4 flex flex-wrap gap-2 rounded-b-card bg-surface px-4 pt-2 pb-4 sm:flex-nowrap"
+        >
           <Button tone="accent" busy={acting === "send" || (feedBusy && acting !== "dismiss")} disabled={busy || !!blank || (!draft.trim() && images.length === 0)} onClick={send} className="min-h-11 flex-1">
             {t("assistant-task-actions.send")}
           </Button>

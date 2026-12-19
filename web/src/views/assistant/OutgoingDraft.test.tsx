@@ -242,4 +242,74 @@ describe("outgoing drafts in the existing Needs you capsule", () => {
     });
     expect(host.querySelector('[data-testid="draft-image-broken"]')?.textContent).toContain(t("assistant-task-actions.draft_image_missing"));
   });
+
+  it("auto-sizes the draft textarea from scrollHeight on mount and edit, clamping between min and max heights", async () => {
+    const { DRAFT_TEXTAREA_MAX_HEIGHT, DRAFT_TEXTAREA_MIN_HEIGHT } = await import("./MessageDraft");
+    const wrappedParagraph =
+      "@Alice @Bob 刚刚把评估页面的草稿高度问题修复并验证完成了，常规 3-8 行飞书草稿现在无需滚动就能一眼看完，超长草稿超过上限后才内部滚动。";
+    getFeedState().feeds[conversation] = [
+      makeDraft({
+        id: "draft-auto-height",
+        body: { ...makeDraft().body, draft: wrappedParagraph },
+      }),
+    ];
+
+    let simulatedScrollHeight = 168;
+    const scrollHeightSpy = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.tagName === "TEXTAREA" ? simulatedScrollHeight : 0;
+    });
+
+    try {
+      await act(async () => {
+        root.render(<StrictMode><AssistantActionBar conversation={conversation} /></StrictMode>);
+      });
+      await act(async () => entry("needs").click());
+      await openNeedsRows();
+      await vi.waitFor(() => expect(host.querySelector('[data-testid="message-card"] textarea')).not.toBeNull());
+
+      const card = host.querySelector<HTMLElement>('[data-testid="message-card"]')!;
+      const textarea = card.querySelector<HTMLTextAreaElement>("textarea")!;
+      const actions = card.querySelector<HTMLElement>("[data-draft-actions]")!;
+      expect(actions.className).toContain("sticky");
+
+      // Initial render expands immediately to fit wrapped multi-line content without internal scrollbar.
+      expect(textarea.rows).toBeGreaterThanOrEqual(4);
+      expect(textarea.style.height).toBe("168px");
+      expect(textarea.style.overflowY).toBe("hidden");
+
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+
+      // Shortening text shrinks down cleanly but never below the 3-4 line minimum height.
+      simulatedScrollHeight = 44;
+      act(() => {
+        setter.call(textarea, "收到，马上处理");
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(textarea.style.height).toBe(`${DRAFT_TEXTAREA_MIN_HEIGHT}px`);
+      expect(textarea.style.overflowY).toBe("hidden");
+
+      // Growing text beyond the cap clamps at DRAFT_TEXTAREA_MAX_HEIGHT and enables internal scrolling.
+      simulatedScrollHeight = 520;
+      act(() => {
+        setter.call(textarea, Array.from({ length: 18 }, (_, i) => `第 ${i + 1} 行长草稿内容`).join("\n"));
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(textarea.style.height).toBe(`${DRAFT_TEXTAREA_MAX_HEIGHT}px`);
+      expect(textarea.style.overflowY).toBe("auto");
+
+      // Narrow/short viewport computed maxHeight (e.g. mobile keyboard open) is respected on resize.
+      const computedSpy = vi.spyOn(window, "getComputedStyle").mockReturnValue({ maxHeight: "200px" } as CSSStyleDeclaration);
+      try {
+        act(() => {
+          window.dispatchEvent(new Event("resize"));
+        });
+        expect(textarea.style.height).toBe("200px");
+        expect(textarea.style.overflowY).toBe("auto");
+      } finally {
+        computedSpy.mockRestore();
+      }
+    } finally {
+      scrollHeightSpy.mockRestore();
+    }
+  });
 });
