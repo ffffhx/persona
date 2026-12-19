@@ -4,18 +4,25 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 var (
-	errDraftNotFound  = errors.New("task reply card not found")
-	errDraftStale     = i18n.ErrEnglish("assistant-tasks.draft_changed")
-	errDraftDismissed = i18n.ErrEnglish("assistant-tasks.draft_dismissed")
+	errDraftNotFound        = errors.New("task reply card not found")
+	errDraftNotOutgoing     = errors.New("feed card is not a standalone outgoing draft")
+	errDraftToolUnavailable = errors.New("outgoing draft send tool is unavailable")
+	errDraftStale           = i18n.ErrEnglish("assistant-tasks.draft_changed")
+	errDraftDismissed       = i18n.ErrEnglish("assistant-tasks.draft_dismissed")
 )
 
 // cardDismissalID belongs to this card, never to every future draft for its inbox ref.
@@ -80,6 +87,45 @@ func (s *Service) draftDecisionRoutes() {
 			}
 		})
 	}
+	s.handle("POST /api/v1/assistant/feed/{id}/send", func(w http.ResponseWriter, r *http.Request) {
+		if !fullRole(r) {
+			apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot send drafts"))
+			return
+		}
+		var in struct {
+			Text string `json:"text"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
+			apierr.Write(w, http.StatusBadRequest, err)
+			return
+		}
+		text := strings.TrimSpace(in.Text)
+		if text == "" {
+			apierr.Write(w, http.StatusBadRequest, i18n.ErrEnglish("inbox-errors.text_required"))
+			return
+		}
+		if p := draftPlaceholder(text); p != "" {
+			apierr.Write(w, http.StatusBadRequest, fmt.Errorf("draft still contains placeholder %s", p))
+			return
+		}
+		item, already, err := s.sendOutgoingDraft(r.Context(), r.PathValue("id"), text)
+		switch {
+		case errors.Is(err, errDraftNotFound):
+			apierr.Write(w, http.StatusNotFound, err)
+		case errors.Is(err, errDraftNotOutgoing):
+			apierr.Write(w, http.StatusBadRequest, err)
+		case errors.Is(err, errDraftDismissed):
+			apierr.WriteBody(w, http.StatusConflict, map[string]any{"code": "task_draft_dismissed", "error": i18n.T(i18n.OfWriter(w), "assistant-tasks.draft_dismissed"), "retryable": false, "delivered": "none"})
+		case errors.Is(err, errDraftStale):
+			apierr.WriteBody(w, http.StatusConflict, map[string]any{"code": "task_draft_stale", "error": i18n.T(i18n.OfWriter(w), "assistant-tasks.draft_changed")})
+		case errors.Is(err, errDraftToolUnavailable):
+			apierr.Write(w, http.StatusServiceUnavailable, err)
+		case err != nil:
+			apierr.Write(w, http.StatusBadGateway, err)
+		default:
+			apierr.WriteJSON(w, map[string]any{"item": item, "already": already})
+		}
+	})
 }
 
 // decideDraft records only the user's decision on this immutable draft version.
@@ -87,9 +133,6 @@ func (s *Service) draftDecisionRoutes() {
 func (s *Service) decideDraft(ctx context.Context, id string, draft *string, undoID string) (FeedItem, error) {
 	s.inbox.cardSends.acquire(id) // the same lock as Send: a dismissed card cannot send from a stale page
 	defer s.inbox.cardSends.release(id)
-	if err := s.inboxReady(ctx); err != nil {
-		return FeedItem{}, err
-	}
 	for range 2 { // another manager may have committed the same decision first
 		card, err := s.feedItem(ctx, id)
 		if err != nil {
@@ -103,7 +146,13 @@ func (s *Service) decideDraft(ctx context.Context, id string, draft *string, und
 			return FeedItem{}, err
 		}
 		if b.TodoID == "" {
-			return FeedItem{}, errDraftNotFound
+			if !b.IsOutgoing() {
+				return FeedItem{}, errDraftNotFound
+			}
+			return s.decideStandaloneDraft(ctx, *card, b, draft, undoID)
+		}
+		if err := s.inboxReady(ctx); err != nil {
+			return FeedItem{}, err
 		}
 		if draft != nil && *draft != b.Draft {
 			return FeedItem{}, errDraftStale
@@ -215,4 +264,220 @@ func (s *Service) applyDraftDecision(ctx context.Context, before FeedItem, body 
 		}
 	}
 	return false, nil
+}
+
+// feedBodyStore is optional for older test stores; a configured store lacking atomic body replacement fails closed.
+type feedBodyStore interface {
+	ReplaceFeedBody(context.Context, db.FeedRow, json.RawMessage, time.Time) (bool, error)
+}
+
+func (s *Service) applyStandaloneDraftBody(ctx context.Context, before FeedItem, body json.RawMessage, at time.Time) (bool, error) {
+	if st := s.store(); st != nil {
+		bs, ok := st.(feedBodyStore)
+		if !ok {
+			return false, errNoDecisionStore
+		}
+		return bs.ReplaceFeedBody(ctx, db.FeedRow{ID: before.ID, Conversation: before.Conversation, At: before.At,
+			Kind: before.Kind, Ref: before.Ref, Body: before.Body}, body, at)
+	}
+	s.tasks.mu.Lock()
+	defer s.tasks.mu.Unlock()
+	for i, it := range s.tasks.feed[before.Conversation] {
+		if it.ID == before.ID && string(it.Body) == string(before.Body) {
+			it.Body = body
+			s.tasks.feed[before.Conversation][i] = it
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// decideStandaloneDraft handles dismiss / undo-dismiss for a standalone outgoing message draft (no linked TodoID).
+// Caller holds cardSends lock for card.ID.
+func (s *Service) decideStandaloneDraft(ctx context.Context, card FeedItem, b MessageCard, draft *string, undoID string) (FeedItem, error) {
+	if draft != nil && *draft != b.Draft {
+		return FeedItem{}, errDraftStale
+	}
+	if cardSentAt(card) != nil {
+		return FeedItem{}, errDraftStale
+	}
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(card.Body, &body); err != nil {
+		return FeedItem{}, err
+	}
+	active := cardDismissalID(card)
+	if undoID == "" && active != "" {
+		return card, nil
+	}
+	if undoID != "" && active != undoID {
+		return FeedItem{}, errDraftStale
+	}
+	at := decisionNow()
+	if undoID == "" {
+		body["dismissal_id"], _ = json.Marshal("dec_" + randomHex(8))
+		body["dismissed_at"], _ = json.Marshal(at)
+	} else {
+		delete(body, "dismissal_id")
+		delete(body, "dismissed_at")
+		if changed := cardChangedAt(card); changed != nil && !at.After(*changed) {
+			at = changed.Add(time.Microsecond)
+		}
+	}
+	body["dismissal_updated_at"], _ = json.Marshal(at)
+	raw, _ := json.Marshal(body)
+	changed, err := s.applyStandaloneDraftBody(ctx, card, raw, at)
+	if err != nil {
+		return FeedItem{}, err
+	}
+	if !changed {
+		return FeedItem{}, errDraftStale
+	}
+	card.Body = raw
+	s.event(ctx, map[string]any{"type": "assistant_feed", "conversation": card.Conversation, "item": card})
+	return card, nil
+}
+
+// sendOutgoingDraft dispatches a standalone outgoing draft card after explicit user confirmation on POST
+// /api/v1/assistant/feed/{id}/send. It shares cardSends with dismiss so send and discard can never race.
+func (s *Service) sendOutgoingDraft(ctx context.Context, id, text string) (FeedItem, bool, error) {
+	s.inbox.cardSends.acquire(id)
+	defer s.inbox.cardSends.release(id)
+	card, err := s.feedItem(ctx, id)
+	if err != nil {
+		return FeedItem{}, false, err
+	}
+	if card == nil || card.Kind != feedMessage {
+		return FeedItem{}, false, errDraftNotFound
+	}
+	var b MessageCard
+	if err := json.Unmarshal(card.Body, &b); err != nil {
+		return FeedItem{}, false, err
+	}
+	if !b.IsOutgoing() {
+		return FeedItem{}, false, errDraftNotOutgoing
+	}
+	if cardDismissalID(*card) != "" {
+		return FeedItem{}, false, errDraftDismissed
+	}
+	if cardSentAt(*card) != nil {
+		return *card, true, nil
+	}
+	toolName := outgoingDraftTool(b)
+	argsJSON, err := outgoingToolArgs(b, text)
+	if err != nil {
+		return FeedItem{}, false, err
+	}
+	sent := false
+	if s.connRun != nil && toolName != "" {
+		res, ok := s.connRun.RunConnectorAction(ctx, toolName, argsJSON)
+		if ok {
+			if res.IsError {
+				return FeedItem{}, false, errors.New(toolResultText(res))
+			}
+			sent = true
+		}
+	}
+	if !sent && b.ChatID != "" && b.Source != "" {
+		if err := s.connectorReply(ctx, b.Source, connector.InboxReply{Thread: "chat:" + b.ChatID, Text: text}, "draft:"+card.ID); err == nil {
+			sent = true
+		} else if toolName == "" {
+			return FeedItem{}, false, err
+		}
+	}
+	if !sent {
+		return FeedItem{}, false, fmt.Errorf("%w: %s", errDraftToolUnavailable, toolName)
+	}
+	now := decisionNow()
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(card.Body, &body); err != nil {
+		body = map[string]json.RawMessage{}
+	}
+	body["sent_at"], _ = json.Marshal(now)
+	body["sent"], _ = json.Marshal(text)
+	raw, _ := json.Marshal(body)
+	if changed, err := s.applyStandaloneDraftBody(ctx, *card, raw, now); err != nil || !changed {
+		s.logf("outgoing draft %s: sent externally but failed to persist sent_at (changed=%v, err=%v)", card.ID, changed, err)
+	}
+	card.Body = raw
+	s.event(ctx, map[string]any{"type": "assistant_feed", "conversation": card.Conversation, "item": *card})
+	return *card, false, nil
+}
+
+func outgoingDraftTool(b MessageCard) string {
+	if t := strings.TrimSpace(b.Tool); t != "" {
+		return t
+	}
+	switch strings.ToLower(strings.TrimSpace(b.Source)) {
+	case "", "larkx", "lark", "feishu":
+		if strings.TrimSpace(b.ChatID) != "" {
+			return "larkx_send"
+		}
+	}
+	return ""
+}
+
+func filterDraftMentions(originalDraft, finalText string, mentions []assistantwire.MessageMention) []assistantwire.MessageMention {
+	if len(mentions) == 0 {
+		return nil
+	}
+	var out []assistantwire.MessageMention
+	for _, m := range mentions {
+		if m.ID == "" && m.Name == "" {
+			continue
+		}
+		// If the user explicitly deleted "@Name" while editing the draft text, drop that mention too.
+		if m.Name != "" && strings.Contains(originalDraft, "@"+m.Name) && !strings.Contains(finalText, "@"+m.Name) {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func outgoingToolArgs(b MessageCard, text string) (json.RawMessage, error) {
+	payload := map[string]any{}
+	if len(b.ToolArgs) > 0 && string(b.ToolArgs) != "null" {
+		if err := json.Unmarshal(b.ToolArgs, &payload); err != nil {
+			return nil, fmt.Errorf("invalid draft tool_args: %w", err)
+		}
+	}
+	payload["text"] = text
+	if chatID := strings.TrimSpace(b.ChatID); chatID != "" {
+		payload["chat_id"] = chatID
+	}
+	if replyTo := strings.TrimSpace(b.ReplyTo); replyTo != "" {
+		payload["reply_to"] = replyTo
+	}
+	if mentions := filterDraftMentions(b.Draft, text, b.Mentions); len(mentions) > 0 {
+		ms := make([]map[string]string, 0, len(mentions))
+		for _, m := range mentions {
+			entry := map[string]string{}
+			if m.ID != "" {
+				entry["id"] = m.ID
+			}
+			if m.Name != "" {
+				entry["name"] = m.Name
+			}
+			if len(entry) > 0 {
+				ms = append(ms, entry)
+			}
+		}
+		if len(ms) > 0 {
+			payload["mentions"] = ms
+		}
+	}
+	return json.Marshal(payload)
+}
+
+func toolResultText(res proto.ToolResult) string {
+	var parts []string
+	for _, c := range res.Content {
+		if t := strings.TrimSpace(c.Text); t != "" {
+			parts = append(parts, t)
+		}
+	}
+	if len(parts) == 0 {
+		return "send failed"
+	}
+	return strings.Join(parts, "\n")
 }

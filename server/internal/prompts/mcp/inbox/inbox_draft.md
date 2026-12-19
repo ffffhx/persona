@@ -1,18 +1,27 @@
-Legacy inbox_suggest `reply`. Prefer inbox_suggest. Draft a reply for this conversation’s inbox item. It waits in the user's inbox; they read it and send it with one tap (you never send it yourself). `text` is the reply in the user's voice, ready to go out as it is: no blanks to fill in (【…】) — leave out what you could not find and say so in `note`; `note` is one or two sentences on what you found and where, for the user to check the draft against. For a Feishu sheet / Base item, `changes` proposes moving rows' status (ref, field and one of the values the item lists); they are made when the user sends. Call it once, at the end.
+Draft a message for the user to review and send (never auto-sent). In an inbox item's conversation, drafts its reply (prefer inbox_suggest; optional `changes` for sheet/Base rows). For a standalone outgoing draft in Needs you (e.g. Feishu via `larkx_send`), pass `chat_id` (plus optional `chat`, `source`, `mentions`, `reply_to`, `tool`). No blanks (【…】); put caveats in `note`.
 
 ```json
 {
   "type": "object",
   "required": ["text"],
   "properties": {
-    "processing_turn": {
-      "type": "string"
-    },
-    "text": {
-      "type": "string"
-    },
-    "note": {
-      "type": "string"
+    "processing_turn": { "type": "string" },
+    "text": { "type": "string" },
+    "note": { "type": "string" },
+    "chat_id": { "type": "string" },
+    "chat": { "type": "string" },
+    "source": { "type": "string" },
+    "reply_to": { "type": "string" },
+    "tool": { "type": "string" },
+    "mentions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" }
+        }
+      }
     },
     "changes": {
       "type": "array",
@@ -20,15 +29,9 @@ Legacy inbox_suggest `reply`. Prefer inbox_suggest. Draft a reply for this conve
         "type": "object",
         "required": ["ref", "field", "value"],
         "properties": {
-          "ref": {
-            "type": "string"
-          },
-          "field": {
-            "type": "string"
-          },
-          "value": {
-            "type": "string"
-          }
+          "ref": { "type": "string" },
+          "field": { "type": "string" },
+          "value": { "type": "string" }
         }
       }
     }

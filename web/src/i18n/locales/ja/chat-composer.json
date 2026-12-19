@@ -19,6 +19,8 @@
   "replaced": "入力中の内容を置き換えました",
   "undo": "元に戻す",
   "image_too_large": "{name}は大きすぎます（画像は最大8MB）",
+  "image_read_failed": "{name}を読み込めませんでした",
+  "reading_images": "画像処理中…",
   "images_only": "ここでは画像のみ送信できます",
   "file_too_large": "ファイルが大きすぎます（最大200MB）",
   "upload_failed": "アップロードできませんでした：{error}",

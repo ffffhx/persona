@@ -19,6 +19,8 @@
   "replaced": "Replaced what you were typing",
   "undo": "Undo",
   "image_too_large": "{name} is too large (images up to 8 MB)",
+  "image_read_failed": "Could not read image {name}",
+  "reading_images": "Processing image…",
   "images_only": "Only images can be sent here",
   "file_too_large": "File is too large (200 MB max)",
   "upload_failed": "Upload failed: {error}",

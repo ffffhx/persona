@@ -3,10 +3,10 @@ import { t } from "../../i18n";
 import { assistantEntries, needsYouBySupervisor, type NeedsYouItem } from "../../lib/assistant-entries";
 import { backgroundWorkLine, type BackgroundWork } from "../../lib/background-work";
 import { clearAllDoneTasks, clearDoneTasks, useDoneCleared } from "../../lib/done-cleared";
-import { useFeed, type FeedItem } from "../../lib/feed";
+import { field, isOutgoingDraft, useFeed, type FeedItem } from "../../lib/feed";
 import { mainConversationMachine } from "../../lib/feed-cache";
 import { sessionTitle } from "../../lib/format";
-import { openAgent } from "../../lib/handoff";
+import { openAgent, openTask } from "../../lib/handoff";
 import { lazyPage } from "../../lib/lazy-page";
 import { useShownManager, useLinkManager } from "../../lib/manager-choice";
 import { navigate } from "../../lib/router";
@@ -14,18 +14,21 @@ import { EDITABLE } from "../../lib/shortcuts";
 import { useStore } from "../../lib/store";
 import { stateName } from "../../lib/state-labels";
 import type { TaskCardMetadata } from "../../lib/task-cards";
+import { conciseConclusionAsk } from "../../lib/supervision";
+import { openAsk } from "../../lib/todos";
 import type { Interaction, Session } from "../../lib/types";
 import { Button, cx, IconButton } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { interactionKicker } from "../../lib/row-line";
 import { retryResultReads } from "../../lib/task-result-read";
 import { AcceptanceHistory } from "./AcceptanceHistory";
+import { ReviewConclusionSlot } from "./Brief";
 import { ParkedTaskRow } from "./ParkedTaskRow";
 import { StatusMark } from "../../ui/StatusMark";
 import { cardLine } from "../chat/dock";
 import { answeredSessions } from "./answered-lookup";
 import { conversationTitle } from "./conversations";
-import { BackgroundWorkDetail, DOCK_CAPSULE, NeedsYouRow, openKey, ProgressTaskRow, useStoreRows, useTaskLookup } from "./Tasks";
+import { BackgroundWorkDetail, DOCK_CAPSULE, isDecision, NeedsYouBody, ProgressTaskRow, useStoreRows, useTaskLookup } from "./Tasks";
 
 const TaskBoard = lazyPage(() => import("./TaskBoard").then(m => m.TaskBoard));
 const HeldPushesEntry = lazyPage(() => import("./HeldPushes").then(m => m.HeldPushesEntry));
@@ -34,6 +37,121 @@ type AssistantTray = "running" | "needs" | "done";
 const TRAY_DOT: Record<AssistantTray, string> = { running: "bg-accent", needs: "bg-attention", done: "bg-green" };
 const EMPTY_FEED: FeedItem[] = [];
 const EMPTY_CARDS: TaskCardMetadata[] = [];
+
+/** What a Needs you row says folded (#5569): its mark, the title and, under it, what it waits for, with the kind at the
+ *  end. None for the rows that are one line already (an Agent with no question, a task that only waits, a failed start). */
+function foldedRow(item: NeedsYouItem, feed?: readonly FeedItem[]): { title: string; line?: React.ReactNode; kicker: string } | undefined {
+  if (item.kind === "plan") {
+    const first = item.plan.tasks[0]?.title ?? t("assistant-tasks.plan_single");
+    return { title: item.plan.tasks.length > 1 ? t("assistant-tasks.needs_more", { title: first, count: item.plan.tasks.length - 1 }) : first, kicker: t("assistant-tasks.plan_waiting") };
+  }
+  if (item.kind === "message") {
+    const it = item.item;
+    const outgoing = isOutgoingDraft(it);
+    const title = [field(it, "sender"), field(it, "chat") || (outgoing ? field(it, "chat_id") : undefined)].filter(Boolean).join(" · ") || t("assistant-tasks.task_fallback");
+    const mentions = outgoing && Array.isArray(it.body?.mentions)
+      ? it.body.mentions.map((m) => `@${(typeof m === "string" ? m : (m as { name?: string; id?: string })?.name || (m as { id?: string })?.id || "").replace(/^@+/, "")}`).filter((s) => s.length > 1).join(" ")
+      : "";
+    return { title, line: outgoing ? [mentions, field(it, "draft") || field(it, "text")].filter(Boolean).join(" · ") : field(it, "text"), kicker: stateName("needs_you") };
+  }
+  if (item.kind === "agent") return item.asks.length ? { title: sessionTitle(item.session), line: cardLine(item.asks[0]), kicker: interactionKicker(item.asks[0]) } : undefined;
+  if (item.asks.length) return { title: item.todo.title, line: cardLine(item.asks[0]), kicker: interactionKicker(item.asks[0]) };
+  const ask = openAsk(item.todo);
+  if (isDecision(item.todo) || ask) {
+    const fallback = ask ? conciseConclusionAsk(item.todo, ask).verdict : undefined;
+    const line = ask && !isDecision(item.todo) && fallback
+      ? <ReviewConclusionSlot mode="folded" todo={item.todo} ask={ask} feed={feed} fallback={fallback} />
+      : fallback;
+    return { title: item.todo.title, line, kicker: ask?.for_briefing === true ? t("todos.ask_held") : stateName("needs_you") };
+  }
+  return undefined;
+}
+
+/** What a Needs you row's open state is kept under: its key and the round it asks, so the same task or Agent asking
+ *  again comes back folded while a row that only blinks out (hidden for a moment, then restored) keeps its state. */
+function openKey(item: NeedsYouItem): string {
+  if (item.kind === "task") return `${item.key}@${item.todo.supervision?.reviews?.at(-1)?.at || item.todo.decision_review?.review_at || openAsk(item.todo)?.asked_at || item.asks.map((ix) => ix.id).join(",")}`;
+  if (item.kind === "agent") return `${item.key}@${item.asks.map((ix) => ix.id).join(",")}`;
+  return item.key;
+}
+
+/** A Needs you row. Open the folded line to answer in place; its expanded title opens the asking Agent (or the task
+ *  for a task-level decision), while the chevron folds it again. */
+function NeedsYouRow({ item, open, onToggle }: { item: NeedsYouItem; open: boolean; onToggle: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const opened = useRef(open);
+  useEffect(() => {
+    const row = ref.current;
+    const first = open && !opened.current;
+    opened.current = open;
+    if (!first || !row) return;
+    const list = row.closest("[data-tray-list]");
+    const sidebar = row.closest<HTMLElement>("[data-sidebar-rows]");
+    let sidebarTop = sidebar?.scrollTop;
+    let trayTop = list?.scrollTop;
+    const reveal = () => {
+      if (sidebar && (sidebar.scrollTop !== sidebarTop || list?.scrollTop !== trayTop)) return;
+      row.scrollIntoView?.({ block: list && row.offsetHeight > list.clientHeight ? "start" : "nearest" });
+      sidebarTop = sidebar?.scrollTop;
+      trayTop = list?.scrollTop;
+    };
+    reveal();
+    if (typeof ResizeObserver === "undefined") return;
+    const growing = new ResizeObserver(reveal);
+    growing.observe(row);
+    const stop = window.setTimeout(() => growing.disconnect(), 1000);
+    return () => { window.clearTimeout(stop); growing.disconnect(); };
+  }, [open]);
+  const rowOrigin = item.kind === "task" ? item.todo.origin : undefined;
+  const rowFeed = useFeed((s) => (rowOrigin ? s.feeds[rowOrigin] ?? EMPTY_FEED : EMPTY_FEED));
+  const folded = foldedRow(item, rowFeed);
+  const countsOpenAttr = item.kind === "task" ? { "data-counts-open": item.countsOpen ? "true" : "false" } : {};
+  if (!folded) return <NeedsYouBody item={item} />;
+  const openTitle = item.kind === "agent" ? () => openAgent(item.session.machine_id, item.session.session_id)
+    : item.kind === "task" ? () => {
+      const ask = item.asks[0];
+      if (ask) openAgent(ask.machine_id, ask.session_id);
+      else openTask(item.todo.id, item.todo.manager);
+    } : undefined;
+  const label = <>
+    <StatusMark state="needs_you" />
+    <span className="min-w-0 flex-1">
+      <span className="block truncate font-semibold">{folded.title}</span>
+      {!open && folded.line && folded.line !== folded.kicker && <span className="block truncate text-xs text-ink-2">{folded.line}</span>}
+    </span>
+  </>;
+  const chevron = <Icon name="chevronRight" size={14} className="shrink-0 text-ink-3 transition-transform duration-150 motion-reduce:transition-none" style={{ transform: open ? "rotate(90deg)" : "none" }} />;
+  const head = open && openTitle ? (
+    <div className="flex min-w-0 items-center rounded-control px-3 py-2 text-sm">
+      <button type="button" data-needs-title onClick={openTitle} className="flex min-w-0 flex-1 items-center gap-2 text-left hover:underline">
+        {label}
+      </button>
+      <button type="button" aria-expanded={open} aria-label={t("assistant-tasks.summary_collapse")} onClick={onToggle} className="touch-hit ml-2 flex size-6 shrink-0 items-center justify-center rounded-control text-ink-3 hover:bg-hover">
+        {chevron}
+      </button>
+    </div>
+  ) : (
+    <button
+      type="button"
+      data-needs-row={open ? undefined : item.key}
+      {...countsOpenAttr}
+      aria-expanded={open}
+      onClick={onToggle}
+      className={cx("flex w-full min-w-0 items-center gap-2 rounded-control px-3 py-2 text-left text-sm hover:bg-hover", open ? "" : "bg-field")}
+    >
+      {label}
+      {!open && <span className="max-w-[40%] shrink-0 truncate text-right text-xs text-attention">{folded.kicker}</span>}
+      {chevron}
+    </button>
+  );
+  if (!open) return head;
+  return (
+    <div ref={ref} data-needs-row={item.key} data-needs-open {...countsOpenAttr} className="flex scroll-m-2 flex-col gap-1">
+      {head}
+      <NeedsYouBody item={item} nested />
+    </div>
+  );
+}
 
 /** An Agent that belongs to no task, working: one row of In progress that opens its page. */
 function RunningAgentRow({ session, activity }: { session: Session; activity?: BackgroundWork }) {

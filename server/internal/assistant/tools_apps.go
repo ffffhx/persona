@@ -699,13 +699,21 @@ func draftPlaceholder(text string) string {
 	return placeholderRE.FindString(text)
 }
 
-// toolInboxDraft gives the inbox the draft of the AI twin working in conversation self (docs/assistant/inbox.md, inboxDraft):
-// it waits on the item for the user to send.
+// toolInboxDraft gives the inbox the draft of the AI twin working in conversation self (docs/assistant/inbox.md, inboxDraft),
+// or — when chat_id or tool is provided from a non-inbox assistant conversation — queues a standalone outgoing message
+// draft card into that conversation's Needs you tray so the user can review, edit, send, or discard it.
 func (s *Service) toolInboxDraft(ctx context.Context, self string, args json.RawMessage) (string, error) {
 	var a struct {
 		Text, Note     string
 		Changes        []DocChange
-		ProcessingTurn string `json:"processing_turn"`
+		ProcessingTurn string                         `json:"processing_turn"`
+		ChatID         string                         `json:"chat_id"`
+		Chat           string                         `json:"chat"`
+		Source         string                         `json:"source"`
+		ReplyTo        string                         `json:"reply_to"`
+		Mentions       []assistantwire.MessageMention `json:"mentions"`
+		Tool           string                         `json:"tool"`
+		ToolArgs       json.RawMessage                `json:"tool_args"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil || strings.TrimSpace(a.Text) == "" {
 		return "", errors.New("text is required")
@@ -713,6 +721,20 @@ func (s *Service) toolInboxDraft(ctx context.Context, self string, args json.Raw
 	// The user sends it with one tap: a blank left to fill in (a bracketed "by what time") would go out as it is.
 	if p := draftPlaceholder(a.Text); p != "" {
 		return "", fmt.Errorf("the draft leaves %s to fill in, and it goes out as it is: leave out what you could not find (say so in note) and submit again", p)
+	}
+	if strings.TrimSpace(a.ChatID) != "" || strings.TrimSpace(a.Tool) != "" {
+		return s.toolOutgoingDraft(ctx, self, outgoingDraftIn{
+			Text:     strings.TrimSpace(a.Text),
+			Note:     clip(strings.TrimSpace(a.Note), 600),
+			ChatID:   strings.TrimSpace(a.ChatID),
+			Chat:     strings.TrimSpace(a.Chat),
+			Source:   strings.TrimSpace(a.Source),
+			ReplyTo:  strings.TrimSpace(a.ReplyTo),
+			Mentions: a.Mentions,
+			Tool:     strings.TrimSpace(a.Tool),
+			ToolArgs: a.ToolArgs,
+			Changes:  a.Changes,
+		})
 	}
 	itemID, refused, err := s.inboxDraft(ctx, self, strings.TrimSpace(a.Text), clip(strings.TrimSpace(a.Note), 600), a.Changes, a.ProcessingTurn)
 	if err != nil { // not kept: the event is back where the turn found it, so the draft can be handed in again
@@ -726,6 +748,100 @@ func (s *Service) toolInboxDraft(ctx context.Context, self string, args json.Raw
 		return "", fmt.Errorf("change %+v is not one the item lists (ref, field and one of its values)", *refused)
 	}
 	return "The draft is in the user's inbox; they will send it. You're done.", nil
+}
+
+type outgoingDraftIn struct {
+	Text, Note, ChatID, Chat, Source, ReplyTo, Tool string
+	Mentions                                        []assistantwire.MessageMention
+	ToolArgs                                        json.RawMessage
+	Changes                                         []DocChange
+}
+
+func (s *Service) toolOutgoingDraft(ctx context.Context, self string, in outgoingDraftIn) (string, error) {
+	if len(in.Changes) > 0 {
+		return "", errors.New("changes only apply to inbox document reply drafts")
+	}
+	// Inbox handling conversations only draft replies to their own inbox item.
+	s.inbox.mu.Lock()
+	isInboxAgent := self != "" && s.inbox.itemOfAgent(self) != nil
+	s.inbox.mu.Unlock()
+	if isInboxAgent {
+		return "", errors.New("inbox handling conversations cannot create standalone outgoing drafts; omit chat_id and tool")
+	}
+	source := in.Source
+	toolName := in.Tool
+	if source == "" {
+		switch {
+		case toolName == "" || strings.HasPrefix(toolName, "larkx_"):
+			source = "larkx"
+		case strings.Contains(toolName, "_"):
+			source = toolName[:strings.IndexByte(toolName, '_')]
+		default:
+			source = "chat"
+		}
+	}
+	if toolName == "" {
+		switch strings.ToLower(source) {
+		case "larkx", "lark", "feishu":
+			toolName = "larkx_send"
+		}
+	}
+	if toolName != "" && s.ext != nil {
+		known, readOnly := s.ext.ToolAccess(toolName)
+		if !s.ext.ConnectorTool(toolName) || !known || readOnly {
+			return "", fmt.Errorf("tool %q is not a sendable connector action", toolName)
+		}
+	}
+	var toolArgs json.RawMessage
+	if trimmed := bytes.TrimSpace(in.ToolArgs); len(trimmed) > 0 && string(trimmed) != "null" {
+		var obj map[string]any
+		if err := json.Unmarshal(trimmed, &obj); err != nil {
+			return "", fmt.Errorf("tool_args must be a JSON object: %v", err)
+		}
+		toolArgs = trimmed
+	}
+	var mentions []assistantwire.MessageMention
+	seen := map[string]bool{}
+	for _, m := range in.Mentions {
+		m.ID = strings.TrimSpace(m.ID)
+		m.Name = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(m.Name), "@"))
+		if m.ID == "" && m.Name == "" {
+			continue
+		}
+		key := m.ID + "\x00" + m.Name
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		mentions = append(mentions, m)
+	}
+	chat := in.Chat
+	if chat == "" {
+		chat = in.ChatID
+	}
+	conv := strings.TrimSpace(self)
+	if conv == "" {
+		conv = strings.TrimSpace(s.settings(ctx).Main)
+	}
+	if conv == "" {
+		return "", errors.New("no conversation available for outgoing draft")
+	}
+	card := MessageCard{
+		Source:   source,
+		Chat:     chat,
+		ChatID:   in.ChatID,
+		ReplyTo:  in.ReplyTo,
+		Mentions: mentions,
+		Tool:     toolName,
+		ToolArgs: toolArgs,
+		Note:     in.Note,
+		Draft:    in.Text,
+	}
+	item, err := s.appendFeed(ctx, conv, feedMessage, "", card)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("The outgoing draft (%s) is waiting in Needs you; nothing has been sent. The user can review, edit, send, or discard it from the Needs you tray above the composer.", item.ID), nil
 }
 
 // recordingsAt is what kb_get adds to calendar item kind/id (meetings or events, id as stored): the recordings matched

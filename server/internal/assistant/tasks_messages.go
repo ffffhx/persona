@@ -35,6 +35,9 @@ type draftFeedStore interface {
 func (s *Service) duplicateDismissedDraft(card FeedItem) bool {
 	var next MessageCard
 	_ = json.Unmarshal(card.Body, &next)
+	if next.TodoID == "" {
+		return false
+	}
 	for _, list := range s.tasks.feed {
 		for _, old := range list {
 			if old.Kind != feedMessage || old.Ref != card.Ref || cardDismissalID(old) == "" {
@@ -150,7 +153,7 @@ func cardSentAt(it FeedItem) *time.Time {
 func (s *Service) settleCards(ctx context.Context, items []FeedItem) {
 	var ids []string
 	for _, it := range items {
-		if it.Kind == feedMessage && cardSentAt(it) == nil && !slices.Contains(ids, it.Ref) {
+		if it.Kind == feedMessage && it.Ref != "" && cardSentAt(it) == nil && !slices.Contains(ids, it.Ref) {
 			ids = append(ids, it.Ref)
 		}
 	}
@@ -159,7 +162,7 @@ func (s *Service) settleCards(ctx context.Context, items []FeedItem) {
 	}
 	replied := s.inboxRepliedAt(ctx, ids)
 	for _, it := range items {
-		if it.Kind != feedMessage || cardSentAt(it) != nil {
+		if it.Kind != feedMessage || it.Ref == "" || cardSentAt(it) != nil {
 			continue
 		}
 		at, ok := replied[it.Ref]
@@ -183,7 +186,7 @@ func (s *Service) settleCards(ctx context.Context, items []FeedItem) {
 func (s *Service) fileCards(ctx context.Context, items []FeedItem) {
 	var ids []string
 	for _, it := range items {
-		if it.Kind == feedMessage && cardSentAt(it) == nil && !slices.Contains(ids, it.Ref) {
+		if it.Kind == feedMessage && it.Ref != "" && cardSentAt(it) == nil && !slices.Contains(ids, it.Ref) {
 			ids = append(ids, it.Ref)
 		}
 	}
@@ -193,7 +196,7 @@ func (s *Service) fileCards(ctx context.Context, items []FeedItem) {
 	filed := s.inboxFiledAt(ctx, ids)
 	for i, it := range items {
 		at, ok := filed[it.Ref]
-		if it.Kind != feedMessage || !ok || cardSentAt(it) != nil {
+		if it.Kind != feedMessage || it.Ref == "" || !ok || cardSentAt(it) != nil {
 			continue
 		}
 		var body map[string]json.RawMessage
