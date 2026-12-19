@@ -1,14 +1,91 @@
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { createAgyRuntime } from '../lib/runtime.js'
-import { mapModels } from '../lib/models.js'
+import { discoverModels, discoverModelsViaAcp, mapModels } from '../lib/models.js'
 
 const entries = ['medium', 'high', 'low'].map((level) => ({ modelId: `gemini-future-${level}`, name: `Gemini Future (${level})` }))
+
+test('discoverModels falls back to ACP on eligibility/CLI errors but not when signed out', async () => {
+  const seen = []
+  const fallbackSeen = []
+  const runner = async (bin, args, options) => {
+    seen.push({ bin, args, options })
+    const err = new Error('Command failed: agy models')
+    err.stderr = 'Error: Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location.'
+    throw err
+  }
+  const acpFallback = async (bin, options) => {
+    fallbackSeen.push({ bin, options })
+    return mapModels(entries)
+  }
+  const models = await discoverModels('agy', { env: {}, runner, acpFallback })
+  assert.equal(models.length, 3)
+  assert.equal(seen[0].options.windowsHide, true)
+  assert.equal(seen[0].options.env.AGY_CLI_DISABLE_AUTO_UPDATE, 'true')
+  assert.equal(fallbackSeen.length, 1)
+  assert.equal(fallbackSeen[0].options.env.AGY_CLI_DISABLE_AUTO_UPDATE, 'true')
+
+  // Signed-out errors must not trigger ACP fallback.
+  let fallbackCalled = false
+  await assert.rejects(
+    discoverModels('agy', {
+      env: {},
+      runner: async () => { throw new Error('Please sign in to view available models.') },
+      acpFallback: async () => { fallbackCalled = true; return mapModels(entries) },
+    }),
+    /Please sign in/,
+  )
+  assert.equal(fallbackCalled, false)
+
+  // If ACP fallback also fails, surface the primary CLI error.
+  await assert.rejects(
+    discoverModels('agy', {
+      env: {},
+      runner,
+      acpFallback: async () => { throw new Error('acp broken') },
+    }),
+    /Command failed: agy models/,
+  )
+})
+
+test('discoverModelsViaAcp probes an isolated --gemini-dir and cleans it up on exit', async () => {
+  const fakeScript = [
+    'const readline = require("node:readline");',
+    'const rl = readline.createInterface({ input: process.stdin });',
+    'rl.on("line", (line) => {',
+    '  const req = JSON.parse(line);',
+    '  if (req.id === 1) process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { protocolVersion: 1 } }) + "\\n");',
+    '  if (req.id === 2) process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 2, result: { sessionId: "s1", models: { availableModels: [{ modelId: "gemini-future-high", name: "Gemini Future (high)" }, { modelId: "gemini-future-low", name: "Gemini Future (low)" }] } } }) + "\\n");',
+    '});',
+  ].join('\n')
+  let capturedArgs
+  let capturedOpts
+  let childRef
+  const spawner = (_bin, args, options) => {
+    capturedArgs = args
+    capturedOpts = options
+    childRef = spawn(process.execPath, ['-e', fakeScript], options)
+    return childRef
+  }
+  const models = await discoverModelsViaAcp('agy', { env: {}, spawner })
+  assert.equal(models.length, 2)
+  assert.equal(models[0].id, 'gemini-future-high')
+  assert.equal(capturedArgs[0], 'acp')
+  assert.equal(capturedArgs[1], '--gemini-dir')
+  const probeDir = capturedArgs[2]
+  assert.equal(capturedOpts.windowsHide, true)
+  assert.equal(capturedOpts.env.AGY_CLI_DISABLE_AUTO_UPDATE, 'true')
+  if (childRef.exitCode === null && childRef.signalCode === null) {
+    await new Promise((resolve) => childRef.once('exit', resolve))
+  }
+  await until('probe dir cleaned up', () => !existsSync(probeDir))
+})
 
 test('native catalog preserves new IDs, defaults and only advertised thinking variants', () => {
   const models = mapModels([...entries, entries[0], { modelId: 'single', name: 'Single' }], entries[1].name)
