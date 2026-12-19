@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/prompts"
 )
@@ -54,7 +53,7 @@ func (e *Engine) commitProject(snapshot *Project, input prompts.KBProjectInput, 
 		current.Status = d.Status
 	}
 	protected := current.Tagging
-	now := time.Now().UTC()
+	now := e.now().UTC()
 	applyTags(&current.Tagging, d.Importance, int(d.Relevance), d.Tags, now)
 	if protected.fieldLocked("importance") {
 		current.Importance = protected.Importance
@@ -69,6 +68,8 @@ func (e *Engine) commitProject(snapshot *Project, input prompts.KBProjectInput, 
 		current.Keywords = kw
 	}
 	current.Dirty = false
+	current.RefreshedAt = now
+	current.RefreshedLines = s.logLineCount(current.Slug)
 	current.Updated = now
 	if strings.TrimSpace(d.Summary) != "" && !current.fieldLocked("summary") {
 		path := s.path(KindProject, current.Slug, "summary.md")

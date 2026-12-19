@@ -126,6 +126,16 @@ type Engine struct {
 	// TextDays: older messages are not written at all (365). Prune deletes such days, and anything that wrote them
 	// again (a chat's first page, a mailbox's first read, imported history) would bring them back after every prune.
 	TextDays int
+	// ProjectRefreshCooldown and ProjectRefreshBatch throttle automatic project rewrites (RefreshProjects):
+	// a project rewritten within ProjectRefreshCooldown waits unless at least ProjectRefreshBatch new timeline
+	// lines have accumulated since its last rewrite (zero: 10m and 10; negative disables).
+	ProjectRefreshCooldown time.Duration
+	ProjectRefreshBatch    int
+	// TopicRefreshCooldown and TopicRefreshBatch throttle automatic topic merges (RefreshTopics):
+	// a topic merged within TopicRefreshCooldown waits unless at least TopicRefreshBatch pending candidates
+	// have accumulated (zero: 10m and 10; negative disables).
+	TopicRefreshCooldown time.Duration
+	TopicRefreshBatch    int
 	// Selection is the selection document (selection.go) that decides what daily ingestion, the history import and
 	// pruning keep, read each time it is needed (nil result: Defaults; KeepEverything when the document cannot be
 	// read now, under which nothing is pruned). A nil func means no selection at all: everything is kept for
