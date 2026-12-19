@@ -371,30 +371,77 @@ func outcomeLogLine(o taskOutcome) string {
 }
 
 // projectOutcomesMost is how many finished todos' outcomes a new agent for a project is handed; projectContextMost
-// how many projects' backgrounds.
+// how many projects' backgrounds; projectNoteMaxRunes caps the injected project note/pinned text.
 const (
 	projectOutcomesMost = 5
 	projectContextMost  = 2
+	projectNoteMaxRunes = 5000
 )
 
+// projectNoteText returns a project's standing notes (combining pinned facts and note, deduplicated),
+// normalized and rune-safely capped at projectNoteMaxRunes.
+func projectNoteText(p *kb.Project) (text string, truncated bool) {
+	if p == nil {
+		return "", false
+	}
+	pinned := strings.TrimSpace(strings.ReplaceAll(p.Pinned, "\r\n", "\n"))
+	note := strings.TrimSpace(strings.ReplaceAll(p.Note, "\r\n", "\n"))
+	switch {
+	case pinned == "" && note == "":
+		return "", false
+	case pinned == "":
+		text = note
+	case note == "" || pinned == note:
+		text = pinned
+	default:
+		text = pinned + "\n\n" + note
+	}
+	runes := []rune(text)
+	if len(runes) <= projectNoteMaxRunes {
+		return text, false
+	}
+	return strings.TrimRight(string(runes[:projectNoteMaxRunes]), " \t\n") + "…", true
+}
+
 // projectContext is the <persona-context> a new agent working in dir on machine gets before its first prompt: each of
-// its projects' one line and latest todo outcomes (todo/project); empty when the directory is no project's or the
-// knowledge base is not open (the agent starts without it).
+// its projects' one line, standing notes, and latest todo outcomes (todo/project); empty when the directory is no
+// project's or the knowledge base is not open (the agent starts without it).
 func (s *Service) projectContext(ctx context.Context, machine, dir string) string {
-	c, _ := s.projectContextSlugs(ctx, machine, dir)
+	c, _ := s.projectContextSlugsFor(ctx, machine, dir, "")
 	return c
 }
 
 // projectContextSlugs is projectContext and the slugs of the projects dir belongs to.
 func (s *Service) projectContextSlugs(ctx context.Context, machine, dir string) (string, []string) {
-	if strings.TrimSpace(dir) == "" || s.isWorkMachine(machine) {
+	return s.projectContextSlugsFor(ctx, machine, dir, "")
+}
+
+// projectContextSlugsFor resolves projects from an explicit todo project slug (if any) plus dir on machine,
+// builds their <persona-context> blocks (including standing notes / pinned constraints), and returns the slugs.
+func (s *Service) projectContextSlugsFor(ctx context.Context, machine, dir, todoProject string) (string, []string) {
+	if s.isWorkMachine(machine) || (strings.TrimSpace(dir) == "" && strings.TrimSpace(todoProject) == "") {
 		return "", nil
 	}
 	e, err := s.kbGet(ctx)
 	if err != nil || e == nil {
 		return "", nil
 	}
-	projects := e.ProjectsForWork(machine, dir)
+	var projects []*kb.Project
+	seen := map[string]bool{}
+	if slug := strings.TrimSpace(todoProject); slug != "" {
+		if p := e.FindProject(slug); p != nil && p.Live() && p.Status != "ignored" {
+			seen[p.Slug] = true
+			projects = append(projects, p)
+		}
+	}
+	if strings.TrimSpace(dir) != "" {
+		for _, p := range e.ProjectsForWork(machine, dir) {
+			if !seen[p.Slug] {
+				seen[p.Slug] = true
+				projects = append(projects, p)
+			}
+		}
+	}
 	if len(projects) == 0 {
 		return "", nil
 	}
@@ -407,7 +454,15 @@ func (s *Service) projectContextSlugs(ctx context.Context, machine, dir string) 
 	language := answerLanguage(s.hello(ctx).Locale)
 	var blocks []string
 	for _, p := range projects {
-		d := prompts.TodoProject{Language: language, Name: contextText(oneLine(p.Name)), OneLine: contextText(oneLine(p.OneLine)), Extensions: fromExtensions[p.Slug]}
+		note, truncated := projectNoteText(p)
+		d := prompts.TodoProject{
+			Language:      language,
+			Name:          contextText(oneLine(p.Name)),
+			OneLine:       contextText(oneLine(p.OneLine)),
+			Note:          note,
+			NoteTruncated: truncated,
+			Extensions:    fromExtensions[p.Slug],
+		}
 		for _, o := range e.Store.TodoOutcomes(p.Slug, projectOutcomesMost) {
 			d.Outcomes = append(d.Outcomes, prompts.TodoProjectOutcome{When: o.When, Title: contextText(o.Title), Text: contextText(o.Text)})
 		}
@@ -425,11 +480,17 @@ func (s *Service) projectContextSlugs(ctx context.Context, machine, dir string) 
 // of the directions the work belongs to (lead: the leader conversation supervising or starting it, "" none;
 // direction_notes.go) before that; the prompt as it is without any (or when it is empty: nothing to put it before).
 func (s *Service) withProjectContext(ctx context.Context, machine, dir, lead, prompt string) string {
+	return s.withTodoProjectContext(ctx, machine, dir, lead, "", prompt)
+}
+
+// withTodoProjectContext is withProjectContext with an optional explicit todo project slug so tasks in worktrees
+// linked to a KB project also receive that project's background and standing notes.
+func (s *Service) withTodoProjectContext(ctx context.Context, machine, dir, lead, todoProject, prompt string) string {
 	if strings.TrimSpace(prompt) == "" {
 		return prompt
 	}
 	var parts []string
-	c, slugs := s.projectContextSlugs(ctx, machine, dir)
+	c, slugs := s.projectContextSlugsFor(ctx, machine, dir, todoProject)
 	if s.isWorkMachine(machine) {
 		lead = "" // a work machine's agent is told nothing of the owner's own directions either
 	} else if d := s.directionContext(ctx, lead, slugs); d != "" {

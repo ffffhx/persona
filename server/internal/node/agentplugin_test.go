@@ -89,7 +89,7 @@ func TestAgentAllowsOnlyItsOwnPersonaTools(t *testing.T) {
 	n, home := testNode(t)
 	n.dir, n.bin = personaDir(home), "/usr/local/bin/personad"
 	var want []string
-	for _, tool := range []string{"report_to_supervisor", "todo_decisions", "todo_decision_add", "todo_bind_thread", "task_plan", "task_review"} {
+	for _, tool := range []string{"report_to_supervisor", "todo_decisions", "todo_decision_add", "todo_bind_thread", "task_plan", "task_review", "kb_list", "kb_search", "kb_get"} {
 		want = append(want, "mcp__persona__"+tool, "mcp__"+compat.MCPServer+"__"+tool)
 	}
 	got := strings.Split(n.agentAllowedTools(false), ",")
@@ -102,7 +102,7 @@ func TestAgentAllowsOnlyItsOwnPersonaTools(t *testing.T) {
 		}
 	}
 	for _, asked := range []string{"dispatch_start", "dispatch_read", "phone_notify", "phone_messages_compose", "phone_calendar_create_event",
-		"mail_send", "mail_read", "iphone_do", "agent_start", "agent_send", "notify_user", "persona_settings"} {
+		"mail_send", "mail_read", "iphone_do", "agent_start", "agent_send", "notify_user", "persona_settings", "kb_update"} {
 		for _, name := range compat.MCPToolNames([]string{asked}) {
 			if slices.Contains(got, name) {
 				t.Errorf("%s is allowed: it must keep its card", name)

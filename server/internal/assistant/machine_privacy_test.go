@@ -115,7 +115,7 @@ func TestAssistantMachineAuthorization(t *testing.T) {
 	} {
 		t.Run(test.machine+"/"+test.session, func(t *testing.T) {
 			names := privacyTools(t, s, test.machine, test.session, true)
-			if got := slices.Contains(names, "kb_search"); got != test.allowed {
+			if got := slices.Contains(names, "kb_update"); got != test.allowed {
 				t.Fatalf("assistant tools=%v: %v", got, names)
 			}
 			res := privacyCall(t, s, test.machine, test.session, "lark_chats", true)

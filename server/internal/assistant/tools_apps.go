@@ -92,12 +92,7 @@ func (s *Service) toolKB(ctx context.Context, name string, args json.RawMessage)
 		if len(items) == 0 {
 			return i18n.T(s.lang(ctx), "assistant-kb_tools.list_empty"), nil
 		}
-		var b strings.Builder
-		for _, x := range items {
-			fmt.Fprintf(&b, "- %s · %s [%s 相关%d] %s %s%s\n", x.ID, x.Name, orDash(x.Importance), x.Relevance,
-				strings.Join(x.Tags, ","), x.Extra, prefix(" — ", x.OneLine))
-		}
-		return b.String(), nil
+		return formatKBListItems(items), nil
 	case "kb_get":
 		var a struct{ Kind, ID string }
 		_ = json.Unmarshal(args, &a)
@@ -209,6 +204,15 @@ func (s *Service) toolKB(ctx context.Context, name string, args json.RawMessage)
 		return out, nil
 	}
 	return "", fmt.Errorf("unknown tool %s", name)
+}
+
+func formatKBListItems(items []kb.Entry) string {
+	var b strings.Builder
+	for _, x := range items {
+		fmt.Fprintf(&b, "- %s · %s [%s 相关%d] %s %s%s\n", x.ID, x.Name, orDash(x.Importance), x.Relevance,
+			strings.Join(x.Tags, ","), x.Extra, prefix(" — ", x.OneLine))
+	}
+	return b.String()
 }
 
 func orDash(s string) string {

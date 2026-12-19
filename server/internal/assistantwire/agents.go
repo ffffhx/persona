@@ -186,7 +186,7 @@ const WorkCardTool = "persona_triage"
 // command line of the Claude Agents it starts (--allowedTools), the Paseo bridge for the Agents it creates
 // (integrations/paseo/lib/map.js OWN_TOOLS). Not the phone's tools, the connectors' or dispatch_start / dispatch_read:
 // they act outside Persona, or start and read an Agent on another computer, and still ask.
-var AgentOwnTools = []string{"report_to_supervisor", "todo_decisions", "todo_decision_add", "todo_bind_thread", "task_plan", "task_review"}
+var AgentOwnTools = []string{"report_to_supervisor", "todo_decisions", "todo_decision_add", "todo_bind_thread", "task_plan", "task_review", "kb_list", "kb_search", "kb_get"}
 
 // AgentToolNames are the manager's tools of the agents (not the assistant's conversations), its agentToolNames:
 // reporting to the supervisor and the to-do it works on (decisions, thread, repositories and their links). Each acts
