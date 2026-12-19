@@ -118,6 +118,9 @@ func RenderTodoOutcomeInput(in TodoOutcomeInput) string { return render("todo/ou
 type TodoProject struct {
 	Language      string
 	Name, OneLine string
+	// Note holds the project's standing notes / pinned constraints (already length-capped by the caller).
+	Note          string
+	NoteTruncated bool
 	Outcomes      []TodoProjectOutcome
 	// Extensions are what extensions wrote for this project (contributes.prompts project_context), each under its
 	// extension's name.
@@ -135,10 +138,10 @@ type TodoProjectOutcome struct {
 	When, Title, Text string
 }
 
-// RenderTodoProject is the block; empty when there is nothing to say (no one line, no outcomes, nothing from an
-// extension).
+// RenderTodoProject is the block; empty when there is nothing to say (no one line, no note, no outcomes, nothing from
+// an extension).
 func RenderTodoProject(p TodoProject) string {
-	if p.OneLine == "" && len(p.Outcomes) == 0 && len(p.Extensions) == 0 {
+	if p.OneLine == "" && strings.TrimSpace(p.Note) == "" && len(p.Outcomes) == 0 && len(p.Extensions) == 0 {
 		return ""
 	}
 	return render("todo/project", p)

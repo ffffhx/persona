@@ -35,6 +35,7 @@ func (s *Service) mcpTools(ctx context.Context, assistant bool) []proto.Tool {
 	if !assistant {
 		tools = append(tools, s.knowledgeFolderTools(ctx)...)
 		tools = append(tools, s.AgentTools()...)       // report_to_supervisor, todo_decisions, todo_decision_add, todo_bind_thread (agentToolNames)
+		tools = append(tools, workerKBTools()...)      // read-only kb_list, kb_search, kb_get (projects, topics, docs)
 		tools = append(tools, s.dispatchTools(ctx)...) // dispatch_start, dispatch_read, when agents.dispatch is on (dispatch.go)
 	}
 	if assistant {
@@ -160,7 +161,9 @@ func (s *Service) sessionMCPToolsChecked(ctx context.Context, machine, session s
 		return []proto.Tool{}, nil
 	}
 	tools := guestTools(s.mcpTools(ctx, assistant), allowed)
-	return slices.DeleteFunc(tools, func(t proto.Tool) bool { return isKnowledgeFolderTool(t.Name) || isHealthRecordTool(t.Name) }), nil
+	return slices.DeleteFunc(tools, func(t proto.Tool) bool {
+		return isKnowledgeFolderTool(t.Name) || isHealthRecordTool(t.Name) || (!assistant && isWorkerKBTool(t.Name))
+	}), nil
 }
 
 // guestRefuses refuses a guest conversation's call of a tool it was not given (and any call of one the hub cannot
@@ -213,6 +216,9 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 	}
 	if !assistant && isAgentTool(name) {
 		return s.agentTool(ctx, machine, session, name, args)
+	}
+	if !assistant && isWorkerKBTool(name) {
+		return s.toolWorkerKB(ctx, name, args)
 	}
 	if !assistant && name == "task_spawn" {
 		text, err := s.taskSpawn(ctx, machine, session, args)

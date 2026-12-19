@@ -344,7 +344,11 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	// The project background, and the decisions of the todo and its continuation ancestors (a task started again may
 	// have some), go before the prompt (#2820, #1618); the tab is named from the title.
 	// The direction's notes go by who follows the task up (#10623): a leader's own plan names it only in the ledger.
-	prompt = s.withProjectContext(ctx, m.ID, t.Cwd, s.taskSupervisorOf(t), s.withTodoDecisions(ctx, t.TodoID, prompt))
+	todoProject := ""
+	if todo, ok := s.todoNow(t.TodoID); ok {
+		todoProject = todo.Project
+	}
+	prompt = s.withTodoProjectContext(ctx, m.ID, t.Cwd, s.taskSupervisorOf(t), todoProject, s.withTodoDecisions(ctx, t.TodoID, prompt))
 	prompt, err = s.withStandingAuthorizations(ctx, m.ID, t.Cwd, prompt)
 	if err != nil {
 		return "", "", err
