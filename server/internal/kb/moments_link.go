@@ -250,7 +250,12 @@ func (e *Engine) projectMomentsForPrompt(p *Project, n int) []prompts.KBMoment {
 			list = append(list, pm{m, x.Note})
 		}
 	}
-	sort.SliceStable(list, func(i, j int) bool { return list[i].m.CommentCount > list[j].m.CommentCount })
+	sort.SliceStable(list, func(i, j int) bool {
+		if list[i].m.CommentCount != list[j].m.CommentCount {
+			return list[i].m.CommentCount > list[j].m.CommentCount
+		}
+		return list[i].m.ID < list[j].m.ID
+	})
 	var out []prompts.KBMoment
 	for i := 0; i < len(list) && i < n; i++ {
 		out = append(out, momentForPrompt(list[i].m, list[i].note, 400, e.Store.Zone()))

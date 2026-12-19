@@ -278,7 +278,7 @@ func (e *Engine) knownProjects() []prompts.KnownProject {
 		}
 		// With its one line: names alone made the model start a second project for the same work under the name
 		// of the group it was reading (2026-11-01, two work groups about the same project).
-		out = append(out, prompts.KnownProject{Name: p.Name, Aliases: p.Aliases, OneLine: p.OneLine, Pinned: p.Pinned})
+		out = append(out, prompts.KnownProject{Name: p.Name, Aliases: sortedStrings(p.Aliases), OneLine: p.OneLine, Pinned: p.Pinned})
 	}
 	return out
 }

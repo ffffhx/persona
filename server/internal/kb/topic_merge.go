@@ -23,7 +23,58 @@ const (
 	mergeBatch = 40 // candidates per call
 	// A topic past maxTopicPoints+mergeSlack points (the model was asked to keep under maxTopicPoints) loses its oldest.
 	mergeSlack = 50
+	// topicRefreshCooldown is the default minimum wait between two automatic merges of the same topic,
+	// unless at least topicRefreshBatch pending candidates have accumulated.
+	topicRefreshCooldown = 10 * time.Minute
+	topicRefreshBatch    = 10
 )
+
+func (e *Engine) topicRefreshCooldown() time.Duration {
+	if e.TopicRefreshCooldown < 0 {
+		return 0
+	}
+	if e.TopicRefreshCooldown > 0 {
+		return e.TopicRefreshCooldown
+	}
+	return topicRefreshCooldown
+}
+
+func (e *Engine) topicRefreshBatch() int {
+	if e.TopicRefreshBatch < 0 {
+		return 0
+	}
+	if e.TopicRefreshBatch > 0 {
+		return e.TopicRefreshBatch
+	}
+	return topicRefreshBatch
+}
+
+// topicRefreshDue reports whether a dirty topic is eligible for an automatic merge at now:
+// never merged before, past its cooldown window, or accumulated at least topicRefreshBatch pending candidates.
+func (e *Engine) topicRefreshDue(t *Topic, now time.Time) bool {
+	cooldown := e.topicRefreshCooldown()
+	if cooldown <= 0 || t.MergedAt.IsZero() || now.Sub(t.MergedAt) >= cooldown {
+		return true
+	}
+	if batch := e.topicRefreshBatch(); batch > 0 {
+		pending := t.Pending
+		if pending == 0 && t.Dirty {
+			e.Store.topicMu.Lock()
+			f, err := e.Store.topicFile(t.Slug)
+			e.Store.topicMu.Unlock()
+			if err == nil {
+				pending = len(f.Pending)
+				if pending == 0 {
+					return true // no candidates left: let mergeTopic clear the stale Dirty flag without a model call
+				}
+			}
+		}
+		if pending >= batch {
+			return true
+		}
+	}
+	return false
+}
 
 type mergeOp struct {
 	Op   string          `json:"op"` // add | update | drop
@@ -41,18 +92,56 @@ type mergeDigest struct {
 }
 
 // RefreshTopics merges the candidates of at most max topics, those waiting longest first, topicWorkers at a time; how
-// many merges it tried, failed ones included. A topic whose merge failed (or panicked) waits (retryWait) like a project
-// whose rewrite failed; a paused connection or no model starts no more. Only the knowledge base loop calls it.
+// many merges it tried, failed ones included. A topic merged recently waits through its automatic cooldown
+// (topicRefreshCooldown) unless enough pending candidates accumulate (topicRefreshBatch); its Dirty flag and pending
+// candidates stay persisted so nothing is lost across runs or restarts. A topic whose merge failed (or panicked) waits
+// (retryWait) like a project whose rewrite failed; a paused connection or no model starts no more. Only the knowledge
+// base loop calls it.
 func (e *Engine) RefreshTopics(ctx context.Context, max int) int {
+	return e.refreshTopics(ctx, max, true)
+}
+
+// RefreshTopicsNow merges the pending candidates of up to max dirty topics immediately, bypassing automatic cooldown
+// and failure backoff.
+func (e *Engine) RefreshTopicsNow(ctx context.Context, max int) int {
+	return e.refreshTopics(ctx, max, false)
+}
+
+// RefreshTopicNow merges one topic's pending candidates immediately, bypassing automatic cooldown and failure backoff.
+func (e *Engine) RefreshTopicNow(ctx context.Context, slug string) error {
+	if e.Store.ReadOnly() {
+		return ErrReadOnly
+	}
+	if e.Model == nil || !e.topicsOn() {
+		return nil
+	}
+	if _, ok := e.Store.Topic(slug); !ok {
+		return ErrNotFound
+	}
+	if err := e.mergeTopic(ctx, slug); err != nil {
+		return err
+	}
+	e.retries().topics.clear(KindTopic + "/" + slug)
+	return nil
+}
+
+func (e *Engine) refreshTopics(ctx context.Context, max int, throttle bool) int {
 	if e.Model == nil || !e.topicsOn() || e.Store.ReadOnly() {
 		return 0
 	}
-	now := time.Now()
+	now := e.now()
 	var dirty []*Topic
 	for _, t := range e.Store.Topics() {
-		if t.Dirty && !e.retries().topics.waits(KindTopic+"/"+t.Slug, "", now) {
-			dirty = append(dirty, t)
+		if !t.Dirty {
+			continue
 		}
+		if throttle && e.retries().topics.waits(KindTopic+"/"+t.Slug, "", now) {
+			continue
+		}
+		if throttle && !e.topicRefreshDue(t, now) {
+			continue
+		}
+		dirty = append(dirty, t)
 	}
 	sort.SliceStable(dirty, func(i, j int) bool { return dirty[i].Updated.Before(dirty[j].Updated) })
 	dirty = dirty[:min(len(dirty), max)]
@@ -107,7 +196,7 @@ func (e *Engine) mergeTopic(ctx context.Context, slug string) error {
 		c.ID = fmt.Sprintf("c%d", i+1)
 		cands[i] = c
 	}
-	in := prompts.KBTopicMergeInput{Name: t.Name, Aliases: t.Aliases, Note: t.Note, Pinned: t.Pinned, Points: f.Points, Candidates: cands}
+	in := prompts.KBTopicMergeInput{Name: t.Name, Aliases: sortedStrings(t.Aliases), Note: t.Note, Pinned: t.Pinned, Points: f.Points, Candidates: cands}
 	var d mergeDigest
 	cctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
@@ -133,7 +222,8 @@ func (e *Engine) mergeTopic(ctx context.Context, slug string) error {
 	if note := oneLine(d.Note); note != "" {
 		t.Note = note // putEntity keeps a note the user wrote
 	}
-	now := time.Now().UTC()
+	now := e.now().UTC()
+	t.MergedAt = now
 	if err := s.writeTopic(t, f, now); err != nil {
 		return err
 	}

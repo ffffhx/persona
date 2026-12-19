@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Forgotten names removed entities so callers can delete their index rows too.
@@ -154,6 +155,8 @@ func (e *Engine) ForgetSource(source string, archiveSources ...string) (Forgotte
 			continue
 		}
 		p.Dirty = true
+		p.RefreshedAt = time.Time{}
+		p.RefreshedLines = 0
 		if err := e.Store.putEntity(KindProject, p.Slug, p, &p.Tagging, true); err != nil {
 			return out, err
 		}

@@ -112,21 +112,97 @@ type projectDigest struct {
 	Keywords   []string   `json:"keywords"`
 }
 
+const (
+	// projectRefreshCooldown is the default minimum wait between two automatic rewrites of the same project,
+	// unless at least projectRefreshBatch new timeline lines have accumulated since the last rewrite.
+	projectRefreshCooldown = 10 * time.Minute
+	projectRefreshBatch    = 10
+)
+
+func (e *Engine) projectRefreshCooldown() time.Duration {
+	if e.ProjectRefreshCooldown < 0 {
+		return 0
+	}
+	if e.ProjectRefreshCooldown > 0 {
+		return e.ProjectRefreshCooldown
+	}
+	return projectRefreshCooldown
+}
+
+func (e *Engine) projectRefreshBatch() int {
+	if e.ProjectRefreshBatch < 0 {
+		return 0
+	}
+	if e.ProjectRefreshBatch > 0 {
+		return e.ProjectRefreshBatch
+	}
+	return projectRefreshBatch
+}
+
+// projectRefreshDue reports whether a dirty project is eligible for an automatic rewrite at now:
+// never refreshed before, past its cooldown window, or accumulated at least projectRefreshBatch new log lines.
+func (e *Engine) projectRefreshDue(p *Project, now time.Time) bool {
+	cooldown := e.projectRefreshCooldown()
+	if cooldown <= 0 || p.RefreshedAt.IsZero() || now.Sub(p.RefreshedAt) >= cooldown {
+		return true
+	}
+	if batch := e.projectRefreshBatch(); batch > 0 {
+		if e.Store.logLineCount(p.Slug)-p.RefreshedLines >= batch {
+			return true
+		}
+	}
+	return false
+}
+
 // RefreshProjects rewrites the summaries of projects with news, at most max model calls per run, failed ones included
-// (they cost a call as much as the others; a project gone meanwhile costs none); it returns how many it rewrote. A project whose rewrite failed waits like a chat
-// whose compression failed (retryWait), so a model that keeps failing (2026-11-08: a model name the endpoint did not
-// serve, 404 every two minutes) does not cost a call and a log line every round. Only the knowledge base loop calls it.
+// (they cost a call as much as the others; a project gone meanwhile costs none); it returns how many it rewrote. A
+// project recently rewritten waits through its automatic cooldown (projectRefreshCooldown) unless enough new timeline
+// lines accumulate (projectRefreshBatch); its Dirty flag stays set so nothing is lost across runs or restarts. A
+// project whose rewrite failed waits like a chat whose compression failed (retryWait), so a model that keeps failing
+// (2026-11-08: a model name the endpoint did not serve, 404 every two minutes) does not cost a call and a log line
+// every round. Only the knowledge base loop calls it.
 func (e *Engine) RefreshProjects(ctx context.Context, max int) int {
+	return e.refreshProjects(ctx, max, true)
+}
+
+// RefreshProjectsNow rewrites up to max dirty projects immediately, bypassing automatic cooldown and failure backoff.
+func (e *Engine) RefreshProjectsNow(ctx context.Context, max int) int {
+	return e.refreshProjects(ctx, max, false)
+}
+
+// RefreshProjectNow rewrites one project immediately, bypassing automatic cooldown and failure backoff.
+func (e *Engine) RefreshProjectNow(ctx context.Context, slug string) error {
+	if e.Store.ReadOnly() {
+		return ErrReadOnly
+	}
+	if e.Model == nil {
+		return nil
+	}
+	p, ok := e.Store.Project(slug)
+	if !ok {
+		return ErrNotFound
+	}
+	_, err := e.refreshProjectCall(ctx, p)
+	if err == nil {
+		e.retries().projects.clear(p.Slug)
+	}
+	return err
+}
+
+func (e *Engine) refreshProjects(ctx context.Context, max int, throttle bool) int {
 	if e.Model == nil {
 		return 0
 	}
-	now := time.Now()
+	now := e.now()
 	var dirty []*Project
 	live := map[string]bool{}
 	for _, p := range e.Store.Projects() {
 		if p.Dirty && p.Status != "ignored" && p.Live() {
 			live[p.Slug] = true
-			if e.retries().projects.waits(p.Slug, "", now) {
+			if throttle && e.retries().projects.waits(p.Slug, "", now) {
+				continue
+			}
+			if throttle && !e.projectRefreshDue(p, now) {
 				continue
 			}
 			dirty = append(dirty, p)
@@ -182,7 +258,7 @@ func (e *Engine) refreshProjectCall(ctx context.Context, p *Project) (called boo
 }
 
 func (e *Engine) projectInput(p *Project) prompts.KBProjectInput {
-	in := prompts.KBProjectInput{Pinned: p.Pinned, Name: p.Name, Kind: p.Kind, Aliases: p.Aliases, Tags: e.TopTags(40),
+	in := prompts.KBProjectInput{Pinned: p.Pinned, Name: p.Name, Kind: p.Kind, Aliases: sortedStrings(p.Aliases), Tags: e.TopTags(40),
 		Summary: e.Store.Summary(KindProject, p.Slug), Log: e.Store.Log(p.Slug, 40)}
 	for i, cid := range p.Chats {
 		if i >= 8 {
@@ -201,6 +277,7 @@ func (e *Engine) projectInput(p *Project) prompts.KBProjectInput {
 		}
 		in.Chats = append(in.Chats, pc)
 	}
+	sort.Slice(in.Chats, func(i, j int) bool { return in.Chats[i].ID < in.Chats[j].ID })
 	in.Moments = e.projectMomentsForPrompt(p, 5)
 	return in
 }

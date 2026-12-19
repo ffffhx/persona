@@ -53,9 +53,12 @@ type Topic struct {
 	Aliases []string `json:"aliases,omitempty"`
 	Points  int      `json:"points"` // how many points points.json holds
 	// Projects and Chats: the entries the points came from (most points first), shown as the topic's links.
-	Projects []string  `json:"projects,omitempty"`
-	Chats    []string  `json:"chats,omitempty"`
-	Dirty    bool      `json:"dirty,omitempty"` // has candidates not merged yet
+	Projects []string `json:"projects,omitempty"`
+	Chats    []string `json:"chats,omitempty"`
+	Dirty    bool     `json:"dirty,omitempty"` // has candidates not merged yet
+	// Pending and MergedAt support RefreshTopics' automatic cooldown and batch high-water mark (topic_merge.go).
+	Pending  int       `json:"pending,omitempty"`
+	MergedAt time.Time `json:"merged_at,omitzero"`
 	Created  time.Time `json:"created"`
 	Updated  time.Time `json:"updated"`
 	Tagging
@@ -123,6 +126,7 @@ func (s *Store) writeTopic(t *Topic, f topicFile, now time.Time) error {
 		return err
 	}
 	t.Points = len(f.Points)
+	t.Pending = len(f.Pending)
 	t.Projects, t.Chats = topicLinks(f.Points)
 	t.Dirty = len(f.Pending) > 0
 	t.Updated = now

@@ -139,9 +139,13 @@ type Project struct {
 	Moments  []ProjectMoment `json:"moments,omitempty"`
 	Merge    *ProjectMerge   `json:"merge,omitempty"` // merged projects: what the merge gave MergedInto, for unmerge
 	Dirty    bool            `json:"dirty,omitempty"` // has news its summary does not reflect yet
-	OneLine  string          `json:"one_line,omitempty"`
-	Created  time.Time       `json:"created"`
-	Updated  time.Time       `json:"updated"`
+	// Refresh state: when the summary was last rewritten and how many timeline lines existed then
+	// (project_refresh.go cooldown and batch high-water mark).
+	RefreshedAt    time.Time `json:"refreshed_at,omitzero"`
+	RefreshedLines int       `json:"refreshed_lines,omitempty"`
+	OneLine        string    `json:"one_line,omitempty"`
+	Created        time.Time `json:"created"`
+	Updated        time.Time `json:"updated"`
 	Tagging
 }
 
@@ -507,6 +511,16 @@ func (s *Store) AppendLog(slug string, at time.Time, source, line string) (err e
 		fmt.Sprintf("- %s · %s · %s\n", at.In(zone).Format("2006-01-02 15:04"), source, oneLine(line)))
 }
 
+// logLineCount returns how many "- " timeline lines a project's log.md currently holds.
+func (s *Store) logLineCount(slug string) int {
+	n := 0
+	s.scanLog(slug, func([]byte) bool {
+		n++
+		return true
+	})
+	return n
+}
+
 // Log returns the last n lines of a project's timeline, oldest first: nil when it has none; empty when n <= 0 and it
 // has one.
 func (s *Store) Log(slug string, n int) []string {
@@ -795,6 +809,16 @@ func (s *Store) PruneBySource(now time.Time, textDays int, attachmentDays func(s
 }
 
 func oneLine(s string) string { return clip(strings.Join(strings.Fields(s), " "), 200) }
+
+// sortedStrings returns a lexicographically sorted copy of list so prompt prefixes do not jitter on insertion order.
+func sortedStrings(list []string) []string {
+	if len(list) == 0 {
+		return nil
+	}
+	out := slices.Clone(list)
+	sort.Strings(out)
+	return out
+}
 
 // addUnique appends v to list unless it is there already.
 func addUnique(list []string, v ...string) []string {

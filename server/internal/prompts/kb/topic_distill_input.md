@@ -1,3 +1,7 @@
+# 已有主题
+{{range .Topics}}- {{.Name}}{{with .Aliases}}（{{join . "、"}}）{{end}}{{with .Note}}：{{.}}{{end}}
+{{else}}（还没有）
+{{end}}
 {{if .Project}}项目：{{.Name}}{{with .Goal}}
 目标：{{.}}{{end}}
 
@@ -7,8 +11,4 @@
 
 # 压缩上下文
 {{.Summary}}
-{{end}}
-# 已有主题
-{{range .Topics}}- {{.Name}}{{with .Aliases}}（{{join . "、"}}）{{end}}{{with .Note}}：{{.}}{{end}}
-{{else}}（还没有）
 {{end}}
