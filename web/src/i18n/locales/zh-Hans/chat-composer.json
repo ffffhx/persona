@@ -19,6 +19,8 @@
   "replaced": "已替换输入框里的内容",
   "undo": "撤销",
   "image_too_large": "{name} 太大了（图片最多 8 MB）",
+  "image_read_failed": "无法读取图片 {name}",
+  "reading_images": "正在处理图片…",
   "images_only": "这里只能发图片",
   "file_too_large": "文件太大（最多 200 MB）",
   "upload_failed": "上传失败：{error}",

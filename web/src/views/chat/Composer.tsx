@@ -290,18 +290,29 @@ export const Composer = memo(function Composer({
   useEffect(() => registerComposer(handle), [handle]);
 
   const quote = quotes.length > 0;
-  // the pictures in the box right now and the conversation shown, read by the cleanups and by a send that finishes
-  // after the box moved on: their object URLs are freed when they leave the box without being sent
   const attsNow = useRef(atts);
   attsNow.current = atts;
   // pictures being read for this box, counted against MAX_IMAGES before they land
-  const reading = useRef(0);
-  const roomForImage = () => attsNow.current.length + reading.current < MAX_IMAGES;
-  // appends at once to the ref as well, so a second paste or draft image in the same tick sees it
+  const pendingReads = useRef(new Set<Promise<void>>());
+  const [readingImages, setReadingImages] = useState(0);
+  const submittingReads = useRef(false);
+  const boxEpoch = useRef(0);
+  const roomForImage = () => attsNow.current.length + pendingReads.current.size < MAX_IMAGES;
   const appendImage = (a: Attachment) => {
     attsNow.current = [...attsNow.current, a];
     setAtts((cur) => [...cur, a]);
   };
+  const removeImages = (ids: ReadonlySet<string>) => {
+    if (!ids.size) return;
+    attsNow.current = attsNow.current.filter((a) => !ids.has(a.id));
+    setAtts((cur) => cur.filter((a) => !ids.has(a.id)));
+  };
+  const drainReads = async (epoch: number) => {
+    while (pendingReads.current.size && boxEpoch.current === epoch && mounted.current) {
+      await Promise.all([...pendingReads.current]);
+    }
+  };
+  const sameBox = (epoch: number, key = draftKey) => mounted.current && boxEpoch.current === epoch && keyNow.current === key;
   // one word for the pictures turned away in the same tick (a paste of several, a burst of draft images)
   const refusing = useRef(false);
   const refuseImages = () => {
@@ -323,9 +334,14 @@ export const Composer = memo(function Composer({
 
   // a different conversation: its own draft
   useEffect(() => {
+    boxEpoch.current++;
+    setReadingImages(0);
+    pendingReads.current.clear();
+    submittingReads.current = false;
     setDraft(restoreSkills(storedValue(`draft:${draftKey}`) ?? ""));
     setPlusOpen(false);
     releaseAttachments(attsNow.current);
+    attsNow.current = [];
     setAtts([]);
     // not on a touch screen alone: there the focus brings the keyboard up over the conversation just opened
     if (autoFocus && hasFinePointer()) setTimeout(focusInput, 0);
@@ -556,6 +572,10 @@ export const Composer = memo(function Composer({
   const cancelEdit = () => {
     const edit = editNow.current;
     if (!edit) return;
+    boxEpoch.current++;
+    setReadingImages(0);
+    pendingReads.current.clear();
+    submittingReads.current = false;
     setDraft("");
     draftNow.current = "";
     unsaved.current = null;
@@ -572,7 +592,7 @@ export const Composer = memo(function Composer({
   const editBox = (): EditLastBox => ({
     offered: Boolean(onEditLastMessage),
     busy: Boolean(working || needsYou || disabled || blocked || loadingDraft),
-    holds: Boolean(draft || atts.length || files.length || reading.current || contexts.length || quotes.length),
+    holds: Boolean(draft || atts.length || files.length || pendingReads.current.size || contexts.length || quotes.length),
     menu: Boolean(slashOpen || mOpen || history.searching || document.querySelector("[role=dialog],[role=menu]")),
   });
 
@@ -679,10 +699,13 @@ export const Composer = memo(function Composer({
 
   const addFiles = async (picked: FileList | File[]) => {
     if (disabled) return;
+    const targetKey = draftKey;
+    const epoch = boxEpoch.current;
     // at most MAX_IMAGES pictures a message, as on the phone: the ones past it are turned away with a word
     // (the count takes in pictures still being read by an earlier paste or drop)
     let refused = false;
     const others: File[] = [];
+    const tasks: Promise<void>[] = [];
     for (const f of Array.from(picked)) {
       if (f.type.startsWith("image/")) {
         if (!roomForImage()) {
@@ -693,16 +716,22 @@ export const Composer = memo(function Composer({
           toast(t("chat-composer.image_too_large", { name: f.name }), "error");
           continue;
         }
-        reading.current++;
-        let a: Attachment;
-        try {
-          a = await readImage(f);
-        } finally {
-          reading.current--;
-        }
-        // read after the box closed or moved to another conversation: freed, not put into that one
-        if (mounted.current && keyNow.current === draftKey) appendImage(a);
-        else releaseAttachments([a]);
+        let task!: Promise<void>;
+        task = (async () => {
+          try {
+            const a = await readImage(f);
+            if (sameBox(epoch, targetKey)) appendImage(a);
+            else releaseAttachments([a]);
+          } catch {
+            if (sameBox(epoch, targetKey)) toast(t("chat-composer.image_read_failed", { name: f.name || "image.png" }), "error");
+          } finally {
+            pendingReads.current.delete(task);
+            if (boxEpoch.current === epoch) setReadingImages(pendingReads.current.size);
+          }
+        })();
+        pendingReads.current.add(task);
+        setReadingImages(pendingReads.current.size);
+        tasks.push(task);
       } else if (machineId) {
         others.push(f);
       } else {
@@ -716,13 +745,14 @@ export const Composer = memo(function Composer({
       if (r.tooMany) toast(t("chat-composer.too_many_files", { max: MAX_FILES }), "error");
       if (r.tooBig.length) toast(t("chat-composer.file_too_large"), "error");
     }
+    if (tasks.length) await Promise.all(tasks);
   };
 
-  const canSend = (draft.trim().length > 0 || atts.length > 0 || filesReady || contexts.length > 0 || quote) && !uploading && !disabled && !loadingDraft;
+  const canSend = (draft.trim().length > 0 || atts.length > 0 || filesReady || contexts.length > 0 || quote) && !uploading && readingImages === 0 && !disabled && !loadingDraft;
   // Claude's suggested next message (iOS SuggestionPill): while the box is empty and the agent waits for a message
   // (not working, not on a card); a tap fills it
   // in, "Send now" sends it as it is (the node drops it once the agent works again)
-  const pill = suggestion && suggestion !== sentPill && !editingLast && !blocked && !draft && !atts.length && !contexts.length && !quote && !working && !needsYou && !disabled ? suggestion : null;
+  const pill = suggestion && suggestion !== sentPill && !editingLast && !blocked && !draft && !atts.length && readingImages === 0 && !contexts.length && !quote && !working && !needsYou && !disabled ? suggestion : null;
   const fillSuggestion = (text: string) => {
     setDraft(text);
     setDismissed(true);
@@ -734,17 +764,29 @@ export const Composer = memo(function Composer({
       el.setSelectionRange(text.length, text.length);
     });
   };
-  const typed = Boolean(draft.trim() || atts.length || files.length || contexts.length || quote);
+  const typed = Boolean(draft.trim() || atts.length || readingImages > 0 || files.length || contexts.length || quote);
   // the round button is Stop while the agent works and nothing is typed; with something typed Send queues it and a
   // second Stop sits left of voice (cindy's mainSlotIsStop / showSecondaryStop)
   const showStop = working && !typed && onStop;
   const secondStop = Boolean(working && typed && onStop && !blocked);
   const queues = Boolean(working || needsYou);
   // an empty box and an idle agent: voice takes the send button's place (it would be off anyway), as on iOS
-  const roundVoice = voice?.mode === "start" && !canSend && !showStop && !blocked && !disabled;
+  const roundVoice = voice?.mode === "start" && !canSend && readingImages === 0 && !showStop && !blocked && !disabled;
 
-  const submit = async (text = draft) => {
-    if (!canWriteDraft()) return;
+  const submit = async (explicitText?: string) => {
+    if (!canWriteDraft() || disabled || blocked || loadingDraft) return;
+    const epoch = boxEpoch.current;
+    if (pendingReads.current.size > 0) {
+      if (submittingReads.current) return;
+      submittingReads.current = true;
+      try {
+        await drainReads(epoch);
+      } finally {
+        submittingReads.current = false;
+      }
+      if (!canWriteDraft() || !sameBox(epoch)) return;
+    }
+    const text = explicitText ?? draftNow.current;
     const refs = getContexts(draftKey);
     const q = getQuotes(draftKey).list;
     // a file still on its way holds the message, as a video does on the phone (#8361); the words stay in the box
@@ -753,7 +795,7 @@ export const Composer = memo(function Composer({
       return;
     }
     const hasFiles = readyFiles(draftKey).length > 0;
-    if (disabled || blocked || loadingDraft || (!text.trim() && !atts.length && !hasFiles && !refs.length && !q.length)) return;
+    if (disabled || blocked || loadingDraft || (!text.trim() && !attsNow.current.length && !hasFiles && !refs.length && !q.length)) return;
     // Any message spends the suggestion shown: it stays on the hub until the agent starts (#4644).
     if (suggestion) setSentPill(suggestion);
     // An edit of the last message: the rewind to before the old one first, the box kept as it is (read-only meanwhile).
@@ -765,18 +807,18 @@ export const Composer = memo(function Composer({
       if (!done || !canWriteDraft()) return;
       if (typeof done === "object") committed = done;
       // the box went away or shows another conversation: the words wait in this one's stored draft
-      if (!mounted.current || keyNow.current !== draftKey) return;
+      if (!sameBox(epoch)) return;
+      await drainReads(epoch);
+      if (!canWriteDraft() || !sameBox(epoch)) return;
     }
-    // The message shows in the chat at once (a sending bubble), so the box empties at once too: waiting for the hub to
-    // hand it to the agent (seconds when it starts up) left the same words in both places. A send that never went
-    // (onSend false) puts them back; one that failed stays in the chat as a failed bubble.
-    const sent = atts;
+    const sent = attsNow.current.slice();
     const sentFiles = takeReadyFiles(draftKey);
+    const finalText = explicitText ?? draftNow.current;
     setDraft("");
     draftNow.current = "";
     unsaved.current = null;
     storeDraft(draftKey, "");
-    setAtts([]);
+    removeImages(new Set(sent.map((a) => a.id)));
     refs.forEach((r) => removeContext(draftKey, r.id));
     setQuotes(draftKey, []);
     // Ready for the next message now, not when the hub answers (the chat sends them in order). Back to the box only with
@@ -786,23 +828,26 @@ export const Composer = memo(function Composer({
     if (hasFinePointer() && (!at || at === document.body || box.current?.contains(at))) focusInput();
     // picked contexts ride in front as <persona-context> tags (docs/protocol/protocol.md "Tags in messages"), the quote as `> ` lines,
     // files after the words as <persona-file> tags, the words as typed (with none, a line saying to look at them)
-    const said = !text.trim() && !sent.length && sentFiles.length ? t("chat-composer.see_files") : text;
+    const said = !finalText.trim() && !sent.length && sentFiles.length ? t("chat-composer.see_files") : finalText;
     const body = withFiles(withQuoteBlock(q, said), sentFiles);
     const quoteReply = !edit && q.some((x) => !x.comment);
     const ok = await onSend({ text: withContexts(refs, body, sent.length > 0), images: sent.map((a) => ({ mime: a.mime, data: a.data })),
       ...(quoteReply ? { quoteReply: true } : {}), ...(committed ? { edit: committed } : {}) });
     if (!canWriteDraft()) { releaseAttachments(sent); return; }
     if (ok) {
-      history.record(skillDraft(refs, text));
+      history.record(skillDraft(refs, finalText));
       releaseAttachments(sent);
     } else {
       // the box closed or shows another conversation now: the words go back to this conversation's draft (its open
       // box, or the stored one), not into the box; the pictures are not put back there, only freed
       if (mounted.current && keyNow.current === draftKey) {
-        setDraft((cur) => withUnsent(cur, text));
-        setAtts((cur) => [...sent, ...cur]);
+        setDraft((cur) => withUnsent(cur, finalText));
+        if (sent.length > 0) {
+          attsNow.current = [...sent, ...attsNow.current];
+          setAtts((cur) => [...sent, ...cur]);
+        }
       } else {
-        if (text) sendDraft(draftKey, { type: "unsent", text });
+        if (finalText) sendDraft(draftKey, { type: "unsent", text: finalText });
         releaseAttachments(sent);
       }
       refs.forEach((r) => addContext(draftKey, r));
@@ -929,12 +974,18 @@ export const Composer = memo(function Composer({
         )}
         {atts.length > 0 && (
           <div className="px-0.5 pt-0.5">
-            <AttachmentTray attachments={atts} onOpen={(id) => setEditing(atts.find((a) => a.id === id) ?? null)} onRemove={(id) => {
-              const att = atts.find((a) => a.id === id);
+            <AttachmentTray attachments={atts} onOpen={(id) => setEditing(attsNow.current.find((a) => a.id === id) ?? null)} onRemove={(id) => {
+              const att = attsNow.current.find((a) => a.id === id);
               // an edited picture's source and edits go with it
               if (att) releaseAttachments([att]);
-              setAtts((cur) => cur.filter((a) => a.id !== id));
+              removeImages(new Set([id]));
             }} />
+          </div>
+        )}
+        {readingImages > 0 && (
+          <div role="status" data-testid="composer-reading-images" className="flex items-center gap-1.5 px-2 text-[11.5px] text-ink-2">
+            <Spinner size={12} />
+            <span>{t("chat-composer.reading_images")}</span>
           </div>
         )}
         {files.length > 0 && (
@@ -1122,7 +1173,7 @@ export const Composer = memo(function Composer({
             onClick={togglePlus}
             className={cx(TOOL, "text-ink-2 disabled:opacity-50")}
           >
-            {uploading ? <Spinner /> : <Icon name="plus" size={15} stroke={2} />}
+            {uploading || readingImages > 0 ? <Spinner /> : <Icon name="plus" size={15} stroke={2} />}
           </button>
           {leading}
           {/* not overflow-hidden: the chips' tap areas reach past this row (touch-hit); the footer truncates its own text */}
@@ -1223,7 +1274,11 @@ export const Composer = memo(function Composer({
               setEditing(null);
               // the picture as it came stays the source (the first edit's tile URL, kept); the earlier result goes
               const source = old.edited?.source ?? old.url;
-              setAtts((cur) => cur.map((a) => (a.id === old.id ? fromDraftImage(img, a.id, { source, ...state }) : a)));
+              setAtts((cur) => {
+                const next = cur.map((a) => (a.id === old.id ? fromDraftImage(img, a.id, { source, ...state }) : a));
+                attsNow.current = next;
+                return next;
+              });
               if (old.url !== source) URL.revokeObjectURL(old.url);
             }}
           />
