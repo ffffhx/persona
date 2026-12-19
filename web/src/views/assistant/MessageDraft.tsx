@@ -1,7 +1,8 @@
-import { useId, useState } from "react";
+import { Suspense, useId, useState } from "react";
 import { errorText } from "../../lib/api";
 import { cardDismissed, cardFiled, cardSent, field, isOutgoingDraft, later, useFeed, type FeedItem } from "../../lib/feed";
-import { dismissMessage, draftPlaceholder, sendMessage, undoDismissMessage } from "../../lib/feed-drafts";
+import { dismissMessage, draftMediaURL, draftPlaceholder, sendMessage, undoDismissMessage } from "../../lib/feed-drafts";
+import { lazyPage } from "../../lib/lazy-page";
 import { TODO_STATUS_INFO } from "../../lib/todos";
 import { clock } from "../../lib/format";
 import { Button, cx, toast } from "../../ui/atoms";
@@ -10,10 +11,64 @@ import { t } from "../../i18n";
 import type { ComponentType } from "react";
 import type { Todo, TodoStatus } from "../../lib/todos";
 import type { Session } from "../../lib/types";
+import type { ViewerImage } from "../chat/ImageViewer";
+
+const LazyImageViewer = lazyPage(() => import("../chat/ImageViewer").then((m) => m.ImageViewer));
 
 interface MessageMention {
   id?: string;
   name?: string;
+}
+
+interface DraftImageMeta {
+  id?: string;
+  name: string;
+  mime?: string;
+  size?: number;
+  width?: number;
+  height?: number;
+  src: string;
+}
+
+function draftImages(it: FeedItem): DraftImageMeta[] {
+  const raw = it.body?.images;
+  const out: DraftImageMeta[] = [];
+  if (Array.isArray(raw)) {
+    raw.forEach((entry, idx) => {
+      if (!entry || typeof entry !== "object") return;
+      const o = entry as Record<string, unknown>;
+      const path = typeof o.path === "string" ? o.path.trim() : "";
+      const name = typeof o.name === "string" && o.name.trim()
+        ? o.name.trim()
+        : path.split("/").pop() || `image-${idx + 1}`;
+      out.push({
+        id: typeof o.id === "string" ? o.id : undefined,
+        name,
+        mime: typeof o.mime === "string" ? o.mime : undefined,
+        size: typeof o.size === "number" && Number.isFinite(o.size) ? o.size : undefined,
+        width: typeof o.width === "number" && o.width > 0 ? o.width : undefined,
+        height: typeof o.height === "number" && o.height > 0 ? o.height : undefined,
+        src: draftMediaURL(it, idx),
+      });
+    });
+  }
+  if (out.length === 0) {
+    const legacy = field(it, "image")?.trim();
+    if (legacy) {
+      out.push({
+        name: legacy.split("/").pop() || "image",
+        src: draftMediaURL(it, 0),
+      });
+    }
+  }
+  return out;
+}
+
+function humanImageSize(size?: number): string | undefined {
+  if (!size || size <= 0) return undefined;
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function draftMentions(it: FeedItem): MessageMention[] {
@@ -65,10 +120,20 @@ export default function MessageDraft({ item, tasks }: { item: FeedItem; tasks: D
   const [acting, setActing] = useState<"send" | "dismiss" | null>(null);
   const busy = feedBusy || acting !== null;
   const [text, setText] = useState<string | null>(null);
+  const [previewIdx, setPreviewIdx] = useState<number | null>(null);
+  const [brokenImages, setBrokenImages] = useState<Record<number, boolean>>({});
   const headingId = useId();
   const draft = text ?? field(item, "draft") ?? "";
   const blank = resolved ? undefined : draftPlaceholder(draft);
   const mentions = draftMentions(item);
+  const images = draftImages(item);
+  const viewerImages: ViewerImage[] = images.map((img, idx) => ({
+    id: img.id || `${item.id}:${idx}`,
+    src: img.src,
+    mime: img.mime,
+    label: img.name,
+    name: img.name,
+  }));
   const quoteText = field(item, "text")?.trim();
   const note = field(item, "note")?.trim();
   const chat = field(item, "chat") || field(item, "chat_id");
@@ -171,13 +236,57 @@ export default function MessageDraft({ item, tasks }: { item: FeedItem; tasks: D
           <div className="whitespace-pre-line text-[14.5px]">{sent ? sent.text : draft}</div>
         )}
       </div>
+      {images.length > 0 && (
+        <div className="flex flex-wrap gap-2" data-testid="draft-images">
+          {images.map((img, idx) => {
+            const broken = !!brokenImages[idx];
+            const meta = [
+              img.width && img.height ? `${img.width}×${img.height}` : undefined,
+              humanImageSize(img.size),
+            ].filter(Boolean).join(" · ");
+            return (
+              <div key={img.id || `${idx}:${img.name}`} className="flex max-w-[200px] flex-col gap-1">
+                <button
+                  type="button"
+                  data-testid="draft-image-thumb"
+                  disabled={broken}
+                  onClick={() => setPreviewIdx(idx)}
+                  aria-label={t("assistant-task-actions.draft_image_preview", { name: img.name })}
+                  className={cx(
+                    "group relative overflow-hidden rounded-control border border-border bg-field text-left",
+                    !broken && "cursor-zoom-in focus-visible:ring-2 focus-visible:ring-accent",
+                  )}
+                >
+                  {broken ? (
+                    <div className="flex h-24 w-36 flex-col items-center justify-center gap-1 px-2 text-center text-[11px] text-red" data-testid="draft-image-broken">
+                      <Icon name="image" size={16} />
+                      <span>{t("assistant-task-actions.draft_image_missing")}</span>
+                    </div>
+                  ) : (
+                    <img
+                      src={img.src}
+                      alt={img.name}
+                      loading="lazy"
+                      onError={() => setBrokenImages((prev) => ({ ...prev, [idx]: true }))}
+                      className="block h-24 w-auto max-w-[198px] object-cover transition-transform duration-150 group-hover:scale-[1.02]"
+                    />
+                  )}
+                </button>
+                <span className="truncate text-[11px] text-ink-2" title={meta ? `${img.name} (${meta})` : img.name}>
+                  {img.name}{meta ? ` · ${meta}` : ""}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
       {note && !resolved && <div className="text-[12px] text-ink-2 [overflow-wrap:anywhere]" data-testid="draft-note">{note}</div>}
       {blank && <div className="text-[12px] text-red">{t("assistant-task-actions.draft_blank", { blank })}</div>}
       {filed && <div className="text-[12px] text-ink-2">{t("assistant-task-actions.filed_not_sent")}</div>}
       {dismissed && <div className="text-[12px] text-ink-2">{t(outgoing ? "assistant-task-actions.discarded_not_sent" : "assistant-task-actions.dismissed_not_sent")}</div>}
       {!resolved && (
         <div className="flex flex-col gap-2 sm:flex-row">
-          <Button tone="accent" busy={acting === "send" || (feedBusy && acting !== "dismiss")} disabled={busy || !!blank || !draft.trim()} onClick={send} className="min-h-11 flex-1">
+          <Button tone="accent" busy={acting === "send" || (feedBusy && acting !== "dismiss")} disabled={busy || !!blank || (!draft.trim() && images.length === 0)} onClick={send} className="min-h-11 flex-1">
             {t("assistant-task-actions.send")}
           </Button>
           {!outgoing && (
@@ -189,6 +298,11 @@ export default function MessageDraft({ item, tasks }: { item: FeedItem; tasks: D
             {t(outgoing ? "assistant-task-actions.discard_draft" : "assistant-task-actions.dismiss_draft")}
           </Button>
         </div>
+      )}
+      {previewIdx !== null && viewerImages.length > 0 && (
+        <Suspense fallback={null}>
+          <LazyImageViewer images={viewerImages} start={previewIdx} onClose={() => setPreviewIdx(null)} />
+        </Suspense>
       )}
     </div>
   );

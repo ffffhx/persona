@@ -345,16 +345,23 @@ func has(tools []proto.Tool, name string) bool {
 // Call runs the tool name for the AI: a read tool right away, an action only when the gate lets it through — Allow
 // runs it, Deny refuses, Confirm runs it once ask says the user allowed it on the phone.
 func (r *Registry) Call(ctx context.Context, name string, args json.RawMessage, ask Ask) proto.ToolResult {
-	return r.call(ctx, name, args, ask, true)
+	return r.call(ctx, name, args, ask, true, false)
 }
 
 // Run runs the tool name the user themselves asked for (the app's reply box, sent by their own hand): no gate. The
 // gate is there for what the AI writes; asking the user to allow what they just sent would be asking them twice.
 func (r *Registry) Run(ctx context.Context, name string, args json.RawMessage) proto.ToolResult {
-	return r.call(ctx, name, args, nil, false)
+	return r.call(ctx, name, args, nil, false, false)
 }
 
-func (r *Registry) call(ctx context.Context, name string, args json.RawMessage, ask Ask, gated bool) proto.ToolResult {
+// RunPrepared runs an owner-confirmed action without prompting a second confirmation card, calling Actions.Describe
+// first so connectors that record file fingerprints during actions.describe (such as larkx_send with image/file)
+// validate and authorize the exact payload before actions.do runs.
+func (r *Registry) RunPrepared(ctx context.Context, name string, args json.RawMessage) proto.ToolResult {
+	return r.call(ctx, name, args, nil, false, true)
+}
+
+func (r *Registry) call(ctx context.Context, name string, args json.RawMessage, ask Ask, gated, prepare bool) proto.ToolResult {
 	c := r.Owner(name)
 	if c == nil {
 		return proto.TextResult("unknown tool "+name, true)
@@ -394,6 +401,10 @@ func (r *Registry) call(ctx context.Context, name string, args json.RawMessage, 
 			return *res
 		}
 		through = how
+	} else if prepare {
+		if _, _, err := a.Describe(ctx, name, args); err != nil {
+			return result("", err)
+		}
 	}
 	done, err := Write(ctx, a, name, args)
 	if gated && err == nil {

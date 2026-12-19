@@ -61,6 +61,8 @@ type Options struct {
 type Service struct {
 	// remoteImages fetches the pictures replies name by address for the apps (remote_image.go).
 	remoteImages *remoteimage.Fetcher
+	// draftMediaRoot overrides the local staging directory for outgoing draft images (tests only).
+	draftMediaRoot string
 	// inboxExt is what the extensions wrote for the Inbox, read at most once a minute (extension_context.go).
 	inboxExt inboxExtensionCache
 	// extTr are the extensions' transcription jobs running now (extension_transcribe.go).

@@ -143,6 +143,7 @@ assistant.ask        GET /api/v1/assistant/conversations/{id}/feed
 -                    GET /api/v1/assistant/directions/offers
 -                    GET /api/v1/assistant/directions/tree
 assistant.dispatch_policy GET /api/v1/assistant/dispatch-policy
+-                    GET /api/v1/assistant/feed/{id}/media/{index}
 -                    GET /api/v1/assistant/feishu/notices
 -                    GET /api/v1/assistant/followups
 leaders.read         GET /api/v1/assistant/leaders
@@ -422,6 +423,7 @@ assistant.ask        POST /api/v1/assistant/conversations/{id}/stop
 -                    POST /api/v1/assistant/directions/{id}/end
 -                    POST /api/v1/assistant/directions/{id}/make
 -                    POST /api/v1/assistant/directions/{id}/start
+-                    POST /api/v1/assistant/draft-media
 -                    POST /api/v1/assistant/feed/{id}/dismiss
 -                    POST /api/v1/assistant/feed/{id}/send
 -                    POST /api/v1/assistant/feed/{id}/undo-dismiss

@@ -256,6 +256,8 @@ var Routes = []string{
 	"POST /api/v1/assistant/feed/{id}/dismiss",
 	"POST /api/v1/assistant/feed/{id}/send",
 	"POST /api/v1/assistant/feed/{id}/undo-dismiss",
+	"GET /api/v1/assistant/feed/{id}/media/{index}",
+	"POST /api/v1/assistant/draft-media",
 	"POST /api/v1/assistant/conversations/{id}/route",
 	"POST /api/v1/assistant/conversations/{id}/today",
 	"GET /api/v1/assistant/tasks",

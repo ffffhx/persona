@@ -722,12 +722,13 @@ func (h *Manager) ConnectorTool(name string) bool {
 }
 
 // RunConnectorAction executes an owner-confirmed connector action directly (no second confirmation card), used when
-// the user explicitly clicks Send on a pending outgoing draft card in Needs you.
+// the user explicitly clicks Send on a pending outgoing draft card in Needs you. RunPrepared invokes actions.describe
+// first so connectors that bind media fingerprints during describe (e.g. larkx_send with image) accept actions.do.
 func (h *Manager) RunConnectorAction(ctx context.Context, name string, args json.RawMessage) (proto.ToolResult, bool) {
 	if !h.ready(ctx) || h.connectors == nil || !h.connectors.Offers(name) {
 		return proto.ToolResult{}, false
 	}
-	return h.connectors.Run(ctx, name, args), true
+	return h.connectors.RunPrepared(ctx, name, args), true
 }
 
 // ToolAccess classifies every tool CallTool can dispatch, without running it. Connector reads are declared by the

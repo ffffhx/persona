@@ -52,7 +52,15 @@ function foldedRow(item: NeedsYouItem, feed?: readonly FeedItem[]): { title: str
     const mentions = outgoing && Array.isArray(it.body?.mentions)
       ? it.body.mentions.map((m) => `@${(typeof m === "string" ? m : (m as { name?: string; id?: string })?.name || (m as { id?: string })?.id || "").replace(/^@+/, "")}`).filter((s) => s.length > 1).join(" ")
       : "";
-    return { title, line: outgoing ? [mentions, field(it, "draft") || field(it, "text")].filter(Boolean).join(" · ") : field(it, "text"), kicker: stateName("needs_you") };
+    const imageCount = outgoing
+      ? (Array.isArray(it.body?.images) && it.body.images.length > 0 ? it.body.images.length : field(it, "image")?.trim() ? 1 : 0)
+      : 0;
+    const imageBadge = imageCount === 1
+      ? t("assistant-task-actions.draft_image_badge")
+      : imageCount > 1
+        ? t("assistant-task-actions.draft_images_badge", { count: imageCount })
+        : "";
+    return { title, line: outgoing ? [mentions, imageBadge, field(it, "draft") || field(it, "text")].filter(Boolean).join(" · ") : field(it, "text"), kicker: stateName("needs_you") };
   }
   if (item.kind === "agent") return item.asks.length ? { title: sessionTitle(item.session), line: cardLine(item.asks[0]), kicker: interactionKicker(item.asks[0]) } : undefined;
   if (item.asks.length) return { title: item.todo.title, line: cardLine(item.asks[0]), kicker: interactionKicker(item.asks[0]) };

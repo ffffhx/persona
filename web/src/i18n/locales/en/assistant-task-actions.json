@@ -30,5 +30,9 @@
   "auto_review_title": "Independent review",
   "auto_review_show": "Show report",
   "auto_review_hide": "Hide report",
-  "use_launcher_instead": "Use {launcher} instead"
+  "use_launcher_instead": "Use {launcher} instead",
+  "draft_image_badge": "[Image]",
+  "draft_images_badge": "[{count} images]",
+  "draft_image_preview": "Preview {name}",
+  "draft_image_missing": "Image preview unavailable"
 }

@@ -21,6 +21,7 @@ var (
 	errDraftNotFound        = errors.New("task reply card not found")
 	errDraftNotOutgoing     = errors.New("feed card is not a standalone outgoing draft")
 	errDraftToolUnavailable = errors.New("outgoing draft send tool is unavailable")
+	errDraftTextRequired    = i18n.ErrEnglish("inbox-errors.text_required")
 	errDraftStale           = i18n.ErrEnglish("assistant-tasks.draft_changed")
 	errDraftDismissed       = i18n.ErrEnglish("assistant-tasks.draft_dismissed")
 )
@@ -100,10 +101,6 @@ func (s *Service) draftDecisionRoutes() {
 			return
 		}
 		text := strings.TrimSpace(in.Text)
-		if text == "" {
-			apierr.Write(w, http.StatusBadRequest, i18n.ErrEnglish("inbox-errors.text_required"))
-			return
-		}
 		if p := draftPlaceholder(text); p != "" {
 			apierr.Write(w, http.StatusBadRequest, fmt.Errorf("draft still contains placeholder %s", p))
 			return
@@ -112,7 +109,7 @@ func (s *Service) draftDecisionRoutes() {
 		switch {
 		case errors.Is(err, errDraftNotFound):
 			apierr.Write(w, http.StatusNotFound, err)
-		case errors.Is(err, errDraftNotOutgoing):
+		case errors.Is(err, errDraftNotOutgoing), errors.Is(err, errDraftImageInvalid), errors.Is(err, errDraftTextRequired):
 			apierr.Write(w, http.StatusBadRequest, err)
 		case errors.Is(err, errDraftDismissed):
 			apierr.WriteBody(w, http.StatusConflict, map[string]any{"code": "task_draft_dismissed", "error": i18n.T(i18n.OfWriter(w), "assistant-tasks.draft_dismissed"), "retryable": false, "delivered": "none"})
@@ -126,6 +123,7 @@ func (s *Service) draftDecisionRoutes() {
 			apierr.WriteJSON(w, map[string]any{"item": item, "already": already})
 		}
 	})
+	s.draftMediaRoutes()
 }
 
 // decideDraft records only the user's decision on this immutable draft version.
@@ -363,21 +361,43 @@ func (s *Service) sendOutgoingDraft(ctx context.Context, id, text string) (FeedI
 		return *card, true, nil
 	}
 	toolName := outgoingDraftTool(b)
-	argsJSON, err := outgoingToolArgs(b, text)
+	imagePaths, err := outgoingImagePaths(b)
+	if err != nil {
+		return FeedItem{}, false, err
+	}
+	allowEmptyText := len(imagePaths) > 0 && (toolName == "larkx_send" || toolName == "larkx_send_dm")
+	if text == "" && !allowEmptyText {
+		return FeedItem{}, false, errDraftTextRequired
+	}
+	for _, imgPath := range imagePaths {
+		if _, _, _, _, _, err := validateLocalDraftImage(imgPath); err != nil {
+			return FeedItem{}, false, err
+		}
+	}
+	payloads, err := outgoingToolPayloads(b, text, imagePaths)
 	if err != nil {
 		return FeedItem{}, false, err
 	}
 	sent := false
 	if s.connRun != nil && toolName != "" {
-		res, ok := s.connRun.RunConnectorAction(ctx, toolName, argsJSON)
-		if ok {
+		for idx, argsJSON := range payloads {
+			res, ok := s.connRun.RunConnectorAction(ctx, toolName, argsJSON)
+			if !ok {
+				if idx > 0 {
+					return FeedItem{}, false, fmt.Errorf("sent %d of %d messages before %w: %s", idx, len(payloads), errDraftToolUnavailable, toolName)
+				}
+				break
+			}
 			if res.IsError {
+				if idx > 0 {
+					return FeedItem{}, false, fmt.Errorf("sent %d of %d messages; next image failed: %s", idx, len(payloads), toolResultText(res))
+				}
 				return FeedItem{}, false, errors.New(toolResultText(res))
 			}
 			sent = true
 		}
 	}
-	if !sent && b.ChatID != "" && b.Source != "" {
+	if !sent && len(imagePaths) == 0 && b.ChatID != "" && b.Source != "" {
 		if err := s.connectorReply(ctx, b.Source, connector.InboxReply{Thread: "chat:" + b.ChatID, Text: text}, "draft:"+card.ID); err == nil {
 			sent = true
 		} else if toolName == "" {
@@ -434,7 +454,76 @@ func filterDraftMentions(originalDraft, finalText string, mentions []assistantwi
 	return out
 }
 
+func outgoingImagePaths(b MessageCard) ([]string, error) {
+	var paths []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" || seen[p] {
+			return
+		}
+		seen[p] = true
+		paths = append(paths, p)
+	}
+	for _, img := range b.Images {
+		add(img.Path)
+	}
+	if len(paths) == 0 {
+		add(b.Image)
+	}
+	if len(paths) == 0 && len(b.ToolArgs) > 0 && string(b.ToolArgs) != "null" {
+		var payload map[string]any
+		if err := json.Unmarshal(b.ToolArgs, &payload); err != nil {
+			return nil, fmt.Errorf("invalid draft tool_args: %w", err)
+		}
+		if img, _ := payload["image"].(string); strings.TrimSpace(img) != "" {
+			add(img)
+		}
+	}
+	return paths, nil
+}
+
+func outgoingToolPayloads(b MessageCard, text string, imagePaths []string) ([]json.RawMessage, error) {
+	toolName := outgoingDraftTool(b)
+	if len(imagePaths) <= 1 || (toolName != "larkx_send" && toolName != "larkx_send_dm") {
+		img := ""
+		if len(imagePaths) > 0 {
+			img = imagePaths[0]
+		}
+		one, err := outgoingToolArgsWithImage(b, text, img, true)
+		if err != nil {
+			return nil, err
+		}
+		return []json.RawMessage{one}, nil
+	}
+	out := make([]json.RawMessage, 0, len(imagePaths))
+	for i, img := range imagePaths {
+		partText := ""
+		if i == 0 {
+			partText = text
+		}
+		raw, err := outgoingToolArgsWithImage(b, partText, img, i == 0)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, raw)
+	}
+	return out, nil
+}
+
 func outgoingToolArgs(b MessageCard, text string) (json.RawMessage, error) {
+	imgs, err := outgoingImagePaths(b)
+	if err != nil {
+		return nil, err
+	}
+	img := ""
+	if len(imgs) > 0 {
+		img = imgs[0]
+	}
+	return outgoingToolArgsWithImage(b, text, img, true)
+}
+
+func outgoingToolArgsWithImage(b MessageCard, text, imagePath string, includeTextAndMentions bool) (json.RawMessage, error) {
 	payload := map[string]any{}
 	if len(b.ToolArgs) > 0 && string(b.ToolArgs) != "null" {
 		if err := json.Unmarshal(b.ToolArgs, &payload); err != nil {
@@ -446,7 +535,11 @@ func outgoingToolArgs(b MessageCard, text string) (json.RawMessage, error) {
 	replyTo := strings.TrimSpace(b.ReplyTo)
 	switch toolName {
 	case "larkx_send":
-		payload["text"] = text
+		if includeTextAndMentions && text != "" {
+			payload["text"] = text
+		} else {
+			delete(payload, "text")
+		}
 		if chatID != "" {
 			payload["chat"] = chatID
 		} else if existing, _ := payload["chat"].(string); strings.TrimSpace(existing) == "" {
@@ -458,7 +551,12 @@ func outgoingToolArgs(b MessageCard, text string) (json.RawMessage, error) {
 		if replyTo != "" {
 			payload["reply_to"] = replyTo
 		}
-		if len(b.Mentions) > 0 {
+		if imagePath != "" {
+			payload["image"] = imagePath
+		} else {
+			delete(payload, "image")
+		}
+		if includeTextAndMentions && len(b.Mentions) > 0 {
 			mentions := filterDraftMentions(b.Draft, text, b.Mentions)
 			ms := make([]map[string]string, 0, len(mentions))
 			for _, m := range mentions {
@@ -478,9 +576,15 @@ func outgoingToolArgs(b MessageCard, text string) (json.RawMessage, error) {
 			} else {
 				delete(payload, "mentions")
 			}
+		} else {
+			delete(payload, "mentions")
 		}
 	case "larkx_send_dm":
-		payload["text"] = text
+		if includeTextAndMentions && text != "" {
+			payload["text"] = text
+		} else {
+			delete(payload, "text")
+		}
 		if chatID != "" {
 			payload["user"] = chatID
 		} else if existing, _ := payload["user"].(string); strings.TrimSpace(existing) == "" {
@@ -489,6 +593,11 @@ func outgoingToolArgs(b MessageCard, text string) (json.RawMessage, error) {
 			} else if legacyChat, _ := payload["chat"].(string); strings.TrimSpace(legacyChat) != "" {
 				payload["user"] = strings.TrimSpace(legacyChat)
 			}
+		}
+		if imagePath != "" {
+			payload["image"] = imagePath
+		} else {
+			delete(payload, "image")
 		}
 		delete(payload, "chat_id")
 		delete(payload, "chat")
@@ -510,6 +619,9 @@ func outgoingToolArgs(b MessageCard, text string) (json.RawMessage, error) {
 		}
 		if replyTo != "" {
 			payload["reply_to"] = replyTo
+		}
+		if imagePath != "" {
+			payload["image"] = imagePath
 		}
 		if mentions := filterDraftMentions(b.Draft, text, b.Mentions); len(mentions) > 0 {
 			ms := make([]map[string]string, 0, len(mentions))

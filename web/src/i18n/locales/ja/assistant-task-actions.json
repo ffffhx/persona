@@ -30,5 +30,9 @@
   "auto_review_title": "独立レビュー",
   "auto_review_show": "レポートを表示",
   "auto_review_hide": "レポートを隠す",
-  "use_launcher_instead": "{launcher} で開始"
+  "use_launcher_instead": "{launcher} で開始",
+  "draft_image_badge": "[画像]",
+  "draft_images_badge": "[{count} 枚の画像]",
+  "draft_image_preview": "{name} をプレビュー",
+  "draft_image_missing": "画像プレビューを読み込めませんでした"
 }

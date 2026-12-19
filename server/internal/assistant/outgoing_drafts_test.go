@@ -1,10 +1,17 @@
 package assistant
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -54,9 +61,21 @@ func newOutgoingDraftService(t *testing.T) (*Service, *fakeHub, *fakeOutgoingExt
 	f := newFakeHub()
 	f.settings = &Settings{MachineID: "mac", Main: "main-chat"}
 	s := withSettings(t, f, New(Options{Hub: f, Logf: testLogf(t)}))
-	ext := &fakeOutgoingExt{tools: map[string]bool{"larkx_send": false, "larkx_chats": true}}
+	s.draftMediaRoot = t.TempDir()
+	ext := &fakeOutgoingExt{tools: map[string]bool{"larkx_send": false, "larkx_send_dm": false, "larkx_chats": true}}
 	s.SetExtensions(ext)
 	return s, f, ext
+}
+
+func makeTestPNG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	img.Set(0, 0, color.RGBA{R: 32, G: 128, B: 240, A: 255})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
 }
 
 func TestOutgoingDraftCreateEditSendAndIdempotency(t *testing.T) {
@@ -382,4 +401,240 @@ func TestOutgoingToolArgsMapping(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestOutgoingDraftRemoteNodeImageSyncPreviewAndSend(t *testing.T) {
+	s, f, ext := newOutgoingDraftService(t)
+	ctx := context.Background()
+	pngBytes := makeTestPNG(t, 320, 180)
+	remotePath := "/Users/bytedance/shots/ui-closeup.png"
+
+	f.sessions["mac"] = nil
+	f.devices = []Device{{ID: "mac", Home: "/Users/bytedance", Online: true}}
+	f.answerNode("file.chunk", func(machine string, raw json.RawMessage) (any, error) {
+		var req proto.FileChunkRequest
+		_ = json.Unmarshal(raw, &req)
+		if machine != "mac" || req.Path != remotePath {
+			return nil, os.ErrNotExist
+		}
+		if req.Length == 0 {
+			return proto.FileChunk{Name: "ui-closeup.png", Mime: "image/png", Size: int64(len(pngBytes)), Revision: "rev1"}, nil
+		}
+		end := min(int(req.Offset)+req.Length, len(pngBytes))
+		return proto.FileChunk{Name: "ui-closeup.png", Mime: "image/png", Size: int64(len(pngBytes)), Revision: "rev1", Data: pngBytes[req.Offset:end]}, nil
+	})
+
+	args, _ := json.Marshal(map[string]any{
+		"chat_id":  "oc_eval_group",
+		"chat":     "Eval V2 Group",
+		"reply_to": "om_root_42",
+		"mentions": []any{map[string]any{"id": "2001", "name": "Alice"}},
+		"image":    remotePath,
+		"text":     "@Alice updated screenshot attached.",
+	})
+	out, err := s.runTool(ctx, "mac", "main-chat", "inbox_draft", args)
+	if err != nil {
+		t.Fatalf("inbox_draft with remote image: %v", err)
+	}
+	if !strings.Contains(out, "1 staged image") {
+		t.Fatalf("unexpected tool output: %q", out)
+	}
+
+	items, err := s.feedItems(ctx, "main-chat", time.Time{})
+	if err != nil || len(items) != 1 {
+		t.Fatalf("feedItems = %d, %v", len(items), err)
+	}
+	card := items[0]
+	var body assistantwire.MessageCard
+	if err := json.Unmarshal(card.Body, &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Images) != 1 || body.Image == "" || body.Image != body.Images[0].Path {
+		t.Fatalf("expected 1 staged image, got image=%q images=%+v", body.Image, body.Images)
+	}
+	img := body.Images[0]
+	mediaDir, _ := s.draftMediaDir()
+	if img.Path == remotePath || !strings.HasPrefix(img.Path, mediaDir) || strings.Contains(img.Path, ".persona") {
+		t.Fatalf("staged image must live in Hub draftMediaRoot outside .persona: %+v", img)
+	}
+	if img.Mime != "image/png" || img.Width != 320 || img.Height != 180 || img.Size != int64(len(pngBytes)) || img.Name != "ui-closeup.png" {
+		t.Fatalf("unexpected staged image metadata: %+v", img)
+	}
+
+	// Preview endpoint returns the exact PNG bytes and allows read-only role.
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/assistant/feed/"+card.ID+"/media/0", nil)
+	req.Header.Set("X-Persona-Role", "read")
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/png" || !bytes.Equal(rec.Body.Bytes(), pngBytes) {
+		t.Fatalf("media preview = %d ct=%q len=%d", rec.Code, rec.Header().Get("Content-Type"), rec.Body.Len())
+	}
+
+	// Out-of-bounds index returns 404.
+	missReq := httptest.NewRequest(http.MethodGet, "/api/v1/assistant/feed/"+card.ID+"/media/1", nil)
+	missRec := httptest.NewRecorder()
+	s.ServeHTTP(missRec, missReq)
+	if missRec.Code != http.StatusNotFound {
+		t.Fatalf("media out-of-bounds = %d, want 404", missRec.Code)
+	}
+
+	// Sending passes the Hub-local staged path to larkx_send alongside text, mentions, and reply_to.
+	code, resp := inboxCall(t, s, http.MethodPost, "/api/v1/assistant/feed/"+card.ID+"/send", `{"text":"@Alice updated screenshot attached."}`)
+	if code != http.StatusOK || resp["already"] != false {
+		t.Fatalf("send = %d %v", code, resp)
+	}
+	if len(ext.calls) != 1 || ext.calls[0].name != "larkx_send" {
+		t.Fatalf("unexpected calls: %+v", ext.calls)
+	}
+	got := ext.calls[0].args
+	if got["chat"] != "oc_eval_group" || got["reply_to"] != "om_root_42" || got["image"] != img.Path || got["text"] != "@Alice updated screenshot attached." {
+		t.Fatalf("unexpected larkx_send args: %+v", got)
+	}
+}
+
+func TestOutgoingDraftMultipleImagesAndErrorHandling(t *testing.T) {
+	s, f, ext := newOutgoingDraftService(t)
+	ctx := context.Background()
+
+	localDir := t.TempDir()
+	img1Path := filepath.Join(localDir, "first.png")
+	img2Path := filepath.Join(localDir, "second.png")
+	if err := os.WriteFile(img1Path, makeTestPNG(t, 120, 80), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(img2Path, makeTestPNG(t, 200, 100), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Oversized image (> 10 MB) from remote node is rejected immediately with a clear error.
+	f.sessions["mac"] = nil
+	f.devices = []Device{{ID: "mac", Home: "/Users/bytedance", Online: true}}
+	f.answerNode("file.chunk", func(_ string, raw json.RawMessage) (any, error) {
+		var req proto.FileChunkRequest
+		_ = json.Unmarshal(raw, &req)
+		if req.Path == "/Users/bytedance/huge.png" {
+			return proto.FileChunk{Name: "huge.png", Size: (11 << 20), Revision: "r1"}, nil
+		}
+		return nil, os.ErrNotExist
+	})
+	bigArgs, _ := json.Marshal(map[string]any{"chat_id": "oc_1", "text": "huge", "image": "/Users/bytedance/huge.png"})
+	if _, err := s.runTool(ctx, "mac", "main-chat", "inbox_draft", bigArgs); err == nil || !strings.Contains(err.Error(), "10 MB") {
+		t.Fatalf("expected >10MB error, got %v", err)
+	}
+
+	// Non-image file is rejected with format guidance.
+	txtPath := filepath.Join(localDir, "fake.png")
+	if err := os.WriteFile(txtPath, []byte("not a png"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runTool(s, "main-chat", "inbox_draft", map[string]any{"chat_id": "oc_1", "text": "bad", "image": txtPath}); err == nil || !strings.Contains(err.Error(), "PNG, JPEG, GIF, WebP, or BMP") {
+		t.Fatalf("expected format error, got %v", err)
+	}
+
+	// Missing file is rejected clearly at creation time.
+	if _, err := runTool(s, "main-chat", "inbox_draft", map[string]any{"chat_id": "oc_1", "text": "missing", "image": filepath.Join(localDir, "nope.png")}); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("expected missing file error, got %v", err)
+	}
+
+	// Multi-image draft dispatches text+img1 first, then img2 alone in the same topic (no duplicate text/mentions).
+	if _, err := runTool(s, "main-chat", "inbox_draft", map[string]any{
+		"chat_id":  "oc_multi",
+		"reply_to": "om_root",
+		"mentions": []any{map[string]any{"id": "1001", "name": "Alice"}},
+		"images":   []string{img1Path, img2Path},
+		"text":     "@Alice two close-ups attached.",
+	}); err != nil {
+		t.Fatalf("multi-image inbox_draft: %v", err)
+	}
+	items, _ := s.feedItems(ctx, "main-chat", time.Time{})
+	card := items[0]
+	var body assistantwire.MessageCard
+	_ = json.Unmarshal(card.Body, &body)
+	if len(body.Images) != 2 {
+		t.Fatalf("expected 2 staged images, got %+v", body.Images)
+	}
+	code, _ := inboxCall(t, s, http.MethodPost, "/api/v1/assistant/feed/"+card.ID+"/send", `{"text":"@Alice two close-ups attached."}`)
+	if code != http.StatusOK || len(ext.calls) != 2 {
+		t.Fatalf("multi-image send = %d calls=%d", code, len(ext.calls))
+	}
+	if ext.calls[0].args["text"] != "@Alice two close-ups attached." || ext.calls[0].args["image"] != body.Images[0].Path || ext.calls[0].args["reply_to"] != "om_root" {
+		t.Fatalf("first call mismatch: %+v", ext.calls[0].args)
+	}
+	if _, hasText := ext.calls[1].args["text"]; hasText {
+		t.Fatalf("second image call must omit duplicate text: %+v", ext.calls[1].args)
+	}
+	if _, hasMentions := ext.calls[1].args["mentions"]; hasMentions {
+		t.Fatalf("second image call must omit duplicate mentions: %+v", ext.calls[1].args)
+	}
+	if ext.calls[1].args["chat"] != "oc_multi" || ext.calls[1].args["reply_to"] != "om_root" || ext.calls[1].args["image"] != body.Images[1].Path {
+		t.Fatalf("second call mismatch: %+v", ext.calls[1].args)
+	}
+
+	// If a staged image disappears before send, POST /send returns HTTP 400 (clear error), NOT 502, and does not call larkx_send.
+	if _, err := runTool(s, "main-chat", "inbox_draft", map[string]any{
+		"chat_id": "oc_vanish",
+		"image":   img1Path,
+		"text":    "vanishing image test",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	items, _ = s.feedItems(ctx, "main-chat", time.Time{})
+	vanishCard := items[len(items)-1]
+	var vBody assistantwire.MessageCard
+	_ = json.Unmarshal(vanishCard.Body, &vBody)
+	if err := os.Remove(vBody.Images[0].Path); err != nil {
+		t.Fatal(err)
+	}
+	code, resp := inboxCall(t, s, http.MethodPost, "/api/v1/assistant/feed/"+vanishCard.ID+"/send", `{"text":"vanishing image test"}`)
+	if code != http.StatusBadRequest || !strings.Contains(resp["error"].(string), "not found") || len(ext.calls) != 2 {
+		t.Fatalf("missing staged image at send time must return 400 without calling connector: code=%d resp=%v calls=%d", code, resp, len(ext.calls))
+	}
+}
+
+func TestDraftMediaUploadEndpoint(t *testing.T) {
+	s, _, _ := newOutgoingDraftService(t)
+	pngBytes := makeTestPNG(t, 64, 64)
+
+	// Read-only role cannot upload.
+	roReq := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/draft-media?name=ro.png", bytes.NewReader(pngBytes))
+	roReq.Header.Set("X-Persona-Role", "read")
+	roRec := httptest.NewRecorder()
+	s.ServeHTTP(roRec, roReq)
+	if roRec.Code != http.StatusForbidden {
+		t.Fatalf("read-only upload = %d, want 403", roRec.Code)
+	}
+
+	// Multipart upload succeeds and returns staged Hub path usable by inbox_draft.
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	part, err := mw.CreateFormFile("file", "closeup.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = part.Write(pngBytes)
+	_ = mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/draft-media", &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("multipart upload = %d %s", rec.Code, rec.Body.String())
+	}
+	var uploaded struct {
+		Image assistantwire.MessageImage `json:"image"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &uploaded); err != nil {
+		t.Fatal(err)
+	}
+	if uploaded.Image.Path == "" || uploaded.Image.Mime != "image/png" || uploaded.Image.Width != 64 || uploaded.Image.Height != 64 {
+		t.Fatalf("unexpected upload response: %+v", uploaded.Image)
+	}
+	if _, err := runTool(s, "main-chat", "inbox_draft", map[string]any{
+		"chat_id": "oc_up",
+		"image":   uploaded.Image.Path,
+		"text":    "Uploaded via HTTP endpoint",
+	}); err != nil {
+		t.Fatalf("inbox_draft with uploaded path: %v", err)
+	}
 }

@@ -173,6 +173,20 @@ func (m *MessageMention) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// MessageImage is one staged image attached to an outgoing message draft.
+// Path is the Hub-local absolute path (outside secret directories such as ~/.persona so connectors like larkx_send can
+// read it); SourcePath keeps the original path passed to inbox_draft (e.g. on a remote Mac node).
+type MessageImage struct {
+	ID         string `json:"id,omitempty"`
+	Path       string `json:"path,omitempty"`
+	SourcePath string `json:"source_path,omitempty"`
+	Name       string `json:"name,omitempty"`
+	Mime       string `json:"mime,omitempty"`
+	Size       int64  `json:"size,omitempty"`
+	Width      int    `json:"width,omitempty"`
+	Height     int    `json:"height,omitempty"`
+}
+
 // MessageCard is a pending message draft in a conversation's Needs you tray: either a reply drafted by the inbox's AI
 // twin about one of the user's tasks (sent through the inbox by item id), or a standalone outgoing message draft
 // created via inbox_draft with a target chat_id / connector tool (sent through POST /api/v1/assistant/feed/{id}/send).
@@ -184,6 +198,8 @@ type MessageCard struct {
 	ChatID   string           `json:"chat_id,omitempty"`   // target chat / thread id for standalone outgoing drafts
 	ReplyTo  string           `json:"reply_to,omitempty"`  // optional message id to reply to in thread
 	Mentions []MessageMention `json:"mentions,omitempty"`  // @-mentions to include when sending
+	Image    string           `json:"image,omitempty"`     // Hub-local path of primary staged image (mirror of Images[0].Path)
+	Images   []MessageImage   `json:"images,omitempty"`    // staged images attached to this outgoing draft
 	Tool     string           `json:"tool,omitempty"`      // connector action tool (e.g. "larkx_send")
 	ToolArgs json.RawMessage  `json:"tool_args,omitempty"` // optional extra connector tool arguments
 	Note     string           `json:"note,omitempty"`      // optional context note from the assistant

@@ -2,8 +2,8 @@
 // Kept out of feed.ts so first-screen bundles only pay for these once lazy MessageDraft.tsx loads.
 import { api, enc } from "./api";
 import { t } from "../i18n";
-import { getInbox, itemPath } from "./inbox";
-import { conversationManager, defaultManager, MANAGER_HEADER } from "./manager-choice";
+import { getInbox, itemPath, withToken } from "./inbox";
+import { conversationManager, defaultManager, MANAGER_HEADER, withManager } from "./manager-choice";
 import { getState } from "./store";
 import {
   cardDismissed,
@@ -31,6 +31,13 @@ function draftHeaders(card: FeedItem, fallback?: string): Record<string, string>
     ?? Object.values(getState().sessions).flat().find((s) => s.session_id === card.conversation)?.manager ?? fallback ?? defaultManager();
   // Include the default explicitly: otherwise api() inserts a later assistant selection.
   return { [MANAGER_HEADER]: owner };
+}
+
+/** Authenticated preview URL for one staged image attached to an outgoing draft card. */
+export function draftMediaURL(card: FeedItem, index: number): string {
+  const owner = draftOwnerOf(currentCard(card)) ?? draftOwnerOf(card) ?? conversationManager(card.conversation)
+    ?? Object.values(getState().sessions).flat().find((s) => s.session_id === card.conversation)?.manager;
+  return withToken(withManager(`/api/v1/assistant/feed/${enc(card.id)}/media/${index}`, owner)) ?? "";
 }
 
 function applyDraftReceipt(card: FeedItem, beforeBody: string | undefined, item: FeedItem, owner: string) {

@@ -16,6 +16,13 @@ import { reset } from "../../lib/store";
 import { AssistantActionBar } from "./Tasks";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+if (typeof globalThis.ResizeObserver === "undefined") {
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
+}
 beforeAll(() => loadPages(), 60_000);
 
 const conversation = "main-conv";
@@ -181,5 +188,58 @@ describe("outgoing drafts in the existing Needs you capsule", () => {
     await act(async () => undo.run());
     expect(api.mock.calls[2][0]).toBe("/assistant/feed/draft-lark-1/undo-dismiss");
     expect(entries().map((b) => b.textContent)).toEqual([label.running, `${label.needs}1`, label.done]);
+  });
+
+  it("renders draft image thumbnails in Needs you, opens lightbox preview on click, and handles broken previews gracefully", async () => {
+    const withImages = makeDraft({
+      id: "draft-lark-img",
+      body: {
+        ...makeDraft().body,
+        images: [
+          { id: "img_1", path: "/cache/persona-draft-media/img_1.png", name: "ui-closeup.png", mime: "image/png", size: 24576, width: 640, height: 360 },
+          { id: "img_2", path: "/cache/persona-draft-media/img_2.png", name: "second-shot.png", mime: "image/png", size: 1048576, width: 800, height: 600 },
+        ],
+        image: "/cache/persona-draft-media/img_1.png",
+      },
+    });
+    getFeedState().feeds[conversation] = [withImages];
+
+    await act(async () => {
+      root.render(<StrictMode><AssistantActionBar conversation={conversation} /></StrictMode>);
+      await import("./MessageDraft");
+      await import("../chat/ImageViewer");
+    });
+
+    await act(async () => entry("needs").click());
+    const folded = host.querySelector<HTMLButtonElement>('button[data-needs-row="message:draft-lark-img"]')!;
+    expect(folded.textContent).toContain(t("assistant-task-actions.draft_images_badge", { count: 2 }));
+
+    await openNeedsRows();
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="draft-images"]')).not.toBeNull());
+    const thumbs = [...host.querySelectorAll<HTMLButtonElement>('[data-testid="draft-image-thumb"]')];
+    expect(thumbs).toHaveLength(2);
+    const imgs = thumbs.map((btn) => btn.querySelector("img")!);
+    expect(imgs[0].getAttribute("src")).toContain("/api/v1/assistant/feed/draft-lark-img/media/0");
+    expect(imgs[1].getAttribute("src")).toContain("/api/v1/assistant/feed/draft-lark-img/media/1");
+    expect(host.textContent).toContain("ui-closeup.png");
+    expect(host.textContent).toContain("640×360");
+
+    // Clicking a thumbnail opens the lightbox viewer portal on document.body.
+    await act(async () => thumbs[0].click());
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).not.toBeNull());
+    const dialogImg = document.querySelector<HTMLImageElement>('[role="dialog"] img')!;
+    expect(dialogImg.getAttribute("src")).toContain("/api/v1/assistant/feed/draft-lark-img/media/0");
+
+    // Close the lightbox cleanly via Escape.
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+
+    // Broken image triggers clear fallback state without crashing.
+    await act(async () => {
+      imgs[1].dispatchEvent(new Event("error"));
+    });
+    expect(host.querySelector('[data-testid="draft-image-broken"]')?.textContent).toContain(t("assistant-task-actions.draft_image_missing"));
   });
 });

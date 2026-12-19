@@ -1,4 +1,4 @@
-Draft a message for the user to review and send (never auto-sent). In an inbox item's conversation, drafts its reply (prefer inbox_suggest; optional `changes` for sheet/Base rows). For a standalone outgoing draft in Needs you (e.g. Feishu via `larkx_send`), pass `chat_id` (plus optional `chat`, `source`, `mentions`, `reply_to`, `tool`). No blanks (【…】); put caveats in `note`.
+Draft a message to review and send (never auto-sent). Inbox chat: reply (prefer inbox_suggest; optional `changes`). Outgoing draft in Needs you (`larkx_send`): pass `chat_id` (optional `chat`, `source`, `mentions`, `reply_to`, `image`/`images` <=10MB, `tool`). No blanks (【…】); caveats in `note`.
 
 ```json
 {
@@ -13,6 +13,11 @@ Draft a message for the user to review and send (never auto-sent). In an inbox i
     "source": { "type": "string" },
     "reply_to": { "type": "string" },
     "tool": { "type": "string" },
+    "image": { "type": "string" },
+    "images": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
     "mentions": {
       "type": "array",
       "items": {

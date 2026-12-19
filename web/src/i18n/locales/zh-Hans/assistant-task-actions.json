@@ -30,5 +30,9 @@
   "auto_review_title": "独立评审",
   "auto_review_show": "展开报告",
   "auto_review_hide": "收起报告",
-  "use_launcher_instead": "改用 {launcher}"
+  "use_launcher_instead": "改用 {launcher}",
+  "draft_image_badge": "[图片]",
+  "draft_images_badge": "[{count} 张图片]",
+  "draft_image_preview": "预览 {name}",
+  "draft_image_missing": "图片预览加载失败"
 }

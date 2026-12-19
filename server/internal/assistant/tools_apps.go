@@ -699,10 +699,36 @@ func draftPlaceholder(text string) string {
 	return placeholderRE.FindString(text)
 }
 
+// stringOrSlice accepts either a JSON string or an array of JSON strings (e.g. inbox_draft's image field).
+type stringOrSlice []string
+
+func (s *stringOrSlice) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*s = nil
+		return nil
+	}
+	var one string
+	if err := json.Unmarshal(trimmed, &one); err == nil {
+		if strings.TrimSpace(one) != "" {
+			*s = []string{one}
+		} else {
+			*s = nil
+		}
+		return nil
+	}
+	var many []string
+	if err := json.Unmarshal(trimmed, &many); err != nil {
+		return err
+	}
+	*s = many
+	return nil
+}
+
 // toolInboxDraft gives the inbox the draft of the AI twin working in conversation self (docs/assistant/inbox.md, inboxDraft),
 // or — when chat_id or tool is provided from a non-inbox assistant conversation — queues a standalone outgoing message
 // draft card into that conversation's Needs you tray so the user can review, edit, send, or discard it.
-func (s *Service) toolInboxDraft(ctx context.Context, self string, args json.RawMessage) (string, error) {
+func (s *Service) toolInboxDraft(ctx context.Context, machine, self string, args json.RawMessage) (string, error) {
 	var a struct {
 		Text, Note     string
 		Changes        []DocChange
@@ -712,31 +738,45 @@ func (s *Service) toolInboxDraft(ctx context.Context, self string, args json.Raw
 		Source         string                         `json:"source"`
 		ReplyTo        string                         `json:"reply_to"`
 		Mentions       []assistantwire.MessageMention `json:"mentions"`
+		Image          stringOrSlice                  `json:"image"`
+		Images         []string                       `json:"images"`
 		Tool           string                         `json:"tool"`
 		ToolArgs       json.RawMessage                `json:"tool_args"`
 	}
-	if err := json.Unmarshal(args, &a); err != nil || strings.TrimSpace(a.Text) == "" {
+	if err := json.Unmarshal(args, &a); err != nil {
+		return "", errors.New("text is required")
+	}
+	var rawImages []string
+	rawImages = append(rawImages, a.Image...)
+	rawImages = append(rawImages, a.Images...)
+	text := strings.TrimSpace(a.Text)
+	isStandalone := strings.TrimSpace(a.ChatID) != "" || strings.TrimSpace(a.Tool) != ""
+	if text == "" && (!isStandalone || len(rawImages) == 0) {
 		return "", errors.New("text is required")
 	}
 	// The user sends it with one tap: a blank left to fill in (a bracketed "by what time") would go out as it is.
-	if p := draftPlaceholder(a.Text); p != "" {
+	if p := draftPlaceholder(text); p != "" {
 		return "", fmt.Errorf("the draft leaves %s to fill in, and it goes out as it is: leave out what you could not find (say so in note) and submit again", p)
 	}
-	if strings.TrimSpace(a.ChatID) != "" || strings.TrimSpace(a.Tool) != "" {
-		return s.toolOutgoingDraft(ctx, self, outgoingDraftIn{
-			Text:     strings.TrimSpace(a.Text),
+	if isStandalone {
+		return s.toolOutgoingDraft(ctx, machine, self, outgoingDraftIn{
+			Text:     text,
 			Note:     clip(strings.TrimSpace(a.Note), 600),
 			ChatID:   strings.TrimSpace(a.ChatID),
 			Chat:     strings.TrimSpace(a.Chat),
 			Source:   strings.TrimSpace(a.Source),
 			ReplyTo:  strings.TrimSpace(a.ReplyTo),
 			Mentions: a.Mentions,
+			Images:   rawImages,
 			Tool:     strings.TrimSpace(a.Tool),
 			ToolArgs: a.ToolArgs,
 			Changes:  a.Changes,
 		})
 	}
-	itemID, refused, err := s.inboxDraft(ctx, self, strings.TrimSpace(a.Text), clip(strings.TrimSpace(a.Note), 600), a.Changes, a.ProcessingTurn)
+	if len(rawImages) > 0 {
+		return "", errors.New("image/images only apply to standalone outgoing drafts (provide chat_id or tool)")
+	}
+	itemID, refused, err := s.inboxDraft(ctx, self, text, clip(strings.TrimSpace(a.Note), 600), a.Changes, a.ProcessingTurn)
 	if err != nil { // not kept: the event is back where the turn found it, so the draft can be handed in again
 		return "", err
 	}
@@ -753,11 +793,12 @@ func (s *Service) toolInboxDraft(ctx context.Context, self string, args json.Raw
 type outgoingDraftIn struct {
 	Text, Note, ChatID, Chat, Source, ReplyTo, Tool string
 	Mentions                                        []assistantwire.MessageMention
+	Images                                          []string
 	ToolArgs                                        json.RawMessage
 	Changes                                         []DocChange
 }
 
-func (s *Service) toolOutgoingDraft(ctx context.Context, self string, in outgoingDraftIn) (string, error) {
+func (s *Service) toolOutgoingDraft(ctx context.Context, machine, self string, in outgoingDraftIn) (string, error) {
 	if len(in.Changes) > 0 {
 		return "", errors.New("changes only apply to inbox document reply drafts")
 	}
@@ -793,12 +834,31 @@ func (s *Service) toolOutgoingDraft(ctx context.Context, self string, in outgoin
 		}
 	}
 	var toolArgs json.RawMessage
+	var toolArgsObj map[string]any
 	if trimmed := bytes.TrimSpace(in.ToolArgs); len(trimmed) > 0 && string(trimmed) != "null" {
-		var obj map[string]any
-		if err := json.Unmarshal(trimmed, &obj); err != nil {
+		if err := json.Unmarshal(trimmed, &toolArgsObj); err != nil {
 			return "", fmt.Errorf("tool_args must be a JSON object: %v", err)
 		}
 		toolArgs = trimmed
+	}
+	rawImages := append([]string(nil), in.Images...)
+	if toolArgsObj != nil {
+		if rawImg, ok := toolArgsObj["image"].(string); ok && strings.TrimSpace(rawImg) != "" {
+			rawImages = append(rawImages, strings.TrimSpace(rawImg))
+			delete(toolArgsObj, "image")
+			if len(toolArgsObj) == 0 {
+				toolArgs = nil
+			} else if cleaned, err := json.Marshal(toolArgsObj); err == nil {
+				toolArgs = cleaned
+			}
+		}
+	}
+	stagedImages, err := s.stageDraftImages(ctx, machine, rawImages)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(in.Text) == "" && len(stagedImages) == 0 {
+		return "", errors.New("text is required")
 	}
 	var mentions []assistantwire.MessageMention
 	seen := map[string]bool{}
@@ -826,12 +886,18 @@ func (s *Service) toolOutgoingDraft(ctx context.Context, self string, in outgoin
 	if conv == "" {
 		return "", errors.New("no conversation available for outgoing draft")
 	}
+	primaryImage := ""
+	if len(stagedImages) > 0 {
+		primaryImage = stagedImages[0].Path
+	}
 	card := MessageCard{
 		Source:   source,
 		Chat:     chat,
 		ChatID:   in.ChatID,
 		ReplyTo:  in.ReplyTo,
 		Mentions: mentions,
+		Image:    primaryImage,
+		Images:   stagedImages,
 		Tool:     toolName,
 		ToolArgs: toolArgs,
 		Note:     in.Note,
@@ -840,6 +906,9 @@ func (s *Service) toolOutgoingDraft(ctx context.Context, self string, in outgoin
 	item, err := s.appendFeed(ctx, conv, feedMessage, "", card)
 	if err != nil {
 		return "", err
+	}
+	if len(stagedImages) > 0 {
+		return fmt.Sprintf("The outgoing draft (%s) with %d staged image(s) is waiting in Needs you; nothing has been sent. The user can preview the image(s), edit, send, or discard it from the Needs you tray above the composer.", item.ID, len(stagedImages)), nil
 	}
 	return fmt.Sprintf("The outgoing draft (%s) is waiting in Needs you; nothing has been sent. The user can review, edit, send, or discard it from the Needs you tray above the composer.", item.ID), nil
 }
