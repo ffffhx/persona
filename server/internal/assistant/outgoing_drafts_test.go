@@ -135,7 +135,10 @@ func TestOutgoingDraftCreateEditSendAndIdempotency(t *testing.T) {
 		t.Fatalf("unexpected connector calls: %+v", ext.calls)
 	}
 	sentArgs := ext.calls[1].args
-	if sentArgs["chat_id"] != "oc_example_group" || sentArgs["reply_to"] != "om_root_123" || sentArgs["text"] != "@Alice release build is green and verified." {
+	if _, hasChatID := sentArgs["chat_id"]; hasChatID {
+		t.Fatalf("larkx_send must not receive deprecated chat_id: %+v", sentArgs)
+	}
+	if sentArgs["chat"] != "oc_example_group" || sentArgs["reply_to"] != "om_root_123" || sentArgs["text"] != "@Alice release build is green and verified." {
 		t.Fatalf("unexpected larkx_send args: %+v", sentArgs)
 	}
 	rawMentions, _ := sentArgs["mentions"].([]any)
@@ -143,7 +146,7 @@ func TestOutgoingDraftCreateEditSendAndIdempotency(t *testing.T) {
 		t.Fatalf("removed @Bob should be pruned from mentions, got %+v", rawMentions)
 	}
 	m0 := rawMentions[0].(map[string]any)
-	if m0["id"] != "1001" || m0["name"] != "Alice" {
+	if len(m0) != 2 || m0["id"] != "1001" || m0["name"] != "Alice" {
 		t.Fatalf("remaining mention = %+v", m0)
 	}
 
@@ -231,4 +234,152 @@ func TestOutgoingDraftGuards(t *testing.T) {
 	}); err == nil || !strings.Contains(err.Error(), "fill in") {
 		t.Fatalf("expected placeholder refusal, got %v", err)
 	}
+}
+
+func TestOutgoingToolArgsMapping(t *testing.T) {
+	t.Run("larkx_send aligns chat, text, reply_to, mentions and strips chat_id", func(t *testing.T) {
+		card := MessageCard{
+			Source:   "larkx",
+			ChatID:   "7599000111222",
+			ReplyTo:  "om_topic_root",
+			Tool:     "larkx_send",
+			ToolArgs: json.RawMessage(`{"chat_id":"stale_id","image":"/tmp/snap.png"}`),
+			Draft:    "@Alice @Bob @NoID deploy done",
+			Mentions: []assistantwire.MessageMention{
+				{ID: "1001", Name: "Alice"},
+				{ID: "1002", Name: "Bob"},
+				{ID: "", Name: "NoID"},
+			},
+		}
+		raw, err := outgoingToolArgs(card, "@Alice @NoID deploy done")
+		if err != nil {
+			t.Fatalf("outgoingToolArgs: %v", err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		if _, hasChatID := got["chat_id"]; hasChatID {
+			t.Fatalf("larkx_send payload must not contain chat_id: %+v", got)
+		}
+		if got["chat"] != "7599000111222" || got["text"] != "@Alice @NoID deploy done" || got["reply_to"] != "om_topic_root" || got["image"] != "/tmp/snap.png" {
+			t.Fatalf("unexpected larkx_send payload: %+v", got)
+		}
+		mentions, ok := got["mentions"].([]any)
+		if !ok || len(mentions) != 1 {
+			t.Fatalf("expected 1 valid mention, got %+v", got["mentions"])
+		}
+		m0 := mentions[0].(map[string]any)
+		if len(m0) != 2 || m0["id"] != "1001" || m0["name"] != "Alice" {
+			t.Fatalf("unexpected mention entry: %+v", m0)
+		}
+	})
+
+	t.Run("larkx_send promotes legacy tool_args chat_id and clears mentions when all removed", func(t *testing.T) {
+		card := MessageCard{
+			Source:   "larkx",
+			Tool:     "larkx_send",
+			ToolArgs: json.RawMessage(`{"chat_id":"oc_from_args","mentions":[{"id":"1001","name":"Alice"}]}`),
+			Draft:    "@Alice hello",
+			Mentions: []assistantwire.MessageMention{{ID: "1001", Name: "Alice"}},
+		}
+		raw, err := outgoingToolArgs(card, "hello everyone")
+		if err != nil {
+			t.Fatalf("outgoingToolArgs: %v", err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got["chat"] != "oc_from_args" {
+			t.Fatalf("expected promoted chat, got %+v", got)
+		}
+		if _, hasChatID := got["chat_id"]; hasChatID {
+			t.Fatalf("legacy chat_id must be removed: %+v", got)
+		}
+		if _, hasMentions := got["mentions"]; hasMentions {
+			t.Fatalf("stale mentions must be cleared when no @name remains: %+v", got)
+		}
+	})
+
+	t.Run("larkx_send_dm maps ChatID to user and omits group-only fields", func(t *testing.T) {
+		card := MessageCard{
+			Source:   "larkx",
+			ChatID:   "70123456789",
+			ReplyTo:  "om_ignored",
+			Tool:     "larkx_send_dm",
+			ToolArgs: json.RawMessage(`{"chat_id":"old","image":"/tmp/a.png"}`),
+			Draft:    "@Alice hi",
+			Mentions: []assistantwire.MessageMention{{ID: "1001", Name: "Alice"}},
+		}
+		raw, err := outgoingToolArgs(card, "hi there")
+		if err != nil {
+			t.Fatalf("outgoingToolArgs: %v", err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got["user"] != "70123456789" || got["text"] != "hi there" || got["image"] != "/tmp/a.png" {
+			t.Fatalf("unexpected larkx_send_dm payload: %+v", got)
+		}
+		for _, forbidden := range []string{"chat", "chat_id", "reply_to", "mentions"} {
+			if _, ok := got[forbidden]; ok {
+				t.Fatalf("larkx_send_dm must not contain %q: %+v", forbidden, got)
+			}
+		}
+	})
+
+	t.Run("mail_send maps text and in_reply_to without chat_id or mentions", func(t *testing.T) {
+		card := MessageCard{
+			Source:   "mail",
+			ChatID:   "thread_1",
+			ReplyTo:  "<msg-1@example.com>",
+			Tool:     "mail_send",
+			ToolArgs: json.RawMessage(`{"account_id":"acc_1","to":[{"email":"a@example.com"}],"subject":"Status"}`),
+			Draft:    "Draft body",
+		}
+		raw, err := outgoingToolArgs(card, "Final body")
+		if err != nil {
+			t.Fatalf("outgoingToolArgs: %v", err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got["account_id"] != "acc_1" || got["subject"] != "Status" || got["text"] != "Final body" || got["in_reply_to"] != "<msg-1@example.com>" {
+			t.Fatalf("unexpected mail_send payload: %+v", got)
+		}
+		for _, forbidden := range []string{"chat", "chat_id", "reply_to", "mentions"} {
+			if _, ok := got[forbidden]; ok {
+				t.Fatalf("mail_send must not contain %q: %+v", forbidden, got)
+			}
+		}
+	})
+
+	t.Run("github_comment maps text into body without chat fields", func(t *testing.T) {
+		card := MessageCard{
+			Source:   "github",
+			ChatID:   "owner/repo#42",
+			Tool:     "github_comment",
+			ToolArgs: json.RawMessage(`{"repo":"owner/repo","number":42}`),
+			Draft:    "LGTM",
+		}
+		raw, err := outgoingToolArgs(card, "LGTM, merging now")
+		if err != nil {
+			t.Fatalf("outgoingToolArgs: %v", err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got["repo"] != "owner/repo" || got["number"] != float64(42) || got["body"] != "LGTM, merging now" {
+			t.Fatalf("unexpected github_comment payload: %+v", got)
+		}
+		for _, forbidden := range []string{"text", "chat", "chat_id", "reply_to", "mentions"} {
+			if _, ok := got[forbidden]; ok {
+				t.Fatalf("github_comment must not contain %q: %+v", forbidden, got)
+			}
+		}
+	})
 }

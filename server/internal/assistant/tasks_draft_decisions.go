@@ -441,29 +441,93 @@ func outgoingToolArgs(b MessageCard, text string) (json.RawMessage, error) {
 			return nil, fmt.Errorf("invalid draft tool_args: %w", err)
 		}
 	}
-	payload["text"] = text
-	if chatID := strings.TrimSpace(b.ChatID); chatID != "" {
-		payload["chat_id"] = chatID
-	}
-	if replyTo := strings.TrimSpace(b.ReplyTo); replyTo != "" {
-		payload["reply_to"] = replyTo
-	}
-	if mentions := filterDraftMentions(b.Draft, text, b.Mentions); len(mentions) > 0 {
-		ms := make([]map[string]string, 0, len(mentions))
-		for _, m := range mentions {
-			entry := map[string]string{}
-			if m.ID != "" {
-				entry["id"] = m.ID
-			}
-			if m.Name != "" {
-				entry["name"] = m.Name
-			}
-			if len(entry) > 0 {
-				ms = append(ms, entry)
+	toolName := outgoingDraftTool(b)
+	chatID := strings.TrimSpace(b.ChatID)
+	replyTo := strings.TrimSpace(b.ReplyTo)
+	switch toolName {
+	case "larkx_send":
+		payload["text"] = text
+		if chatID != "" {
+			payload["chat"] = chatID
+		} else if existing, _ := payload["chat"].(string); strings.TrimSpace(existing) == "" {
+			if legacy, _ := payload["chat_id"].(string); strings.TrimSpace(legacy) != "" {
+				payload["chat"] = strings.TrimSpace(legacy)
 			}
 		}
-		if len(ms) > 0 {
-			payload["mentions"] = ms
+		delete(payload, "chat_id")
+		if replyTo != "" {
+			payload["reply_to"] = replyTo
+		}
+		if len(b.Mentions) > 0 {
+			mentions := filterDraftMentions(b.Draft, text, b.Mentions)
+			ms := make([]map[string]string, 0, len(mentions))
+			for _, m := range mentions {
+				id := strings.TrimSpace(m.ID)
+				name := strings.TrimSpace(m.Name)
+				// larkx_send requires both numeric id and exact display name, and requires @name in text.
+				if id == "" || name == "" || !strings.Contains(text, "@"+name) {
+					continue
+				}
+				ms = append(ms, map[string]string{
+					"id":   id,
+					"name": name,
+				})
+			}
+			if len(ms) > 0 {
+				payload["mentions"] = ms
+			} else {
+				delete(payload, "mentions")
+			}
+		}
+	case "larkx_send_dm":
+		payload["text"] = text
+		if chatID != "" {
+			payload["user"] = chatID
+		} else if existing, _ := payload["user"].(string); strings.TrimSpace(existing) == "" {
+			if legacy, _ := payload["chat_id"].(string); strings.TrimSpace(legacy) != "" {
+				payload["user"] = strings.TrimSpace(legacy)
+			} else if legacyChat, _ := payload["chat"].(string); strings.TrimSpace(legacyChat) != "" {
+				payload["user"] = strings.TrimSpace(legacyChat)
+			}
+		}
+		delete(payload, "chat_id")
+		delete(payload, "chat")
+		delete(payload, "reply_to")
+		delete(payload, "mentions")
+	case "mail_send":
+		payload["text"] = text
+		if replyTo != "" {
+			if existing, _ := payload["in_reply_to"].(string); strings.TrimSpace(existing) == "" {
+				payload["in_reply_to"] = replyTo
+			}
+		}
+	case "github_comment", "github_review":
+		payload["body"] = text
+	default:
+		payload["text"] = text
+		if chatID != "" {
+			payload["chat_id"] = chatID
+		}
+		if replyTo != "" {
+			payload["reply_to"] = replyTo
+		}
+		if mentions := filterDraftMentions(b.Draft, text, b.Mentions); len(mentions) > 0 {
+			ms := make([]map[string]string, 0, len(mentions))
+			for _, m := range mentions {
+				entry := map[string]string{}
+				if m.ID != "" {
+					entry["id"] = m.ID
+				}
+				if m.Name != "" {
+					entry["name"] = m.Name
+				}
+				if len(entry) > 0 {
+					ms = append(ms, entry)
+				}
+			}
+			if len(ms) > 0 {
+				payload["mentions"] = ms
+			}
 		}
 	}
 	return json.Marshal(payload)
