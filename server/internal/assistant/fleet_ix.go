@@ -928,6 +928,23 @@ func (s *Service) pendingCards() ([]proto.Interaction, map[string]bool) {
 	return out, told
 }
 
+// visiblePendingCards is the ambient projection of pendingCards with stale waits
+// superseded by closed/cancelled or reassigned to-dos filtered out (#33597).
+// pendingInteractions remains the authoritative transport inventory.
+func (s *Service) visiblePendingCards() ([]proto.Interaction, map[string]bool) {
+	out, told := s.pendingCards()
+	cutoffs := s.supersededCutoffs()
+	out = slices.DeleteFunc(out, func(ix proto.Interaction) bool {
+		if cutoff, gone := cutoffs[[2]string{s.canonical(ix.MachineID), ix.SessionID}]; gone &&
+			staleWait(cutoff, ix.CreatedAt) {
+			delete(told, ix.ID)
+			return true
+		}
+		return false
+	})
+	return out, told
+}
+
 // pendingOf are the pending interactions of the sessions in want (by computer, the session ids), by computer and
 // session, as they are held, in no order: without the task each agent works for (withTask), which a to-do's view
 // does not read. A list read copies only its runs' few cards this way, never the whole fleet's.

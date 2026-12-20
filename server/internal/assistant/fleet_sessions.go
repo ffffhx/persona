@@ -392,12 +392,19 @@ func (s *Service) decoratedUnarchived(machine string) []proto.Session {
 // inventory, but must not forget state marks belonging to rows it did not read.
 func (s *Service) decorateInventory(machine string, list []proto.Session, complete bool) []proto.Session {
 	m, _ := s.fleetMachine(machine)
+	cutoffs := s.supersededCutoffs()
+	cutoffMachine := s.canonical(machine)
 	s.fleet.mu.Lock()
 	counts := map[string]int{}
+	freshCounts := map[string]int{} // cards created after the supersession cutoff
 	asking := map[string]proto.Interaction{} // a session's card: its own before the manager's
 	for _, p := range s.fleet.interactions {
 		if p.ix.MachineID == machine {
 			counts[p.ix.SessionID]++
+			if cutoff, superseded := cutoffs[[2]string{cutoffMachine, p.ix.SessionID}]; superseded &&
+				!staleWait(cutoff, p.ix.CreatedAt) {
+				freshCounts[p.ix.SessionID]++
+			}
 			if cur, ok := asking[p.ix.SessionID]; !ok || cur.ToolName == assistantwire.WorkCardTool {
 				asking[p.ix.SessionID] = p.ix
 			}
@@ -425,6 +432,11 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 	for i := range list {
 		list[i].MachineID = machine
 		list[i].PendingInteractions = counts[list[i].SessionID]
+		cutoff, superseded := cutoffs[[2]string{cutoffMachine, list[i].SessionID}]
+		freshCards := freshCounts[list[i].SessionID]
+		if superseded {
+			list[i].PendingInteractions = freshCards
+		}
 		list[i].Assistant = isAssistantSession(&list[i], dir, m.manager)
 		if list[i].Assistant {
 			list[i].Space = identity.SpaceOf(list[i].Cwd)
@@ -459,7 +471,16 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 		if list[i].StartErrorCode != "" {
 			list[i].StartError = startErrorText(lang, cmp.Or(m.Name, machine), list[i])
 		}
-		list[i].State, list[i].BackgroundWorking = stateWithBackground(agentState(list[i], list[i].SeenAt), list[i])
+		state := agentState(list[i], list[i].SeenAt)
+		if superseded && freshCards == 0 && state == proto.StateNeedsYou {
+			// A blocked terminal reported after the close/release is new activity on
+			// the resumed old session, not the stale confirmation.
+			freshBlocked := list[i].Status == proto.StatusBlocked && freshActivity(cutoff, list[i].UpdatedAt)
+			if !freshBlocked {
+				state = downgradeNeedsYouState(list[i], list[i].SeenAt)
+			}
+		}
+		list[i].State, list[i].BackgroundWorking = stateWithBackground(state, list[i])
 		list[i].BackgroundWaiting = backgroundWaiting(list[i])
 		list[i].TurnError, list[i].TurnErrorKind = turnError(list[i])
 		// A task Agent's turn with no output: interrupted or stopped, not done (silent_turns.go, #10187).
