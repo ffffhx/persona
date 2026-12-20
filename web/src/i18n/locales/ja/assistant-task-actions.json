@@ -32,5 +32,17 @@
   "dismiss_decision_detail": "タスクは開いたまま、どれも選びません。元に戻せます",
   "dismiss_blocked_detail": "代わりに監督役が「{option}」を引き継いで伝えます。元に戻せません",
   "dismiss_draft_detail": "この返信は送らず、タスクは開いたままにします",
-  "more_actions": "その他の操作"
+  "more_actions": "その他の操作",
+  "outgoing_sent_done": "送信しました",
+  "sent_as_you": "あなたの名前で送信しました",
+  "outgoing_draft_title": "送信予定の下書き",
+  "discard_draft": "破棄",
+  "discarded_not_sent": "下書きを破棄しました。送信していません",
+  "source_lark": "Lark",
+  "source_mail": "メール",
+  "reply_in_thread": "スレッド返信",
+  "draft_image_badge": "[画像]",
+  "draft_images_badge": "[{count} 枚の画像]",
+  "draft_image_preview": "{name} をプレビュー",
+  "draft_image_missing": "画像プレビューを読み込めませんでした"
 }

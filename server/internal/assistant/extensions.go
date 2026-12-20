@@ -151,6 +151,11 @@ type ExtensionTools interface {
 	MailAttachment(ctx context.Context, req proto.MailAttachmentRequest) (proto.MailAttachment, error)
 }
 
+// connectorRunner executes an owner-confirmed connector action directly without a second approval card (extmgr.Manager).
+type connectorRunner interface {
+	RunConnectorAction(ctx context.Context, name string, args json.RawMessage) (proto.ToolResult, bool)
+}
+
 // ownerHeard is told when the owner speaks in one of the assistant's conversations, a message or an answer to its
 // question (extmgr: a computer-use session the user stopped on a Mac starts again on that conversation's next call,
 // #7590). It must not block.
@@ -191,6 +196,7 @@ func (s *Service) transcriptionRequest(ctx context.Context, method string, param
 // SetExtensions gives the service the extensions' tools (before Run).
 func (s *Service) SetExtensions(e ExtensionTools) {
 	s.ext = e
+	s.connRun, _ = e.(connectorRunner)
 	s.extEvents.jobs.Bind(e)
 	s.knowledge.BindExtensions(e)
 	aliases, _ := e.(settings.ModuleAliases)

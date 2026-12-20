@@ -32,5 +32,17 @@
   "dismiss_decision_detail": "Keep the task open and choose nothing; you can undo it",
   "dismiss_blocked_detail": "The supervisor passes on “{option}” instead; this can't be undone",
   "dismiss_draft_detail": "Don't send this reply; the task stays open",
-  "more_actions": "More actions"
+  "more_actions": "More actions",
+  "outgoing_sent_done": "Message sent",
+  "sent_as_you": "Sent as you",
+  "outgoing_draft_title": "Draft to send",
+  "discard_draft": "Discard",
+  "discarded_not_sent": "Draft discarded; nothing was sent",
+  "source_lark": "Lark",
+  "source_mail": "Mail",
+  "reply_in_thread": "Thread reply",
+  "draft_image_badge": "[Image]",
+  "draft_images_badge": "[{count} images]",
+  "draft_image_preview": "Preview {name}",
+  "draft_image_missing": "Image preview unavailable"
 }

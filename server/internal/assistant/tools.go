@@ -415,7 +415,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 	case "secret_run":
 		return s.toolSecretRun(ctx, machine, self, args) // secret_run.go
 	case "inbox_draft":
-		return s.toolInboxDraft(ctx, self, args)
+		return s.toolInboxDraft(ctx, machine, self, args)
 	case "inbox_suggest":
 		return s.toolInboxSuggest(ctx, self, args)
 	case "inbox_folders":

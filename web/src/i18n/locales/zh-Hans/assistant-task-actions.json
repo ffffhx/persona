@@ -32,5 +32,17 @@
   "dismiss_decision_detail": "任务保持开着，不选任何选项；可以撤销",
   "dismiss_blocked_detail": "改由督办接手转交「{option}」；不能撤销",
   "dismiss_draft_detail": "不发这条回复，任务保持开着",
-  "more_actions": "更多操作"
+  "more_actions": "更多操作",
+  "outgoing_sent_done": "已发送",
+  "sent_as_you": "已以你的名义发送",
+  "outgoing_draft_title": "待发送消息草稿",
+  "discard_draft": "丢弃",
+  "discarded_not_sent": "已丢弃草稿，没有发送",
+  "source_lark": "飞书",
+  "source_mail": "邮件",
+  "reply_in_thread": "回复话题",
+  "draft_image_badge": "[图片]",
+  "draft_images_badge": "[{count} 张图片]",
+  "draft_image_preview": "预览 {name}",
+  "draft_image_missing": "图片预览加载失败"
 }

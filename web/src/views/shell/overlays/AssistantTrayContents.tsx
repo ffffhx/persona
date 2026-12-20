@@ -10,7 +10,7 @@ import { needsYouBySupervisor } from "../../../lib/assistant-entries-tray";
 import { buildRowSteps, partitionRunningDetails, sanitizeOneLine, type QueuedRunningTask } from "../../../lib/assistant-overview";
 import { type BackgroundWork } from "../../../lib/background-work";
 import { backgroundWorkLine } from "../../../lib/background-work-line";
-import { field, useFeed } from "../../../lib/feed";
+import { field, isOutgoingDraft, useFeed } from "../../../lib/feed";
 import { clearFinishedBatch, unclearFinishedBatch } from "../../../lib/finished-cleared";
 import { sessionTitle } from "../../../lib/format";
 import { openAgent, openTask } from "../../../lib/handoff";
@@ -78,7 +78,22 @@ function foldedRow(item: NeedsYouItem, calmVerify = false): { title: string; lin
     const first = item.plan.tasks[0]?.title ?? t("assistant-tasks.plan_single");
     return { title: item.plan.tasks.length > 1 ? t("assistant-tasks.needs_more", { title: first, count: item.plan.tasks.length - 1 }) : first, kicker: t("assistant-tasks.plan_waiting") };
   }
-  if (item.kind === "message") return { title: [field(item.item, "sender"), field(item.item, "chat")].filter(Boolean).join(" · ") || t("assistant-tasks.task_fallback"), line: field(item.item, "text"), kicker: stateName("needs_you") };
+  if (item.kind === "message") {
+    const it = item.item;
+    const outgoing = isOutgoingDraft(it);
+    const title = [field(it, "sender"), field(it, "chat") || (outgoing ? field(it, "chat_id") : undefined)].filter(Boolean).join(" · ") || t("assistant-tasks.task_fallback");
+    if (!outgoing) return { title, line: field(it, "text"), kicker: stateName("needs_you") };
+    const mentions = Array.isArray(it.body?.mentions)
+      ? it.body.mentions.map((m) => `@${(typeof m === "string" ? m : (m as { name?: string; id?: string })?.name || (m as { id?: string })?.id || "").replace(/^@+/, "")}`).filter((s) => s.length > 1).join(" ")
+      : "";
+    const imageCount = Array.isArray(it.body?.images) && it.body.images.length > 0 ? it.body.images.length : field(it, "image")?.trim() ? 1 : 0;
+    const imageBadge = imageCount === 1
+      ? t("assistant-task-actions.draft_image_badge")
+      : imageCount > 1
+        ? t("assistant-task-actions.draft_images_badge", { count: imageCount })
+        : "";
+    return { title, line: [mentions, imageBadge, field(it, "draft") || field(it, "text")].filter(Boolean).join(" · "), kicker: stateName("needs_you") };
+  }
   if (item.kind === "agent") return item.asks.length ? { title: waitingSessionTitle(item.session), line: cardLine(item.asks[0]), kicker: interactionKicker(item.asks[0]) } : undefined;
   if (item.asks.length) return { title: item.todo.title, line: cardLine(item.asks[0]), kicker: interactionKicker(item.asks[0]) };
   if (!item.approvalElsewhere && ownerDeliveryApproval(item.todo)) {

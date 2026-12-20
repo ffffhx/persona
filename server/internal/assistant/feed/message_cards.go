@@ -28,7 +28,7 @@ func PresentMessageCards(ctx context.Context, items []assistantwire.FeedItem, do
 	}
 	sent := done(ctx, ids, true)
 	for i, it := range items {
-		if it.Kind != feedMessage || cardSentAt(it) != nil {
+		if it.Kind != feedMessage || it.Ref == "" || cardSentAt(it) != nil {
 			continue
 		}
 		if at, ok := sent[it.Ref]; ok && !at.Before(it.At) {
@@ -50,7 +50,7 @@ func FileMessageCards(ctx context.Context, items []assistantwire.FeedItem, filed
 	}
 	filed := filedAt(ctx, ids)
 	for i, it := range items {
-		if it.Kind != feedMessage || cardSentAt(it) != nil {
+		if it.Kind != feedMessage || it.Ref == "" || cardSentAt(it) != nil {
 			continue
 		}
 		if at, ok := filed[it.Ref]; ok {
@@ -546,7 +546,7 @@ func SettleMessageCards(
 	}
 	sent := sentAt(ctx, ids)
 	for _, it := range items {
-		if it.Kind != feedMessage || cardSentAt(it) != nil {
+		if it.Kind != feedMessage || it.Ref == "" || cardSentAt(it) != nil {
 			continue
 		}
 		at, ok := sent[it.Ref]
@@ -567,7 +567,7 @@ func SettleMessageCards(
 func unsentCardRefs(items []assistantwire.FeedItem) []string {
 	var ids []string
 	for _, it := range items {
-		if it.Kind == feedMessage && cardSentAt(it) == nil && !slices.Contains(ids, it.Ref) {
+		if it.Kind == feedMessage && it.Ref != "" && cardSentAt(it) == nil && !slices.Contains(ids, it.Ref) {
 			ids = append(ids, it.Ref)
 		}
 	}

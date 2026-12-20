@@ -32,6 +32,9 @@ func (s *Service) messageCard(ctx context.Context, itemID string, body MessageCa
 func (s *Service) duplicateDismissedDraft(card FeedItem) bool {
 	var next MessageCard
 	_ = json.Unmarshal(card.Body, &next)
+	if next.TodoID == "" {
+		return false
+	}
 	for _, list := range s.tasks.feed {
 		for _, old := range list {
 			if old.Kind != feedMessage || old.Ref != card.Ref || cardDismissalID(old) == "" {
