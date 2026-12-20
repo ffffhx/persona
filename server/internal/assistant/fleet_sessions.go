@@ -396,7 +396,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 	cutoffMachine := s.canonical(machine)
 	s.fleet.mu.Lock()
 	counts := map[string]int{}
-	freshCounts := map[string]int{} // cards created after the supersession cutoff
+	freshCounts := map[string]int{}          // cards created after the supersession cutoff
 	asking := map[string]proto.Interaction{} // a session's card: its own before the manager's
 	for _, p := range s.fleet.interactions {
 		if p.ix.MachineID == machine {

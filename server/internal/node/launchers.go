@@ -23,8 +23,8 @@ var launcherCache struct {
 	generation  uint64
 	invalidated uint64
 	list        []proto.Launcher
-	fetch    sync.Mutex // one login shell at a time
-	fetching bool       // a background refresh (cachedLaunchers) is running
+	fetch       sync.Mutex // one login shell at a time
+	fetching    bool       // a background refresh (cachedLaunchers) is running
 	// codex: how each Codex launcher runs (codex_start.go), its words as the shell would run them.
 	codex map[string][]string
 	// settings: the --settings a claude alias brings itself, as its words give it (launcher_settings.go).
