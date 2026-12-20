@@ -131,6 +131,19 @@ describe("the task board (iOS TaskBoardSheet)", () => {
     expect(boardSections(rows, [])[0].rows.map((r) => r.todo.id)).toEqual(["created", "loaded"]);
   });
 
+  it("sorts Done rows newest completion first (done_at -> updated_at -> created_at)", () => {
+    const rows = [
+      { todo: { ...todo("created-latest-done-early", "2026-11-06T12:00:00Z"), done_at: "2026-11-06T12:30:00Z" }, status: "done" as const },
+      { todo: { ...todo("created-early-done-latest", "2026-11-05T08:00:00Z"), done_at: "2026-11-06T15:00:00Z" }, status: "done" as const },
+      { todo: { ...todo("fallback-updated", "2026-11-05T09:00:00Z"), updated_at: "2026-11-06T14:00:00Z" }, status: "done" as const },
+    ];
+    expect(boardSections(rows, [])[0].rows.map((r) => r.todo.id)).toEqual([
+      "created-early-done-latest",
+      "fallback-updated",
+      "created-latest-done-early",
+    ]);
+  });
+
   it("has no sections when the conversation has nothing", () => {
     expect(boardSections([], [])).toEqual([]);
   });

@@ -37,6 +37,12 @@ const TOP = 6;
 
 const kindName = (k: UsageKind) => t(`machines-usage.kind_${k}`);
 const launcherName = (name: string) => (name === "" ? t("machines-usage.other_launcher") : name);
+const machineModelLabel = (name: string) =>
+  name === "deepseek-flash"
+    ? t("machines-usage.personal_deepseek")
+    : name === "DeepSeek-V4.1-Flash"
+      ? t("machines-usage.company_deepseek")
+      : name;
 
 /** Round times for the x axis on the local clock: hours, or midnights for the week (each day on its own clock: a week
  * can cross a daylight-saving change). */
@@ -156,7 +162,8 @@ function UsageReport({ mid, heading }: { mid: string; heading: (right: React.Rea
               label={t("machines-usage.model")}
               all={t("machines-usage.all_models")}
               value={model}
-              options={(catalog?.models ?? []).map((m) => ({ value: m.name, label: m.name }))}
+              options={(catalog?.models ?? []).map((m) => ({ value: m.name, label: machineModelLabel(m.name) }))}
+              labelOf={machineModelLabel}
               onChange={setModel}
             />
             <Filter
@@ -220,7 +227,7 @@ function UsageReport({ mid, heading }: { mid: string; heading: (right: React.Rea
           )}
         </div>
         {data && <div className="flex flex-col gap-3">
-          <Shares title={t("machines-usage.by_model")} shares={data.models.map((m) => ({ key: m.name, label: m.name, tokens: m }))} selected={model} onPick={(k) => setModel(model === k ? null : k)} />
+          <Shares title={t("machines-usage.by_model")} shares={data.models.map((m) => { const label = machineModelLabel(m.name); return { key: m.name, label, note: label !== m.name ? m.name : undefined, tokens: m }; })} selected={model} onPick={(k) => setModel(model === k ? null : k)} />
           {data.launchers_known && (
             <Shares title={t("machines-usage.by_launcher")} shares={data.launchers.map((l) => ({ key: l.name, label: providerTitle(launcherOf(l.name)), note: providerIdNote(launcherOf(l.name)), tokens: l }))} selected={launcher} onPick={(k) => setLauncher(launcher === k ? null : k)} />
           )}

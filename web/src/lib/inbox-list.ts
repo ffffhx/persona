@@ -2,7 +2,7 @@
 import { t } from "../i18n";
 import { api, ApiError, errorText } from "./api";
 import { itemHeaders } from "./manager-choice";
-import { appendDoneHistory, getInbox, groupNext, hasText, inboxLookupKey, pastListed, updateDoneHistory, type DoneCursor, isDone, isLarkSource, type InboxFilter, type InboxItem, type InboxSections, type SectionKey } from "./inbox";
+import { appendDoneHistory, getInbox, groupNext, hasText, inboxLookupKey, pastListed, updateDoneHistory, type DoneCursor, isDone, isLarkSource, normalizeInboxSource, type InboxFilter, type InboxItem, type InboxSections, type SectionKey } from "./inbox";
 import { inFolderFilter } from "./inbox-folder-filter";
 import { statusOf } from "./inbox-suggestion";
 import { byTime } from "./times";
@@ -37,12 +37,13 @@ export function kindLabel(it: InboxItem): string | undefined {
 }
 
 export function matches(it: InboxItem, f: InboxFilter): boolean {
-  const label = inboxSourceLabelFilter(f.source);
+  const source = normalizeInboxSource(f.source);
+  const label = inboxSourceLabelFilter(source);
   if (label) {
     if (it.source_label !== label) return false;
-  } else if (f.source === "feishu") {
+  } else if (source === "feishu") {
     if (!isLarkSource(it)) return false;
-  } else if (f.source && it.source !== f.source && it.account !== f.source && it.mail?.account_id !== f.source) return false;
+  } else if (source && it.source !== source && it.account !== source && it.mail?.account_id !== source) return false;
   if (f.kind === "agent") return false; // only the waiting agents
   if (f.folder && !inFolderFilter(it, f.folder)) return false;
   if (f.kind) {

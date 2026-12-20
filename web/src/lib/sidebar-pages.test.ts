@@ -53,10 +53,10 @@ describe("inList", () => {
     expect(keys(arrangePages(all.filter((p) => !p.k.includes("pg_")), { ...NONE, shown: ["p:-pages/index"] }).shown)).toEqual(["home", "inbox", ext[0], ext[1], "p:-pages/index"]);
   });
   it("lists TOP_PAGES and grouped extension pages up to EXTENSION_CAP; secondary built-ins, Settings, and ungrouped extensions wait under 更多", () => {
-    expect([...TOP_PAGES]).toEqual(["home", "inbox", "todos"]);
+    expect([...TOP_PAGES]).toEqual(["home", "health", "inbox", "todos"]);
     const grouped = Array.from({ length: EXTENSION_CAP + 2 }, (_, i) => ({ k: `p:e${i}/page`, group: WORK }));
-    const listed = inList([{ k: "home" }, { k: "inbox" }, { k: "todos" }, { k: "routines" }, { k: "kb" }, { k: "machines" }, { k: "p:plain/page" }, ...grouped, { k: "settings" }], NONE);
-    expect(listed.has("home") && listed.has("inbox") && listed.has("todos")).toBe(true);
+    const listed = inList([{ k: "home" }, { k: "health", modulePage: true }, { k: "inbox" }, { k: "todos" }, { k: "routines" }, { k: "kb" }, { k: "machines" }, { k: "p:plain/page" }, ...grouped, { k: "settings" }], NONE);
+    expect(listed.has("home") && listed.has("health") && listed.has("inbox") && listed.has("todos")).toBe(true);
     // a page that is one by itself: Tasks and Personal To-dos in To-dos' place (#24893); without the mark they wait
     const split = inList([{ k: "home" }, { k: "inbox" }, { k: "tasks", top: true }, { k: "personal-todos", modulePage: true, top: true }, { k: "routines" }], NONE);
     expect([...split]).toEqual(["home", "inbox", "tasks", "personal-todos"]);
@@ -122,9 +122,9 @@ describe("arrangePages", () => {
   });
 
   it("splits into the list and 更多, both in the user's order", () => {
-    const { shown, more } = arrangePages([...pages("home", "inbox"), { k: "health", modulePage: true }, ...pages("kb", "settings")], { order: ["kb", "home"], shown: ["kb"], hidden: ["inbox"] });
+    const { shown, more } = arrangePages([...pages("home", "inbox"), { k: "voice", modulePage: true }, ...pages("kb", "settings")], { order: ["kb", "home"], shown: ["kb"], hidden: ["inbox"] });
     expect(keys(shown)).toEqual(["kb", "home"]);
-    expect(keys(more)).toEqual(["inbox", "health", "settings"]);
+    expect(keys(more)).toEqual(["inbox", "voice", "settings"]);
   });
 });
 
