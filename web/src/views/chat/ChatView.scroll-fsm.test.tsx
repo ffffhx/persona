@@ -755,4 +755,76 @@ describe("ChatView scroll FSM regression guards", () => {
     act(() => sc.dispatchEvent(new Event("scroll")));
     expect(spy).toHaveBeenCalledTimes(1);
   });
+
+  it("keeps unpinned scrollTop strictly stationary on ordinary send and uses bottom cushion to absorb near-bottom composer shrink", async () => {
+    const sc = setupOpened({ loading: false, hasMore: false });
+    await act(async () => {
+      await vi.dynamicImportSettled();
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    let baseScrollHeight = 2500;
+    let clientHeight = 500;
+    let top = 2000;
+    Object.defineProperty(sc, "scrollHeight", {
+      configurable: true,
+      get: () => baseScrollHeight + (parseFloat(sc.style.paddingBottom) || 0),
+    });
+    Object.defineProperty(sc, "clientHeight", { configurable: true, get: () => clientHeight });
+    Object.defineProperty(sc, "scrollTop", {
+      configurable: true,
+      get: () => top,
+      set: (v: number) => {
+        const max = Math.max(0, sc.scrollHeight - clientHeight);
+        top = Math.max(0, Math.min(max, v));
+      },
+    });
+    act(() => sc.dispatchEvent(new Event("scroll")));
+
+    // Scroll up 45px from bottom (unpinned, near-bottom shrink-clamp zone).
+    act(() => {
+      sc.dispatchEvent(new WheelEvent("wheel", { deltaY: -45, bubbles: true }));
+    });
+    top = 1955;
+    act(() => sc.dispatchEvent(new Event("scroll")));
+    expect(host.querySelector("[data-jump-pill]")).not.toBeNull();
+
+    // Send ordinary message while unpinned: scrollTop stays at 1955 and JumpPill stays visible.
+    const box = host.querySelector("textarea")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "Multi-line draft\nline 2\nline 3");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-composer.send")}"]`)!.click();
+    });
+    expect(top).toBe(1955);
+    expect(host.querySelector("[data-jump-pill]")).not.toBeNull();
+
+    // Composer shrinks by 105px -> clientHeight grows 500 -> 605, browser clamps scrollTop 1955 -> 1895.
+    clientHeight = 605;
+    top = 1895;
+    for (const cb of state.resizeCallbacks) {
+      act(() => cb([]));
+    }
+    expect(sc.style.paddingBottom).toBe("60px");
+    expect(top).toBe(1955);
+    expect(host.querySelector("[data-jump-pill]")).not.toBeNull();
+
+    // Incoming reply grows content by +40px -> cushion shrinks 60px -> 20px, scrollTop remains 1955.
+    baseScrollHeight = 2540;
+    for (const cb of state.resizeCallbacks) {
+      act(() => cb([]));
+    }
+    expect(sc.style.paddingBottom).toBe("20px");
+    expect(top).toBe(1955);
+
+    // Clicking JumpPill clears cushion immediately and returns to true bottom (2540 - 605 = 1935).
+    act(() => host.querySelector<HTMLButtonElement>("[data-jump-pill]")!.click());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(sc.style.paddingBottom).toBe("");
+    expect(top).toBe(1935);
+    expect(host.querySelector("[data-jump-pill]")).toBeNull();
+  });
 });

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-// A quote reply answers something above the newest end (#10346): sending it must not pull an earlier reader away.
-// Ordinary sends keep their existing follow-to-end behavior, including a hand-written Markdown blockquote.
+// Sending while scrolled up (ordinary sends and quote replies) keeps the reader's place and JumpPill;
+// sending from the bottom still follows to the newest end.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -96,24 +96,34 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("sending while reading an earlier message (#10346)", () => {
+describe("sending while reading an earlier message", () => {
   it("keeps the reader's place for a genuine Composer quote reply", async () => {
     await mountChat();
     await readEarlier();
     await send("Answering the earlier point", true);
     expect(scroller().scrollTop).toBe(1200);
+    expect(host.querySelector("[data-jump-pill]")).not.toBeNull();
   });
 
   it("still follows a quote reply sent from the bottom", async () => {
     await mountChat();
     await send("Answering from the newest end", true);
     expect(scroller().scrollTop).toBe(3000);
+    expect(host.querySelector("[data-jump-pill]")).toBeNull();
   });
 
-  it("still follows an ordinary send, including hand-written Markdown quotes", async () => {
+  it("keeps the reader's place for an ordinary send, including hand-written Markdown quotes", async () => {
     await mountChat();
     await readEarlier();
     await send("> A hand-written blockquote\n\nAn ordinary reply");
+    expect(scroller().scrollTop).toBe(1200);
+    expect(host.querySelector("[data-jump-pill]")).not.toBeNull();
+  });
+
+  it("still follows an ordinary send when already pinned at the bottom", async () => {
+    await mountChat();
+    await send("Ordinary reply from bottom");
     expect(scroller().scrollTop).toBe(3000);
+    expect(host.querySelector("[data-jump-pill]")).toBeNull();
   });
 });

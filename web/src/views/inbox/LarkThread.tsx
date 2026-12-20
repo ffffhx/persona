@@ -693,12 +693,16 @@ function LarkThreadBody({ chat, pinsOpen = false, onPinsOpen }: LarkThreadProps)
         return false;
       }
       setReplyTo(null);
+      const wasAtEnd = atEnd.current;
       // the box is free again at once: the sends go on in the background (#1176)
       void outbox.send(outs);
-      setTimeout(() => {
-        const el = scroller.current;
-        if (el) el.scrollTop = el.scrollHeight;
-      }, 10);
+      if (wasAtEnd) {
+        setTimeout(() => {
+          if (!atEnd.current) return;
+          const el = scroller.current;
+          if (el) el.scrollTop = el.scrollHeight;
+        }, 10);
+      }
       return true;
     }
     if (attachments.length > 0) {
@@ -732,6 +736,7 @@ function LarkThreadBody({ chat, pinsOpen = false, onPinsOpen }: LarkThreadProps)
       if (chatKeyRef.current !== sendChatKey) return true;
       outboundAttemptRef.current = null;
       setReplyTo((cur) => (cur?.id === replyTarget?.id ? null : cur));
+      const wasAtEnd = atEnd.current;
       if (!pageRef.current?.has_newer) {
         const refreshGen = windowGen.current;
         void api<LarkPage>(larkPath(`${base}?limit=${PAGE}`, ol, manager))
@@ -741,17 +746,19 @@ function LarkThreadBody({ chat, pinsOpen = false, onPinsOpen }: LarkThreadProps)
               if (!cur) return cur;
               const messages = keepSameMessages(cur.messages, mergeMessages(cur.messages, r.messages ?? []));
               if (messages === cur.messages) return cur;
-              toEnd.current = true;
+              if (wasAtEnd && atEnd.current) toEnd.current = true;
               return { ...cur, messages };
             });
           })
           .catch(() => {});
       }
-      setTimeout(() => {
-        if (chatKeyRef.current !== sendChatKey) return;
-        const el = scroller.current;
-        if (el) el.scrollTop = el.scrollHeight;
-      }, 10);
+      if (wasAtEnd) {
+        setTimeout(() => {
+          if (chatKeyRef.current !== sendChatKey || !atEnd.current) return;
+          const el = scroller.current;
+          if (el) el.scrollTop = el.scrollHeight;
+        }, 10);
+      }
       return true;
     } catch (e) {
       if (chatKeyRef.current === sendChatKey && isConfirmedUndeliveredError(e)) {
