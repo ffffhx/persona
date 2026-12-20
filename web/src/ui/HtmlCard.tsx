@@ -19,7 +19,7 @@ import type { UIItem } from "../lib/extension-ui";
 import { uuid } from "../lib/format";
 import { claimSlot, releaseSlot, runCard, type RunningCard } from "../lib/html-runtime/host";
 import { cardHeight, CONTENT_MOST, FRAME_MIN, frameHeight } from "../lib/html-runtime/height";
-import { HIDDEN_GRACE_MS } from "../lib/html-runtime/limits";
+import { rememberedCardHeight, useCardViewport } from "../lib/html-runtime/card-viewport";
 import { createMcpAppsHostBridge, type McpAppsHostBridge } from "../lib/html-runtime/mcp-apps-bridge";
 import { extractStreamingHtmlParts } from "../lib/html-runtime/morphdom";
 import {
@@ -188,10 +188,15 @@ export default function HtmlCard({
     setActiveLane(lane);
     if (phase.kind !== "idle") setPhase({ kind: "idle" });
   }
-  const [visible, setVisible] = useState(false);
   const [failed, setFailed] = useState(false);
   // how tall what the running card draws is (frame.js / native resize), null until it says
   const [content, setContent] = useState<number | null>(null);
+  const heightCacheKey = `${conversation}:${cardKey}:${componentKey}:${version}`;
+  const visible = useCardViewport(
+    box,
+    displayMode === "inline" && (phase.kind === "loading" || phase.kind === "running") && content !== null,
+    heightCacheKey,
+  );
   const [renderedHeight, setRenderedHeight] = useState<number>(FRAME_MIN);
   const renderedHeightRef = useRef<number>(FRAME_MIN);
   const settledRef = useRef<boolean>(false);
@@ -347,17 +352,7 @@ export default function HtmlCard({
 
   useEffect(() => {
     alive.current = true;
-    const el = box.current;
-    let hide: ReturnType<typeof setTimeout> | undefined;
-    const io = new IntersectionObserver(([e]) => {
-      clearTimeout(hide);
-      if (e.isIntersecting) setVisible(true);
-      else hide = setTimeout(() => setVisible(false), HIDDEN_GRACE_MS);
-    });
-    if (el) io.observe(el);
     return () => {
-      io.disconnect();
-      clearTimeout(hide);
       alive.current = false;
       halt({ kind: "idle" });
     };
@@ -697,6 +692,11 @@ export default function HtmlCard({
   return (
     <div
       ref={box}
+      style={
+        displayMode === "inline" && (!live || content === null) && rememberedCardHeight(heightCacheKey)
+          ? { minHeight: "var(--card-measured-height)" }
+          : undefined
+      }
       className={cx(
         "card-ui",
         frameless
