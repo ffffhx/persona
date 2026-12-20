@@ -5,14 +5,99 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/spendcap"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
+
+type ttftSampleStore interface {
+	InsertTTFTSamples(ctx context.Context, samples []proto.TTFTSample) error
+}
+
+var hubTTFTSeq atomic.Uint64
+
+func hubTTFTProxyMeta(baseURL, viaMachine string) (machineID, proxyNode, routing string) {
+	machineID = "__hub__"
+	if viaMachine != "" {
+		machineID = viaMachine
+	}
+	host := ""
+	if u, err := url.Parse(strings.TrimSpace(baseURL)); err == nil {
+		host = strings.ToLower(u.Hostname())
+	}
+	if isDirectHost(host) {
+		return machineID, "直连 (DIRECT)", proto.TTFTRoutingDirect // i18n-ignore
+	}
+	return machineID, "Hub 直连", proto.TTFTRoutingDirect // i18n-ignore
+}
+
+func isDirectHost(host string) bool {
+	if host == "" {
+		return true
+	}
+	for _, suffix := range []string{
+		"deepseek.com",
+		"volces.com",
+		"volcengine.com",
+		"aliyuncs.com",
+		"bigmodel.cn",
+		"moonshot.cn",
+		"siliconflow.cn",
+		".cn",
+		"localhost",
+		"127.0.0.1",
+	} {
+		if host == strings.TrimPrefix(suffix, ".") || strings.HasSuffix(host, "."+strings.TrimPrefix(suffix, ".")) || strings.HasSuffix(host, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Component) recordHubTTFT(purpose, route string, c ai.Config, reply ai.Reply, timing ai.Timing) {
+	model := cmp.Or(reply.Model, c.Model)
+	if route == "cli" || timing.TTFTMS <= 0 || timing.TTFTMS > proto.TTFTMaxMS || model == "" {
+		return
+	}
+	st, ok := s.host.Store().(ttftSampleStore)
+	if !ok || st == nil {
+		return
+	}
+	now := time.Now()
+	machineID, proxyNode, routing := hubTTFTProxyMeta(c.BaseURL, c.ViaMachine)
+	sample := proto.TTFTSample{
+		TS:        now.UnixMilli(),
+		MachineID: machineID,
+		Agent:     "hub_ai",
+		Model:     model,
+		TTFTMS:    timing.TTFTMS,
+		TTFBMS:    timing.TTFBMS,
+		Precision: proto.TTFTPrecisionStream,
+		ProxyNode: proxyNode,
+		Routing:   routing,
+		SampleKey: fmt.Sprintf("hub:%s:%d:%d", purpose, now.UnixNano(), hubTTFTSeq.Add(1)),
+	}
+	if tps, ok := proto.ComputeTPS(reply.Usage.OutputTokens, timing.GenDurationMS); ok {
+		sample.OutputTokens = reply.Usage.OutputTokens
+		sample.GenDurationMS = timing.GenDurationMS
+		sample.TPS = tps
+	}
+	s.host.StartEventWrite(func() {
+		ctx, cancel := context.WithTimeout(s.host.RunCtx(), 5*time.Second)
+		defer cancel()
+		if err := st.InsertTTFTSamples(ctx, []proto.TTFTSample{sample}); err != nil {
+			s.host.Logf("model_ttft: save: %v", err)
+		}
+	})
+}
 
 // modelUsageDays: Settings › Models shows each purpose's calls of the last 7 UTC days, today's included
 // (docs/assistant/model-config.md "Counting").
@@ -62,7 +147,11 @@ func (s *Component) countedClientWithHealth(purpose, operation, provider string,
 			s.purposeHealth.releaseShared(shared)
 		})
 	}
-	return client.WithCallResult(func(reply ai.Reply, err error, shortBudget bool) {
+	return client.WithTiming(func(reply ai.Reply, timing ai.Timing, err error) {
+		if err == nil {
+			s.recordHubTTFT(purpose, route, c, reply, timing)
+		}
+	}).WithCallResult(func(reply ai.Reply, err error, shortBudget bool) {
 		u := reply.Usage
 		var cliQuota *ModelQuotaError
 		var cliRateLimit *modelRateLimitError

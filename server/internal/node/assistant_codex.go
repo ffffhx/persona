@@ -63,6 +63,23 @@ type codexConn struct {
 	serviceTierRevision uint64
 	models              map[string]codexModelEfforts
 	loop                codexCompactionLoop // the running turn's compactions that made no room (#10278)
+	ttftStart           time.Time           // passive L1 TTFT timer for Codex app-server turns
+	ttftTurnID          string
+	ttftStep            int
+	lastTotalTokens     int64
+	pendingTPS          codexPendingTPS
+}
+
+type codexPendingTPS struct {
+	active        bool
+	sealed        bool
+	toolCount     int
+	sampleKey     string
+	model         string
+	ttftMS        int
+	ts            time.Time
+	firstOutputAt time.Time
+	lastOutputAt  time.Time
 }
 
 type codexReply struct {

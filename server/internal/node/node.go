@@ -354,6 +354,8 @@ type Node struct {
 	agySnapshotBytes int64
 	agyReadLocks     [32]sync.Mutex // per-conversation striped lock for agyRead (agypane.go), decoupled from pushLock
 	ttft             turnTTFTTracker
+	ttftMetrics      ttftCollector   // passive model × egress TTFT/TPS collector (ttft_metrics.go)
+	egress           *egressResolver // passive proxy/egress IP resolver (egress.go)
 	toolViews        toolViewTracker
 	// foldGrants is the process-memory "session × original tool name" grant table
 	// for folded meta-tool cards (#23568); see fold_grants.go.
@@ -966,6 +968,7 @@ func (n *Node) Serve(ctx context.Context, r io.Reader, w io.Writer, local *local
 		}()
 	}
 	go n.meterUsage(ctx, n.stateReady)
+	go n.meterTTFT(ctx)
 	go n.backfillUsage(ctx, n.stateReady) // the days before the hub's history, once (usage_backfill.go)
 	go n.resplitUsage(ctx, n.stateReady)  // the last week split by directory, once (usage_resplit.go)
 	go n.runUsageWindows(ctx)

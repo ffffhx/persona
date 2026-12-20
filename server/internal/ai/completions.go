@@ -21,6 +21,10 @@ func (c *Client) chatCompletions(ctx context.Context, hc *http.Client, key strin
 }
 
 func (c *Client) chatCompletionsWithBreakdown(ctx context.Context, hc *http.Client, key string, r Request) (Reply, outputBreakdown, bool, error) {
+	return c.chatCompletionsWithBreakdownTimed(ctx, hc, key, r, nil)
+}
+
+func (c *Client) chatCompletionsWithBreakdownTimed(ctx context.Context, hc *http.Client, key string, r Request, st *streamTimer) (Reply, outputBreakdown, bool, error) {
 	turns := make([]any, 0, len(r.Messages)+1)
 	if r.System != "" {
 		turns = append(turns, Message{Role: "system", Content: r.System})
@@ -67,6 +71,7 @@ func (c *Client) chatCompletionsWithBreakdown(ctx context.Context, hc *http.Clie
 		req.Header.Set("authorization", "Bearer "+key)
 		c.setGatewayHeaders(ctx, req, r)
 		r.reportEffort(effective)
+		st.start()
 		resp, err := hc.Do(req)
 		if err != nil {
 			return Reply{}, outputBreakdown{}, false, fmt.Errorf("ai: %w", err)
@@ -114,7 +119,8 @@ func (c *Client) chatCompletionsWithBreakdown(ctx context.Context, hc *http.Clie
 			}
 			return Reply{}, outputBreakdown{}, false, c.newHTTPError(resp, raw, key)
 		}
-		reply, bd, err := readCompletionsWithBreakdown(resp.Body, r.OnText)
+		st.noteTTFB()
+		reply, bd, err := readCompletionsWithBreakdownTimed(resp.Body, r.OnText, st)
 		reply.Unstructured = unstructured
 		resp.Body.Close()
 		var limit *streamLimit
@@ -421,6 +427,10 @@ func readCompletionsTo(body io.Reader, onText func(string)) (Reply, error) {
 }
 
 func readCompletionsWithBreakdown(body io.Reader, onText func(string)) (Reply, outputBreakdown, error) {
+	return readCompletionsWithBreakdownTimed(body, onText, nil)
+}
+
+func readCompletionsWithBreakdownTimed(body io.Reader, onText func(string), st *streamTimer) (Reply, outputBreakdown, error) {
 	var reply Reply
 	var bd outputBreakdown
 	var text strings.Builder
@@ -481,6 +491,9 @@ func readCompletionsWithBreakdown(body io.Reader, onText func(string)) (Reply, o
 		for _, choice := range chunk.Choices {
 			if choice.Index != 0 {
 				continue
+			}
+			if choice.Delta.Content != "" || choice.Delta.ReasoningContent != "" || choice.Delta.Reasoning != "" {
+				st.noteChunk()
 			}
 			text.WriteString(choice.Delta.Content)
 			bd.answerRunes += utf8.RuneCountInString(choice.Delta.Content)

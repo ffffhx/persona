@@ -590,6 +590,7 @@ appointments.read    GET /api/v1/meetings/upcoming
 -                    GET /api/v1/messaging
 -                    GET /api/v1/messaging/{source}/conversations/{id}/senders
 -                    GET /api/v1/metrics
+-                    GET /api/v1/metrics/ttft
 -                    GET /api/v1/model-config
 -                    GET /api/v1/model-config/conversation-picks
 -                    GET /api/v1/model-config/direction-pins

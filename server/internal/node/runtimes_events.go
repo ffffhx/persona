@@ -74,6 +74,8 @@ func (n *Node) runtimeEvent(h *runtimeConn, event string, params json.RawMessage
 	switch event {
 	case "usage.report":
 		n.runtimeUsageReport(h, params, time.Now())
+	case "ttft.sample":
+		n.runtimeTTFTReport(h, params, time.Now())
 	case "usage.windows":
 		n.runtimeUsageWindows(h, params, time.Now())
 	case proto.EventModeSet:
