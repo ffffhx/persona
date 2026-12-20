@@ -243,11 +243,12 @@ func (h *Hub) lookupToken(ctx context.Context, tok string) (principal, bool, err
 		t.touched[c.p.ID] = time.Now()
 	}
 	t.mu.Unlock()
-	if touch {
+	store := h.store
+	if touch && store != nil {
 		go func(id string) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			_ = h.store.TouchDeviceToken(ctx, id)
+			_ = store.TouchDeviceToken(ctx, id)
 		}(c.p.ID)
 	}
 	return *c.p, true, nil
