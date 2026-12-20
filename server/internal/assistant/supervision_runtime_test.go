@@ -543,3 +543,50 @@ func TestCapableRuntimeFailClosedRefusalStopsRelay(t *testing.T) {
 		t.Fatalf("task must remain pending review: %+v", got)
 	}
 }
+
+// During a Hub-first rolling upgrade where the Mac node still runs pre-v0.23.0 Antigravity runtime
+// (Capabilities.SupervisionPolicy not yet advertised), an AGY main conversation must still be allowed
+// to dispatch via task_plan and receive supervision digests without supervision_reviewer_required refusal.
+func TestLegacyAgyMainTaskPlanAndSupervisionAllowedDuringRollingUpgrade(t *testing.T) {
+	ctx := context.Background()
+	s, f := newQuietService(t)
+	mainID := "agy-ultra-0bd92512-3f0c-4971-8e63-c447adf04ded"
+	setSettings(t, s, func(v *Settings) { v.Main = mainID })
+	agyMain := proto.Session{
+		SessionID: mainID, MachineID: "server", Assistant: true,
+		SourceKind: proto.SourceRuntime, Agent: "agy", Launcher: "agy-ultra",
+		Status: proto.StatusIdle, Capabilities: &proto.SessionCapabilities{Read: true, Send: true, Interrupt: true},
+	}
+	f.setSessions("server", agyMain)
+
+	result, err := s.toolTaskPlan(ctx, mainID, json.RawMessage(runtimePlan))
+	requireSupervisionOK(t, err)
+	if strings.Contains(result, "Claude Code or Codex") {
+		t.Fatalf("unexpected reviewer error: %s", result)
+	}
+	waitFor(t, "the worker to link", func() bool { return len(onlyTodo(s).Agents) == 1 })
+	task := onlyTodo(s)
+	if task.Supervision == nil || task.Supervision.Supervisor != mainID {
+		t.Fatalf("supervisor = %+v, want %q", task.Supervision, mainID)
+	}
+
+	worker := task.Agents[0]
+	const report = "Rolling upgrade worker finished."
+	if _, err := s.reportToSupervisor(ctx, worker.MachineID, worker.SessionID, json.RawMessage(`{"kind":"done","text":"`+report+`","findings":[]}`), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "supervision digest delivered to legacy agy main", func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return slices.ContainsFunc(f.sends, func(p map[string]any) bool {
+			text, _ := p["text"].(string)
+			return p["session_id"] == mainID && strings.Contains(text, report)
+		})
+	})
+	if _, err := runJSON(t, s, mainID, "task_review", map[string]any{
+		"todo_id": task.ID, "verdict": "accepted", "note": report,
+	}); err != nil {
+		t.Fatalf("legacy agy main could not review task: %v", err)
+	}
+	failSupervisionIf(t, todoNow(s, task.ID).DoneAt == nil, "legacy agy main review did not close task")
+}
