@@ -125,7 +125,45 @@ func (s *Service) planTaskSupervisor(ctx context.Context, conversation string, t
 	if background := s.runtimeSupervisorFallback(ctx, cfg); background != cfg.Main {
 		return cfg.Main, nil
 	}
+	if s.legacyAgyMainSupervisor(ctx, cfg) {
+		return cfg.Main, nil
+	}
 	return "", planInvalid{i18n.Err("assistant-conversations.supervision_reviewer_required")}
+}
+
+// isAgyRuntimeSession reports whether a runtime session belongs to an Antigravity (agy / agy-*) launcher.
+func isAgyRuntimeSession(c proto.Session) bool {
+	if c.SourceKind != proto.SourceRuntime {
+		return false
+	}
+	return strings.EqualFold(c.Agent, "agy") ||
+		strings.HasPrefix(strings.ToLower(c.Launcher), "agy") ||
+		strings.HasPrefix(strings.ToLower(c.SessionID), "agy")
+}
+
+// legacyAgyMainSupervisor allows an AGY main conversation on a pre-v0.23.0 node (whose companion has not yet
+// upgraded to advertise Capabilities.SupervisionPolicy) to keep planning and supervising tasks during rolling
+// Hub-first upgrades. Once the node upgrades to v0.23.0+, its companion advertises Capabilities.SupervisionPolicy=true.
+func (s *Service) legacyAgyMainSupervisor(ctx context.Context, cfg Settings) bool {
+	if cfg.Main == "" {
+		return false
+	}
+	c, ok := s.session(ctx, cfg.mainRouteMachine(), cfg.Main)
+	if !ok || !c.Assistant {
+		return false
+	}
+	if c.Capabilities != nil && c.Capabilities.SupervisionPolicy {
+		return false
+	}
+	return isAgyRuntimeSession(c)
+}
+
+func (s *Service) isLegacyAgyMain(ctx context.Context, machine, id string) bool {
+	if id == "" {
+		return false
+	}
+	cfg := s.settings(ctx)
+	return id == cfg.Main && s.sameMachine(machine, cfg.mainRouteMachine()) && s.legacyAgyMainSupervisor(ctx, cfg)
 }
 
 // effectiveSupervisor is the conversation that owns t: its recorded supervisor, main when it has none. Whoever handed a
@@ -384,10 +422,12 @@ func (s *Service) digestConversation(ctx context.Context, cfg Settings, g superv
 		return "" // retain the assigned lead's work until it can receive policy; never route it to main
 	}
 	runtimeOrigin := false
+	originIsMain := false
 	if t, ok := s.todoNow(g.Todo); ok {
+		originIsMain = t.Origin == cfg.Main
 		runtimeOrigin = s.runtimeWithoutSupervisionPolicy(ctx, s.directionMachine(ctx, cfg, t.Origin), t.Origin)
 	}
-	if to == cfg.Main && !runtimeOrigin {
+	if to == cfg.Main && (!runtimeOrigin || (originIsMain && s.legacyAgyMainSupervisor(ctx, cfg))) {
 		return to
 	}
 	if to != cfg.Main && !s.runtimeWithoutSupervisionPolicy(ctx, s.directionMachine(ctx, cfg, to), to) {
