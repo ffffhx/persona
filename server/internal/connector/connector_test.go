@@ -16,11 +16,12 @@ import (
 
 // fake is a connector with every capability, on made-up data.
 type fake struct {
-	id     string
-	status Status
-	did    []string
-	args   []string // what each Do was given
-	watch  func(ctx context.Context, changed func(Scope)) error
+	id        string
+	status    Status
+	described []string
+	did       []string
+	args      []string // what each Do was given
+	watch     func(ctx context.Context, changed func(Scope)) error
 }
 
 func (f *fake) Manifest() Manifest {
@@ -40,6 +41,7 @@ func (f *fake) Call(_ context.Context, name string, args json.RawMessage) (strin
 }
 
 func (f *fake) Describe(_ context.Context, name string, args json.RawMessage) (Action, string, error) {
+	f.described = append(f.described, name+":"+string(args))
 	if string(args) == `{"bad":true}` {
 		return Action{}, "", errors.New("bad arguments")
 	}
@@ -380,5 +382,26 @@ func TestRunSkipsTheGate(t *testing.T) {
 	c.status = Status{State: StateNotSignedIn}
 	if res := r.Run(ctx, "example_comment", nil); !res.IsError || len(c.did) != 1 {
 		t.Fatalf("ran while signed out: %+v %v", res, c.did)
+	}
+}
+
+func TestRunPreparedCallsDescribeBeforeDo(t *testing.T) {
+	ctx := context.Background()
+	c := &fake{id: "example", status: Status{State: StateOK}}
+	r := NewRegistry([]Rule{{Connector: "*", Action: "*", Decision: Deny}})
+	_ = r.Add(c)
+
+	if res := r.RunPrepared(ctx, "example_comment", json.RawMessage(`{"bad":true}`)); !res.IsError || !contains(res, "bad arguments") {
+		t.Fatalf("expected Describe error, got %+v", res)
+	}
+	if len(c.described) != 1 || len(c.did) != 0 {
+		t.Fatalf("Describe failure must stop Do: described=%v did=%v", c.described, c.did)
+	}
+
+	if res := r.RunPrepared(ctx, "example_comment", json.RawMessage(`{"image":"/tmp/shot.png"}`)); res.IsError {
+		t.Fatalf("RunPrepared valid payload failed: %+v", res)
+	}
+	if len(c.described) != 2 || len(c.did) != 1 {
+		t.Fatalf("RunPrepared must call Describe then Do: described=%v did=%v", c.described, c.did)
 	}
 }

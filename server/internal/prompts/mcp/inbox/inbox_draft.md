@@ -1,18 +1,33 @@
-Legacy alias of inbox_suggest `reply` (prefer inbox_suggest). Queues a ready-to-send reply draft (no blanks); put findings/omissions in `note` and optional row status moves in `changes`. Call once. {{template "shared/visible_write_entities" .}} {{template "shared/visible_write_im" .}}{{template "shared/mcp_language" .}}
+Draft a message to review and send (never auto-sent). Inbox chat: reply (prefer inbox_suggest; optional `changes`). Standalone outgoing draft in Needs you (`larkx_send` / `lark_send`): pass `chat_id` (optional `chat` / `chat_name`, `source`, `mentions`, `reply_to`, `image`/`images` <=10MB, `tool`). No blanks; put caveats in `note`. Call once. {{template "shared/visible_write_entities" .}} {{template "shared/visible_write_im" .}}{{template "shared/mcp_language" .}}
 
 ```json
 {
   "type": "object",
   "required": ["text"],
   "properties": {
-    "processing_turn": {
-      "type": "string"
+    "processing_turn": { "type": "string" },
+    "text": { "type": "string" },
+    "note": { "type": "string" },
+    "chat_id": { "type": "string" },
+    "chat": { "type": "string" },
+    "chat_name": { "type": "string" },
+    "source": { "type": "string" },
+    "reply_to": { "type": "string" },
+    "tool": { "type": "string" },
+    "image": { "type": "string" },
+    "images": {
+      "type": "array",
+      "items": { "type": "string" }
     },
-    "text": {
-      "type": "string"
-    },
-    "note": {
-      "type": "string"
+    "mentions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" }
+        }
+      }
     },
     "changes": {
       "type": "array",
@@ -20,15 +35,9 @@ Legacy alias of inbox_suggest `reply` (prefer inbox_suggest). Queues a ready-to-
         "type": "object",
         "required": ["ref", "field", "value"],
         "properties": {
-          "ref": {
-            "type": "string"
-          },
-          "field": {
-            "type": "string"
-          },
-          "value": {
-            "type": "string"
-          }
+          "ref": { "type": "string" },
+          "field": { "type": "string" },
+          "value": { "type": "string" }
         }
       }
     }
