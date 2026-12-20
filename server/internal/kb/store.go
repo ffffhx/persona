@@ -260,6 +260,8 @@ type Store struct {
 	ingestWrite func(string, []byte) error
 	// search is the search index over the files (search_index.go): its own locks, leaves.
 	search searchIndex
+	// itemMeta caches decoded item metadata for list reads (items_meta_cache.go).
+	itemMeta itemMetaCache
 }
 
 func NewStore(dir string) (*Store, error) {
@@ -269,6 +271,7 @@ func NewStore(dir string) (*Store, error) {
 		}
 	}
 	s := &Store{Dir: dir}
+	s.itemMeta.configureFromEnv()
 	if err := s.recoverRecordings(); err != nil {
 		return nil, err
 	}
@@ -425,59 +428,11 @@ func (s *Store) PutItem(it *Item) error {
 
 // IDs lists the entities of a kind (directory names, or file names without .json for items).
 func (s *Store) IDs(kind string) []string {
-	entries, _ := os.ReadDir(filepath.Join(s.Dir, kind))
-	var out []string
-	for _, e := range entries {
-		name := e.Name()
-		if e.IsDir() {
-			out = append(out, name)
-		} else if id, ok := strings.CutSuffix(name, ".json"); ok {
-			out = append(out, id)
-		}
-	}
-	sort.Strings(out)
+	out, _ := s.entityIDs(kind)
 	return out
 }
 
-func (s *Store) Chats() []*Chat {
-	var out []*Chat
-	for _, id := range s.IDs(KindChat) {
-		if c, ok := s.Chat(id); ok {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
-func (s *Store) People() []*Person {
-	var out []*Person
-	for _, id := range s.IDs(KindPerson) {
-		if p, ok := s.Person(id); ok {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-func (s *Store) Projects() []*Project {
-	var out []*Project
-	for _, id := range s.IDs(KindProject) {
-		if p, ok := s.Project(id); ok {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-func (s *Store) Items(kind string) []*Item {
-	var out []*Item
-	for _, id := range s.IDs(kind) {
-		if it, ok := s.Item(kind, id); ok {
-			out = append(out, it)
-		}
-	}
-	return out
-}
+// Chats, People, Projects and Items live in items_meta_cache.go, which also carries their context-aware variants.
 
 // --- text files ---
 

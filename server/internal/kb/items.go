@@ -80,7 +80,11 @@ func (e *Engine) CollectItems(ctx context.Context, src ItemSource, sources ...st
 		}
 	}
 	n := 0
-	for _, it := range e.Store.Items(KindDoc) {
+	docs, err := e.Store.ItemsContext(ctx, KindDoc)
+	if err != nil {
+		return nil
+	}
+	for _, it := range docs {
 		if it.Title != "" || n >= 10 || ctx.Err() != nil || e.itemSource(it) != source {
 			continue
 		}
@@ -141,7 +145,11 @@ func (e *Engine) TagItems(ctx context.Context, max int) (more bool, err error) {
 	var todo []*Item
 	due := map[string]bool{}
 	for _, k := range []string{KindEvent, KindMeeting, KindDoc} {
-		for _, it := range e.Store.Items(k) {
+		items, err := e.Store.ItemsContext(ctx, k)
+		if err != nil {
+			return len(todo) > 0, nil
+		}
+		for _, it := range items {
 			if it.TaggedAt.IsZero() && it.Title != "" && !it.Locked {
 				key := it.Kind + "/" + it.ID
 				due[key] = true
@@ -480,6 +488,18 @@ func Rank(list []Entry) {
 
 // List returns the entities of a kind as ranked entries; tag filters to those carrying it.
 func (e *Engine) List(kind, tag string) []Entry {
+	out, _ := e.ListContext(context.Background(), kind, tag)
+	return out
+}
+
+// ListContext is List with request cancellation (#35701).
+func (e *Engine) ListContext(ctx context.Context, kind, tag string) ([]Entry, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var out []Entry
 	has := func(t []string) bool {
 		if tag == "" {
@@ -494,43 +514,63 @@ func (e *Engine) List(kind, tag string) []Entry {
 	}
 	switch kind {
 	case KindProject:
-		for _, p := range e.Store.Projects() {
+		projects, err := e.Store.ProjectsContext(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range projects {
 			if has(p.Tags) && p.Live() {
 				out = append(out, Entry{Kind: kind, ID: p.Slug, Name: p.Name, OneLine: p.OneLine, Importance: p.Importance,
 					Relevance: p.Relevance, Tags: p.Tags, Updated: p.Updated, Extra: p.Kind + " · " + p.Status})
 			}
 		}
 	case KindChat:
-		for _, c := range e.Store.Chats() {
+		chats, err := e.Store.ChatsContext(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range chats {
 			if has(c.Tags) {
 				out = append(out, Entry{Kind: kind, ID: c.ID, Name: c.Name, OneLine: c.OneLine, Importance: c.Importance,
 					Relevance: c.Relevance, Tags: c.Tags, Updated: c.LastAt, Extra: c.Kind, Source: c.Source})
 			}
 		}
 	case KindPerson:
-		for _, p := range e.Store.People() {
+		people, err := e.Store.PeopleContext(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range people {
 			if p.Status != "ignored" && has(p.Tags) {
 				out = append(out, Entry{Kind: kind, ID: p.ID, Name: p.Name, OneLine: p.Note, Importance: p.Importance,
 					Relevance: p.Relevance, Tags: p.Tags, Updated: p.LastSeen})
 			}
 		}
 	case KindDoc, KindMeeting, KindEvent:
-		for _, it := range e.Store.Items(kind) {
+		items, err := e.Store.ItemsContext(ctx, kind)
+		if err != nil {
+			return nil, err
+		}
+		for _, it := range items {
 			if has(it.Tags) && it.Title != "" {
 				out = append(out, itemEntry(kind, it))
 			}
 		}
 	case KindRecording:
-		for _, r := range e.Store.Recordings() {
+		recs, err := e.Store.RecordingsContext(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range recs {
 			if has(r.Tags) {
 				out = append(out, recordingEntry(r))
 			}
 		}
 	case KindTopic:
-		return e.listTopics(has) // the biggest first: topics carry no importance of their own
+		return e.listTopicsContext(ctx, has) // the biggest first: topics carry no importance of their own
 	}
 	Rank(out)
-	return out
+	return out, nil
 }
 
 // itemEntry is a document, meeting or event of kind as lists and links show it: Extra is its link, Source the connector

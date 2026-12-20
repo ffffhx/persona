@@ -54,11 +54,14 @@ func (s *Service) kbRoutes() {
 		}
 		// The tags offered are this kind's (all of them, not only the filtered list's): a tag from another kind
 		// filtered to nothing.
-		all := e.List(kind, "")
-		list := all
-		if tag := r.URL.Query().Get("tag"); tag != "" {
-			list = e.List(kind, tag)
+		all, listErr := e.ListContext(r.Context(), kind, "")
+		if listErr != nil {
+			if !kb.IsCanceled(listErr) {
+				apierr.Write(w, http.StatusServiceUnavailable, listErr)
+			}
+			return
 		}
+		list := kb.Tagged(all, r.URL.Query().Get("tag"))
 		if list == nil {
 			list = []kb.Entry{}
 		}

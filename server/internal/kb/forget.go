@@ -197,8 +197,12 @@ func (e *Engine) ForgetSource(source string, archiveSources ...string) (Forgotte
 	}
 	for kind, ids := range out.Items {
 		for _, id := range ids {
-			if err := removeForgottenFile(e.Store.entityPath(kind, id)); err != nil {
+			path := e.Store.entityPath(kind, id)
+			if err := removeForgottenFile(path); err != nil {
 				return out, err
+			}
+			if isItemKind(kind) {
+				e.Store.itemMeta.drop(path)
 			}
 		}
 	}

@@ -117,6 +117,9 @@ func (s *Store) putEntity(kind, id string, v any, t *Tagging, manual bool) (err 
 	changed = !exists || !bytes.Equal(before, after)
 	if changed {
 		err = writeJSON(path, incoming)
+		if err == nil && isItemKind(kind) {
+			s.itemMeta.drop(path)
+		}
 	}
 	if err == nil {
 		switch entity := v.(type) {

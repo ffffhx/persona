@@ -192,11 +192,11 @@ func (s *Service) kbRPCRequest(ctx context.Context, method string, raw json.RawM
 	}
 	switch method {
 	case assistantwire.MethodKBList:
-		all := e.List(list.Kind, "")
-		items := all
-		if list.Tag != "" {
-			items = e.List(list.Kind, list.Tag)
+		all, listErr := e.ListContext(ctx, list.Kind, "")
+		if listErr != nil {
+			return nil, true, kbRPCError(listErr)
 		}
+		items := kb.Tagged(all, list.Tag)
 		if list.Since != "" {
 			since, _ := time.Parse(time.RFC3339, list.Since)
 			items = slices.DeleteFunc(slices.Clone(items), func(en kb.Entry) bool { return en.Updated.Before(since) })
@@ -220,7 +220,11 @@ func (s *Service) kbRPCRequest(ctx context.Context, method string, raw json.RawM
 	case assistantwire.MethodKBRecent:
 		items := []kb.Entry{}
 		for _, k := range slices.Compact(slices.Sorted(slices.Values(recent.Kinds))) {
-			for _, en := range e.List(k, "") {
+			entries, listErr := e.ListContext(ctx, k, "")
+			if listErr != nil {
+				return nil, true, kbRPCError(listErr)
+			}
+			for _, en := range entries {
 				if !en.Updated.Before(since) && (until.IsZero() || en.Updated.Before(until)) {
 					items = append(items, en)
 				}
