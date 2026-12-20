@@ -446,7 +446,7 @@ func (e *Engine) knownProjects(text string) []prompts.KnownProject {
 		}
 		// With its one line: names alone made the model start a second project for the same work under the name
 		// of the group it was reading (2026-11-01, two work groups about the same project).
-		known := prompts.KnownProject{Name: p.Name, Aliases: promptAliases(p, text)}
+		known := prompts.KnownProject{Name: p.Name, Aliases: sortedStrings(promptAliases(p, text))}
 		if !p.referenceOnly() {
 			known.OneLine, known.Pinned = p.OneLine, p.Pinned
 		}
