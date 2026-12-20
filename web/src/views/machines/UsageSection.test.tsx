@@ -429,6 +429,18 @@ describe("a week across a daylight-saving change", () => {
     expect(clock(noon)).toBe(`${days[1]} 12:00`);
     expect(chart.querySelector(':scope > g[pointer-events="none"] text')?.textContent).toBe(`${weekday(noon)} 12:00`);
   });
+
+  it("distinguishes Personal DeepSeek and Company DeepSeek model labels", async () => {
+    await render();
+    await answer(reads[0], report({
+      models: [
+        { name: "deepseek-flash", in: 500, out: 100, req: 4 },
+        { name: "DeepSeek-V4.1-Flash", in: 400, out: 80, req: 3 },
+      ],
+    }));
+    expect(host.textContent).toContain(t("machines-usage.personal_deepseek"));
+    expect(host.textContent).toContain(t("machines-usage.company_deepseek"));
+  });
 });
 
 describe("live readout and historical RPM mode", () => {

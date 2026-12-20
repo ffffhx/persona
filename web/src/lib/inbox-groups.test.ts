@@ -208,16 +208,25 @@ describe("Done's groups from the hub's day counts (#2969)", () => {
   });
 });
 
-describe("lark-cli is Lark in the list", () => {
-  it("groups lark-cli's items with Lark's and keeps them out of the connector chips", async () => {
+describe("lark-cli and LarkAgentX are Lark in the list", () => {
+  it("groups lark-cli and larkx items with Lark's and keeps them out of the connector chips", async () => {
     const { matches } = await import("./inbox-list");
     const { connectorSources } = await import("./inbox-page");
+    const { normalizeInboxSource } = await import("./inbox-more");
+    const base = item("lark:1");
     const cli = { id: "larkcli:1", source: "larkcli", account: "larkcli", account_name: "飞书 · 我的消息", connector: { thread: "t" }, kind: "dm", title: "示例" } as unknown as InboxItem;
+    const larkx = { id: "larkx:1", source: "larkx", account: "larkx", account_name: "飞书（LarkAgentX）", connector: { thread: "tx" }, kind: "dm", title: "私聊" } as unknown as InboxItem;
+    const larkagentx = { id: "larkagentx:1", source: "larkagentx", account: "larkagentx", account_name: "LarkAgentX", connector: { thread: "ta" }, kind: "dm", title: "群聊" } as unknown as InboxItem;
     const gh = { id: "github:1", source: "github", account: "github", account_name: "GitHub", connector: { thread: "g" }, kind: "author", title: "PR" } as unknown as InboxItem;
     expect(sourceKey(cli)).toBe("lark");
-    expect(groupBySource([cli], ["lark"], (a) => a)[0].title).toBe("飞书");
-    expect(connectorSources([cli, gh]).map((c) => c.id)).toEqual(["github"]);
-    expect(matches(cli, { source: "feishu", kind: "", query: "" })).toBe(true);
-    expect(matches(gh, { source: "feishu", kind: "", query: "" })).toBe(false);
+    expect(sourceKey(larkx)).toBe("lark");
+    expect(sourceKey(larkagentx)).toBe("lark");
+    expect(groupBySource([base, cli, larkx, larkagentx], ["lark"], (a) => a)).toEqual([
+      { key: "lark", title: "飞书", items: [base, cli, larkx, larkagentx] },
+    ]);
+    expect(connectorSources([base, cli, larkx, larkagentx, gh]).map((c) => c.id)).toEqual(["github"]);
+    expect([base, cli, larkx, larkagentx, gh].map((it) => matches(it, { source: "feishu", kind: "", query: "" }))).toEqual([true, true, true, true, false]);
+    expect([base, cli, larkx, larkagentx, gh].map((it) => matches(it, { source: "larkx", kind: "", query: "" }))).toEqual([true, true, true, true, false]);
+    expect(["lark", "larkcli", "larkx", "larkagentx", "feishu", "sms", ""].map(normalizeInboxSource)).toEqual(["feishu", "feishu", "feishu", "feishu", "feishu", "sms", ""]);
   });
 });

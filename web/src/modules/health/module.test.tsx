@@ -79,7 +79,8 @@ describe("the health module", () => {
     await sidebar();
     const pages = links();
     expect(pages).toContain(t("sidebar.nav_health"));
-    expect(moreLinks()[0]).toBe(t("sidebar.nav_health"));
+    expect(pages.indexOf(t("sidebar.nav_health"))).toBe(pages.indexOf(t("sidebar.nav_home")) + 1);
+    expect(moreLinks()).not.toContain(t("sidebar.nav_health"));
     // the sidebar drew it without its code or its strings
     expect(chunk).not.toHaveBeenCalled();
     expect(catalog).not.toHaveBeenCalled();
