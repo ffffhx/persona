@@ -565,5 +565,12 @@
   "ui-markdown.quote_more",
   "ui-markdown.share_image",
   "ui-markdown.toggle_wrap",
-  "ui-markdown.wrap"
+  "ui-markdown.wrap",
+  "usage.balance_remaining",
+  "usage.balance_unavailable",
+  "usage.company_badge",
+  "usage.not_connected",
+  "usage.refresh_",
+  "usage.window_model_remaining_label",
+  "usage.window_remaining_label"
 ]

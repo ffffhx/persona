@@ -2,9 +2,8 @@
 // the alert level, the remaining share below which a quota needs attention (Settings › General › Basics & navigation).
 import { useSyncExternalStore } from "react";
 
-/** off: never; attention (the default): while a quota is below the alert level or pinned; always: whenever there is a
- *  reading. Stored as "0" (the old switch's off, still read as off), "always", or nothing; an older web reads any value
- *  but "0" as shown. */
+/** off: never; attention: while a quota is below the alert level or pinned; always (the default): whenever there is a
+ *  reading. Stored as "0" (off), "attention", "always", or nothing (defaults to "always"). */
 export type SidebarUsageMode = "off" | "attention" | "always";
 export const SIDEBAR_USAGE_KEY = "persona.sidebar-usage";
 
@@ -30,13 +29,13 @@ function read(key: string): string | null {
 
 export function sidebarUsageMode(): SidebarUsageMode {
   const v = read(SIDEBAR_USAGE_KEY);
-  return v === "0" ? "off" : v === "always" ? "always" : "attention";
+  return v === "0" ? "off" : v === "attention" ? "attention" : "always";
 }
 
 export function useSidebarUsageMode(shown?: boolean): SidebarUsageMode {
-  const local = useSyncExternalStore(subscribe, sidebarUsageMode, (): SidebarUsageMode => "attention");
+  const local = useSyncExternalStore(subscribe, sidebarUsageMode, (): SidebarUsageMode => "always");
   if (shown === undefined) return local;
-  return shown ? (local === "always" ? "always" : "attention") : "off";
+  return shown ? (local === "attention" ? "attention" : "always") : "off";
 }
 
 /** A stored alert level, or the default for anything that is not a whole number in range. */
