@@ -17,7 +17,7 @@ function write(key: string, value: string | null) {
 }
 
 export function setSidebarUsageMode(mode: SidebarUsageMode): void {
-  write(SIDEBAR_USAGE_KEY, mode === "off" ? "0" : mode === "always" ? "always" : null);
+  write(SIDEBAR_USAGE_KEY, mode === "off" ? "0" : mode === "attention" ? "attention" : "always");
 }
 
 /** Stores a level from the slider (rounded, kept in range); the default stores nothing. */
