@@ -46,10 +46,19 @@ export function isLark(it: InboxItem): boolean {
   return it.source === "lark";
 }
 
-/** Lark in the filter chips and source groups: the Lark gateway's items and lark-cli's ("Lark · my messages") are one
- *  "Lark", so the list never shows two Lark sources side by side. */
+export function isLarkSourceId(source: string | undefined): boolean {
+  return source === "lark" || source === "larkcli" || source === "larkx" || source === "larkagentx";
+}
+
+/** Normalizes any Lark-family inbox source filter ID to the unified `"feishu"` filter key. */
+export function normalizeInboxSource(source: string): string {
+  return isLarkSourceId(source) ? "feishu" : source;
+}
+
+/** Lark in the filter chips and source groups: the Lark gateway's items, lark-cli's ("Lark · my messages") and
+ *  LarkAgentX's ("Lark (LarkAgentX)") are one "Lark", so the list never shows two Lark sources side by side. */
 export function isLarkSource(it: InboxItem): boolean {
-  return isLark(it) || it.source === "larkcli";
+  return isLarkSourceId(it.source);
 }
 
 /** The thread as people write it (example-org/example-repo#12), undefined when it is only an id. */

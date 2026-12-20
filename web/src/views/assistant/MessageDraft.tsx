@@ -334,7 +334,10 @@ export default function MessageDraft({ item, tasks }: { item: FeedItem; tasks: D
       {!resolved && (
         // Send is the card's one answer, the width of the card on a phone and at its right on a wider screen (card audit
         // P1); Later and Don't handle are in ⋯, as on a decision (#23314), where the hub offers them (`body.card`, #24222)
-        <div className="flex items-center gap-2">
+        <div
+          data-draft-actions
+          className="sticky bottom-[var(--chat-sticky-bottom,0px)] z-[1] -mx-4 -mt-1 -mb-4 flex flex-wrap items-center gap-2 rounded-b-card bg-surface px-4 pt-2 pb-4 sm:flex-nowrap"
+        >
           <Button tone="accent" busy={busy} disabled={busy || !canSend} onClick={send} className="min-h-11 max-sm:flex-1 sm:ml-auto" testId="message-draft-send">
             {t("assistant-task-actions.send")}
           </Button>

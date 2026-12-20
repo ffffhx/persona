@@ -274,7 +274,7 @@ describe("Composer immediate image placeholder", () => {
     expect(toast).toHaveBeenCalledWith(t("chat-composeroverlays.image_unreadable", { name: "broken.png" }), "error");
   });
 
-  it("blocks submission while images are preparing and allows send once ready", async () => {
+  it("queues Enter submission while images are preparing and sends automatically once ready", async () => {
     const sent: Outgoing[] = [];
     mount({ onSend: async (m) => { sent.push(m); return true; } });
     typeText("Look at this");
@@ -283,19 +283,54 @@ describe("Composer immediate image placeholder", () => {
     triggerEntry("paste", [imageFile("pending.png")]);
     expect(sendButton().disabled).toBe(true);
 
-    // Pressing Enter while preparing shows the preparing_images toast and keeps the draft unsent.
+    // Pressing Enter while preparing queues the send instead of rejecting with a toast.
     await act(async () => {
       textarea().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     });
     expect(sent).toHaveLength(0);
-    expect(toast).toHaveBeenCalledWith(t("chat-comments.preparing_images"));
+    expect(toast).not.toHaveBeenCalledWith(t("chat-comments.preparing_images"));
+    expect(sendButton().getAttribute("aria-busy")).toBe("true");
     expect(textarea().value).toBe("Look at this");
 
-    // Once ready, send succeeds with both text and the image.
+    // Once the preparing image finishes decoding, the queued message sends automatically with text and image.
     await settleRead(0, { mime: "image/jpeg", data: btoa("img") });
-    expect(sendButton().disabled).toBe(false);
-    await act(async () => { sendButton().click(); });
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
     expect(sent).toEqual([{ text: "Look at this", images: [{ mime: "image/jpeg", data: btoa("img") }] }]);
+    expect(sendButton().getAttribute("aria-busy")).toBeNull();
+  });
+
+  it("aborts a queued preparing send when image decoding fails or conversation switches", async () => {
+    const sent: Outgoing[] = [];
+    mount({ draftKey: "chat-a", onSend: async (m) => { sent.push(m); return true; } });
+    typeText("Do not lose image");
+    triggerEntry("paste", [imageFile("broken.png")]);
+    await waitForRead(0);
+
+    await act(async () => {
+      textarea().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(sendButton().getAttribute("aria-busy")).toBe("true");
+
+    // Decode failure removes the preparing tile and cancels auto-send so text is never sent without its image.
+    await act(async () => {
+      pendingReads[0].reject(new Error("decode failed"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(sent).toHaveLength(0);
+    expect(textarea().value).toBe("Do not lose image");
+    expect(sendButton().getAttribute("aria-busy")).toBeNull();
+
+    // Switching conversations while queued also cancels the pending send.
+    triggerEntry("paste", [imageFile("switch.png")]);
+    await waitForRead(1);
+    await act(async () => {
+      textarea().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(sendButton().getAttribute("aria-busy")).toBe("true");
+    mount({ draftKey: "chat-b", onSend: async (m) => { sent.push(m); return true; } });
+    await settleRead(1, { mime: "image/png", data: btoa("late") });
+    expect(sent).toHaveLength(0);
   });
 
   it("isolates preparing tiles across conversation switches, carryDraft moves, deletion, and credential changes", async () => {

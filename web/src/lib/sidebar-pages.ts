@@ -24,9 +24,9 @@ import { isProtectedNavPage } from "./sidebar-display";
 
 const KEY = "sidebar.pages";
 
-/** Built-in pages that stay in the sidebar list by default once enabled. Empty since #44362: all built-in pages
- *  default to hidden until explicitly enabled in Settings › Appearance › Show in sidebar & More (or Interface Layout). */
-export const TOP_PAGES: ReadonlySet<string> = new Set([]);
+/** Pages that stay in the sidebar list by default. Built-in pages default to hidden since #44362 until enabled in
+ *  Settings › Appearance; fork keeps Health ("health" legacy key and standalone "p:health/home") pinned top-level. */
+export const TOP_PAGES: ReadonlySet<string> = new Set(["health", "p:health/home"]);
 
 /** How many extension pages the list takes before the next ones wait under More (the user's own choices aside). */
 export const EXTENSION_CAP = 3;

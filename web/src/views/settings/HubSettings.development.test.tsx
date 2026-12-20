@@ -1001,3 +1001,17 @@ it.each(["hub-channel", "hub-check-interval", "hub-history", "hub-nodes"])("reve
   expectFold(anchor, true);
   expect(foldGroup(anchor).querySelector(".rounded-card")!.closest("[inert]")).toBeNull();
 });
+
+it("exposes the computer auto-update switch on stable releases when can_update is true", async () => {
+  await mount("available", {
+    source: "release",
+    version: "0.23.0",
+    latest: { version: "0.23.1", build: 202612200001, newer: true, bad: false, notes: "Stable release" },
+  });
+  const computers = host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Update computers automatically"]')!;
+  expect(computers).not.toBeNull();
+  expect(computers.getAttribute("aria-checked")).toBe("false");
+  await act(async () => computers.click());
+  expect(saved).toEqual([{ auto_update_nodes: true }]);
+  expect(computers.getAttribute("aria-checked")).toBe("true");
+});
