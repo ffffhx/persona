@@ -520,7 +520,8 @@ func applyTags(t *Tagging, importance string, relevance int, tags []string, now 
 	t.TaggedAt = now
 }
 
-// TopTags returns the n most used tags across the knowledge base.
+// TopTags returns the n most used tags across the knowledge base, sorted lexicographically so prompt prefixes
+// stay stable when global tag counts fluctuate.
 func (e *Engine) TopTags(n int) []string {
 	count := map[string]int{}
 	add := func(t []string) {
@@ -547,5 +548,6 @@ func (e *Engine) TopTags(n int) []string {
 	if len(tags) > n {
 		tags = tags[:n]
 	}
+	sort.Strings(tags)
 	return tags
 }

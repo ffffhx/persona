@@ -585,5 +585,11 @@ func (e *Engine) pinnedPeople(ids []string) []prompts.KBPinnedPerson {
 			out = append(out, prompts.KBPinnedPerson{Name: p.Name, Pinned: p.Pinned})
 		}
 	}
+	slices.SortFunc(out, func(a, b prompts.KBPinnedPerson) int {
+		if c := strings.Compare(a.Name, b.Name); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Pinned, b.Pinned)
+	})
 	return out
 }

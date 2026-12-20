@@ -259,7 +259,7 @@ func (e *Engine) projectEvidence(p *Project, timeline projectTimeline) (projectI
 
 func (e *Engine) projectEvidenceContext(ctx context.Context, p *Project, timeline projectTimeline) (projectInput, []kbwire.ProjectEvidenceRef) {
 	in := projectInput{
-		KBProjectInput: prompts.KBProjectInput{Owner: e.ownerName(), Pinned: p.Pinned, Name: p.Name, Kind: p.Kind, Aliases: p.Aliases, Log: timeline.lines},
+		KBProjectInput: prompts.KBProjectInput{Owner: e.ownerName(), Pinned: p.Pinned, Name: p.Name, Kind: p.Kind, Aliases: sortedStrings(p.Aliases), Log: timeline.lines},
 		cutoff: kbwire.ProjectCutoff{
 			TimelineFrom: timeline.from, TimelineThrough: timeline.end, TimelineTruncated: timeline.count > projectLogWindow,
 		},
