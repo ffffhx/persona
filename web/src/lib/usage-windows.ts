@@ -6,7 +6,7 @@ import { formatDate, t as tr } from "../i18n";
 import { api, ApiError, credentialOwner, getToken, subscribeCredentialOwner } from "./api";
 import { afterFirstMessages, isFirstScreenGateOpen } from "./first-screen-gate";
 import { USAGE_ALERT_DEFAULT, usageAlertAt } from "./sidebar-usage";
-import { isBalanceAccount, liveAccounts } from "./usage-live";
+import { isBalanceAccount, liveAccounts, windowMinutes } from "./usage-live";
 
 export { isBalanceAccount, isWarn, liveAccounts, SAMPLE_MAX_AGE_MS, sampleAge, WARN_PERCENT, windowMinutes } from "./usage-live";
 
@@ -15,6 +15,8 @@ export interface UsageWindow {
   window_minutes: number;
   used_percent: number;
   resets_at?: string;
+  sampled_at?: string;
+  stale_at?: string;
   /** An allowance a provider keeps for one model next to the plan's own (#2595); absent for the plan's window. */
   model?: string;
   /** Optional group heading from a usage extension; windows sharing a group render together under one heading. */
@@ -39,6 +41,19 @@ export interface UsageAccountUse {
 export interface UsageBalance {
   amount: string;
   currency: string;
+  available?: boolean;
+  total?: string;
+  granted?: string;
+  topped_up?: string;
+}
+export interface UsageProbe {
+  stage?: string;
+  code?: string;
+  at?: string;
+  reason?: string;
+  missed_sleep_at?: string;
+  schedule_seconds?: number;
+  refresh_seconds?: number;
 }
 export interface UsageAccount {
   id: string;
@@ -51,6 +66,8 @@ export interface UsageAccount {
    *  may have no windows; a genuine zero is `amount: "0.00"`, not a missing balance. */
   balance?: UsageBalance;
   sampled_at: string;
+  probe?: UsageProbe;
+  retain_until?: string;
   stale?: boolean;
   /** When it turns stale if nothing newer comes (#1905): kept numbers are judged again against it (`liveAccounts`). */
   stale_at?: string;
@@ -115,6 +132,42 @@ export function remainingTone(remaining: number, reserve = 0, okAt = usageAlertA
   if (h < REMAINING_WARN_HEADROOM) return "red";
   if (h < okAt) return "orange";
   return "green";
+}
+
+/** Classic sidebar HP-bar colour by remaining percentage: >50% green, 21-50% orange, <=20% red. */
+export function classicRemainingTone(remaining: number): RemainingTone {
+  const r = Number.isFinite(remaining) ? remaining : 0;
+  if (r <= 20) return "red";
+  if (r <= 50) return "orange";
+  return "green";
+}
+
+/** Classic colour for a prepaid balance (CNY/USD): <5 or unavailable -> red, <20 -> orange, >=20 -> green. */
+export function classicBalanceTone(b: UsageBalance): RemainingTone {
+  if (b.available === false) return "red";
+  const raw = b.amount || b.total || "";
+  const n = Number.parseFloat(raw);
+  if (!Number.isFinite(n) || n < 5) return "red";
+  if (n < 20) return "orange";
+  return "green";
+}
+
+/** Human-readable prepaid balance such as "¥66.37" or "$12.50". */
+export function formatClassicBalance(b: UsageBalance): string {
+  const raw = (b.amount || b.total || "").trim();
+  if (!raw) return "—";
+  const c = (b.currency || "").trim().toUpperCase();
+  if (c === "CNY" || c === "RMB") return `¥${raw}`;
+  if (c === "USD") return `$${raw}`;
+  return c ? `${raw} ${c}` : raw;
+}
+
+/** Windows shown in the classic sidebar card for one account: ascending duration, plan windows before per-model windows. */
+export function sidebarWindows(a: UsageAccount): UsageWindow[] {
+  if (!a.windows.length) return [];
+  return [...a.windows].sort(
+    (x, y) => windowMinutes(x) - windowMinutes(y) || (x.model ?? "").localeCompare(y.model ?? "") || x.label.localeCompare(y.label),
+  );
 }
 
 /** Distance `h = r - R` between remaining quota and protection reserve, plus pause/timeline helpers live in

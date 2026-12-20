@@ -1,11 +1,18 @@
 // Active model-switcher providers without subscription usage windows yet, loaded after mount by SidebarUsage so the
 // cold first screen stays within FIRST_SCREEN_BUDGET (#10082, #10349).
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { t as tr } from "../i18n";
 import { errorText } from "../lib/api";
 import { assistantLaunchers, readAssistantLaunchers, useModelLists } from "../lib/session-models";
 import { sameValue } from "../lib/stable-lines";
 import { useStore } from "../lib/store";
 import { canonicalUsageProvider, liveAccounts, useHiddenUsageProviders, useUsageWindowsReady, type UnconnectedProvider, type UsageAccount } from "../lib/usage-windows";
+
+export interface CompanyQuotaEntry {
+  id: string;
+  note?: string;
+  badge?: string;
+}
 
 export interface UsageProviderCandidate {
   name: string;
@@ -64,7 +71,18 @@ export interface UsageUnconnectedDeps {
 export interface UsageUnconnectedProps {
   accounts: UsageAccount[];
   onChange: (next: readonly UnconnectedProvider[]) => void;
+  onCompany?: (next: readonly CompanyQuotaEntry[]) => void;
   deps?: UsageUnconnectedDeps;
+}
+
+function fundingBase(): string {
+  const href = typeof document !== "undefined" ? document.querySelector("base")?.getAttribute("href") : null;
+  if (!href) return "";
+  try {
+    return new URL(href, "http://x").pathname.replace(/\/+$/, "");
+  } catch {
+    return "";
+  }
 }
 
 const BUILTIN_TITLES: Readonly<Record<string, string>> = {
@@ -202,6 +220,7 @@ function DefaultLaunchersBridge({
 interface UsageUnconnectedBodyProps {
   accounts: UsageAccount[];
   onChange: (next: readonly UnconnectedProvider[]) => void;
+  onCompany?: (next: readonly CompanyQuotaEntry[]) => void;
   deps?: UsageUnconnectedDeps;
   mid: string;
   usageReady: boolean;
@@ -216,6 +235,7 @@ interface UsageUnconnectedBodyProps {
 function UsageUnconnectedBody({
   accounts,
   onChange,
+  onCompany,
   deps,
   mid,
   usageReady,
@@ -303,18 +323,45 @@ function UsageUnconnectedBody({
     };
   }, [shouldReadLaunchers, customReadLaunchers, mid, currentEpoch, outerScopeToken]);
 
+  const [companyIds, setCompanyIds] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => {
+    if (!onCompany) return;
+    if (!mid || typeof fetch !== "function") {
+      setCompanyIds(new Set());
+      onCompany([]);
+      return;
+    }
+    const abort = new AbortController();
+    fetch(`${fundingBase()}/launcher-funding/${encodeURIComponent(mid)}.json`, { signal: abort.signal, cache: "no-cache" })
+      .then(async (response) => {
+        if (!response.ok || !response.headers.get("content-type")?.includes("application/json")) return;
+        const data = await response.json();
+        if (abort.signal.aborted || !data || typeof data !== "object" || !Array.isArray(data.company)) return;
+        const notes = data.company_notes && typeof data.company_notes === "object" ? (data.company_notes as Record<string, unknown>) : {};
+        const badge = tr("usage.company_badge");
+        const entries: CompanyQuotaEntry[] = data.company
+          .filter((id: unknown): id is string => typeof id === "string" && id.trim() !== "")
+          .map((id: string) => ({ id, note: typeof notes[id] === "string" ? notes[id] : undefined, badge }));
+        setCompanyIds(new Set(entries.map((e) => e.id.toLowerCase())));
+        onCompany(entries);
+      })
+      .catch(() => {});
+    return () => abort.abort();
+  }, [mid, onCompany]);
+
   const resolvedNow = typeof deps?.now === "function" ? deps.now() : deps?.now;
-  const providers = usageReady && launchers ? unconnectedUsageProviders(launchers, liveAccounts(accounts, resolvedNow), hidden) : EMPTY_PROVIDERS;
+  const rawProviders = usageReady && launchers ? unconnectedUsageProviders(launchers, liveAccounts(accounts, resolvedNow), hidden) : EMPTY_PROVIDERS;
+  const providers = companyIds.size ? rawProviders.filter((p) => !companyIds.has(p.id.toLowerCase())) : rawProviders;
 
   useEffect(() => {
     if (activeEpochRef.current !== currentEpoch || readScopeTokenRef.current() !== outerScopeToken) return;
     onChange(providers);
-  }, [usageReady, launchers, accounts, hidden, defaultVersion, resolvedNow, currentEpoch, outerScopeToken, onChange]);
+  }, [usageReady, launchers, accounts, hidden, defaultVersion, resolvedNow, currentEpoch, outerScopeToken, companyIds, onChange]);
 
   return <UsageUnconnectedView providers={providers} loading={loading} error={error} render={deps?.render} />;
 }
 
-export function UsageUnconnected({ accounts, onChange, deps }: UsageUnconnectedProps) {
+export function UsageUnconnected({ accounts, onChange, onCompany, deps }: UsageUnconnectedProps) {
   const scopeDep = deps?.scopeKey;
   const readScope = useCallback(() => (typeof scopeDep === "function" ? scopeDep() : (scopeDep ?? "")), [scopeDep]);
   const scopeSubscribe = deps?.subscribeScopeKey && typeof scopeDep === "function" ? deps.subscribeScopeKey : noopSubscribe;
@@ -340,6 +387,7 @@ export function UsageUnconnected({ accounts, onChange, deps }: UsageUnconnectedP
     <UsageUnconnectedBody
       accounts={accounts}
       onChange={onChange}
+      onCompany={onCompany}
       deps={deps}
       mid={mid}
       usageReady={usageReady}

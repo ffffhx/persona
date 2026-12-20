@@ -57,15 +57,19 @@ afterEach(async () => {
 });
 
 describe("sidebar usage card setting", () => {
-  it("is shown by default", async () => {
+  it("is shown by default in always mode", async () => {
     await act(async () => root.render(<SidebarUsage />));
-    expect(sidebarUsageMode()).toBe("attention");
+    expect(sidebarUsageMode()).toBe("always");
     expect(host.querySelector("[data-usage-bars]")).not.toBeNull();
     expect(host.textContent).toContain("账号 a");
   });
 
-  it("stays hidden well below the limit and appears near it", async () => {
+  it("shows comfortable quotas by default and hides them when switched to attention mode", async () => {
     accounts = [{ ...accounts[0], windows: [{ ...accounts[0].windows[0], used_percent: 24 }] }];
+    await act(async () => root.render(<SidebarUsage />));
+    expect(host.querySelector("[data-usage-bars]")).not.toBeNull();
+
+    localStorage.setItem(SIDEBAR_USAGE_KEY, "attention");
     await act(async () => root.render(<SidebarUsage />));
     expect(host.querySelector("[data-usage-bars]")).toBeNull();
 
@@ -74,7 +78,8 @@ describe("sidebar usage card setting", () => {
     expect(host.querySelector("[data-usage-bars]")).not.toBeNull();
   });
 
-  it("keeps every window reachable from Settings while the sidebar card is hidden", async () => {
+  it("keeps every window reachable from Settings while the sidebar card is hidden in attention mode", async () => {
+    localStorage.setItem(SIDEBAR_USAGE_KEY, "attention");
     accounts = [{ ...accounts[0], windows: [{ ...accounts[0].windows[0], used_percent: 24 }] }];
     await act(async () => root.render(<><UsageSettingsRow /><SidePanel /></>));
     expect(host.querySelector("[data-usage-bars]")).toBeNull();
@@ -139,7 +144,8 @@ describe("sidebar usage card setting", () => {
     expect(panel.textContent).toContain(t("usage.connect_action"));
   });
 
-  it("keeps mixed calm live and historical readings in Settings without forcing the sidebar open", async () => {
+  it("keeps mixed calm live and historical readings in Settings without forcing the sidebar open in attention mode", async () => {
+    localStorage.setItem(SIDEBAR_USAGE_KEY, "attention");
     const now = Date.now();
     accounts = [
       { ...baseAccount, windows: [{ ...baseAccount.windows[0], used_percent: 24 }] },
@@ -168,7 +174,8 @@ describe("sidebar usage card setting", () => {
     expect(host.textContent).toContain("冷却中 · 20 分钟后恢复");
   });
 
-  it("shows the degraded account that opened the card instead of only calmer rows", async () => {
+  it("shows only the degraded account in attention mode instead of calmer rows", async () => {
+    localStorage.setItem(SIDEBAR_USAGE_KEY, "attention");
     const now = Date.now();
     accounts = [
       { ...baseAccount, id: "calm-a", name: "平静 A", windows: [{ ...baseAccount.windows[0], used_percent: 40 }] },
@@ -199,53 +206,48 @@ describe("sidebar usage card setting", () => {
     await act(async () => { await vi.dynamicImportSettled(); });
     expect(host.querySelector("[data-usage-bars]")).not.toBeNull();
     expect(host.querySelector('[data-usage-unconnected="claude"]')).not.toBeNull();
-    // G13: one readable status line instead of a truncated provider name plus cryptic "+1".
-    expect(host.textContent).toContain(t("usage.sidebar_unconnected"));
-    const strip = host.querySelector<HTMLButtonElement>("[data-usage-bars] button")!;
-    expect(strip.getAttribute("aria-label")).toContain("Claude Code");
-    expect(strip.getAttribute("title")).toBe(t("usage.sidebar_unconnected_tip", { names: "Claude Code" }));
+    expect(host.textContent).toContain("Claude Code");
+    expect(host.textContent).toContain(t("usage.not_connected"));
   });
 
-  it("keeps unconnected providers in the sidebar-flush usage popover when quota accounts exist, without cluttering the sidebar strip", async () => {
+  it("hides unconnected clutter in the classic card when live quota accounts exist", async () => {
     accounts = [{ ...baseAccount, windows: [{ ...baseAccount.windows[0], used_percent: 86 }] }];
     await act(async () => root.render(<SidebarUsage />));
     await act(async () => { await vi.dynamicImportSettled(); });
     expect(host.querySelector("[data-usage-unconnected]")).toBeNull();
-    const strip = host.querySelector<HTMLButtonElement>("[data-usage-bars] button")!;
-    await act(async () => strip.click());
-    await act(async () => { await vi.dynamicImportSettled(); });
-    const popover = document.body.querySelector('[data-usage-popover="open"]')!;
-    expect(popover.getAttribute("data-fit-anchor")).toBe("true");
-    expect(popover.textContent).toContain("Claude Code");
-    await act(async () => popover.querySelector<HTMLButtonElement>("[data-usage-unconnected-toggle]")!.click());
-    expect(popover.textContent).toContain(t("usage.connect_action"));
+    expect(host.querySelector('[aria-haspopup="dialog"]')).toBeNull();
   });
 
   it("is gone once the setting is off, and back when it is turned on", async () => {
     await act(async () => root.render(<><SidebarUsageRow /><SidebarUsage /></>));
     const radio = (name: string) => [...host.querySelectorAll<HTMLElement>("[role=radio]")].find((r) => r.textContent === name)!;
-    expect(radio("额度紧张时").getAttribute("aria-checked")).toBe("true");
+    expect(radio("总是显示").getAttribute("aria-checked")).toBe("true");
     await act(async () => radio("关闭").click());
     expect(localStorage.getItem(SIDEBAR_USAGE_KEY)).toBe("0");
     expect(host.querySelector("[data-usage-bars]")).toBeNull();
     expect(host.textContent).not.toContain("账号 a");
     await act(async () => radio("额度紧张时").click());
-    expect(localStorage.getItem(SIDEBAR_USAGE_KEY)).toBeNull();
+    expect(localStorage.getItem(SIDEBAR_USAGE_KEY)).toBe("attention");
     expect(host.querySelector("[data-usage-bars]")).not.toBeNull();
   });
 
-  it("shows a comfortable quota only when set to always", async () => {
+  it("shows a comfortable quota by default and hides it in attention mode", async () => {
     accounts = [{ ...baseAccount, windows: [{ ...baseAccount.windows[0], used_percent: 10 }] }];
     await act(async () => root.render(<><SidebarUsageRow /><SidebarUsage /></>));
+    expect(host.querySelector("[data-usage-bars]")?.textContent).toContain("账号 a");
+    expect(host.querySelector("[data-usage-meter]")?.getAttribute("data-tone")).toBe("green");
+    const attention = [...host.querySelectorAll<HTMLElement>("[role=radio]")].find((r) => r.textContent === "额度紧张时")!;
+    await act(async () => attention.click());
+    expect(localStorage.getItem(SIDEBAR_USAGE_KEY)).toBe("attention");
     expect(host.querySelector("[data-usage-bars]")).toBeNull();
     const always = [...host.querySelectorAll<HTMLElement>("[role=radio]")].find((r) => r.textContent === "总是显示")!;
     await act(async () => always.click());
     expect(localStorage.getItem(SIDEBAR_USAGE_KEY)).toBe("always");
     expect(host.querySelector("[data-usage-bars]")?.textContent).toContain("账号 a");
-    expect(host.querySelector("[data-usage-ring]")?.getAttribute("data-tone")).toBe("green");
   });
 
-  it("moves the alert level: a quota with 40% left turns orange and shows from a level of 50", async () => {
+  it("moves the alert level in attention mode: a quota with 40% left shows from a level of 50", async () => {
+    localStorage.setItem(SIDEBAR_USAGE_KEY, "attention");
     accounts = [{ ...baseAccount, windows: [{ ...baseAccount.windows[0], used_percent: 60 }] }];
     await act(async () => root.render(<><SidebarUsageRow /><SidebarUsage /></>));
     expect(host.querySelector("[data-usage-bars]")).toBeNull();
@@ -255,7 +257,7 @@ describe("sidebar usage card setting", () => {
     await act(async () => setUsageAlertAt(50));
     expect(localStorage.getItem(SIDEBAR_USAGE_ALERT_KEY)).toBe("50");
     expect(slider().value).toBe("50");
-    expect(host.querySelector("[data-usage-ring]")?.getAttribute("data-tone")).toBe("orange");
+    expect(host.querySelector("[data-usage-meter]")?.getAttribute("data-tone")).toBe("orange");
     // The slider stores as it moves; its late commit (600 ms after a key) stores nothing, so it cannot undo a newer value
     // another tab wrote meanwhile.
     const set = vi.spyOn(Storage.prototype, "setItem");
@@ -275,14 +277,16 @@ describe("sidebar usage card setting", () => {
 });
 
 describe("the stored settings", () => {
-  it("reads the old switch's off, the new modes, and nothing as the default", () => {
-    expect(sidebarUsageMode()).toBe("attention");
+  it("reads the old switch's off, the new modes, and nothing as always default", () => {
+    expect(sidebarUsageMode()).toBe("always");
     localStorage.setItem(SIDEBAR_USAGE_KEY, "0");
     expect(sidebarUsageMode()).toBe("off");
+    localStorage.setItem(SIDEBAR_USAGE_KEY, "attention");
+    expect(sidebarUsageMode()).toBe("attention");
     localStorage.setItem(SIDEBAR_USAGE_KEY, "always");
     expect(sidebarUsageMode()).toBe("always");
     localStorage.setItem(SIDEBAR_USAGE_KEY, "1");
-    expect(sidebarUsageMode()).toBe("attention");
+    expect(sidebarUsageMode()).toBe("always");
   });
 
   it("takes an alert level only as a whole number from 10 to 90, and drives the tones", () => {
