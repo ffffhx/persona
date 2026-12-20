@@ -339,17 +339,69 @@ type InteractionRaised struct {
 	Interaction proto.Interaction `json:"interaction"`
 }
 
-// MessageCard is a message the inbox's AI twin drafted a reply to, about one of the user's tasks: what the card in the
-// task's conversation shows until the item is sent or done (the app sends the draft through the inbox, by the item's
-// id).
+// MessageMention is one @-mention carried on an outgoing message draft (e.g. Feishu / larkx).
+// UnmarshalJSON accepts either {"id":"...","name":"..."} (with optional "user_id" alias) or a plain "@Name" string.
+type MessageMention struct {
+	ID   string `json:"id,omitempty"`
+	Name string `json:"name,omitempty"`
+}
+
+func (m *MessageMention) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err == nil {
+		m.ID = ""
+		m.Name = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
+		return nil
+	}
+	var obj struct {
+		ID     string `json:"id"`
+		UserID string `json:"user_id"`
+		Name   string `json:"name"`
+	}
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return err
+	}
+	m.ID = strings.TrimSpace(obj.ID)
+	if m.ID == "" {
+		m.ID = strings.TrimSpace(obj.UserID)
+	}
+	m.Name = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(obj.Name), "@"))
+	return nil
+}
+
+// MessageImage is one staged image attached to an outgoing message draft.
+// Path is the Hub-local absolute path (outside secret directories such as ~/.persona so connectors like larkx_send can
+// read it); SourcePath keeps the original path passed to inbox_draft (e.g. on a remote node).
+type MessageImage struct {
+	ID         string `json:"id,omitempty"`
+	Path       string `json:"path,omitempty"`
+	SourcePath string `json:"source_path,omitempty"`
+	Name       string `json:"name,omitempty"`
+	Mime       string `json:"mime,omitempty"`
+	Size       int64  `json:"size,omitempty"`
+	Width      int    `json:"width,omitempty"`
+	Height     int    `json:"height,omitempty"`
+}
+
+// MessageCard is a pending message draft in a conversation's Needs you tray: either a reply drafted by the inbox's AI
+// twin about one of the user's tasks (sent through the inbox by item id), or a standalone outgoing message draft
+// created via inbox_draft with a target chat_id / connector tool (sent through POST /api/v1/assistant/feed/{id}/send).
 type MessageCard struct {
-	TodoID  string `json:"todo_id"`
-	Source  string `json:"source"`            // lark | mail | …
-	Account string `json:"account,omitempty"` // Lark / the mail address
-	Chat    string `json:"chat"`              // the chat's name / the mail's subject
-	Sender  string `json:"sender,omitempty"`
-	Text    string `json:"text"` // the message, clipped
-	Draft   string `json:"draft"`
+	TodoID   string           `json:"todo_id,omitempty"`
+	Source   string           `json:"source"`              // lark | larkx | mail | …
+	Account  string           `json:"account,omitempty"`   // Lark / the mail address
+	Chat     string           `json:"chat"`                // the chat's name / the mail's subject
+	ChatID   string           `json:"chat_id,omitempty"`   // target chat / thread id for standalone outgoing drafts
+	ReplyTo  string           `json:"reply_to,omitempty"`  // optional message id to reply to in thread
+	Mentions []MessageMention `json:"mentions,omitempty"`  // @-mentions to include when sending
+	Image    string           `json:"image,omitempty"`     // Hub-local path of primary staged image (mirror of Images[0].Path)
+	Images   []MessageImage   `json:"images,omitempty"`    // staged images attached to this outgoing draft
+	Tool     string           `json:"tool,omitempty"`      // connector action tool (e.g. "larkx_send", "lark_send")
+	ToolArgs json.RawMessage  `json:"tool_args,omitempty"` // optional extra connector tool arguments
+	Note     string           `json:"note,omitempty"`      // optional context note from the assistant
+	Sender   string           `json:"sender,omitempty"`
+	Text     string           `json:"text"` // the message, clipped
+	Draft    string           `json:"draft"`
 	// MessageVersion and ProgressVersion identify the source message and task
 	// progress used to produce the draft, independently of its wording.
 	MessageVersion  string `json:"message_version,omitempty"`
@@ -367,6 +419,12 @@ type MessageCard struct {
 	// Card is the draft's class and secondary actions while it waits (#24104, proto.ReplyDraftCard); absent on a card
 	// made before.
 	Card *proto.PendingCard `json:"card,omitempty"`
+}
+
+// IsOutgoing reports whether this card is a standalone outgoing message draft (sent directly through a connector tool
+// via POST /api/v1/assistant/feed/{id}/send rather than replying to an existing inbox item).
+func (c MessageCard) IsOutgoing() bool {
+	return c.TodoID == "" && (strings.TrimSpace(c.ChatID) != "" || strings.TrimSpace(c.Tool) != "")
 }
 
 // APIErrorMarkers start what Claude Code answers when the model call itself failed (an error card in the app). Both

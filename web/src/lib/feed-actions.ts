@@ -4,7 +4,7 @@ import { askConfirm } from "../ui/confirm";
 import { api, ApiError, credentialOwner, enc } from "./api";
 import {
   applyDraftReceipt, cardDismissed, cardFiled, cardSent, clearTaskRoutes, conversationHeaders,
-  currentCard, draftHeaders, field, getFeedState, markDraftSent, receiveFeedItems, recordPlanDecision,
+  currentCard, draftHeaders, field, getFeedState, isOutgoingDraft, markDraftSent, noteDraftOwner, receiveFeedItems, recordPlanDecision,
   routeTodoId, setFeedActionBusy, setRoute, type FeedItem, type PlanPermissionPreview, type PlanStartOptions, type PlanTask, type TaskPlan,
 } from "./feed";
 import { getInbox, itemPath, loadRoutedItem } from "./inbox-more";
@@ -204,22 +204,39 @@ export async function sendRoutedAnswer(conversation: string, text: string, decis
  */
 export async function sendMessage(card: FeedItem, text: string, selectedSender?: string, clientId?: string) {
   const owner = credentialOwner(), alive = () => owner === credentialOwner();
+  const outgoing = isOutgoingDraft(card);
   const itemId = card.ref;
   const latest = () => currentCard(card);
   // Handled elsewhere (#5095): the hub would refuse it, so nothing goes out.
-  if (!itemId || getFeedState().busy[card.id] || cardSent(latest()) || cardFiled(latest()) || cardDismissed(latest())) return;
+  if ((!outgoing && !itemId) || getFeedState().busy[card.id] || cardSent(latest()) || cardFiled(latest()) || cardDismissed(latest())) return;
   const blank = draftPlaceholder(text);
   if (blank) throw new Error(t("lib-feed.draft_blank", { blank }));
   setFeedActionBusy(card.id, true);
   try {
+    if (outgoing) {
+      const headers = draftHeaders(card);
+      const res = await api<{ item?: FeedItem; already?: boolean }>(`/assistant/feed/${enc(card.id)}/send`, {
+        method: "POST",
+        json: { text },
+        headers,
+      });
+      if (!alive()) return undefined;
+      if (res?.item) {
+        noteDraftOwner(res.item, headers[MANAGER_HEADER]);
+        receiveFeedItems([res.item]);
+      } else {
+        markDraftSent(card, text);
+      }
+      return true;
+    }
     const { items, history } = getInbox();
     const listed = items.filter((it) => it.id === itemId);
     const headers = draftHeaders(card, listed.length === 1 ? listed[0].manager : undefined);
     const manager = headers[MANAGER_HEADER];
     if (!listed.some((it) => sameManager(it.manager, manager))
-      && !history.some((it) => it.id === itemId && sameManager(it.manager, manager))) await loadRoutedItem(itemId, manager);
+      && !history.some((it) => it.id === itemId && sameManager(it.manager, manager))) await loadRoutedItem(itemId!, manager);
     if (!alive()) return undefined;
-    await api(`${itemPath(itemId)}/reply`, {
+    await api(`${itemPath(itemId!)}/reply`, {
       method: "POST",
       json: {
         text,

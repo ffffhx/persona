@@ -262,6 +262,10 @@ type Service struct {
 	toolNodeWait map[string]time.Duration
 	// ext is the extensions' tools in this process (extensions.go SetExtensions); nil: none (tests).
 	ext ExtensionTools
+	// connRun runs an owner-confirmed connector action directly (extensions.go connectorRunner); nil: none.
+	connRun connectorRunner
+	// draftMediaRoot overrides the Hub-local cache directory for staged outgoing draft images (tests; "" uses UserCacheDir).
+	draftMediaRoot string
 	// clubAgents follows personal Agent sessions tracked as to-do external runs (club_agent_runs.go).
 	clubAgents clubagentread.Follower
 	// trackKindsExt supplies declarative domain-space kinds from enabled extensions.
