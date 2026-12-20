@@ -1852,10 +1852,42 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     // Also account for any reader movement the write absorbed.
     if (moved && (movement || (!block && slot === undefined && changes.length))) captureReadingAnchor(el);
   }, [captureReadingAnchor, setScrollTop]);
+  const cushionPx = useRef(0);
+  const unfoldWasAtEnd = useRef(false);
+  const setCushion = useCallback((el: HTMLDivElement | null, px: number) => {
+    const next = px > 0 ? Math.ceil(px) : 0;
+    if (cushionPx.current === next) return;
+    cushionPx.current = next;
+    if (el) el.style.paddingBottom = next ? `${next}px` : "";
+  }, []);
+  const keepPlace = useCallback((el: HTMLDivElement, prevTop?: number): boolean => {
+    if (atEnd.current || scrollMode.current === "following") {
+      setCushion(el, 0);
+      return false;
+    }
+    if (gliding.current || dragging.current || touchScrolling.current || scrollMode.current === "jumping_to_end") return false;
+    const cur = cushionPx.current;
+    const maxNow = Math.max(0, el.scrollHeight - el.clientHeight);
+    const rawMax = Math.max(0, maxNow - cur);
+    if (rawMax <= 0) {
+      setCushion(el, 0);
+      return false;
+    }
+    const target = prevTop ?? scrollWriter.current.lastTop;
+    const clamped = target > maxNow + 1 && maxNow - el.scrollTop <= 2;
+    const need = clamped || cur > 0 ? Math.max(0, Math.ceil((clamped ? target : el.scrollTop) - rawMax)) : 0;
+    setCushion(el, need);
+    if (clamped && need > 0) {
+      setScrollTop(el, target);
+      return true;
+    }
+    return false;
+  }, [setCushion, setScrollTop]);
   const follow = useCallback((on: boolean) => {
     atEnd.current = on;
     setAway(!on);
     if (on) {
+      setCushion(scroller.current, 0);
       clearDisclosureAnchor();
       scrollMode.current = "following";
       setNewSince(false);
@@ -1867,7 +1899,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       scrollMode.current = landing.current ? "landing_target" : anchor.current ? "disclosure_anchored" : "reading";
       captureReadingAnchor(scroller.current);
     }
-  }, [captureReadingAnchor, clearDisclosureAnchor]);
+  }, [captureReadingAnchor, clearDisclosureAnchor, setCushion]);
   useLayoutEffect(() => {
     if (!withdrawnQueuedIds?.length) return;
     settleMessageWithdrawn(mid, sid, withdrawnQueuedIds);
@@ -2075,6 +2107,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       if (!el || !sc.contains(el)) return;
       cancelNavigation();
       const was = atEnd.current;
+      unfoldWasAtEnd.current = was;
       atEnd.current = false;
       scrollMode.current = "disclosure_anchored";
       captureReadingAnchor(sc);
@@ -2094,6 +2127,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       anchor.current = a;
       unfoldResume.current = window.setTimeout(() => {
         unfoldResume.current = 0;
+        unfoldWasAtEnd.current = false;
         if (!was) return;
         if (!followsAfterUnfold({ wasAtEnd: was, readerMoved: moved, gap: sc.scrollHeight - sc.scrollTop - sc.clientHeight })) return follow(false);
         clearDisclosureAnchor();
@@ -2185,6 +2219,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     }
     if (atEnd.current) setScrollTop(sc, height);
     else {
+      if (keepPlace(sc)) return;
       // A paragraph can move within its own segment. Deferred activity can move whole rows.
       if (restoreReadingAnchor(sc, viewTop, changes)) return;
       const anchorNow = semanticAnchor.current;
@@ -2194,7 +2229,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       const shift = shiftAbove(changes, viewTop);
       if (shift) setScrollTop(sc, sc.scrollTop + shift);
     }
-  }, [holdLanding, restoreReadingAnchor, setScrollTop, sessionKey]);
+  }, [holdLanding, keepPlace, restoreReadingAnchor, setScrollTop, sessionKey]);
   const [topOverlayEl, setTopOverlayEl] = useState<HTMLDivElement | null>(null);
   const autoEarlierCountRef = useRef(0);
   // When the reader last scrolled by hand (a wheel, a finger, a key): only that re-arms the automatic earlier pages
@@ -2202,9 +2237,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const readerScrolledAt = useRef(0);
   const [autoEarlierExhausted, setAutoEarlierExhausted] = useState(false);
   useEffect(() => {
+    setCushion(scroller.current, 0);
     autoEarlierCountRef.current = 0;
     setAutoEarlierExhausted(false);
-  }, [sessionKey]);
+  }, [sessionKey, setCushion]);
   const [showCollapseEarlierPill, setShowCollapseEarlierPill] = useState(false);
   // What the pill was last set to. Its sync runs from every windowed-row commit (a child's layout effect) and every
   // scroll event: setting the same value again there still renders this whole view, and under a streaming reply
@@ -2293,6 +2329,11 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     // a wheel or a finger scrolling a folded message (fold-scroll.tsx) stays in it: the chat does not move
     const wheel = (e: WheelEvent) => {
       if (!e.deltaY || scrollsAFold(e.target, sc, e.deltaY)) return;
+      if (!atEnd.current && cushionPx.current > 0 && e.deltaY > 0 && sc.scrollHeight - sc.scrollTop - sc.clientHeight <= 2) {
+        setCushion(sc, 0);
+        follow(true);
+        return;
+      }
       // A short page that fits the viewport has no scroll range, so the browser sends no scroll event. After the
       // fold filter above, an explicit wheel-up over the timeline pages older history directly (#25188).
       if (isUpwardBrowseGesture(e) && fitsViewport(sc)) loadEarlierNearTopRef.current(true);
@@ -2411,7 +2452,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("keydown", key);
     };
-  }, [follow, scrollEl, cancelNavigation, detached, setScrollTop, captureReadingAnchor]);
+  }, [follow, scrollEl, cancelNavigation, detached, setCushion, setScrollTop, captureReadingAnchor]);
 
   const firstPagePaint = useRef<"waiting" | "deferred">(undefined);
   const MAX_AUTO_EARLIER_FILLS = 4;
@@ -2460,19 +2501,24 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     if (!el) return;
     const height = el.scrollHeight;
     const settled = settledHistory.current;
-    const delta = readerScrollDelta(el, scrollWriter.current.lastTop, height);
+    const prevTop = scrollWriter.current.lastTop;
+    if (!atEnd.current && el.scrollTop < prevTop - 1 && Math.max(0, height - el.clientHeight) - el.scrollTop <= 2 && keepPlace(el, prevTop)) {
+      syncCollapseEarlierPill();
+      return;
+    }
+    const delta = readerScrollDelta(el, prevTop, height);
     if (!touchScrolling.current && settled?.el === el && settled.height !== height) {
       settled.height = height;
       // Apply layout compensation before this scroll event captures a fresh anchor.
       restoreReadingAnchor(el, el.getBoundingClientRect().top);
     }
-    const gap = height - el.scrollTop - el.clientHeight;
+    const gap = Math.max(0, height - cushionPx.current - el.scrollTop - el.clientHeight);
     scrollWriter.current.lastTop = el.scrollTop;
     if (scrollMode.current === "jumping_to_end") {
       syncCollapseEarlierPill();
       return;
     }
-    const nonScrollable = fitsViewport(el);
+    const nonScrollable = !cushionPx.current && fitsViewport(el);
     holdLanding(600);
     if (atEnd.current) {
       if (leavesOnScrollbarDrag({ dragging: dragging.current, delta, gap, buttons: pointerButtons.current })) {
@@ -2488,6 +2534,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     // Static (unwindowed) transcripts capture from the scroll event as before; a windowed one refreshes its anchor
     // from the rows each virtualizer commit mounts (`captureVirtualAnchor`), since this event can precede them.
     if (!virtualRef.current && (delta || scrollMode.current !== "reading" || !readingAnchor.current?.block)) captureReadingAnchor(el);
+    if (!atEnd.current && cushionPx.current > 0) keepPlace(el);
     syncCollapseEarlierPill();
     // Away from the top by the reader's own hand, the automatic pages may fill again; the scroll that keeps the
     // reader's place after an earlier page lands goes past 300 too, and re-armed them forever (#36511).
@@ -2506,6 +2553,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       decisionScroll.current?.end();
     };
     const el = scroller.current;
+    setCushion(el, 0);
     if (!el) {
       followJump();
       return;
@@ -2561,7 +2609,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         scrollWriter.current.lastTop = top;
       },
     });
-  }, [cancelNavigation, closeWindow, dismissReturnPlace, follow, setScrollTop, startGlide]);
+  }, [cancelNavigation, closeWindow, dismissReturnPlace, follow, setCushion, setScrollTop, startGlide]);
 
   // ── sending ──
   // Recent delivered payloads (keyed by client_msg_id) let compact-and-resend replay the exact text + image bytes;
@@ -2613,13 +2661,12 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       setSendFailure(null);
       noteWritten(id, p.at);
       setPending((ps) => [...ps.filter((x) => x.id !== id), p]);
-      // Quote replies keep an earlier reader's place; at the end, every own message still follows (#10346).
-      if (closeWindow()) {
-        cancelNavigation();
-        suppressAutoEarlier.current = true;
-        follow(true);
-        clearAtQuery(undefined, undefined, syncRouteAfterReplace);
-      } else if (!queueing && (!out.quoteReply || atEnd.current)) {
+      // Keep an unpinned reader's viewport strictly stationary when sending (ordinary sends, retries, or quote replies);
+      // only follow to the newest end when already pinned at the bottom (including disclosure unfold from bottom) or mid-glide back to the end.
+      const followingEnd = ((atEnd.current || (scrollMode.current === "disclosure_anchored" && unfoldWasAtEnd.current)) && !detached) || scrollMode.current === "jumping_to_end";
+      if (followingEnd) {
+        unfoldWasAtEnd.current = false;
+        if (closeWindow()) suppressAutoEarlier.current = true;
         cancelNavigation();
         follow(true);
         clearAtQuery(undefined, undefined, syncRouteAfterReplace);
@@ -2747,7 +2794,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `failed` reads only stable setters and these
-    [mid, sid, session, assistant, closeWindow, cancelNavigation, follow, inPage],
+    [mid, sid, session, assistant, detached, closeWindow, cancelNavigation, follow, inPage],
   );
 
   /** Keeps a message that did not go as a failed bubble where it was sent, with why, "Retry" and "Delete", the box empty
@@ -3611,6 +3658,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       pinEnd();
     } else if (touchScrolling.current && !historyRewritten) {
       captureReadingAnchor(el);
+    } else if (!atEnd.current && !gliding.current && scrollMode.current !== "jumping_to_end" && keepPlace(el)) {
+      // Bottom cushion absorbed composer/content shrink clamp; keep viewport stationary.
     } else if (historyRewritten || (!gliding.current && !anchor.current && scrollMode.current !== "jumping_to_end" &&
       (prepended || tailReconciled || rowsChanged || scrollMode.current === "reading" && readingAnchor.current?.block))) {
       // Transcript frames and feed entries can insert above the reading row without changing the first seq. Measure
@@ -3638,7 +3687,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     } else if (!readingAnchor.current || readingAnchor.current.session !== sessionKey) {
       captureReadingAnchor(el);
     }
-  }, [scrollEl, tr.items, assistant, assistantLines, collapsed, earlier.stretches, earlier.projectedLivePage, earlier.projectedOtherPage, earlier.hasMore, pending, shownPending.length, outbox, visibleOutbox.length, outgoing, replyPreview, streaming, streamEnded, lastLive, busySegment, lines, interactions.length, historyScope, historyNow, firstLiveSeq, hasStretches, sessionKey, tr.replaceEpoch, tr.reconcileEpoch, follow, land, holdLanding, captureReadingAnchor, keepReadingRow, setScrollTop, stopGlide, clearKeptPlace, opensAtMessage, isPersistentAssistant, live.firstRead]);
+  }, [scrollEl, tr.items, assistant, assistantLines, collapsed, earlier.stretches, earlier.projectedLivePage, earlier.projectedOtherPage, earlier.hasMore, pending, shownPending.length, outbox, visibleOutbox.length, outgoing, replyPreview, streaming, streamEnded, lastLive, busySegment, lines, interactions.length, historyScope, historyNow, firstLiveSeq, hasStretches, sessionKey, tr.replaceEpoch, tr.reconcileEpoch, follow, keepPlace, land, holdLanding, captureReadingAnchor, keepReadingRow, setScrollTop, stopGlide, clearKeptPlace, opensAtMessage, isPersistentAssistant, live.firstRead]);
 
   const handoffGroupState = useMemo(() => new Map<string, boolean>(), [mid, sid]);
   const linesNow = useRef(lines);

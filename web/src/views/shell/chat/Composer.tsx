@@ -1519,7 +1519,7 @@ function ComposerBody({
               </div>
             )}
             {editor ? <ContextChipList refs={contexts} onRemove={(id) => editor.onChange(editor.text, contexts.filter((r) => r.id !== id))} /> : <ContextChips draftKey={draftKey} />}
-            <ForwardBars draftKey={draftKey} onRemove={() => input.current?.focus()} />
+            <ForwardBars draftKey={draftKey} onRemove={() => input.current?.focus({ preventScroll: true })} />
             {quote && (
               <Suspense fallback={null}>
                 <QuoteBars
@@ -1528,7 +1528,7 @@ function ComposerBody({
                   onAddCommentImages={disabled || editor || loadingDraft ? undefined : addCommentImages}
                   onRemove={(id) => {
                     removeQuote(draftKey, id);
-                    input.current?.focus();
+                    input.current?.focus({ preventScroll: true });
                   }}
                 />
               </Suspense>
@@ -1540,7 +1540,7 @@ function ComposerBody({
                   onExpand={(id, text) => {
                     changeDocument(joinInline(doc, [draft ? "\n\n" : "", text]));
                     removeComposerPasted(draftKey, id);
-                    input.current?.focus();
+                    input.current?.focus({ preventScroll: true });
                   }} /></Suspense>
               </div>
             )}
