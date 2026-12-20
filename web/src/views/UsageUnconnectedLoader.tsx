@@ -2,12 +2,18 @@
 // “No quota data connected” always keeps a web entrypoint.
 import { useEffect, useState, type ComponentType } from "react";
 import type { UnconnectedProvider, UsageAccount } from "../lib/usage-windows";
+import type { CompanyQuotaEntry } from "./UsageUnconnected";
 
-let LoadedUnconnected: ComponentType<{ accounts: UsageAccount[]; onChange: (next: readonly UnconnectedProvider[]) => void }> | undefined;
-
-export function UsageUnconnectedLoader({ accounts, onChange }: {
+let LoadedUnconnected: ComponentType<{
   accounts: UsageAccount[];
   onChange: (next: readonly UnconnectedProvider[]) => void;
+  onCompany?: (next: readonly CompanyQuotaEntry[]) => void;
+}> | undefined;
+
+export function UsageUnconnectedLoader({ accounts, onChange, onCompany }: {
+  accounts: UsageAccount[];
+  onChange: (next: readonly UnconnectedProvider[]) => void;
+  onCompany?: (next: readonly CompanyQuotaEntry[]) => void;
 }) {
   const [, setLoaded] = useState(() => Boolean(LoadedUnconnected));
   useEffect(() => {
@@ -21,5 +27,5 @@ export function UsageUnconnectedLoader({ accounts, onChange }: {
       active = false;
     };
   }, []);
-  return LoadedUnconnected ? <LoadedUnconnected accounts={accounts} onChange={onChange} /> : null;
+  return LoadedUnconnected ? <LoadedUnconnected accounts={accounts} onChange={onChange} onCompany={onCompany} /> : null;
 }

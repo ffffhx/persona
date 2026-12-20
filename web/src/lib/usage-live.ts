@@ -28,6 +28,16 @@ export function sampleAge(iso: string, now = Date.now()): string {
   return ago(Math.floor(s / 86400), "day");
 }
 
+// Older hubs may still send their five-minute deadline. Newer, longer deadlines stand when probe schedule metadata is present.
+function reporterDeadline(sample: string | undefined, probe: UsageAccount["probe"], reported?: string): number {
+  const deadline = Date.parse(reported ?? "");
+  const at = Date.parse(sample ?? "");
+  if (!probe || !(at > 0)) return deadline;
+  const valid = (seconds: number | undefined) => (seconds && seconds >= 60 && seconds <= 86400 ? seconds : 0);
+  const interval = Math.max(valid(probe.schedule_seconds) || 1800, valid(probe.refresh_seconds));
+  return Math.max(deadline || 0, at + (interval + 300) * 1000);
+}
+
 /** The accounts worth showing: samples within three days, windows that have not reset, accounts that still have one;
  *  each stale once its `stale_at` has passed, however long ago the hub said it (#1905: the last answer is kept while
  *  refreshes fail, and its own stale mark was the hub's at that moment). */
@@ -35,11 +45,28 @@ export function liveAccounts(accounts: UsageAccount[], now = Date.now()): UsageA
   const out: UsageAccount[] = [];
   for (const a of accounts) {
     const sampled = Date.parse(a.sampled_at);
-    if (Number.isFinite(sampled) && now - sampled > SAMPLE_MAX_AGE_MS) continue;
-    const windows = a.windows.filter((w) => !w.resets_at || Date.parse(w.resets_at) > now);
-    const staleAt = a.stale_at ? Date.parse(a.stale_at) : NaN;
+    const observed = sampled > 0 ? sampled : Date.parse(a.probe?.at ?? "");
+    const deadline = Number.isFinite(observed) ? observed + SAMPLE_MAX_AGE_MS : Date.parse(a.retain_until ?? "");
+    if (Number.isFinite(deadline) && now > deadline) continue;
+    const windows = a.windows.filter(
+      (w) =>
+        (!w.resets_at || Date.parse(w.resets_at) > now) &&
+        !(w.sampled_at && now - Date.parse(w.sampled_at) > SAMPLE_MAX_AGE_MS),
+    );
+    const staleAt = reporterDeadline(a.sampled_at, a.probe, a.stale_at);
+    if (a.probe && Number.isFinite(staleAt)) {
+      const aged = windows.map((w) => {
+        const end = reporterDeadline(w.sampled_at, a.probe, w.stale_at);
+        return Number.isFinite(end) ? { ...w, stale_at: new Date(end).toISOString() } : w;
+      });
+      const reportedDeadline = Date.parse(a.stale_at ?? "");
+      out.push({ ...a, windows: aged, stale: now > staleAt || (Boolean(a.stale) && reportedDeadline >= staleAt) });
+      continue;
+    }
     const stale = Boolean(a.stale) || (Number.isFinite(staleAt) && now >= staleAt);
-    if (windows.length || isBalanceAccount(a) || Boolean(a.notice?.trim() || a.headline?.trim())) out.push({ ...a, windows, ...(stale ? { stale } : {}) });
+    if (windows.length || isBalanceAccount(a) || Boolean(a.notice?.trim() || a.headline?.trim()) || Boolean(a.probe)) {
+      out.push({ ...a, windows, ...(stale ? { stale } : {}) });
+    }
   }
   return out;
 }
