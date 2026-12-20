@@ -1002,7 +1002,7 @@ func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMs
 	if !supervisionRelayAllowed(s.supervisionMode(ctx), msg) {
 		return superviseRoundReply{}, false, errSupervisionSuppressed // the last look before the send: a timer or a drain that was already running
 	}
-	if msg.Tool == superviseTool && s.runtimeWithoutSupervisionPolicy(ctx, machine, to) {
+	if msg.Tool == superviseTool && s.runtimeWithoutSupervisionPolicy(ctx, machine, to) && !s.isLegacyAgyMain(ctx, machine, to) {
 		return superviseRoundReply{}, false, s.supervisionRuntimeRefusal(ctx, machine)
 	}
 	source, onceID := msg.source(), relayMsgID(to, msg)
