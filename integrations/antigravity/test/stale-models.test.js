@@ -13,8 +13,14 @@ const model = (id, name) => ({ modelId: id, name })
 const LAPSED = [model('gemini-flash-medium', 'Gemini Flash (Medium)'), model('gemini-flash-high', 'Gemini Flash (High)')]
 const FULL = [...LAPSED, model('gemini-carbon-medium', 'Gemini Carbon (Medium)'), model('gemini-carbon-high', 'Gemini Carbon (High)')]
 const CARBON = 'gemini-carbon-high'
+const CARBON_NAME = 'Gemini Carbon (High)'
+const NEON_ID = 'gemini-neon-xhigh'
+const NEON_NAME = 'Gemini Neon (XHigh)'
+const OLD_NEON_NAME = 'Gemini 4 Neon (XHigh)'
+const CURRENT_MODEL = 'gemini-flash-medium'
+const NEON_CATALOG = [...LAPSED, model(NEON_ID, NEON_NAME)]
 
-async function fixture(t, models, configured = 'Gemini Carbon (High)') {
+async function fixture(t, models, configured = CARBON_NAME, opts = {}) {
   const home = mkdtempSync(join(tmpdir(), 'agy-stale-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   writeFileSync(join(home, 'native.json'), '[]')
@@ -30,6 +36,8 @@ async function fixture(t, models, configured = 'Gemini Carbon (High)') {
   const fake = fileURLToPath(new URL('./fake-acp-stale.mjs', import.meta.url))
   writeFileSync(bin, `#!/bin/sh\nexec '${process.execPath}' '${fake}' '${home}' "$@"\n`)
   chmodSync(bin, 0o755)
+  const holdDiscovery = (on) => on ? writeFileSync(join(home, 'models-hold'), '') : rmSync(join(home, 'models-hold'), { force: true })
+  if (opts.holdDiscovery) holdDiscovery(true)
   const n = await startFakeNode(t)
   const logs = []
   const runtime = createAgyRuntime({ home, agyDir, agyBin: bin, personadBin: '/missing', socketPath: n.path, log: (m) => logs.push(m) })
@@ -40,12 +48,12 @@ async function fixture(t, models, configured = 'Gemini Carbon (High)') {
     ? readFileSync(join(home, 'calls.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []
   const processes = () => [...new Set(calls().map((call) => call.pid))]
   const published = () => n.last('runtime.launchers')?.launchers[0].models.map((entry) => entry.id) || []
+  const launcherModel = () => n.last('runtime.launchers')?.launchers[0].model
   const hold = (on) => on ? writeFileSync(join(home, 'hold'), '') : rmSync(join(home, 'hold'), { force: true })
-  const check = () => n.peer.call('launchers.check', { cwd: home, prompt: 'Reply with OK' })
-  const holdDiscovery = (on) => on ? writeFileSync(join(home, 'models-hold'), '') : rmSync(join(home, 'models-hold'), { force: true })
+  const check = (model) => n.peer.call('launchers.check', { cwd: home, prompt: 'Reply with OK', ...(model ? { model } : {}) })
   const discoveries = () => existsSync(join(home, 'discoveries')) ? readFileSync(join(home, 'discoveries'), 'utf8').trim().split('\n').length : 0
-  await until('the first discovery', () => published().length === models.length)
-  return { n, home, agyDir, account, calls, processes, published, hold, check, logs, holdDiscovery, discoveries }
+  if (opts.waitForCatalog !== false) await until('the first discovery', () => published().length === models.length)
+  return { n, home, agyDir, account, calls, processes, published, launcherModel, hold, check, logs, holdDiscovery, discoveries }
 }
 
 /** Start a session whose turn stays running until `end()`, which checks that nothing cancelled or failed it. */
@@ -66,16 +74,16 @@ async function runningTurn({ n, home, calls, hold, logs }) {
 test('after the plan is renewed, a model agy models lists again starts on a replaced agy acp process', async (t) => {
   const f = await fixture(t, LAPSED)
   // Not on the lapsed plan: it fails once, as before, and the process stays.
-  await assert.rejects(f.n.peer.call('session.start', { cwd: f.home }), /Unknown model ID: Gemini Carbon \(High\)/)
+  await assert.rejects(f.n.peer.call('session.start', { cwd: f.home, model: CARBON_NAME }), /Unknown model ID: Gemini Carbon \(High\)/)
   assert.equal(f.processes().length, 1)
 
   f.account({ models: FULL }) // renewed: the CLI lists Carbon again, the running agy acp keeps the lapsed list
-  const { session } = await f.n.peer.call('session.start', { cwd: f.home })
+  const { session } = await f.n.peer.call('session.start', { cwd: f.home, model: CARBON_NAME })
   assert.equal(session.model, CARBON)
   assert.equal(f.processes().length, 2)
   const [, fresh] = f.processes()
   assert.deepEqual(f.calls().filter((call) => call.method === 'session/set_model').map((call) => [call.pid === fresh, call.params.modelId]),
-    [[false, 'Gemini Carbon (High)'], [false, 'Gemini Carbon (High)'], [true, CARBON]])
+    [[false, CARBON_NAME], [false, CARBON_NAME], [true, CARBON]])
   // The session the old process refused is closed, not left behind.
   assert.equal(f.calls().filter((call) => call.method === 'session/close' && call.pid !== fresh).length, 2)
   assert.deepEqual(f.published(), FULL.map((entry) => entry.modelId))
@@ -90,12 +98,12 @@ test('a running turn keeps its agy acp process: the start fails as before until 
   const f = await fixture(t, LAPSED)
   const end = await runningTurn(f)
   f.account({ models: FULL })
-  await assert.rejects(f.n.peer.call('session.start', { cwd: f.home }), /Unknown model ID/)
-  await assert.rejects(f.check(), /Unknown model ID/)
+  await assert.rejects(f.n.peer.call('session.start', { cwd: f.home, model: CARBON_NAME }), /Unknown model ID/)
+  await assert.rejects(f.check(CARBON_NAME), /Unknown model ID/)
   assert.equal(f.processes().length, 1)
 
   await end()
-  const { session } = await f.n.peer.call('session.start', { cwd: f.home })
+  const { session } = await f.n.peer.call('session.start', { cwd: f.home, model: CARBON_NAME })
   assert.equal(session.model, CARBON)
   assert.equal(f.processes().length, 2)
 })
@@ -103,13 +111,13 @@ test('a running turn keeps its agy acp process: the start fails as before until 
 test('a model a fresh agy acp process also refuses fails as before, after one replacement', async (t) => {
   const f = await fixture(t, FULL)
   f.account({ models: FULL, rejects: [CARBON] })
-  await assert.rejects(f.n.peer.call('session.start', { cwd: f.home }), new RegExp(`Unknown model ID: ${CARBON}`))
+  await assert.rejects(f.n.peer.call('session.start', { cwd: f.home, model: CARBON }), new RegExp(`Unknown model ID: ${CARBON}`))
   assert.equal(f.processes().length, 2)
   assert.equal(f.calls().filter((call) => call.method === 'session/set_model').length, 2)
 
   // The same catalog and the same process: no replacement loop.
-  await assert.rejects(f.n.peer.call('session.start', { cwd: f.home }), /Unknown model ID/)
-  await assert.rejects(f.check(), /Unknown model ID/)
+  await assert.rejects(f.n.peer.call('session.start', { cwd: f.home, model: CARBON }), /Unknown model ID/)
+  await assert.rejects(f.check(CARBON), /Unknown model ID/)
   assert.equal(f.processes().length, 2)
   assert.equal(f.calls().filter((call) => call.method === 'session/set_model').length, 4)
 })
@@ -179,7 +187,7 @@ test('a turn that starts during the discovery for a refused model keeps its agy 
   await f.n.peer.call('session.start', { cwd: f.home, model: 'gemini-flash-high' })
   f.account({ models: FULL })
   f.holdDiscovery(true)
-  const refused = f.n.peer.call('session.start', { cwd: f.home })
+  const refused = f.n.peer.call('session.start', { cwd: f.home, model: CARBON_NAME })
   await until('the forced discovery', () => f.discoveries() === 2)
   const end = await runningTurn(f)
   f.holdDiscovery(false)
@@ -187,7 +195,7 @@ test('a turn that starts during the discovery for a refused model keeps its agy 
   assert.equal(f.processes().length, 1)
 
   await end()
-  const { session } = await f.n.peer.call('session.start', { cwd: f.home })
+  const { session } = await f.n.peer.call('session.start', { cwd: f.home, model: CARBON_NAME })
   assert.equal(session.model, CARBON)
   assert.equal(f.processes().length, 2)
 })
@@ -213,13 +221,13 @@ test('a call between two agy acp requests keeps its process when an overlapping 
   const page = f.n.peer.call('session.items', { session_id: `agy-pro-${raw}` })
   await until('the native read', () => existsSync(join(f.home, 'native.jsonl')))
 
-  await assert.rejects(f.n.peer.call('session.start', { cwd: f.home }), /Unknown model ID/)
+  await assert.rejects(f.n.peer.call('session.start', { cwd: f.home, model: CARBON_NAME }), /Unknown model ID/)
   assert.equal(f.processes().length, 1)
   rmSync(join(f.home, 'native-hold'))
   assert.equal((await page).items.at(-1).text, 'API Error: Provider unavailable')
   assert.deepEqual(f.logs.filter((line) => /native turn error|replacing/.test(line)), [])
 
-  const { session } = await f.n.peer.call('session.start', { cwd: f.home })
+  const { session } = await f.n.peer.call('session.start', { cwd: f.home, model: CARBON_NAME })
   assert.equal(session.model, CARBON)
   assert.equal(f.processes().length, 2)
 })
@@ -230,7 +238,7 @@ test('a call that arrives while agy acp is being replaced waits for the old proc
   await f.n.peer.call('session.start', { cwd: f.home, model: 'gemini-flash-high' })
   f.account({ models: FULL })
   f.holdDiscovery(true)
-  const renewed = f.n.peer.call('session.start', { cwd: f.home })
+  const renewed = f.n.peer.call('session.start', { cwd: f.home, model: CARBON_NAME })
   await until('the forced discovery', () => f.discoveries() === 2)
   f.holdDiscovery(false)
   await until('the replacement', () => f.logs.some((line) => /replacing the process/.test(line)))
@@ -238,4 +246,63 @@ test('a call that arrives while agy acp is being replaced waits for the old proc
   assert.equal((await renewed).session.model, CARBON)
   assert.equal(f.processes().length, 2)
   assert.equal(existsSync(join(f.home, 'overlaps')), false)
+})
+
+test('an unresolved implicit settings display name falls back to the ACP current model', async (t) => {
+  const f = await fixture(t, NEON_CATALOG, OLD_NEON_NAME)
+  const setModels = () => f.calls().filter((call) => call.method === 'session/set_model').map((call) => call.params.modelId)
+
+  const { session } = await f.n.peer.call('session.start', { cwd: f.home })
+  assert.equal(session.model, CURRENT_MODEL)
+  assert.deepEqual(setModels(), [], 'the stale display name must not be sent when the catalog is known')
+  assert.ok(f.logs.some((line) => /unknown settings\.json model "Gemini 4 Neon \(XHigh\)"/.test(line)))
+  assert.equal(f.launcherModel(), '')
+
+  const check = await f.check()
+  assert.equal(check.ok, true)
+  assert.equal(check.model, CURRENT_MODEL)
+  assert.deepEqual(setModels(), [])
+})
+
+test('valid settings model IDs and current display names still apply', async (t) => {
+  for (const [label, configured] of [['ID', NEON_ID], ['current display name', NEON_NAME]]) {
+    await t.test(label, async (t) => {
+      const f = await fixture(t, NEON_CATALOG, configured)
+      const { session } = await f.n.peer.call('session.start', { cwd: f.home })
+      assert.equal(session.model, NEON_ID)
+      assert.ok(f.calls().filter((call) => call.method === 'session/set_model').some((call) => call.params.modelId === NEON_ID))
+      assert.equal(f.launcherModel(), NEON_NAME)
+    })
+  }
+})
+
+test('an explicitly supplied unknown model still fails instead of falling back', async (t) => {
+  const f = await fixture(t, NEON_CATALOG, NEON_ID)
+  await assert.rejects(
+    f.n.peer.call('session.start', { cwd: f.home, model: OLD_NEON_NAME }),
+    /Unknown model ID: Gemini 4 Neon \(XHigh\)/,
+  )
+  await assert.rejects(f.check(OLD_NEON_NAME), /Unknown model ID/)
+  assert.deepEqual(f.logs.filter((line) => /unknown settings\.json model/.test(line)), [])
+})
+
+test('a cold catalog that rejects the implicit settings display name recovers after refresh', async (t) => {
+  const f = await fixture(t, NEON_CATALOG, OLD_NEON_NAME, { waitForCatalog: false, holdDiscovery: true })
+  f.account({ models: NEON_CATALOG, omitAvailableModels: true })
+
+  const starting = f.n.peer.call('session.start', { cwd: f.home })
+  await until('the cold implicit model is rejected', () => f.calls().some((call) =>
+    call.method === 'session/set_model' && call.params.modelId === OLD_NEON_NAME))
+  f.holdDiscovery(false)
+
+  const { session } = await starting
+  assert.equal(session.model, CURRENT_MODEL)
+  assert.ok(f.logs.some((line) => /unknown settings\.json model .* after catalog refresh/.test(line)))
+})
+
+test('launcher publication hides an unresolved ID-like settings value once the catalog is known', async (t) => {
+  const f = await fixture(t, NEON_CATALOG, 'retired-model-id')
+  assert.equal(f.launcherModel(), '')
+  const result = await f.n.peer.call('launchers.models', {})
+  assert.equal(result.models.some((entry) => entry.default), false)
 })

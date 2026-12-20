@@ -86,8 +86,12 @@ input.on('line', (line) => {
   if (signedOut) return fail(id, 'Please sign in')
   switch (method) {
     case 'session/new':
-    case 'session/resume':
-      return answer(id, { sessionId: params.sessionId || randomUUID(), models: { availableModels: models, currentModelId: models[0]?.modelId } })
+    case 'session/resume': {
+      const advertised = started.omitAvailableModels
+        ? { currentModelId: models[0]?.modelId }
+        : { availableModels: models, currentModelId: models[0]?.modelId }
+      return answer(id, { sessionId: params.sessionId || randomUUID(), models: advertised })
+    }
     case 'session/set_model':
       if (!models.some((model) => model.modelId === params.modelId) || started.rejects?.includes(params.modelId)) {
         return send({ jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown model ID: ${params.modelId}` } })

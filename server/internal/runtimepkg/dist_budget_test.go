@@ -28,7 +28,8 @@ func TestDistBudget(t *testing.T) {
 	// AGY TPS thinking/streaming alignment guard (tracking hasThought and filtering silent-thinking burst bias) adds 743 compressed bytes.
 	// AGY isolated ACP model discovery fallback when `agy models` fails (plus Windows console hiding and auto-update suppression) adds 1,018 compressed bytes.
 	// Hiding remaining Windows child consoles and disabling agy auto-updater in ACP runtime adds 71 compressed bytes.
-	const budget = 166_373 + 3_195 + 477 + 5_109 + 124 + 56 + 3_991 + 2_191 + 1_014 + 977 + 1_076 + 758 + 847 + 729 + 895 + 348 + 107 + 743 + 1_018 + 71
+	// Falling back from stale implicit settings.json model defaults (#35333) adds 872 compressed bytes.
+	const budget = 166_373 + 3_195 + 477 + 5_109 + 124 + 56 + 3_991 + 2_191 + 1_014 + 977 + 1_076 + 758 + 847 + 729 + 895 + 348 + 107 + 743 + 1_018 + 71 + 872
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

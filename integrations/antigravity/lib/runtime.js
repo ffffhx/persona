@@ -699,7 +699,8 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
   function publishModels(entries = catalog) {
     catalog = mapModels(entries, readAgySettings().model)
     const selected = catalog.find((model) => model.default)
-    publishCatalog({ model: selected?.name || readAgySettings().model || '', models: catalog })
+    const fallback = !catalog.length ? (readAgySettings().model || '') : ''
+    publishCatalog({ model: selected?.name || fallback, models: catalog })
   }
 
   function isUltraLockHeld() {
@@ -1078,11 +1079,82 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     return configuredMode()
   }
 
-  function configuredModel() {
-    const value = readAgySettings().model
+  function configuredModel(value = readAgySettings().model) {
     if (typeof value !== 'string' || !value.trim()) return undefined
     const model = value.trim()
     return catalog.find((entry) => entry.id === model || entry.name === model)?.id || model
+  }
+
+  function findModelEntry(entries, value) {
+    return entries.find((entry) => entry.id === value || entry.name === value)
+  }
+
+  function isUnknownModelError(err) {
+    return Boolean(err?.unknownModel || UNKNOWN_MODEL.test(`${err?.message || ''} ${JSON.stringify(err?.data ?? '')}`))
+  }
+
+  function warnUnknownSettingsModel(model, refreshed = false) {
+    log(`agy: unknown settings.json model "${model}"${refreshed ? ' after catalog refresh' : ''}; falling back to the ACP default model`)
+  }
+
+  function sessionModelEntries(advertised) {
+    const entries = [...catalog]
+    const known = new Set(entries.map((entry) => entry.id))
+    for (const entry of Array.isArray(advertised) ? advertised : []) {
+      const id = typeof entry?.id === 'string' ? entry.id : entry?.modelId
+      if (typeof id !== 'string' || !id || known.has(id)) continue
+      known.add(id)
+      entries.push({ id, name: typeof entry.name === 'string' && entry.name ? entry.name : id })
+    }
+    return entries
+  }
+
+  function resolveSettingsModel(advertised) {
+    const value = readAgySettings().model
+    if (typeof value !== 'string' || !value.trim()) return {}
+    const model = value.trim()
+    const entries = sessionModelEntries(advertised)
+    const match = findModelEntry(entries, model)
+    if (match) return { model: match.id }
+    // With a known catalog, sending an unresolved display name can only fail. An empty catalog may still be loading,
+    // so retain the raw value and let ACP validate it; applySettingsModel() handles that rejection after a refresh.
+    if (entries.length) {
+      warnUnknownSettingsModel(model)
+      return { unknown: true }
+    }
+    return { model, cold: true }
+  }
+
+  async function refreshSettingsModel(model) {
+    if (pro || ultraActive()) return findModelEntry(catalog, model)?.id
+    try {
+      const result = await models({ refresh: true })
+      return findModelEntry(result?.models?.length ? result.models : catalog, model)?.id
+    } catch (err) {
+      log(`agy model discovery error: ${err.message}`)
+      if (SIGNED_OUT.test(`${err?.message || ''}`)) throw err
+      return undefined
+    }
+  }
+
+  async function applySettingsModel(model, apply) {
+    try {
+      await apply(model)
+      return model
+    } catch (err) {
+      if (!isUnknownModelError(err)) throw err
+      const resolved = await refreshSettingsModel(model)
+      if (resolved && resolved !== model) {
+        try {
+          await apply(resolved)
+          return resolved
+        } catch (again) {
+          if (!isUnknownModelError(again)) throw again
+        }
+      }
+      warnUnknownSettingsModel(model, true)
+      return undefined
+    }
   }
 
   function configuredMode() {
@@ -1718,8 +1790,15 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
           const probe = { text: '' }
           checkTurns.set(rawId, probe)
           if (session.models?.availableModels) publishSessionModels(session.models.availableModels)
-          const model = configuredModel()
-          if (model) await setNativeModel(rawId, model, remaining())
+          const explicitModel = typeof params.model === 'string' && Boolean(params.model.trim())
+          let model = explicitModel
+            ? configuredModel(params.model)
+            : resolveSettingsModel(session.models?.availableModels).model
+          if (model) {
+            const apply = (value) => setNativeModel(rawId, value, remaining())
+            if (explicitModel) await apply(model)
+            else model = await applySettingsModel(model, apply)
+          }
           await acp.call('session/set_mode', { sessionId: rawId, modeId: 'default' }, remaining())
           const result = await acp.call('session/prompt', { sessionId: rawId, prompt: [{ type: 'text', text: params.prompt }] }, remaining())
           if (result?.stopReason !== 'end_turn') throw new Error(`Antigravity availability check ended with ${result?.stopReason || 'no stop reason'}`)
@@ -1738,15 +1817,22 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
     }).finally(() => slot && slot.release())
   }
 
-  async function applySessionOptions(rawId, { model, permission_mode, effort }) {
+  async function applySessionOptions(rawId, { model, permission_mode, effort, settings_model = false }) {
     try {
       if (model) {
-        await setNativeModel(rawId, model)
-        sessionModels.set(rawId, model)
-        const selected = catalog.find((entry) => entry.id === model)
-        if (selected?.default_effort) {
-          const cur = sessionModes.get(rawId) || {}
-          sessionModes.set(rawId, { ...cur, effort: selected.default_effort })
+        const applyModel = async (value) => {
+          await setNativeModel(rawId, value)
+          sessionModels.set(rawId, value)
+          const selected = catalog.find((entry) => entry.id === value)
+          if (selected?.default_effort) {
+            const cur = sessionModes.get(rawId) || {}
+            sessionModes.set(rawId, { ...cur, effort: selected.default_effort })
+          }
+        }
+        if (settings_model) {
+          await applySettingsModel(model, applyModel)
+        } else {
+          await applyModel(model)
         }
       }
       if (permission_mode) {
@@ -1799,8 +1885,11 @@ function createProfile(options, rt, launcher, env, prefix, publishCatalog, onIdl
         mkdirSync(join(scopedDir, rawId), { recursive: true, mode: 0o700 })
       }
       await loadSession(rawId, cwd, mcpServersFor(pid, isAsst))
+      const explicitStartModel = typeof params.model === 'string' && Boolean(params.model.trim())
+      const startDefault = explicitStartModel ? {} : resolveSettingsModel(res.models?.availableModels)
       await applySessionOptions(rawId, {
-        model: params.model || configuredModel(),
+        model: explicitStartModel ? configuredModel(params.model) : startDefault.model,
+        settings_model: !explicitStartModel && Boolean(startDefault.model),
         permission_mode: params.permission_mode || configuredMode(),
         effort: params.effort,
       })
