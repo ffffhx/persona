@@ -481,6 +481,7 @@ func (d *DB) appendDraftFeed(ctx context.Context, f FeedRow, deduplicate bool) (
 			var ignored bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM assistant_feed
 				WHERE kind = 'message' AND ref = $1 AND body ? 'dismissal_id'
+				AND COALESCE($2::jsonb->>'todo_id', '') != ''
 				AND body->>'todo_id' = $2::jsonb->>'todo_id'
 				AND COALESCE(body->>'message_version', '') = COALESCE($2::jsonb->>'message_version', '')
 				AND (COALESCE($2::jsonb->>'progress_version', '') = ''

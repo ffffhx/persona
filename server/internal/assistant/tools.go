@@ -390,7 +390,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 	case "save_place":
 		return s.toolSavePlace(ctx, args)
 	case "inbox_draft":
-		return s.toolInboxDraft(ctx, self, args)
+		return s.toolInboxDraft(ctx, machine, self, args)
 	case "inbox_suggest":
 		return s.toolInboxSuggest(ctx, self, args)
 	case "inbox_folders":
