@@ -184,7 +184,18 @@ export function TokenDayPanel({ date, day, hours, today }: { date: string; day: 
   const models = slices(
     (parts?.models ?? [])
       .filter((m) => partTotal(m) > 0)
-      .map((m) => ({ key: m.key || "-", name: m.key ? modelLabel(m.key) : t("tokencalendar.project_unknown_model"), title: m.key || undefined, total: partTotal(m) })),
+      .map((m) => ({
+        key: m.key || "-",
+        name: !m.key
+          ? t("tokencalendar.project_unknown_model")
+          : m.key === "deepseek-flash"
+            ? t("machines-usage.personal_deepseek")
+            : m.key === "DeepSeek-V4.1-Flash"
+              ? t("machines-usage.company_deepseek")
+              : modelLabel(m.key),
+        title: m.key || undefined,
+        total: partTotal(m),
+      })),
     MODEL_COLORS,
   );
   return (

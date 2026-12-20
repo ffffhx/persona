@@ -5,7 +5,7 @@ import "./inbox-row-focus.css";
 // Needs you (agents waiting on you first), In progress, FYI, Collapsed and Done, each opening / closing from its title.
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { conversationRoute, interactionAsk, interactionTitle, isDone, itemKey, itemRoute, sameItem, markInbox, reloadInbox, STALE_ACTION_DAYS, useInbox, type InboxItem, type InboxMute, type SectionKey } from "../../lib/inbox";
-import { agentDraft, isLark, isStaleAction, liveStaleActionItems, setDone, loadOlderDone } from "../../lib/inbox-more";
+import { agentDraft, isLark, isLarkSourceId, isStaleAction, liveStaleActionItems, normalizeInboxSource, setDone, loadOlderDone } from "../../lib/inbox-more";
 import { muteItem, sendReply, setAllDone } from "../../lib/inbox-writes";
 import { loadDoneDays, loadDoneGroup, inboxSourceLabelFilter, matches, sections, TIERS, waitingAgents, doneWithHistory } from "../../lib/inbox-list";
 import { lineSummary, markdownInSummary, withoutMarks } from "../../lib/inbox-markdown";
@@ -72,16 +72,28 @@ import { groupClear, type GroupClear } from "./group-clear";
 import { OfflineState, useShownOffline } from "../ManagerParts";
 import { INBOX_FILTERS, INBOX_FOLDERS, INBOX_SEARCH, INBOX_SELECTION_ACTIONS, projectInboxListToolbar } from "./inbox-list-toolbar-placements";
 
-function useStored(key: string): [string, (v: string) => void] {
+function useStored(key: string, normalize = (v: string) => v): [string, (v: string) => void] {
   const [v, setV] = useState(() => {
-    try { return browserStorage()?.getItem(key) ?? ""; } catch { return ""; }
+    try {
+      const s = browserStorage();
+      const raw = s?.getItem(key) ?? "";
+      const next = normalize(raw);
+      if (s && next !== raw) {
+        if (next) s.setItem(key, next);
+        else s.removeItem(key);
+      }
+      return next;
+    } catch {
+      return "";
+    }
   });
   return [v, (x: string) => {
-    setV(x);
+    const next = normalize(x);
+    setV(next);
     try {
       const s = browserStorage();
       if (!s) return;
-      if (x) s.setItem(key, x);
+      if (next) s.setItem(key, next);
       else s.removeItem(key);
     } catch { /* storage blocked or full */ }
   }];
@@ -173,7 +185,7 @@ export function InboxList({ selected, routed, picked: requestedPick = null, onPi
   // unfiltered first screen can already show usable rows from either source while the other one loads.
   const complete = loaded && storeLoaded && (!fullPending || Boolean(error && !all.length))
     && !(scopePick !== null && scopeStatus === "loading");
-  const [source, setSource] = useStored("inbox.source");
+  const [source, setSource] = useStored("inbox.source", normalizeInboxSource);
   const [kind, setKind] = useStored("inbox.kind");
   // A hidden source or kind chip must not remain as an invisible persisted filter (#17399, #17814).
   useEffect(() => {
@@ -295,7 +307,7 @@ export function InboxList({ selected, routed, picked: requestedPick = null, onPi
     const choices = connectorSources(all);
     const seen = new Set(choices.map((choice) => choice.id));
     for (const option of sourceOptions) {
-      if (option.source_label || ["lark", "larkcli", "feishu", "mail"].includes(option.source) || seen.has(option.source)) continue;
+      if (option.source_label || option.source === "feishu" || option.source === "mail" || isLarkSourceId(option.source) || seen.has(option.source)) continue;
       choices.push({ id: option.source, name: option.name || option.source });
       seen.add(option.source);
     }

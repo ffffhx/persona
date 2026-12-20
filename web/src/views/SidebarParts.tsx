@@ -108,10 +108,10 @@ export type NavPage = { k: string; modulePage?: true; to: Route; icon: IconName;
  *  color, so Monochrome draws what it always drew. */
 export const pageIconStyle = (color: UIColor | undefined, active: boolean) => (color && !active ? { color: hue(color) } : undefined);
 
-/** History's icon (the Agents' sessions that are not running, by day, #10240) wherever its row is drawn: an activity log.
- *  Each built-in entry has a glyph of its own, outside the icons an extension's page can name (#16282): Scheduled tasks
- *  keeps `clock`, as iOS and Android draw it; Recent has `history`; `calendar` is an extension icon. */
-export const HISTORY_ICON: IconName = "activity";
+/** History's icon (the Agents' sessions that are not running, by day, #10240) wherever its row is drawn.
+ *  Each built-in entry has a glyph of its own, outside the icons an extension's page can name (#16282): Health
+ *  restores `activity`; Scheduled tasks keeps `clock`; History uses `square-terminal`. */
+export const HISTORY_ICON: IconName = "square-terminal";
 
 /** A page's spoken name with its badge ("Inbox 3", "To-dos 2 to-dos need you"): the phone's grid, the rail and the folded
  *  titles say what the list's row says. */
