@@ -39,6 +39,7 @@ export const HEALTH_SPACE = "health";
 export { healthRoute } from "./health-route";
 
 const HealthWorkspace = lazy(() => import("./HealthWorkspace").then((m) => ({ default: m.HealthWorkspace })));
+const HealthRecords = lazy(() => import("./HealthRecords").then((m) => ({ default: m.HealthRecords })));
 const HealthDispatchDialog = lazyOverlay(() => import("./HealthDispatchDialog").then((m) => m.HealthDispatchDialog));
 
 const SUGGESTIONS = [t("health.suggestion_sleep"), t("health.suggestion_steps"), t("health.suggestion_heart"), t("health.suggestion_log")];
@@ -110,9 +111,17 @@ export function HealthPage({ path, onToggleSidebar }: ModulePageProps) {
   const enabled = useHealthWorkspaceLab();
   const [starterDraftKey, setStarterDraftKey] = useState("health-new");
   const at = new URLSearchParams(location.search).get("at") ?? undefined;
+  const records = path[0] === "records" && !path[1];
   const fresh = path[0] === "new" && !path[1];
-  const sid = fresh ? undefined : path[0] || undefined;
+  const sid = fresh || records ? undefined : path[0] || undefined;
   const toggleSidebar = onToggleSidebar ?? (() => {});
+  if (records) {
+    return (
+      <Suspense fallback={<div className="flex h-full items-center justify-center"><Loading /></div>}>
+        <HealthRecords onToggleSidebar={toggleSidebar} />
+      </Suspense>
+    );
+  }
   if (enabled) {
     return (
       <Suspense fallback={<div className="flex h-full items-center justify-center"><Loading /></div>}>
@@ -140,6 +149,7 @@ function HealthChatActions({ sid, list, ongoing }: { sid: string; list: Session[
   }));
   return (
     <>
+      <IconButton icon="activity" label={t("health.back_to_records")} onClick={() => navigate(healthRoute({ records: true }))} />
       {items.length > 0 && <IconButton icon="clock" label={t("health.history")} onClick={menu.open} active={Boolean(menu.anchor)} />}
       <IconButton icon="compose" label={t("health.new_chat")} onClick={() => navigate(healthRoute({ fresh: ongoing }))} />
       {menu.anchor && <Menu anchor={menu.anchor} onClose={menu.close} align="right" width={320} header={t("health.recent")} items={items} />}
@@ -263,6 +273,9 @@ function HealthHome({ fresh, onToggleSidebar, draftKey }: { fresh: boolean; onTo
           <Icon name="heart" size={14} className="text-accent-ink" />
           {t("health.title")}
         </h1>
+        <Button size="sm" tone="secondary" icon="activity" onClick={() => navigate(healthRoute({ records: true }))} testId="health-open-records">
+          {t("health.back_to_records")}
+        </Button>
         {dispatchEditable && (
           <IconButton
             icon="gear"

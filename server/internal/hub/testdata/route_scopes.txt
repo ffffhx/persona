@@ -118,6 +118,8 @@ agents.control       DELETE /api/v1/entities/resources/{id}
 -                    DELETE /api/v1/extensions/{id}/-/secrets/{name}
 -                    DELETE /api/v1/extensions/{id}/-/uploads/{upload}
 -                    DELETE /api/v1/extensions/{id}/-/{$}
+-                    DELETE /api/v1/health/events/{id}
+-                    DELETE /api/v1/health/reports/{id}
 -                    DELETE /api/v1/imessage/data
 inbox.write          DELETE /api/v1/inbox/mutes/{id}
 inbox.write          DELETE /api/v1/inbox/policies/{id}
@@ -433,6 +435,12 @@ machines.read        GET /api/v1/execution/topology
 -                    GET /api/v1/fleet
 -                    GET /api/v1/health
 -                    GET /api/v1/health/deep
+-                    GET /api/v1/health/events
+-                    GET /api/v1/health/export
+-                    GET /api/v1/health/metrics/series
+-                    GET /api/v1/health/profile
+-                    GET /api/v1/health/reports
+-                    GET /api/v1/health/settings
 -                    GET /api/v1/hub/changelog
 -                    GET /api/v1/hub/changelog/settings
 -                    GET /api/v1/hub/errors/summary
@@ -1035,6 +1043,9 @@ market.refresh_own   POST /api/v1/extensions/-/self/market/refresh
 -                    POST /api/v1/extensions/{id}/web-bundles/{page}/actions/{action}
 -                    POST /api/v1/extensions/{id}/web-bundles/{page}/copy-refs/{ref}/consume
 -                    POST /api/v1/extensions/{id}/web-bundles/{page}/queries/{query}
+-                    POST /api/v1/health/events
+-                    POST /api/v1/health/import
+-                    POST /api/v1/health/reports
 -                    POST /api/v1/hub/recovery/bundles/{id}/inspect
 -                    POST /api/v1/hub/recovery/bundles/{id}/verify
 -                    POST /api/v1/hub/update
@@ -1454,6 +1465,10 @@ agents.control       PUT /api/v1/entities/resources/{id}
 -                    PUT /api/v1/extensions/{id}/-/sandbox
 -                    PUT /api/v1/extensions/{id}/-/secrets/{name}
 -                    PUT /api/v1/extensions/{id}/-/uploads/{upload}
+-                    PUT /api/v1/health/events/{id}
+-                    PUT /api/v1/health/profile
+-                    PUT /api/v1/health/reports/{id}
+-                    PUT /api/v1/health/settings
 -                    PUT /api/v1/hub/changelog/settings
 -                    PUT /api/v1/hub/update/settings
 -                    PUT /api/v1/imessage/settings

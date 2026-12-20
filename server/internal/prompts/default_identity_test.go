@@ -83,6 +83,7 @@ func TestDefaultIdentityPromptsUnchanged(t *testing.T) {
 var identityAdded = []string{
 	"Assistant", "ToneCard", "OwnerToneCard", "AssistantContext.Language",
 	"AssistantClaudeMD.SOTAToolSurface", "AssistantClaudeMD.WriteBoundary",
+	"AssistantClaudeMD.HealthRecords", "AssistantHealthClaudeMD.HealthRecords",
 	"InboxAgent.RichContext",
 	"InboxAgent.ResponseTier", "InboxAgent.ReusedFromChat", "InboxAgent.PreviousTitle", "InboxAgent.RecentChatMatters",
 	"InboxItem.ContentCoverage", "InboxItem.ContentCoverageReason",
