@@ -404,7 +404,8 @@ func distillWhen(when, today string, b distillBounds) string {
 	return today
 }
 
-// topicRefs are the existing topics the model may file points under, the biggest first.
+// topicRefs are the existing topics the model may file points under: the biggest 80 by point count, then sorted
+// lexicographically by name so the shared prompt prefix stays stable as topic point counts change.
 func (e *Engine) topicRefs() []prompts.KBTopicRef {
 	topics := e.Store.Topics()
 	sort.SliceStable(topics, func(i, j int) bool { return topics[i].Points > topics[j].Points })
@@ -413,8 +414,14 @@ func (e *Engine) topicRefs() []prompts.KBTopicRef {
 		if len(out) == 80 {
 			break
 		}
-		out = append(out, prompts.KBTopicRef{Name: t.Name, Aliases: t.Aliases, Note: t.Note})
+		out = append(out, prompts.KBTopicRef{Name: t.Name, Aliases: sortedStrings(t.Aliases), Note: t.Note})
 	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].Note < out[j].Note
+	})
 	return out
 }
 

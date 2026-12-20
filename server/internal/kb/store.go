@@ -1103,6 +1103,16 @@ func (s *Store) PruneBySource(now time.Time, textDays int, attachmentDays func(s
 
 func oneLine(s string) string { return clip(strings.Join(strings.Fields(s), " "), 200) }
 
+// sortedStrings returns a lexicographically sorted copy of list so prompt prefixes do not jitter on insertion order.
+func sortedStrings(list []string) []string {
+	if len(list) == 0 {
+		return nil
+	}
+	out := slices.Clone(list)
+	sort.Strings(out)
+	return out
+}
+
 // addUnique appends v to list unless it is there already.
 func addUnique(list []string, v ...string) []string {
 	for _, x := range v {
