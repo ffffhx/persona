@@ -2102,11 +2102,11 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       }, UNFOLD_PAUSE);
     };
     const onHtmlCardResize = (e: Event) => {
+      if (atEnd.current) return;
       const target = e.target instanceof Element ? e.target : null;
       const card = target?.closest("[data-assistant-card='html']") ?? target;
       if (!card || !sc.contains(card)) return;
       cancelNavigation();
-      atEnd.current = false;
       scrollMode.current = "disclosure_anchored";
       captureReadingAnchor(sc);
       moved = false;
