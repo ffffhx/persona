@@ -328,7 +328,7 @@ function AgentSessionView({ id, onToggleSidebar, embedded = false }: { id: strin
     const staged = commitOut([...outRef.current.filter((x) => x.clientId !== o.clientId), started]);
     // Another mounted view may have discarded this id. Its tombstone wins; only a newly composed message gets a new id.
     if (!staged.some((x) => x.clientId === o.clientId)) return;
-    stick.current = true;
+    // Keep reading position stationary when sending while scrolled up; only stick when already at bottom.
     try {
       const r = await sendMessage(id, o.clientId, o.text);
       if (!personalOutgoingStoreCurrent(outgoingStore)) return;

@@ -405,12 +405,11 @@ function ChatThread({ id, page, older, readOnly = false, onOlder, onReach, onSen
   // Where the last scroll left the list (atNewest), and whether a quote's jump holds it.
   const atEnd = useRef(true);
   const away = useRef(false);
-  // At the newest message on open and when one comes in (an older page leaves the scroll where it was).
+  // At the newest message on open and when one comes in while already pinned (scrolled-up readers stay put).
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (!el) return;
+    if (!el || !atEnd.current) return;
     el.scrollTop = el.scrollHeight;
-    atEnd.current = true;
   }, [last]);
   // At its newest message the list keeps it in view (the keyboard, a longer answer, a picture loading); a quote's jump
   // and an older page asked for are left alone.
