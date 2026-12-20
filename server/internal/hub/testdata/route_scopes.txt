@@ -304,6 +304,7 @@ agents.read          GET /api/v1/assistant/extensions/aggregate-cursor
 -                    GET /api/v1/assistant/external-source-bindings/summary
 -                    GET /api/v1/assistant/external-source-policies
 -                    GET /api/v1/assistant/external-source-policies/effective
+-                    GET /api/v1/assistant/feed/{id}/media/{index}
 -                    GET /api/v1/assistant/feishu/notices
 -                    GET /api/v1/assistant/followups
 -                    GET /api/v1/assistant/handoff-latency
@@ -916,10 +917,12 @@ leaders.write        POST /api/v1/assistant/directions
 -                    POST /api/v1/assistant/directions/{id}/make
 leaders.write        POST /api/v1/assistant/directions/{id}/progress
 -                    POST /api/v1/assistant/directions/{id}/start
+-                    POST /api/v1/assistant/draft-media
 -                    POST /api/v1/assistant/entries/{id}/wrong
 -                    POST /api/v1/assistant/external-source-bindings
 -                    POST /api/v1/assistant/external-source-policies/batch
 -                    POST /api/v1/assistant/feed/{id}/dismiss
+-                    POST /api/v1/assistant/feed/{id}/send
 -                    POST /api/v1/assistant/feed/{id}/undo-dismiss
 -                    POST /api/v1/assistant/feishu/notices/action
 -                    POST /api/v1/assistant/feishu/workbench

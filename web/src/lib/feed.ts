@@ -674,6 +674,11 @@ export function cardDismissed(it: FeedItem): { at: string; id: string } | undefi
   return at && !cardSent(it) ? { at, id: id ?? "" } : undefined;
 }
 
+/** Standalone outgoing message draft (created by inbox_draft with chat_id or tool, sent via POST /assistant/feed/{id}/send). */
+export function isOutgoingDraft(it: FeedItem): boolean {
+  return it.kind === "message" && !field(it, "todo_id") && Boolean(field(it, "chat_id") || field(it, "tool"));
+}
+
 /** The plan a feed item carries, when it names the same plan and conversation. */
 export function itemPlan(item: FeedItem): TaskPlan | undefined {
   const p = item.body?.plan as TaskPlan | undefined;
@@ -1180,6 +1185,10 @@ export function draftHeaders(card: FeedItem, fallback?: string): Record<string, 
 export function markDraftSent(card: FeedItem, text: string) {
   const latest = currentCard(card);
   if (!cardSent(latest)) received([{ ...latest, body: { ...latest.body, sent_at: new Date().toISOString(), sent: text } }]);
+}
+
+export function noteDraftOwner(item: FeedItem, owner: string) {
+  draftOwners.set(item, owner);
 }
 
 export function applyDraftReceipt(card: FeedItem, beforeBody: FeedItem["body"], item: FeedItem, owner: string) {

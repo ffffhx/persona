@@ -1130,6 +1130,16 @@ func (h *Manager) ConnectorTool(name string) bool {
 	return h.startedNow() && h.connectors != nil && h.connectors.Offers(name)
 }
 
+// RunConnectorAction executes an owner-confirmed connector action directly (no second confirmation card), used when
+// the user explicitly clicks Send on a pending outgoing draft card in Needs you. RunPrepared invokes actions.describe
+// first so connectors that bind media fingerprints during describe (e.g. larkx_send with image) accept actions.do.
+func (h *Manager) RunConnectorAction(ctx context.Context, name string, args json.RawMessage) (proto.ToolResult, bool) {
+	if !h.ready(ctx) || h.connectors == nil || !h.connectors.Offers(name) {
+		return proto.ToolResult{}, false
+	}
+	return h.connectors.RunPrepared(ctx, name, args), true
+}
+
 // InboxVisibilityPreflight reports the provider's explicit visibility-enforcement declaration without running the tool.
 // The assistant uses it for both the provider preflight and the independent post-result filtering boundary.
 func (h *Manager) InboxVisibilityPreflight(name string) bool {
