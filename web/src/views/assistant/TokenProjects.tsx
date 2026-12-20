@@ -283,6 +283,12 @@ function ModelMark({ color }: { color: string }) {
   );
 }
 
+function usageModelLabel(id: string): string {
+  if (id === "deepseek-flash") return t("machines-usage.personal_deepseek");
+  if (id === "DeepSeek-V4.1-Flash") return t("machines-usage.company_deepseek");
+  return modelLabel(id);
+}
+
 /** A model's hover card: its four kinds, its requests and its cache hit rate, so its tokens say what they are made
  *  of (cache reads, most of the time). */
 function ModelTip({ model, phone, id }: { model: UsageModel; phone: boolean; id: string }) {
@@ -297,7 +303,7 @@ function ModelTip({ model, phone, id }: { model: UsageModel; phone: boolean; id:
       style={{ left: phone ? 22 : 28, top: "100%", minWidth: 200 }}
     >
       <div className="font-medium">
-        {modelLabel(model.key)} <span className="font-mono text-tooltip-muted">{model.key}</span>
+        {usageModelLabel(model.key)} <span className="font-mono text-tooltip-muted">{model.key}</span>
       </div>
       <div className="mt-1 grid items-center gap-x-3" style={{ gridTemplateColumns: "1fr auto auto" }}>
         {KINDS.map((k) => (
@@ -360,7 +366,7 @@ function ModelList({ data, range, phone }: { data: UsageProjects; range: UsagePr
       mark: <ModelMark color={color} />,
       name: (
         <span className="block truncate text-ink" title={m.key} style={indent ? { paddingLeft: 14 } : undefined}>
-          {modelLabel(m.key)}
+          {usageModelLabel(m.key)}
         </span>
       ),
       bar: { share: total / top, color },
@@ -371,7 +377,7 @@ function ModelList({ data, range, phone }: { data: UsageProjects; range: UsagePr
       <div key={m.key} className="relative">
         <button
           type="button"
-          aria-label={`${modelLabel(m.key)}, ${formatTokens(total)}, ${sharePercent(m.share)}`}
+          aria-label={`${usageModelLabel(m.key)}, ${formatTokens(total)}, ${sharePercent(m.share)}`}
           aria-describedby={shown ? id : undefined}
           onClick={() => setTip(shown && tip?.pinned ? null : { key: m.key, pinned: true })}
           onMouseEnter={() => hover(true)}
@@ -812,7 +818,7 @@ export function ProjectDetail({ project, range, onRange }: { project: UsageProje
     ),
     b.models.length > 0 && (
       <Card key="mo" title={t("tokencalendar.by_model")}>
-        <Parts rows={b.models.map((m) => ({ key: m.key, name: <span className="truncate" title={m.key}>{m.key ? modelLabel(m.key) : t("tokencalendar.project_unknown_model")}</span>, tokens: m.tokens }))} />
+        <Parts rows={b.models.map((m) => ({ key: m.key, name: <span className="truncate" title={m.key}>{m.key ? usageModelLabel(m.key) : t("tokencalendar.project_unknown_model")}</span>, tokens: m.tokens }))} />
       </Card>
     ),
     b.launchers.length > 0 && (

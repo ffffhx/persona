@@ -17,8 +17,8 @@ export const health: ModuleDescriptor = {
   // the water and protein pages (#13176): the hub's declarative pages under a reserved id, drawn by the extension
   // pages' renderer (`/extension/-health-intake/pages?state=`)
   extensionPages: [HEALTH_INTAKE_UI],
-  // right after Inbox, where it always was
-  navItems: [{ key: "health", path: "/health", icon: "heart", label: () => t("sidebar.nav_health"), short: () => t("sidebar.nav_health_short"), color: "pink", after: "inbox" }],
+  // directly under Home for one-tap access
+  navItems: [{ key: "health", path: "/health", icon: "activity", label: () => t("sidebar.nav_health"), short: () => t("sidebar.nav_health_short"), color: "pink", after: "home" }],
   i18nNamespaces: ["health"],
   locales: byLanguage(import.meta.glob<CatalogModule>("../../i18n/locales/*/_meta.json", { query: "?catalog=module-health" })),
   load: () => Promise.all([import("./Health"), import("./HealthIntakePage")]).then(([home, intake]) => ({ Page: home.HealthPage, ExtensionPage: intake.HealthIntakeModulePage })),

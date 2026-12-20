@@ -117,6 +117,9 @@ describe("standalone outgoing drafts in Needs you", () => {
     const noteEl = card.querySelector<HTMLElement>('[data-testid="draft-note"]')!;
     expect(noteEl.textContent).toContain("Is the release build ready?");
     expect(noteEl.className).toContain("whitespace-pre-wrap");
+    const actionsBar = card.querySelector<HTMLElement>("[data-draft-actions]")!;
+    expect(actionsBar.className).toContain("sticky");
+    expect(actionsBar.className).toContain("bottom-[var(--chat-sticky-bottom,0px)]");
     const textarea = card.querySelector<HTMLTextAreaElement>("textarea")!;
     expect(textarea.className).toContain("max-h-[45vh]");
     expect(noteEl.compareDocumentPosition(textarea) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

@@ -506,10 +506,19 @@ function ComposerBody({
   storedTextRef.current = storedText;
   const recallRef = useRef(recall);
   recallRef.current = recall;
+  const pendingPreparingSend = useRef<{ key: string; now: boolean; ids: string[]; explicitValue?: InlineDocument } | null>(null);
+  const [queuedPreparingSend, setQueuedPreparingSend] = useState(false);
+  const clearQueuedPreparingSend = useCallback(() => {
+    pendingPreparingSend.current = null;
+    setQueuedPreparingSend(false);
+  }, []);
   useEffect(() => {
     const prevEditing = wasEditingPrompt.current;
     wasEditingPrompt.current = editingPrompt;
-    if (editingPrompt) return;
+    if (editingPrompt) {
+      clearQueuedPreparingSend();
+      return;
+    }
     const from = shownKey.current;
     shownKey.current = draftKey;
     const switched = from !== draftKey;
@@ -522,6 +531,9 @@ function ComposerBody({
     if (carryDraft && switched && (doc.length || getComposerImages(from).length || getComposerPreparingImages(from).length || hasImageDraft(from) || getComposerPasted(from).length || getQuotes(from).list.length || getContexts(from).length)) {
       // the same conversation re-addressed: what is being typed stays, saved under its new key only
       carriedTo.current.set(from, draftKey);
+      if (pendingPreparingSend.current?.key === from) {
+        pendingPreparingSend.current = { ...pendingPreparingSend.current, key: draftKey };
+      }
       const previous = history.previousDraft(doc);
       const carriedText = previous ?? skillDraft(getContexts(from), writeInlineDraft(doc));
       if (previous !== "") {
@@ -539,6 +551,7 @@ function ComposerBody({
       }
     }
     if (switched || !didInitDraft.current || prevEditing) {
+      if (switched) clearQueuedPreparingSend();
       didInitDraft.current = true;
       const restored = restoreSkills(storedValue(`draft:${draftKey}`) ?? "");
       const synced = skillDraft(getContexts(draftKey), writeInlineDraft(restored));
@@ -1208,8 +1221,23 @@ function ComposerBody({
     }
     const refs = getContexts(draftKey);
     const q = getQuotes(draftKey).list;
-    if (commentReads.size || getComposerPreparingImages(draftKey).length) {
+    if (commentReads.size) {
       toast(t("chat-comments.preparing_images"));
+      return;
+    }
+    const preparingNow = getComposerPreparingImages(draftKey);
+    if (preparingNow.length) {
+      if (editor || disabled || blocked || loadingDraft) return;
+      const existing = pendingPreparingSend.current;
+      const ids = existing && existing.key === draftKey ? [...existing.ids] : [];
+      for (const item of preparingNow) if (!ids.includes(item.id)) ids.push(item.id);
+      pendingPreparingSend.current = {
+        key: draftKey,
+        now: (existing && existing.key === draftKey ? existing.now : false) || now,
+        ids,
+        explicitValue: liveDraft ? undefined : value,
+      };
+      setQueuedPreparingSend(true);
       return;
     }
     // a file still on its way holds the message, as a video does on the phone (#8361); the words stay in the box
@@ -1316,6 +1344,29 @@ function ComposerBody({
       restoreQuotes(draftKey, q);
     }
   };
+  const submitRef = useRef(submit);
+  submitRef.current = submit;
+
+  // Drain a send queued while pasted images were decoding once every queued preparing tile settles into ready images.
+  useEffect(() => {
+    const queued = pendingPreparingSend.current;
+    if (!queued) return;
+    if (queued.key !== draftKey || disabled || blocked || loadingDraft || editor || dictating) {
+      clearQueuedPreparingSend();
+      return;
+    }
+    if (preparing.length > 0) {
+      for (const item of preparing) {
+        if (!queued.ids.includes(item.id)) queued.ids.push(item.id);
+      }
+      return;
+    }
+    clearQueuedPreparingSend();
+    if (!mounted.current || keyNow.current !== draftKey || !canWriteDraft()) return;
+    const readyIds = new Set(getComposerImages(draftKey).map((img) => img.id));
+    if (!queued.ids.every((id) => readyIds.has(id))) return;
+    void submitRef.current(queued.explicitValue ?? draftNow.current, queued.now);
+  }, [preparing, draftKey, disabled, blocked, loadingDraft, editor, dictating, clearQueuedPreparingSend]);
 
   const confirmCommand = (confirmation: ConfirmState) => {
     if (pendingConfirmation.current !== confirmation) return;
@@ -1959,12 +2010,13 @@ function ComposerBody({
               type="button"
               data-testid="composer-send"
               aria-label={queues ? t("chat-composer.queue") : deliveryMode === "immediate" ? t("chat-composer.send_immediately") : t("chat-composer.send")}
+              aria-busy={queuedPreparingSend || undefined}
               title={queues ? t("chat-composer.queue_hint") : deliveryMode === "immediate" ? t("chat-composer.send_immediately_hint") : t("chat-composer.send_hint")}
               disabled={!canSend}
               onClick={() => void submit()}
               className={ROUND}
             >
-              <Icon name="up" size={16} stroke={2.4} />
+              {queuedPreparingSend ? <Spinner size={14} /> : <Icon name="up" size={16} stroke={2.4} />}
             </button>
           )}
         </div>
