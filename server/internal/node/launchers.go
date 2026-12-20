@@ -15,10 +15,14 @@ import (
 	"github.com/nwverse/persona/server/internal/shellcmd"
 )
 
+const launcherListTTL = time.Minute
+
 var launcherCache struct {
 	sync.Mutex
-	at       time.Time
-	list     []proto.Launcher
+	at          time.Time
+	generation  uint64
+	invalidated uint64
+	list        []proto.Launcher
 	fetch    sync.Mutex // one login shell at a time
 	fetching bool       // a background refresh (cachedLaunchers) is running
 	// codex: how each Codex launcher runs (codex_start.go), its words as the shell would run them.
@@ -94,7 +98,7 @@ func (n *Node) launchers(ctx context.Context) ([]proto.Launcher, error) {
 	launcherCache.fetch.Lock()
 	defer launcherCache.fetch.Unlock()
 	launcherCache.Lock()
-	if time.Since(launcherCache.at) < time.Minute && launcherCache.list != nil {
+	if time.Since(launcherCache.at) < launcherListTTL && launcherCache.list != nil {
 		list := launcherCache.list
 		launcherCache.Unlock()
 		return list, nil
@@ -112,6 +116,7 @@ func (n *Node) launchers(ctx context.Context) ([]proto.Launcher, error) {
 	launcherCache.Lock()
 	launcherCache.at, launcherCache.list, launcherCache.codex, launcherCache.settings = time.Now(), list, codex, settings
 	launcherCache.scripts = scripts
+	launcherCache.generation++
 	launcherCache.Unlock()
 	return list, nil
 }
@@ -204,7 +209,7 @@ func mergeLaunchers(out string) (list []proto.Launcher, codex map[string][]strin
 func (n *Node) cachedLaunchers() []proto.Launcher {
 	launcherCache.Lock()
 	defer launcherCache.Unlock()
-	if (launcherCache.list == nil || time.Since(launcherCache.at) >= time.Minute) && !launcherCache.fetching {
+	if (launcherCache.list == nil || time.Since(launcherCache.at) >= launcherListTTL) && !launcherCache.fetching {
 		launcherCache.fetching = true
 		go func() {
 			_, _ = n.launchers(context.Background())

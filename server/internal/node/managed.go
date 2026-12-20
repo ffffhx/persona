@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/modelhttp"
+	"github.com/nwverse/persona/server/internal/node/agentlookup"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -289,10 +290,25 @@ func managedSettingsEnv(l proto.ManagedLauncher) map[string]string {
 	return unpinnedOutput(pinnedEnv(providerEnv(l, "", "", false)))
 }
 
-var (
-	agentExecutableMu    sync.Mutex
-	agentExecutableCache = map[string]string{}
-)
+// agentExecutables is where the login shell found each CLI, and where it did not while the launcher list stands (#35407).
+// shellAgentPathFunc is shellAgentPath (a variable: tests count the login shells).
+var agentExecutables, shellAgentPathFunc = agentlookup.New(launcherListTTL, 15*time.Second), shellAgentPath
+
+func shellAgentPath(ctx context.Context, bin string) string {
+	cmd := loginShell(ctx, "command -v "+shellQuote(bin))
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(strings.TrimSpace(terminalEscapes.ReplaceAllString(string(out), "")), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if filepath.IsAbs(line) {
+			return line
+		}
+	}
+	return ""
+}
 
 // agentSystemDirs are the system-wide install directories agentExecutable and commonNodePaths look in (Homebrew,
 // /usr/local). A test that must not find the machine's own install points them elsewhere, as it does PATH and HOME.
@@ -349,34 +365,11 @@ func agentExecutable(bin string) (string, error) {
 		}
 	}
 
-	agentExecutableMu.Lock()
-	cached := agentExecutableCache[bin]
-	agentExecutableMu.Unlock()
-	if cached != "" {
-		if st, err := os.Stat(cached); err == nil && !st.IsDir() && (st.Mode().Perm()&0111 != 0 || runtime.GOOS == "windows") {
-			return cached, nil
-		}
-		agentExecutableMu.Lock()
-		delete(agentExecutableCache, bin)
-		agentExecutableMu.Unlock()
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	cmd := loginShell(ctx, "command -v "+shellQuote(bin))
-	if out, err := cmd.Output(); err == nil {
-		lines := strings.Split(strings.TrimSpace(terminalEscapes.ReplaceAllString(string(out), "")), "\n")
-		for i := len(lines) - 1; i >= 0; i-- {
-			line := strings.TrimSpace(lines[i])
-			if filepath.IsAbs(line) {
-				if st, err := os.Stat(line); err == nil && !st.IsDir() && (st.Mode().Perm()&0111 != 0 || runtime.GOOS == "windows") {
-					agentExecutableMu.Lock()
-					agentExecutableCache[bin] = line
-					agentExecutableMu.Unlock()
-					return line, nil
-				}
-			}
-		}
+	launcherCache.Lock() // a list read again (a refresh) or an extra PATH change looks in the login shell again
+	listed := agentlookup.ListedAs(launcherCache.generation, launcherCache.invalidated)
+	launcherCache.Unlock()
+	if path := agentExecutables.Find(bin, listed, time.Now(), shellAgentPathFunc); path != "" {
+		return path, nil
 	}
 
 	if bin == "codex" {
