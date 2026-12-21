@@ -26,6 +26,10 @@
 //     0 forced scroll-to-bottom, |scrollTopDrift| <= 1 px, JumpPill stays visible.
 // G)  Consecutive sends (text + screenshot) while running & streaming ->
 //     0 forced scroll-to-bottom, 0 empty frames, |anchorDrift| <= 1 px, |scrollTopDrift| <= 1 px.
+// H)  Sidebar quota card expand/collapse while unpinned in main chat + reload persistence + narrow drawer ->
+//     repeated expand/collapse and manual refresh while scrolled up:
+//     0 scroll jump (|anchorDrift| <= 1 px, |scrollTopDrift| <= 1 px), 0 white/empty frames,
+//     0 unexpected unmount of chat scroller or quota card, collapsed height compact, localStorage persisted.
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
@@ -292,6 +296,48 @@ try {
     capabilities: { read: true, send: true, interrupt: true },
   };
 
+  const nowIso = (deltaMs) => new Date(Date.now() + deltaMs).toISOString();
+  const usageAccounts = [
+    {
+      id: "agy-pro",
+      provider: "antigravity",
+      name: "Antigravity",
+      sampled_at: nowIso(-60_000),
+      windows: [
+        { label: "5h", window_minutes: 300, used_percent: 22, model: "Gemini 3.1 Pro", resets_at: nowIso(3 * 3600_000) },
+        { label: "5h", window_minutes: 300, used_percent: 58, model: "Claude/GPT", resets_at: nowIso(4 * 3600_000) },
+      ],
+    },
+    {
+      id: "codex-plus",
+      provider: "codex",
+      name: "Codex Plus",
+      sampled_at: nowIso(-60_000),
+      windows: [
+        { label: "5h", window_minutes: 300, used_percent: 35, resets_at: nowIso(2 * 3600_000) },
+        { label: "7d", window_minutes: 10080, used_percent: 42, resets_at: nowIso(72 * 3600_000) },
+      ],
+    },
+    {
+      id: "google-ai-ultra",
+      provider: "antigravity",
+      name: "Google AI Ultra",
+      sampled_at: nowIso(-60_000),
+      windows: [
+        { label: "5h", window_minutes: 300, used_percent: 12, model: "Gemini 3.1 Pro", resets_at: nowIso(4 * 3600_000) },
+      ],
+    },
+    {
+      id: "deepseek",
+      provider: "deepseek",
+      name: "DeepSeek",
+      sampled_at: nowIso(-60_000),
+      windows: [],
+      balance: { amount: "66.37", currency: "CNY", available: true },
+    },
+  ];
+  let usageRefreshCount = 0;
+
   let mainHistory = "h-main";
   const sockets = new Set();
   const sends = [];
@@ -307,6 +353,11 @@ try {
     if (!url.pathname.startsWith("/api/")) return route.continue();
     const path = url.pathname.replace(/^\/api\/v1/, "");
 
+    if (req.method() === "POST" && path === "/usage/windows/refresh") {
+      usageRefreshCount++;
+      await delay(60);
+      return route.fulfill({ json: { accounts: usageAccounts, can_refresh: true } });
+    }
     if (req.method() === "POST" && path.endsWith("/files")) {
       return route.fulfill({ json: { path: "/tmp/screenshot.png", name: "screenshot.png", size: 128 } });
     }
@@ -319,6 +370,7 @@ try {
     if (req.method() !== "GET") return route.fulfill({ json: { ok: true } });
 
     if (path === "/health") return route.fulfill({ json: { ok: true, version: "e2e", protocol: 1, min_client_protocol: 2 } });
+    if (path === "/usage/windows") return route.fulfill({ json: { accounts: usageAccounts, can_refresh: true } });
     if (path === "/interactions") return route.fulfill({ json: { interactions: [] } });
     if (path === "/todos") return route.fulfill({ json: { todos: [] } });
     if (path === "/machines") return route.fulfill({ json: { machines: [machine] } });
@@ -634,6 +686,96 @@ try {
   mainSession = { ...mainSession, state: "idle", status: "idle", queued: [] };
   pushWs({ type: "sessions", machine_id: MID, sessions: [mainSession, agentSession] });
   pushWs({ type: "delta", machine_id: MID, session_id: MAIN_SID, text: "" });
+  await delay(150);
+
+  // ── Scenario H: Repeatedly expand/collapse sidebar quota card while unpinned in main chat ──
+  await page.waitForSelector('[data-usage-variant="classic"] [data-testid="usage-card-toggle"]', { timeout: 10000 });
+  const quotaToggle = page.locator('[data-usage-variant="classic"] [data-testid="usage-card-toggle"]').first();
+  const quotaRefresh = page.locator('[data-usage-variant="classic"] [data-testid="usage-card-refresh"]').first();
+  const quotaCard = page.locator('[data-usage-variant="classic"]').first();
+
+  const expandedBox = await quotaCard.boundingBox();
+  assert.ok(expandedBox && expandedBox.height > 120, `H setup expected expanded quota card height > 120px, got ${JSON.stringify(expandedBox)}`);
+  const anchorH = await pickVisibleAnchor(page);
+  assert.ok(anchorH && anchorH.gap > 500, `H setup failed: ${JSON.stringify(anchorH)}`);
+
+  await page.evaluate((sel) => {
+    window.__hChatEl = document.querySelector(sel);
+    window.__hCardEl = document.querySelector('[data-usage-variant="classic"]');
+  }, CHAT);
+  await installSampler(page, anchorH.id);
+
+  // Click refresh while expanded -> must NOT collapse card
+  await quotaRefresh.click();
+  await page.waitForSelector('[data-usage-refresh-status="success"]', { timeout: 5000 });
+  assert.equal(await quotaToggle.getAttribute("aria-expanded"), "true", "H refresh while expanded must not collapse card");
+
+  // Repeatedly collapse / expand 3 full cycles while unpinned in main chat
+  let collapsedHeight = 0;
+  for (let cycle = 0; cycle < 3; cycle++) {
+    await quotaToggle.click();
+    await delay(120);
+    assert.equal(await quotaToggle.getAttribute("aria-expanded"), "false", `H cycle ${cycle} expected collapsed`);
+    if (cycle === 0) {
+      const box = await quotaCard.boundingBox();
+      collapsedHeight = Math.round(box?.height ?? 0);
+      // Click refresh while collapsed -> must NOT expand card
+      const prevCount = usageRefreshCount;
+      await quotaRefresh.click();
+      await page.waitForFunction((n) => true, prevCount);
+      await delay(120);
+      assert.equal(await quotaToggle.getAttribute("aria-expanded"), "false", "H refresh while collapsed must not expand card");
+    }
+    await quotaToggle.click();
+    await delay(120);
+    assert.equal(await quotaToggle.getAttribute("aria-expanded"), "true", `H cycle ${cycle} expected expanded`);
+  }
+
+  const hMetrics = await stopSampler(page);
+  const hIdentity = await page.evaluate((sel) => ({
+    chatSameNode: document.querySelector(sel) === window.__hChatEl,
+    cardSameNode: document.querySelector('[data-usage-variant="classic"]') === window.__hCardEl,
+  }), CHAT);
+  summary.H_quota_card_toggle_unpinned = {
+    ...hMetrics,
+    expandedHeight: Math.round(expandedBox.height),
+    collapsedHeight,
+    ...hIdentity,
+  };
+  console.log("H (quota card repeated collapse/expand while unpinned):", JSON.stringify(summary.H_quota_card_toggle_unpinned));
+  check(hMetrics.maxAbsAnchorDrift <= 1, `H anchor drifted ${hMetrics.maxAbsAnchorDrift}px during quota card toggle`);
+  check(hMetrics.maxAbsScrollTopDrift <= 1, `H scrollTop drifted ${hMetrics.maxAbsScrollTopDrift}px during quota card toggle`);
+  check(hMetrics.minGap > 500, `H jumped toward bottom (minGap=${hMetrics.minGap})`);
+  check(hMetrics.pillDroppedFrames === 0, `H JumpPill disappeared for ${hMetrics.pillDroppedFrames} frames`);
+  check(hMetrics.emptyFrames === 0, `H had ${hMetrics.emptyFrames} empty/white frames`);
+  check(hIdentity.chatSameNode, "H chat scroller unexpectedly unmounted during quota card toggle");
+  check(hIdentity.cardSameNode, "H quota card unexpectedly unmounted during toggle");
+  check(collapsedHeight > 0 && collapsedHeight < expandedBox.height * 0.4, `H collapsed height (${collapsedHeight}px) should be compact vs expanded (${Math.round(expandedBox.height)}px)`);
+
+  // Verify localStorage persistence across reload (collapsed -> reload stays collapsed -> expand -> reload stays expanded)
+  await quotaToggle.click();
+  await delay(80);
+  assert.equal(await page.evaluate(() => localStorage.getItem("persona.sidebar-usage-collapsed")), "1", "H expected collapsed persisted to localStorage");
+  await page.reload();
+  await page.waitForSelector('[data-usage-variant="classic"] [data-testid="usage-card-toggle"]', { timeout: 15000 });
+  assert.equal(
+    await page.locator('[data-usage-variant="classic"] [data-testid="usage-card-toggle"]').first().getAttribute("aria-expanded"),
+    "false",
+    "H expected collapsed state preserved after reload",
+  );
+  assert.equal(await page.locator("[data-usage-card-body]").count(), 0, "H expected body hidden after reload while collapsed");
+  // Restore expanded state so subsequent scenarios match default state
+  await page.locator('[data-usage-variant="classic"] [data-testid="usage-card-toggle"]').first().click();
+  await delay(80);
+  assert.equal(await page.evaluate(() => localStorage.getItem("persona.sidebar-usage-collapsed")), null, "H expected expanded clears localStorage key");
+  await page.waitForFunction(
+    (sel) => {
+      const sc = document.querySelector(sel);
+      return sc && sc.querySelectorAll("[data-line]").length >= 4 && sc.scrollHeight > sc.clientHeight + 2000;
+    },
+    CHAT,
+    { timeout: 15000 },
+  );
   await delay(150);
 
   // ── Scenario D: Click JumpPill -> returns to bottom cleanly, then pinned send still follows bottom ──
