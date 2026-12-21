@@ -153,10 +153,21 @@ sleep 60 &
 echo "$$ $!" > "$PERSONA_TEST_AGY_PIDS"
 wait
 `)
-		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
+		done := make(chan agyUsageCLIResult, 1)
+		go func() {
+			_, result := probeAgyWrapperUsageCLI(ctx, agyUsageLauncher{name: "agy-hung", path: launcher})
+			done <- result
+		}()
+		// Cancel only once both processes exist, even on hosts with slow script startup.
+		waitFor(t, "hung CLI and child", func() bool {
+			data, _ := os.ReadFile(pids)
+			return len(strings.Fields(string(data))) == 2
+		})
 		started := time.Now()
-		_, result := probeAgyWrapperUsageCLI(ctx, agyUsageLauncher{name: "agy-hung", path: launcher})
+		cancel()
+		result := <-done
 		if result != agyUsageCLIFailed {
 			t.Fatalf("result = %v", result)
 		}
