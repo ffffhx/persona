@@ -3,6 +3,7 @@ package persona.feature.chat
 import androidx.compose.ui.text.input.TextFieldValue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -135,5 +136,71 @@ class ChatDraftEditorTest {
             assertEquals(listOf("send", word), actions)
             manual.close()
         }
+    }
+
+    @Test fun midTypingSessionVersionAdvanceNeverShowsOldVersionWarning() = runTest {
+        val drafts = Drafts("", structured = true).also { it.gate.complete(Unit) }
+        val v1 = DraftSessionVersion("hist-1", "pane-1")
+        val versions = MutableStateFlow(v1)
+        val editor = ChatDraftEditor(drafts, backgroundScope, key, versions)
+        runCurrent()
+        val composer = editor.composer.value!!
+        assertFalse(composer.restoredFromDisk)
+        assertEquals(v1, composer.sessionVersion)
+
+        // User starts actively typing in an open chat; live session turns advance history without replacing the session.
+        composer.focused = true
+        composer.beginEdit()
+        composer.value = TextFieldValue("typing a reply")
+        assertFalse(composer.oldVersion)
+
+        val v2 = DraftSessionVersion("hist-2", "pane-1")
+        versions.value = v2
+        runCurrent()
+        assertFalse("mid-typing session history advance must not trigger oldVersion", composer.oldVersion)
+        assertEquals(v2, composer.sessionVersion)
+
+        // Even if focus momentarily leaves during live composition (e.g. picking a photo), live draft still syncs.
+        composer.focused = false
+        val v3 = DraftSessionVersion("hist-3", "pane-1")
+        versions.value = v3
+        runCurrent()
+        assertFalse(composer.oldVersion)
+        assertEquals(v3, composer.sessionVersion)
+
+        // A genuinely replaced session MUST still warn.
+        versions.value = DraftSessionVersion("hist-3", "pane-2", replaced = true)
+        runCurrent()
+        assertTrue("genuinely replaced session must still warn", composer.oldVersion)
+        editor.close()
+    }
+
+    @Test fun reopenedStaleDiskDraftWarnsUntilActivelyEdited() = runTest {
+        val v1 = DraftSessionVersion("hist-1", "pane-1")
+        val drafts = Drafts("saved earlier", structured = true).apply {
+            stored = stored.copy(sessionVersion = v1)
+            gate.complete(Unit)
+        }
+        val v2 = DraftSessionVersion("hist-2", "pane-1")
+        val versions = MutableStateFlow(v2)
+        val editor = ChatDraftEditor(drafts, backgroundScope, key, versions)
+        runCurrent()
+        val composer = editor.composer.value!!
+        assertTrue("non-empty disk draft must mark restoredFromDisk", composer.restoredFromDisk)
+        assertTrue("reopened stale disk draft must warn before active editing", composer.oldVersion)
+        assertEquals(v1, composer.sessionVersion)
+
+        // Focusing and actively editing clears restoredFromDisk and syncs subsequent live version advances.
+        composer.focused = true
+        composer.beginEdit()
+        composer.value = TextFieldValue("saved earlier, updated")
+        assertFalse(composer.restoredFromDisk)
+
+        val v3 = DraftSessionVersion("hist-3", "pane-1")
+        versions.value = v3
+        runCurrent()
+        assertFalse("active editing after reopening must sync to new live version", composer.oldVersion)
+        assertEquals(v3, composer.sessionVersion)
+        editor.close()
     }
 }

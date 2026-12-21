@@ -10,7 +10,9 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -146,5 +148,73 @@ class UsageWindowsListTest {
         assertTrue("card title should sit above account label", cardTitleTop < cardLabelTop)
         // Reset chart semantics include the readable account label.
         assertTrue(rule.onAllNodesWithContentDescription("Codex Plus · Work Codex", substring = true).fetchSemanticsNodes().isNotEmpty())
+    }
+
+    @Config(sdk = [35], qualifiers = "en-w360dp-h1400dp-xhdpi")
+    @Test fun sidebarUsageCardShowsAllLiveAccountsVerticallyWithResetCountdown() {
+        val now = Instant.ofEpochSecond(1_793_600_000L)
+        val accounts = listOf(
+            UsageAccount(
+                id = "codex-plus",
+                provider = "codex",
+                name = "Codex",
+                plan = "plus",
+                sampledAt = now.minusSeconds(30).toString(),
+                windows = listOf(UsageWindow("5h", 300, 92.0, now.plusSeconds(42 * 60).toString())),
+                accountLabel = "codex@example.com",
+            ),
+            UsageAccount(
+                id = "agy-pro",
+                provider = "agy",
+                name = "Antigravity Pro",
+                sampledAt = now.minusSeconds(30).toString(),
+                windows = listOf(UsageWindow("7d", 10080, 85.0, now.plusSeconds(50 * 3600).toString())),
+                accountLabel = "pro@example.com",
+            ),
+            UsageAccount(
+                id = "agy-ultra",
+                provider = "agy",
+                name = "Google AI Ultra",
+                plan = "Google AI Ultra",
+                sampledAt = now.minusSeconds(30).toString(),
+                windows = listOf(UsageWindow("7d", 10080, 54.0, now.plusSeconds(74 * 3600).toString())),
+                accountLabel = "ultra@example.com",
+            ),
+            UsageAccount(
+                id = "claude-max",
+                provider = "claude",
+                name = "Claude",
+                plan = "max",
+                sampledAt = now.minusSeconds(30).toString(),
+                windows = listOf(UsageWindow("5h", 300, 18.0, now.plusSeconds(25 * 60).toString())),
+                accountLabel = "claude@example.com",
+            ),
+        )
+        var opened = false
+        rule.setContent {
+            PersonaTheme(reduceMotion = true) {
+                SidebarUsageStrip(accounts, now = now) { opened = true }
+            }
+        }
+        rule.onNodeWithTag("sidebar-usage-card").assertExists()
+        // All 4 live accounts must render (no .take(2) truncation).
+        val titles = listOf("Codex Plus", "Antigravity Pro", "Google AI Ultra", "Claude Max")
+        val tops = titles.map { title ->
+            rule.onNodeWithText(title, useUnmergedTree = true).assertExists().getUnclippedBoundsInRoot().top
+        }
+        // Full-width vertical rows: each account sits strictly below the previous one.
+        for (i in 0 until tops.lastIndex) {
+            assertTrue("Expected ${titles[i]} (${tops[i]}) above ${titles[i + 1]} (${tops[i + 1]})", tops[i] < tops[i + 1])
+        }
+        // Compact window + resetIn countdown metadata renders alongside percentages.
+        rule.onNodeWithText("5h · 42m", useUnmergedTree = true).assertExists()
+        rule.onNodeWithText("7d · 2d 2h", useUnmergedTree = true).assertExists()
+        rule.onNodeWithText("92%", useUnmergedTree = true).assertExists()
+        rule.onNodeWithText("85%", useUnmergedTree = true).assertExists()
+        rule.onNodeWithText("54%", useUnmergedTree = true).assertExists()
+        rule.onNodeWithText("18%", useUnmergedTree = true).assertExists()
+
+        rule.onNodeWithTag("sidebar-usage-card").performClick()
+        assertTrue(opened)
     }
 }

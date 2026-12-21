@@ -17,6 +17,10 @@ func readAgyProfileSignIn(home, id string) (string, bool, error) {
 	return profile.ReadSignIn(home, id)
 }
 
+func readAgyProfileSignInEmail(home, id string) (string, error) {
+	return profile.ReadSignInEmail(home, id)
+}
+
 func agyProfileBinding(identity string, signedIn bool) string {
 	return profile.Binding(identity, signedIn)
 }

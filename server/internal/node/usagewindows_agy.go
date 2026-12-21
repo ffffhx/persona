@@ -50,13 +50,14 @@ const (
 )
 
 var (
-	agyLocalUserStatus = probeLocalAgyUserStatus
-	agyUsageProbeFunc  = probeAgyWrapperUsage
-	agyUsageCLIProbe      = probeAgyWrapperUsageCLI
-	agyUsageACPProbe      = probeAgyWrapperUsageACP
-	agyProfileDaemonProbe = probeAgyProfileLiveDaemonUsage
-	agyWrapperGeminiOf    = readAgyWrapperGemini
-	agyUsageNow        = time.Now
+	agyLocalUserStatus          = probeLocalAgyUserStatus
+	agyUsageProbeFunc           = probeAgyWrapperUsage
+	agyUsageCLIProbe            = probeAgyWrapperUsageCLI
+	agyUsageACPProbe            = probeAgyWrapperUsageACP
+	agyProfileDaemonProbe       = probeAgyProfileLiveDaemonUsage
+	agyProfileDaemonStatusProbe = probeAgyProfileLiveDaemonStatus
+	agyWrapperGeminiOf          = readAgyWrapperGemini
+	agyUsageNow                 = time.Now
 )
 
 type agyUsageProbe struct {
@@ -68,11 +69,12 @@ type agyUsageProbe struct {
 }
 
 type agyUsageLauncher struct {
-	failure    *agyUsageFailure // local to one attempt, including its CLI and ACP fallbacks
-	name       string
-	path       string
-	profileID  string
-	profileEnv map[string]string
+	failure     *agyUsageFailure // local to one attempt, including its CLI and ACP fallbacks
+	name        string
+	path        string
+	profileID   string
+	displayName string
+	profileEnv  map[string]string
 	// usageRoot is the folder of usage-only directories (usagedir.Folder in the node's data directory), "" for none.
 	usageRoot string
 	// gemini is the ~/.gemini this launcher's agy uses when it is known: a profile's, or the one a wrapper's agy
@@ -155,6 +157,7 @@ func (n *Node) collectAgyWrapperUsage(
 		target := agyUsageLauncher{name: l.Name, usageRoot: usageRoot}
 		if l.Source == agyProfileSource {
 			target.profileID = string(l.ProfileID)
+			target.displayName = l.DisplayName
 		} else if l.Source == "path" {
 			target.path = scripts[l.Name]
 		}
@@ -298,8 +301,86 @@ func (n *Node) probeAgyProfileUsage(ctx context.Context, launcher agyUsageLaunch
 	if !result.read || len(account.Windows) == 0 || err != nil || before != after {
 		return empty
 	}
-	account.AccountKey = agy.SignInDigest(before)
+	idKey := agyProfileIdentityKey(launcher.profileID, before)
+	now := agyUsageNow()
+	if account.AccountKey != "" && (account.Plan != "" || account.AccountLabel != "") {
+		agyWrapperState.storeIdentity(idKey, agyUserIdentity{
+			name: account.AccountLabel, plan: account.Plan, accountKey: account.AccountKey,
+		}, true, now)
+	} else {
+		id, fresh := agyWrapperState.identity(idKey, now)
+		if !fresh && ctx.Err() == nil {
+			if liveID, ok := agyProfileDaemonStatusProbe(ctx, env["ANTIGRAVITY_CLI_CONFIG_DIR"]); ok {
+				id = liveID
+				agyWrapperState.storeIdentity(idKey, id, true, now)
+			}
+		}
+		if account.Plan == "" && id.plan != "" {
+			account.Plan = id.plan
+		}
+		if account.AccountLabel == "" && id.name != "" {
+			account.AccountLabel = id.name
+		}
+		if account.AccountKey == "" && id.accountKey != "" {
+			account.AccountKey = id.accountKey
+		}
+	}
+	if account.AccountKey == "" || account.AccountLabel == "" {
+		if email, emailErr := readAgyProfileSignInEmail(n.home, launcher.profileID); emailErr == nil && email != "" {
+			cleanEmail := usagequota.CleanText(email, 0)
+			if account.AccountLabel == "" {
+				account.AccountLabel = usagequota.CleanText(cleanEmail, 128)
+			}
+			if account.AccountKey == "" {
+				account.AccountKey = usagequota.AgyAccountKey(cleanEmail)
+			}
+		}
+	}
+	if account.AccountKey == "" {
+		if email := usagequota.AgyUsageEmail(account.AccountLabel); email != "" {
+			account.AccountKey = usagequota.AgyAccountKey(email)
+		}
+	}
+	if account.AccountKey == "" {
+		account.AccountKey = agy.SignInDigest(before)
+	}
+	if account.Plan != "" {
+		account.Name = account.Plan
+	} else {
+		displayName := strings.TrimSpace(launcher.displayName)
+		if displayName == "" {
+			if profiles, loadErr := loadAgyProfiles(n.home); loadErr == nil {
+				for _, p := range profiles {
+					if p.ID == launcher.profileID {
+						displayName = strings.TrimSpace(p.DisplayName)
+						break
+					}
+				}
+			}
+		}
+		if displayName != "" {
+			account.Name = "Antigravity " + displayName
+		} else {
+			account.Name = "Antigravity"
+		}
+	}
 	return account
+}
+
+func agyProfileIdentityKey(profileID, signIn string) string {
+	return agyProfileScope(profileID) + "\x00" + signIn
+}
+
+func probeAgyProfileLiveDaemonStatus(ctx context.Context, configDir string) (agyUserIdentity, bool) {
+	var owned func(os.FileInfo) bool
+	if osproc.PosixFileMode {
+		owned = osproc.OwnedByMe
+	}
+	name, plan, email, ok := quota.ProbeProfileDaemonUserStatus(ctx, quota.NativeHTTPClient(), configDir, osproc.Alive, owned)
+	if !ok {
+		return agyUserIdentity{}, false
+	}
+	return agyUserIdentity{name: name, plan: plan, accountKey: usagequota.AgyAccountKey(email)}, true
 }
 
 func probeAgyProfileFallback(ctx context.Context, launcher agyUsageLauncher, configDir string) (proto.UsageNodeAccount, bool) {
