@@ -32,6 +32,7 @@ const (
 type agyUsageProbe struct {
 	next   time.Time
 	failed bool
+	fails  int
 }
 
 type agyUsageLauncher struct {
@@ -43,7 +44,8 @@ type agyUsageLauncher struct {
 	usageRoot string
 	// gemini is the ~/.gemini this launcher's agy uses when it is known: a profile's, or the one a wrapper's agy
 	// process was seen with in its last ACP probe. "" reads the quota where the launcher's agy would anyway.
-	gemini string
+	gemini  string
+	failure *agyUsageFailure
 }
 
 func (l agyUsageLauncher) sourceKey() string {
@@ -133,7 +135,26 @@ func (n *Node) collectAgyWrapperUsage(
 	updates := make(map[string]agyUsageProbe)
 	failedSources := make(map[string]bool)
 	var mu sync.Mutex
-	probeTargets := func(targets []agyUsageLauncher, forceIdentity bool) {
+	probeOnce := func(target agyUsageLauncher) (proto.UsageNodeAccount, bool, agyUsageFailureKind, time.Duration) {
+		var failure agyUsageFailure
+		target.failure = &failure
+		probeCtx, cancel := context.WithTimeout(ctx, orchestrator.AgyProbeTimeout)
+		defer cancel()
+		var account proto.UsageNodeAccount
+		switch {
+		case target.profileID != "":
+			account = n.probeAgyProfileUsage(probeCtx, target)
+		case n.usageWin.agyProbe != nil:
+			account = n.usageWin.agyProbe(probeCtx, target)
+		default:
+			account = n.probeAgyWrapperUsage(probeCtx, target)
+		}
+		if probeCtx.Err() != nil || len(account.Windows) == 0 {
+			return proto.UsageNodeAccount{}, false, failure.kind, failure.retryAfter
+		}
+		return account, true, agyUsageTransient, 0
+	}
+	probeTargets := func(targets []agyUsageLauncher, forceIdentity, retry bool) {
 		var probes errgroup.Group
 		probes.SetLimit(agyUsageParallel)
 		for _, target := range targets {
@@ -148,17 +169,14 @@ func (n *Node) collectAgyWrapperUsage(
 				if forceIdentity || previous[target.name].failed {
 					n.usageWin.agyWrapper.InvalidateIdentity(agyWrapperStateKey(target))
 				}
-				started := n.usageNow()
-				probeCtx, cancel := context.WithTimeout(ctx, orchestrator.AgyProbeTimeout)
-				defer cancel()
-				var account proto.UsageNodeAccount
-				switch {
-				case target.profileID != "":
-					account = n.probeAgyProfileUsage(probeCtx, target)
-				case n.usageWin.agyProbe != nil:
-					account = n.usageWin.agyProbe(probeCtx, target)
-				default:
-					account = n.probeAgyWrapperUsage(probeCtx, target)
+				account, ok, kind, retryAfter := probeOnce(target)
+				if !ok && retry && previous[target.name].fails == 0 && kind == agyUsageTransient && ctx.Err() == nil {
+					// One blip (timeout, network, 5xx, empty answer) gets a second read shortly, not a long wait.
+					n.usageWin.agyWrapper.InvalidateIdentity(agyWrapperStateKey(target))
+					if !agyUsageSleep(ctx, agyUsageQuickRetry) {
+						return nil
+					}
+					account, ok, kind, retryAfter = probeOnce(target)
 				}
 				if ctx.Err() != nil {
 					return nil
@@ -166,14 +184,19 @@ func (n *Node) collectAgyWrapperUsage(
 				mu.Lock()
 				defer mu.Unlock()
 				sourceKey := target.sourceKey()
-				if probeCtx.Err() != nil || len(account.Windows) == 0 {
+				if !ok {
 					n.usageWin.agyWrapper.InvalidateIdentity(agyWrapperStateKey(target))
-					updates[target.name] = agyUsageProbe{next: started.Add(orchestrator.AgyErrorBackoff), failed: true}
+					fails := 0
+					if kind == agyUsageTransient {
+						fails = previous[target.name].fails + 1
+					}
+					delay := agyUsageFailureDelay(kind, retryAfter, fails)
+					updates[target.name] = agyUsageProbe{next: n.usageNow().Add(delay), failed: true, fails: fails}
 					failedSources[sourceKey] = true
 					delete(found, sourceKey)
 					return nil
 				}
-				updates[target.name] = agyUsageProbe{next: started.Add(orchestrator.AgyMinInterval)}
+				updates[target.name] = agyUsageProbe{next: n.usageNow().Add(orchestrator.AgyMinInterval)}
 				delete(failedSources, sourceKey)
 				account.SourceKey = sourceKey
 				account.Launchers = []string{target.name}
@@ -184,13 +207,13 @@ func (n *Node) collectAgyWrapperUsage(
 		_ = probes.Wait()
 	}
 
-	probeTargets(due, force)
+	probeTargets(due, force, !force)
 	if ctx.Err() != nil {
 		return nil
 	}
 	if !force {
 		if colliding := collidingAgyWrapperTargets(existing, found, allWrappers, failedSources, n.usageNow()); len(colliding) > 0 {
-			probeTargets(colliding, true)
+			probeTargets(colliding, true, false)
 			if ctx.Err() != nil {
 				return nil
 			}
@@ -281,6 +304,13 @@ func (n *Node) agyUsageDeps(launcher agyUsageLauncher) orchestrator.AgyUsageDeps
 		msysCmdLine,
 		scriptPath,
 		readAgyWrapperGemini,
+	).WithFailureHooks(
+		launcher.coolingDown,
+		func(text []byte) { launcher.noteFailure(classifyAgyUsageText(text), 0) },
+		func(err error) {
+			kind, after := classifyAgyUsageErr(err)
+			launcher.noteFailure(kind, after)
+		},
 	)
 }
 

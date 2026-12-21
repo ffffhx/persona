@@ -41,6 +41,33 @@ type AgyUsageDeps struct {
 	msysCmdLine       func(cmd *exec.Cmd)
 	quoteArg          func(string) string
 	readGemini        func(ctx context.Context, pid int) string
+	coolingDown       func() bool
+	onTextFailure     func(text []byte)
+	onErrFailure      func(err error)
+}
+
+// WithFailureHooks attaches optional refusal/rate-limit failure observation callbacks to d.
+func (d AgyUsageDeps) WithFailureHooks(coolingDown func() bool, onText func([]byte), onErr func(error)) AgyUsageDeps {
+	d.coolingDown = coolingDown
+	d.onTextFailure = onText
+	d.onErrFailure = onErr
+	return d
+}
+
+func (d AgyUsageDeps) isCoolingDown() bool {
+	return d.coolingDown != nil && d.coolingDown()
+}
+
+func (d AgyUsageDeps) noteTextFailure(text []byte) {
+	if d.onTextFailure != nil && len(text) > 0 {
+		d.onTextFailure(text)
+	}
+}
+
+func (d AgyUsageDeps) noteErrFailure(err error) {
+	if d.onErrFailure != nil && err != nil {
+		d.onErrFailure(err)
+	}
 }
 
 // NewAgyUsageDeps binds the host effects for Antigravity quota probes. Optional hooks (now,
@@ -132,9 +159,15 @@ func ProbeAgyWrapper(
 		knownGemini,
 		d.nowTime,
 		func(ctx context.Context, gemini string) (proto.UsageNodeAccount, int) {
+			if d.isCoolingDown() {
+				return proto.UsageNodeAccount{}, quota.CLIStatusFailed
+			}
 			return ProbeAgyWrapperCLI(d, ctx, memory, stateKey, usageRoot, gemini)
 		},
 		func(ctx context.Context) (proto.UsageNodeAccount, usagequota.AgyIdentity, bool) {
+			if d.isCoolingDown() {
+				return proto.UsageNodeAccount{}, usagequota.AgyIdentity{}, false
+			}
 			return ProbeAgyWrapperACP(d, ctx, memory, stateKey, true)
 		},
 	)
@@ -156,7 +189,7 @@ func ProbeAgyWrapperCLI(
 	if usagedir.Read(usageRoot, source, d.nowTime(), func(gemini string) (bool, bool) {
 		started := time.Now()
 		account, status = runAgyUsageCLI(d, ctx, gemini)
-		return status == quota.CLIStatusRead && len(account.Windows) > 0, ctx.Err() != nil || time.Since(started) >= agyUsageCLITimeout
+		return status == quota.CLIStatusRead && len(account.Windows) > 0, d.isCoolingDown() || ctx.Err() != nil || time.Since(started) >= agyUsageCLITimeout
 	}) {
 		if memory != nil {
 			memory.SourceOnly(stateKey, d.nowTime().Add(usagequota.AgyUsageCLIRetry))
@@ -211,6 +244,8 @@ func runAgyUsageCLI(d AgyUsageDeps, ctx context.Context, gemini string) (proto.U
 	sampledAt := d.nowTime().UTC()
 	windows, status := quota.ParseCLIUsage(stdout.buf, stderr.buf, runErr == nil, sampledAt)
 	if status != quota.CLIStatusRead {
+		d.noteTextFailure(stderr.buf)
+		d.noteTextFailure(stdout.buf)
 		return empty, status
 	}
 	return proto.UsageNodeAccount{UsageAccount: proto.UsageAccount{
@@ -302,6 +337,7 @@ func ProbeAgyWrapperACP(
 	client := quota.NativeHTTPClient()
 	quotaRaw, err := quota.ReadNativeJSON(ctx, client, port, csrfToken, "RetrieveUserQuotaSummary", `{"request":{"forceRefresh":false}}`, 1<<20)
 	if err != nil {
+		d.noteErrFailure(err)
 		return empty, none, false
 	}
 	sampledAt := d.nowTime().UTC()

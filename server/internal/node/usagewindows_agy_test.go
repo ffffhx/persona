@@ -33,6 +33,7 @@ func stubAgyUsagePolling(t *testing.T) {
 }
 
 func TestAgyUsagePollsMultipleWrappersAndBacksOff(t *testing.T) {
+	stubAgyRetryWait(t)
 	cacheAgyUsageLaunchers(t, []proto.Launcher{
 		{Name: "agy", Agent: "agy", Source: "path"},
 		{Name: "agy-a", Agent: "agy", Source: "path"},
@@ -79,17 +80,17 @@ func TestAgyUsagePollsMultipleWrappersAndBacksOff(t *testing.T) {
 	}
 	now = now.Add(orchestrator.AgyMinInterval - time.Second)
 	n.refreshUsageWindows(t.Context())
-	if want := map[string]int{"agy-a": 1, "agy-b": 1, "agy-idle": 1}; !reflect.DeepEqual(calls, want) {
+	if want := map[string]int{"agy-a": 1, "agy-b": 1, "agy-idle": 2}; !reflect.DeepEqual(calls, want) {
 		t.Errorf("calls before minimum interval = %v, want %v", calls, want)
 	}
 	now = now.Add(time.Second)
 	n.refreshUsageWindows(t.Context())
-	if want := map[string]int{"agy-a": 2, "agy-b": 2, "agy-idle": 1}; !reflect.DeepEqual(calls, want) {
+	if want := map[string]int{"agy-a": 2, "agy-b": 2, "agy-idle": 3}; !reflect.DeepEqual(calls, want) {
 		t.Errorf("calls at minimum interval = %v, want %v", calls, want)
 	}
-	now = now.Add(orchestrator.AgyErrorBackoff - orchestrator.AgyMinInterval)
+	now = now.Add(2 * agyUsageBackoffBase)
 	n.refreshUsageWindows(t.Context())
-	if want := map[string]int{"agy-a": 3, "agy-b": 3, "agy-idle": 2}; !reflect.DeepEqual(calls, want) {
+	if want := map[string]int{"agy-a": 3, "agy-b": 3, "agy-idle": 4}; !reflect.DeepEqual(calls, want) {
 		t.Errorf("calls after idle backoff = %v, want %v", calls, want)
 	}
 }
@@ -236,6 +237,10 @@ func TestAgyUsageProbeACPFromLoginShell(t *testing.T) {
 	t.Setenv("PERSONA_TEST_AGY_TOKEN_FILE", tokenFile)
 	t.Setenv(agyinput.ServerTokenEnv, "stale-parent-token")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/" {
+			http.NotFound(w, r)
+			return
+		}
 		wantTokRaw, _ := os.ReadFile(tokenFile)
 		wantTok := strings.TrimSpace(string(wantTokRaw))
 		if r.Method != http.MethodPost || len(wantTok) != 64 || wantTok == "stale-parent-token" || r.Header.Get("X-Codeium-Csrf-Token") != wantTok {
@@ -298,6 +303,7 @@ while IFS= read -r request; do :; done
 }
 
 func TestAgyUsageManualRefreshBypassesBackoffAndReverifiesIdentity(t *testing.T) {
+	stubAgyRetryWait(t)
 	cacheAgyUsageLaunchers(t, []proto.Launcher{
 		{Name: "agy-a", Agent: "agy", Source: "path"},
 		{Name: "agy-b", Agent: "agy", Source: "path"},
@@ -356,13 +362,13 @@ func TestAgyUsageManualRefreshBypassesBackoffAndReverifiesIdentity(t *testing.T)
 		}, id, true
 	}
 
-	// Round 1 (scheduled): agy-a learns old-a@example.com via ACP; agy-b returns empty windows and backs off 30m.
+	// Round 1 (scheduled): agy-a learns old-a@example.com via ACP; agy-b retries an empty read once, then waits 5m.
 	n.refreshUsageWindows(t.Context())
-	if got := calls; !reflect.DeepEqual(got, map[string][]string{"agy-a": {"acp"}, "agy-b": {"acp", "cli"}}) {
+	if got := calls; !reflect.DeepEqual(got, map[string][]string{"agy-a": {"acp"}, "agy-b": {"acp", "cli", "acp", "cli"}}) {
 		t.Fatalf("round 1 calls = %v", got)
 	}
 
-	// Still inside both 5m interval (agy-a) and 30m backoff (agy-b): scheduled poll skips both.
+	// Still inside both 5m interval (agy-a) and 5m backoff (agy-b): scheduled poll skips both.
 	calls = map[string][]string{}
 	now = now.Add(time.Minute)
 	n.refreshUsageWindows(t.Context())

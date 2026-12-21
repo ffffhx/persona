@@ -136,6 +136,30 @@ func acpCall(out *json.Encoder, lines *bufio.Scanner, id int, method string, par
 	return false
 }
 
+// NativeStatusError is a non-200 answer from agy's local language server. StatusCode lets a poller tell rate limiting
+// (429) and sign-in refusals (401/403) from transient failures; RetryAfter is the server's Retry-After, 0 when absent.
+type NativeStatusError struct {
+	StatusCode int
+	RetryAfter time.Duration
+}
+
+func (*NativeStatusError) Error() string { return "Antigravity native request failed" }
+
+// retryAfter reads a Retry-After header in seconds or as an HTTP date; 0 when absent, invalid, or already past.
+func retryAfter(value string, now time.Time) time.Duration {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0
+	}
+	if secs, err := strconv.ParseUint(value, 10, 32); err == nil {
+		return time.Duration(secs) * time.Second
+	}
+	if at, err := http.ParseTime(value); err == nil {
+		return max(at.Sub(now), 0)
+	}
+	return 0
+}
+
 // NativeHTTPClient returns a loopback HTTP client with keep-alives and redirects disabled.
 func NativeHTTPClient() *http.Client {
 	return &http.Client{
@@ -177,7 +201,7 @@ func ReadNativeJSON(ctx context.Context, client *http.Client, port int, csrfToke
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, errors.New("Antigravity native request failed")
+		return nil, &NativeStatusError{StatusCode: resp.StatusCode, RetryAfter: retryAfter(resp.Header.Get("Retry-After"), time.Now())}
 	}
 	readLimit := limit
 	if readLimit < math.MaxInt64 {

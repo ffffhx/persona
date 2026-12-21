@@ -55,6 +55,10 @@ function stepStatusFailed(step) {
 // A person's Stop is acknowledged once agy took the cancel, not when the turn finishes: the app unlocks at once and the
 // next status push settles the row. Programmatic callers (agent_interrupt, session.close, recovery) keep the full wait.
 const INTERACTIVE_INTERRUPT_SETTLE_MS = 450;
+// Without a timer the default account's quota was read only around its own turns, so an idle Ultra card went stale
+// for hours. Every 10 minutes the runtime re-reads it with RetrieveUserQuotaSummary (a quota read, never a model
+// request); options.usageWindowsEveryMs 0 turns the timer off.
+const DEFAULT_USAGE_WINDOWS_EVERY_MS = 10 * 60_000;
 function createAgyRuntime(options={}) {
   const fileVersions = createFileVersions();
   const loadedPromptNoticeIds = new Set();
@@ -6680,7 +6684,7 @@ const queued=params[APPLY_PENDING]===!0?void 0:queueModesChange(rawId,model,effo
   if (stopped || catalogEveryMs <= 0) return;
   catalogTimer = scheduleWatch(() => models({ refresh: true }, true).catch(() => {}), Math.max(catalogEveryMs, (defaultCatalog.retryAt ?? 0) - cn()));
 }
-const usageWindowsEveryMs = options.usageWindowsEveryMs ?? 0;
+const usageWindowsEveryMs = options.usageWindowsEveryMs ?? DEFAULT_USAGE_WINDOWS_EVERY_MS;
 let usageWindowsTimer;
 const usageCliAbort = new AbortController();
 const usageWindows = createUsageWindows({

@@ -199,3 +199,23 @@ func TestNativeHTTPNilAndInvalidInputs(t *testing.T) {
 		t.Fatalf("WaitHTTPPort(nil, logPath) = %d, want 54321", got)
 	}
 }
+
+func TestReadNativeJSONStatusError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "120")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+	port := server.Listener.Addr().(*net.TCPAddr).Port
+	_, err := ReadNativeJSON(t.Context(), NativeHTTPClient(), port, "", "RetrieveUserQuotaSummary", `{}`, 1024)
+	var status *NativeStatusError
+	if !errors.As(err, &status) {
+		t.Fatalf("err = %v, want *NativeStatusError", err)
+	}
+	if status.StatusCode != http.StatusTooManyRequests || status.RetryAfter != 2*time.Minute {
+		t.Fatalf("status = %+v, want 429 with 2m Retry-After", status)
+	}
+	if got := retryAfter(time.Now().Add(90*time.Second).UTC().Format(http.TimeFormat), time.Now()); got < 80*time.Second || got > 95*time.Second {
+		t.Fatalf("HTTP-date Retry-After = %v, want ~90s", got)
+	}
+}
