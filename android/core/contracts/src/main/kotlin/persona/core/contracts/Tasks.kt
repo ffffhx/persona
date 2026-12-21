@@ -149,6 +149,24 @@ data class TaskPlan(
 /** A message card's reply that went out: when, and what it said. */
 data class SentReply(val at: String, val text: String)
 
+/** A staged image attached to a standalone outgoing message draft card. */
+data class DraftImageMeta(
+    val id: String? = null,
+    val name: String,
+    val mime: String? = null,
+    val size: Long? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+)
+
+/** An @-mention attached to a standalone outgoing message draft card. */
+data class DraftMention(
+    val id: String? = null,
+    val name: String? = null,
+) {
+    val displayLabel: String get() = name?.takeIf(String::isNotBlank) ?: id.orEmpty()
+}
+
 /** A blank a draft leaves to fill in (a full-width-bracketed note, {{link}}): it would go out as it is. Null when it has none. */
 fun draftPlaceholder(text: String): String? = Regex("【[^】\n]*】|\\{\\{[^}\n]*\\}\\}").find(text)?.value // i18n-ignore: the blank marks drafts use
 
@@ -192,6 +210,69 @@ data class FeedItem(
 
     /** `message`: the card still offers its draft to send. */
     val canSend: Boolean get() = sent == null && filedAt == null && dismissedAt == null
+
+    /**
+     * `message`: standalone outgoing message draft created via `inbox_draft` with a target `chat_id` or connector
+     * `tool` (no linked `todo_id`, and typically no `ref`). Sent via `POST /api/v1/assistant/feed/{id}/send`.
+     */
+    val isOutgoingDraft: Boolean
+        get() = kind == "message" &&
+            field("todo_id").isNullOrBlank() &&
+            (!field("chat_id").isNullOrBlank() || !field("tool").isNullOrBlank())
+
+    /** `message`: staged images attached to an outgoing draft card (from `images` array or legacy `image` string). */
+    fun draftImages(): List<DraftImageMeta> {
+        val obj = body as? JsonObject ?: return emptyList()
+        val out = mutableListOf<DraftImageMeta>()
+        val raw = obj["images"] as? JsonArray
+        if (raw != null) {
+            raw.forEachIndexed { idx, entry ->
+                val item = entry as? JsonObject ?: return@forEachIndexed
+                fun str(key: String) = (item[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.trim()?.takeIf(String::isNotEmpty)
+                fun longVal(key: String) = (item[key] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()?.takeIf { it > 0L }
+                fun intVal(key: String) = (item[key] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()?.takeIf { it > 0 }
+                val path = str("path")
+                val name = str("name") ?: path?.substringAfterLast('/')?.takeIf(String::isNotEmpty) ?: "image-${idx + 1}"
+                out += DraftImageMeta(
+                    id = str("id"),
+                    name = name,
+                    mime = str("mime"),
+                    size = longVal("size"),
+                    width = intVal("width"),
+                    height = intVal("height"),
+                )
+            }
+        }
+        if (out.isEmpty()) {
+            val legacy = field("image")?.trim()?.takeIf(String::isNotEmpty)
+            if (legacy != null) {
+                out += DraftImageMeta(name = legacy.substringAfterLast('/').ifEmpty { "image" })
+            }
+        }
+        return out
+    }
+
+    /** `message`: normalized @-mentions carried by an outgoing draft card. */
+    fun draftMentions(): List<DraftMention> {
+        val raw = ((body as? JsonObject)?.get("mentions") as? JsonArray) ?: return emptyList()
+        val out = mutableListOf<DraftMention>()
+        for (entry in raw) {
+            if (entry is JsonPrimitive && entry.isString) {
+                val name = entry.contentOrNull?.trim()?.trimStart('@').orEmpty()
+                if (name.isNotEmpty()) out += DraftMention(name = name)
+                continue
+            }
+            val item = entry as? JsonObject ?: continue
+            val id = ((item["id"] ?: item["user_id"]) as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.trim()?.takeIf(String::isNotEmpty)
+            val name = (item["name"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.trim()?.trimStart('@')?.takeIf(String::isNotEmpty)
+            if (id != null || name != null) out += DraftMention(id = id, name = name)
+        }
+        return out
+    }
+
+    /** `message`: whether the card carries sendable draft content (text or staged outgoing images). */
+    val hasDraftContent: Boolean
+        get() = field("draft")?.isNotBlank() == true || (isOutgoingDraft && draftImages().isNotEmpty())
 
     /**
      * `answered`: every question of the card with the user's answer in full, newlines kept (#1231). A record from

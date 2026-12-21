@@ -282,6 +282,15 @@ interface TasksApi {
      */
     suspend fun inboxReply(itemId: String, text: String, card: String? = null)
 
+    /**
+     * "Send" on a standalone outgoing message draft card (`POST /api/v1/assistant/feed/{id}/send`), returning the
+     * updated feed item recorded by the hub when present.
+     */
+    suspend fun sendOutgoingDraft(cardId: String, text: String): FeedItem? = error("Outgoing draft send unavailable")
+
+    /** Reads one staged image attached to an outgoing draft card (`GET /api/v1/assistant/feed/{id}/media/{index}`). */
+    suspend fun draftMediaBytes(cardId: String, index: Int): ByteArray = error("Draft media unavailable")
+
     /** Retain the authoritative live event owner before a card can be acted on, including the unstamped built-in manager. */
     fun noteFeedOwner(item: FeedItem, manager: String?) = Unit
     /** Dismiss only the displayed message card, checking its exact original draft on the hub. */
