@@ -144,10 +144,23 @@ func TestOutgoingDraftCreateEditSendAndIdempotency(t *testing.T) {
 		t.Fatalf("placeholder send = %d, calls = %d", code, len(ext.calls))
 	}
 
-	// Connector failure leaves the draft unsent so the user can retry.
-	ext.fail = "temporary network error"
-	if code, _ := inboxCall(t, s, http.MethodPost, "/api/v1/assistant/feed/"+card.ID+"/send", `{"text":"@Alice release build is green."}`); code != http.StatusBadGateway {
-		t.Fatalf("failed send = %d, want 502", code)
+	// Connector failure leaves the draft unsent so the user can retry, and preserves the real connector error
+	// even under localized zh-Hans requests instead of masking it behind the generic rpc-errors.failed message.
+	ext.fail = "图片「Report-A-public.png」没有上传成功（upstream timeout），什么都没有发出，可以重试。"
+	failReq := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/feed/"+card.ID+"/send", strings.NewReader(`{"text":"@Alice release build is green."}`))
+	failReq.Header.Set("Content-Type", "application/json")
+	failReq.Header.Set("Accept-Language", "zh-Hans")
+	failRec := httptest.NewRecorder()
+	s.ServeHTTP(failRec, failReq)
+	if failRec.Code != http.StatusBadGateway {
+		t.Fatalf("failed send = %d, want 502", failRec.Code)
+	}
+	var failBody map[string]any
+	if err := json.Unmarshal(failRec.Body.Bytes(), &failBody); err != nil {
+		t.Fatalf("decode failed send body: %v (%s)", err, failRec.Body.String())
+	}
+	if failBody["code"] != "outgoing_draft_send_failed" || failBody["error"] != ext.fail {
+		t.Fatalf("failed send body = %v, want code=outgoing_draft_send_failed and raw connector error preserved", failBody)
 	}
 	if len(ext.calls) != 1 {
 		t.Fatalf("calls after first attempt = %d", len(ext.calls))

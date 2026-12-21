@@ -53,6 +53,9 @@ type Plan struct {
 	Tools string
 	// MachineTools are its links to host-installed programs (manifest.tools), read-only; "" when it has none.
 	MachineTools string
+	// ReadOnlyDirs are extra Hub-owned directories mounted read-only at their canonical paths inside a non-strict
+	// sandbox (for example, the Hub's staged outgoing draft media cache for connector extensions with actions).
+	ReadOnlyDirs []string
 	// Grants (macOS) are the extra paths the owner let it read and the helpers it may run (ResolveGrant, #31778);
 	// none for every extension the owner granted nothing.
 	Grants      []GrantedPath
@@ -516,6 +519,11 @@ func linuxSetup(plan Plan, initMount ...string) []string {
 	if plan.MachineTools != "" {
 		args = append(args, "--ro-bind-try", plan.MachineTools, plan.MachineTools)
 	}
+	for _, dir := range plan.ReadOnlyDirs {
+		if dir != "" {
+			args = append(args, "--ro-bind", dir, dir)
+		}
+	}
 	args = append(args,
 		"--setenv", "HOME", plan.Data, "--setenv", "TMPDIR", "/tmp",
 		"--unsetenv", "DBUS_SESSION_BUS_ADDRESS", "--unsetenv", "XDG_RUNTIME_DIR",
@@ -548,6 +556,21 @@ func toolsRule(tools string, real func(string) string) string {
 	return `(allow file-read* (subpath ` + strconv.Quote(real(tools)) + `))`
 }
 
+// readOnlyDirsRule lets the program read Hub-owned read-only directories (such as staged outgoing draft media).
+func readOnlyDirsRule(dirs []string, real func(string) string) string {
+	var subpaths []string
+	for _, d := range dirs {
+		if d == "" {
+			continue
+		}
+		subpaths = append(subpaths, "(subpath "+strconv.Quote(real(d))+")")
+	}
+	if len(subpaths) == 0 {
+		return ""
+	}
+	return "(allow file-read* " + strings.Join(subpaths, " ") + ")"
+}
+
 // Darwin is the command line that runs plan under sandbox-exec, and the environment it adds: no network but the hub's
 // proxy on loopback, no writing but its data and run directories, no reading the home directory but its package,
 // data and run directories, and the paths the owner granted it (plan.Grants, read-only).
@@ -573,6 +596,7 @@ func Darwin(plan Plan) (string, []string, []string) {
 	var links []string
 	paths := []string{plan.Pkg, plan.Data, plan.Run, tmp, plan.Command, plan.Tools, plan.MachineTools}
 	paths = append(paths, plan.AllowedSockets...)
+	paths = append(paths, plan.ReadOnlyDirs...)
 	for _, g := range plan.Grants {
 		paths = append(paths, g.path)
 	}
@@ -610,6 +634,7 @@ func Darwin(plan Plan) (string, []string, []string) {
 		`(allow file-read* ` + programRead + ` (subpath ` + q(real(plan.Data)) + `) (subpath ` + q(real(plan.Run)) + `))`,
 		toolsRule(plan.Tools, real),
 		toolsRule(plan.MachineTools, real),
+		readOnlyDirsRule(plan.ReadOnlyDirs, real),
 		linkRule,
 	}
 	for _, sock := range plan.AllowedSockets {
