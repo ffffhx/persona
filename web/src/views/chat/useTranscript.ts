@@ -2308,6 +2308,7 @@ export function useTranscript(mid: string, sid: string, opts: {
           setItems(seedItems); setLoading(false); updateHasMore(latestMore);
           history.current = livePage.history ?? ""; clearFloor.current = livePage.clearFloorSeq; covered.current = livePage.coveredSeq ?? 0;
           hydratedRaw.current = page;
+          if (history.current && !cachedReconcile) void preloadReconcile();
         }
         void readPage();
       }, () => {

@@ -115,7 +115,7 @@ export function CollapsibleComposer({
         box.querySelector<HTMLElement>(COMPOSER_INPUT) ??
         box.querySelector<HTMLTextAreaElement>("textarea:not(.xterm-helper-textarea)");
       if (target && !target.matches(":disabled,[aria-disabled=true]")) {
-        target.focus();
+        target.focus({ preventScroll: true });
       }
     };
     if (typeof requestAnimationFrame === "function") {

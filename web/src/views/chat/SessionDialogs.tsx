@@ -60,7 +60,7 @@ export function useTitleEditor(session: Session, title: string, value: string, o
   const done = useRef(false);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    input.current?.focus();
+    input.current?.focus({ preventScroll: true });
     input.current?.select();
   }, []);
   const commit = () => {
