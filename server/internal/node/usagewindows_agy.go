@@ -20,8 +20,11 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy/usagedir"
 	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota"
 	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota/orchestrator"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+var agyProfileDaemonProbe = probeAgyProfileLiveDaemonUsage
 
 const (
 	agyStatusTimeout  = quota.StatusTimeout
@@ -250,11 +253,49 @@ func (n *Node) probeAgyProfileUsage(ctx context.Context, launcher agyUsageLaunch
 			n.agyUsageDeps(launcher), ctx, &n.usageWin.agyWrapper, agyWrapperStateKey(launcher), launcher.usageRoot, launcher.gemini,
 		)
 	}
-	if after, _, _, err := profile.ReadSignInAccount(n.home, launcher.profileID); status != quota.CLIStatusRead || err != nil || before != after {
+	if (status != quota.CLIStatusRead || len(account.Windows) == 0) && ctx.Err() == nil && !launcher.rateLimited() {
+		if fallback, ok := n.probeAgyProfileFallback(ctx, launcher, env["ANTIGRAVITY_CLI_CONFIG_DIR"]); ok {
+			account, status = fallback, quota.CLIStatusRead
+			launcher.clearFailure()
+		}
+	}
+	if after, _, _, err := profile.ReadSignInAccount(n.home, launcher.profileID); status != quota.CLIStatusRead || len(account.Windows) == 0 || err != nil || before != after {
 		return empty
 	}
 	account.AccountKey, account.AccountLabel = profile.UsageAccount(before, email)
 	return account
+}
+
+func (n *Node) probeAgyProfileFallback(ctx context.Context, launcher agyUsageLauncher, configDir string) (proto.UsageNodeAccount, bool) {
+	if account, ok := agyProfileDaemonProbe(ctx, launcher, configDir, n.usageNow); ok && len(account.Windows) > 0 {
+		return account, true
+	}
+	if ctx.Err() != nil || launcher.rateLimited() {
+		return proto.UsageNodeAccount{}, false
+	}
+	var account proto.UsageNodeAccount
+	if n.usageWin.agyACPProbe != nil {
+		account, _, _ = n.usageWin.agyACPProbe(ctx, launcher)
+	} else {
+		account, _, _ = orchestrator.ProbeAgyWrapperACP(n.agyUsageDeps(launcher), ctx, &n.usageWin.agyWrapper, agyWrapperStateKey(launcher), false)
+	}
+	if ctx.Err() != nil || len(account.Windows) == 0 {
+		return proto.UsageNodeAccount{}, false
+	}
+	return account, true
+}
+
+func probeAgyProfileLiveDaemonUsage(ctx context.Context, launcher agyUsageLauncher, configDir string, now func() time.Time) (proto.UsageNodeAccount, bool) {
+	var owned func(os.FileInfo) bool
+	if osproc.PosixFileMode {
+		owned = osproc.OwnedByMe
+	}
+	account, failure, retryAfter, ok := quota.ProbeProfileDaemons(ctx, quota.NativeHTTPClient(), configDir, osproc.Alive, owned, now)
+	if !ok {
+		launcher.noteFailure(failure, retryAfter)
+		return proto.UsageNodeAccount{}, false
+	}
+	return account, true
 }
 
 func (n *Node) filterAgyProfileUsage(view map[string]proto.UsageNodeAccount) {

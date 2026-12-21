@@ -50,6 +50,16 @@ func (l agyUsageLauncher) coolingDown() bool {
 	return l.failure != nil && l.failure.kind != quota.Transient
 }
 
+func (l agyUsageLauncher) rateLimited() bool {
+	return l.failure != nil && l.failure.kind == quota.RateLimited
+}
+
+func (l agyUsageLauncher) clearFailure() {
+	if l.failure != nil {
+		*l.failure = agyUsageFailure{}
+	}
+}
+
 func (l agyUsageLauncher) noteFailure(kind quota.FailureKind, after time.Duration) {
 	if l.failure != nil && kind != quota.Transient {
 		*l.failure = agyUsageFailure{kind: kind, retryAfter: after}
