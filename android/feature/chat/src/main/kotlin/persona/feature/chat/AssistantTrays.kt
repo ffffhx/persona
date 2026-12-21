@@ -458,7 +458,8 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
         if (state.expanded != AssistantTray.NeedsYou) expandedDecisions.clear()
         if (state.expanded == null && acceptVerificationsUi.shownExternally) acceptVerificationsUi.clearFeedback()
     }
-    val hasExpandedDecision = state.expanded == AssistantTray.NeedsYou && expandedDecisions.isNotEmpty()
+    val hasExpandedDecision = state.expanded == AssistantTray.NeedsYou &&
+        (expandedDecisions.isNotEmpty() || drafts.any { it is TrayDraft.Feed })
     val density = LocalDensity.current
     val imeOpen = WindowInsets.ime.getBottom(density) > 0
     val expandedTargetCap = minOf(
@@ -483,7 +484,10 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
                 Modifier.layoutId(AssistantTrayCardSlot).fillMaxWidth().testTag("assistant-tray-${tray.tag}"),
                 padding = dimensions.cardPadding,
             ) {
-                LazyColumn(contentPadding = PaddingValues(bottom = Tokens.Space.xs)) {
+                LazyColumn(
+                    modifier = Modifier.testTag("assistant-tray-list"),
+                    contentPadding = PaddingValues(bottom = Tokens.Space.xs),
+                ) {
                     item {
                         val count = when (tray) {
                             AssistantTray.NeedsYou -> needsCount
@@ -611,7 +615,7 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
                                 }
                                 items(groupDrafts, key = { "draft:${if (it is TrayDraft.Feed) it.item.id else it.id}" }) { draft ->
                                     if (draft is TrayDraft.Feed) {
-                                        Box(Modifier.testTag("assistant-draft-${draft.id}").padding(horizontal = Tokens.Space.s)) {
+                                        Box(Modifier.testTag("assistant-draft-${draft.id}").padding(horizontal = Tokens.Space.s, vertical = Tokens.Space.xs)) {
                                             MessageCard(draft.item, host, todos, enabled && !busy)
                                         }
                                     } else TrayDecisionRow(draft.title, draft.text, R.string.chat_tray_send, "assistant-draft-${draft.id}",

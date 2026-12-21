@@ -2230,39 +2230,56 @@ class TasksStore(
     }
 
     /**
-     * "Send" on a message card: the (edited) draft goes out through the inbox; the hub records it on the card, whose
-     * `assistant_feed` event draws it sent (put in at once here too). Taps while one is on its way, and on a card
-     * already sent or dealt with elsewhere (`filed_at`, #5095), do nothing ([busy] under the card's id); a draft with a
-     * blank to fill in is not sent.
+     * "Send" on a message card: an inbox reply draft goes out through the inbox, while a standalone outgoing draft
+     * dispatches via `POST /api/v1/assistant/feed/{id}/send`. The hub records it on the card, whose `assistant_feed`
+     * event draws it sent (put in at once here too). Taps while one is on its way, and on a card already sent or dealt
+     * with elsewhere (`filed_at`, #5095), do nothing ([busy] under the card's id); a draft with a blank to fill in is
+     * not sent.
      */
     fun sendMessage(card: FeedItem, text: String, onError: (Throwable) -> Unit) {
-        val itemId = card.ref ?: return
+        val outgoing = card.isOutgoingDraft
+        val itemId = card.ref?.takeIf(String::isNotBlank)
+        if (!outgoing && itemId == null) return
         val latest = { _feeds.value[card.conversation]?.firstOrNull { it.id == card.id } ?: card }
         if (!latest().canSend) return
         draftPlaceholder(text)?.let { onError(DraftPlaceholderLeft(it)); return }
         act(card.id, onError) {
-            api.inboxReply(itemId, text, card.id)
-            val now = latest()
-            if (now.sent == null) {
-                val body = JsonObject(((now.body as? JsonObject) ?: JsonObject(emptyMap())) +
-                    mapOf("sent_at" to JsonPrimitive(Instant.now().toString()), "sent" to JsonPrimitive(text)))
-                received(listOf(now.copy(body = body)))
+            val updated = if (outgoing) {
+                api.sendOutgoingDraft(card.id, text)
+            } else {
+                api.inboxReply(itemId!!, text, card.id)
+                null
+            }
+            if (updated != null) {
+                received(listOf(updated))
+            } else {
+                val now = latest()
+                if (now.sent == null) {
+                    val body = JsonObject(((now.body as? JsonObject) ?: JsonObject(emptyMap())) +
+                        mapOf("sent_at" to JsonPrimitive(Instant.now().toString()), "sent" to JsonPrimitive(text)))
+                    received(listOf(now.copy(body = body)))
+                }
             }
         }
     }
+
+    suspend fun draftMediaBytes(cardId: String, index: Int): ByteArray = api.draftMediaBytes(cardId, index)
 
     fun putOff(cardId: String) = later.update { it + cardId }
 
     fun dismissMessage(card: FeedItem, onError: (Throwable) -> Unit, onDismissed: (persona.core.contracts.api.MessageDraftDismissal) -> Unit) {
         val latest = _feeds.value[card.conversation]?.firstOrNull { it.id == card.id } ?: card
-        val original = card.field("draft") ?: return
-        if (latest.kind != "message" || !latest.canSend || latest.field("draft") != original) return
+        val outgoing = card.isOutgoingDraft
+        val original = card.field("draft") ?: if (outgoing) "" else return
+        val latestDraft = latest.field("draft") ?: if (outgoing) "" else null
+        if (latest.kind != "message" || !latest.canSend || latestDraft != original) return
         act(card.id, onError) {
             val dismissal = api.dismissMessage(card.id, original)
             check(dismissal.item.id == card.id && dismissal.item.conversation == card.conversation)
             synchronized(feedLock) {
                 val current = _feeds.value[card.conversation]?.firstOrNull { it.id == card.id } ?: card
-                if (current.field("draft") == original && current.sent == null && current.filedAt == null) {
+                val currentDraft = current.field("draft") ?: if (outgoing) "" else null
+                if (currentDraft == original && current.sent == null && current.filedAt == null) {
                     received(listOf(dismissal.item))
                     onDismissed(dismissal)
                 }
