@@ -1019,3 +1019,87 @@ func TestMainAutoCompactTurnEndSettingToolAndAPI(t *testing.T) {
 		t.Fatalf("PUT false did not disable: code=%d got=%v", r.Code, s.mainAutoCompactTurnEnd(ctx))
 	}
 }
+
+func TestMainAutoCompactNonBlockingAskUserVsBlockingInteractions(t *testing.T) {
+	ctx := context.Background()
+	mainID := "agy-087ee061-2222-3333-4444-555555555555"
+
+	t.Run("non-blocking ask_user allows Hub auto-compaction even with NeedsYou row decoration", func(t *testing.T) {
+		s, f, _, _ := newMainAutoCompactTestFixture(t, mainID)
+		var compacts atomic.Int32
+		f.answerNode(DeviceAssistantCompact, func(string, json.RawMessage) (any, error) {
+			compacts.Add(1)
+			return map[string]any{"ok": true}, nil
+		})
+		ix := proto.Interaction{
+			ID: "ix_nonblocking_main", MachineID: "server", SessionID: mainID,
+			Kind: proto.IxQuestion, ToolName: "ask_user", Resumable: true,
+			CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().UTC().Add(time.Hour),
+		}
+		s.questions.mu.Lock()
+		s.questions.m = map[string]*question{ix.ID: {ix: ix, later: true}}
+		s.questions.mu.Unlock()
+		s.fleet.mu.Lock()
+		s.fleet.interactions = map[string]*pending{ix.ID: {ix: ix}}
+		s.fleet.mu.Unlock()
+
+		f.setSessions("server", proto.Session{
+			SessionID: mainID, Assistant: true, Agent: "agy", Launcher: "agy",
+			Status: proto.StatusDone, State: proto.StateNeedsYou, PendingInteractions: 1,
+			Rev: 40, ContextTokens: 360_000, ContextWindow: 512_000,
+		})
+		s.mainAutoCompactTurnSettled(ctx, "server", mainID)
+		if compacts.Load() != 1 {
+			t.Fatalf("compacts = %d, want 1 with non-blocking ask_user card", compacts.Load())
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		ix   proto.Interaction
+	}{
+		{"blocking ask_user wait=true", proto.Interaction{
+			ID: "ix_wait_main", MachineID: "server", SessionID: mainID,
+			Kind: proto.IxQuestion, ToolName: "ask_user", Resumable: false,
+		}},
+		{"permission approval", proto.Interaction{
+			ID: "ix_perm_main", MachineID: "server", SessionID: mainID,
+			Kind: proto.IxPermission, ToolName: "Bash",
+		}},
+		{"secret prompt", proto.Interaction{
+			ID: "ix_secret_main", MachineID: "server", SessionID: mainID,
+			Kind: proto.IxScreen, Secret: true,
+		}},
+		{"plan card", proto.Interaction{
+			ID: "ix_plan_main", MachineID: "server", SessionID: mainID,
+			Kind: proto.IxPlan, ToolName: "ExitPlanMode",
+		}},
+	} {
+		t.Run("blocking "+tc.name+" suppresses Hub auto-compaction", func(t *testing.T) {
+			s, f, _, _ := newMainAutoCompactTestFixture(t, mainID)
+			var compacts atomic.Int32
+			f.answerNode(DeviceAssistantCompact, func(string, json.RawMessage) (any, error) {
+				compacts.Add(1)
+				return map[string]any{"ok": true}, nil
+			})
+			s.questions.mu.Lock()
+			if tc.ix.Kind == proto.IxQuestion {
+				s.questions.m = map[string]*question{tc.ix.ID: {ix: tc.ix}}
+			}
+			s.questions.mu.Unlock()
+			s.fleet.mu.Lock()
+			s.fleet.interactions = map[string]*pending{tc.ix.ID: {ix: tc.ix}}
+			s.fleet.mu.Unlock()
+
+			f.setSessions("server", proto.Session{
+				SessionID: mainID, Assistant: true, Agent: "agy", Launcher: "agy",
+				Status: proto.StatusDone, State: proto.StateNeedsYou, PendingInteractions: 1,
+				Rev: 40, ContextTokens: 360_000, ContextWindow: 512_000,
+			})
+			s.mainAutoCompactTurnSettled(ctx, "server", mainID)
+			if compacts.Load() != 0 {
+				t.Fatalf("compacts = %d, want 0 with blocking %s", compacts.Load(), tc.name)
+			}
+		})
+	}
+}
