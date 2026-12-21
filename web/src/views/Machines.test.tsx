@@ -513,7 +513,7 @@ describe("Machines metrics across managers", () => {
   };
   const first: MachineMetrics = { machine_id: "mac", online: true, points: [], latest: { t: 1, cpu: 11, mem_used: 25, mem_total: 100, net_rx: 1024, net_tx: 0 } };
   const second: MachineMetrics = { machine_id: "nas", online: true, points: [], latest: { t: 1, cpu: 62, mem_used: 50, mem_total: 100, net_rx: 2048, net_tx: 1024 } };
-  const reads = () => vi.mocked(fetch).mock.calls.map(([input]) => String(input)).filter((url) => url.split("?")[0] === "/api/v1/metrics");
+  const reads = () => vi.mocked(fetch).mock.calls.map(([input]) => String(input)).filter((url) => url.startsWith("/api/v1/metrics"));
   const showManager = async (id: string) => {
     act(() => chooseManager(id));
     await flush();

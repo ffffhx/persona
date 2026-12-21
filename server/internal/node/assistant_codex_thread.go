@@ -420,10 +420,6 @@ func (c *codexConn) deliver(ctx context.Context, live, text string, images []pro
 		c.turnID = res.Turn.ID
 		c.policy.StartTurn(thread, res.Turn.ID, res.Turn.Status, mode, params)
 	}
-	c.ttftStart = sentAt
-	c.ttftTurnID = res.Turn.ID
-	c.ttftStep = 1
-	c.pendingTPS = codexPendingTPS{}
 	c.mu.Unlock()
 	return nil
 }

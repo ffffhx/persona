@@ -29,8 +29,7 @@ import (
 
 // meetingTurnTools are the hub's tools a meeting turn may call: they only read.
 var meetingTurnTools = []string{"kb_search", "kb_list", "kb_get", "task_list", "task_get", "todo_list", "todo_get", "todo_repositories_get", "agents_list", "agent_read",
-	"conversations_list", "conversation_read", "machines_list", "list_followups",
-	"health_profile_get", "health_event_list", "health_summary"}
+	"conversations_list", "conversation_read", "machines_list", "list_followups"}
 
 // meetingRefuses refuses a hub tool other than the reading ones during a meeting turn of the calling session (and any
 // call while the hub cannot tell, as guestRefuses does): other people's words started the turn, and only the user's

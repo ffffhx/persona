@@ -37,9 +37,6 @@
   照片或一句话拆成多组、或有估算时用 `draft` 出卡片等用户点，不再用文字重复问。缺数字就问，不编重量或次数。器械照片只在对话里识别，不另存。已记的组在动作页或用 `undo` 撤销。
 {{end}}{{if and .ItemsAvailable (not (and .Water .Protein .Strength))}}- **添加健康项**：用户要记尚未添加的健康项时，先用 `ask_user` 说明添加后会出现在健康页并征求同意；同意后才用 `health_intake` 的 `add_item`（`item`，如 `strength`）添加，再记录；估算的数量先用 `ask_user` 确认，确认后才 `log`。用户可在健康页移除，已有记录不丢。
 {{end}}- **其他数据**：体重、睡眠用 `phone_health_write_sample`，手机上确认后写进「健康」。
-{{- if .HealthRecords}}
-- **Private Health archive**: use `health_profile_get` / `health_profile_update` for baseline medical profile (blood type, allergies, drug contraindications, chronic conditions, optometry, emergency notes), `health_event_add` / `health_event_list` for symptoms, visits, medications, checkups, and vaccines, `health_report_add` for structured checkup/lab metrics, and `health_summary` for a doctor-ready summary.
-{{- end}}
 - **提醒**：{{if .Water}}喝水提醒在喝水详情页的设置里开；{{end}}吃药、复查用 `phone_reminders_create`（手机上确认）；到点回来看看用 `schedule_followup`。
 - **体检报告、化验单**：用户在「健康」页上传的文件（PDF 或图片）存在 `{{$state}}/{{$space}}/reports/`，原件一直留着，消息里带着它的路径。
   读完逐项列出来，标出超出参考范围的，再解释含义；同时在原件旁边写一份同名的 `.md` 记录（`体检-20261106-093000.pdf` → `体检-20261106-093000.md`）：

@@ -26,7 +26,7 @@ import { classifyConnection } from "../lib/node-health";
 import { href, navigate, onLinkClick, useRoute, type Route } from "../lib/router";
 import { hostedManagerAttention, hostedManagersForMachine, offlineManagerOf, useRoster, type Manager } from "../lib/managers";
 import { useMachineMetrics } from "../lib/machine-metrics";
-import { BUILTIN_MANAGER, chooseManager, useShownManager } from "../lib/manager-choice";
+import { BUILTIN_MANAGER, chooseManager } from "../lib/manager-choice";
 import { offlineHandoffAgents } from "../lib/machine-handoff";
 import { onHubEvent, useStore } from "../lib/store";
 import { usePublicUIPlacements } from "../lib/ui-placements-client";
@@ -63,7 +63,6 @@ const HtmlFileView = lazyPage(() => import("./machines/HtmlFileView").then((m) =
 const ResourcesPanel = lazyPage(() => import("./machines/ResourcesPanel").then((m) => m.ResourcesPanel));
 // the page's sections under the cards: in chunks of their own, read when the page opens
 const TokenSection = lazy(() => import("./machines/TokenSection"));
-const TtftSummaryCard = lazy(() => import("./machines/TtftSummaryCard").then((m) => ({ default: m.TtftSummaryCard })));
 const UsagePanel = lazy(() => import("./UsagePopover").then((m) => ({ default: m.UsagePanel })));
 const GatewayQuotas = lazy(() => import("./machines/GatewayQuotas").then((m) => ({ default: m.GatewayQuotas })));
 const FleetOverview = lazy(() => import("./machines/FleetOverview").then((m) => ({ default: m.FleetOverview })));
@@ -92,7 +91,6 @@ const MachineDeploy = lazyOverlay<MachineDeployProps & { onClose: () => void }>(
 export function Machines({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   // with several assistants, the current one's computers (docs/assistant/managers.md "Clients"); one: as before
   const machines = useScopedMachines();
-  const shownManager = useShownManager();
   const roster = useRoster();
   const loaded = useStore((s) => s.loaded);
   const canAdd = useStore((s) => canAddComputer(s.features));
@@ -300,9 +298,6 @@ export function Machines({ onToggleSidebar }: { onToggleSidebar: () => void }) {
           <h2>{t("tokencalendar.title")}</h2>
         </div>
         <Suspense fallback={<TokenSkeleton />}><TokenSection /></Suspense>
-        <div className="mt-4" id="resources-ttft">
-          <Suspense fallback={null}><TtftSummaryCard manager={shownManager} /></Suspense>
-        </div>
         <div className="rs-section" id="resources-computers">
           <h2>{t("machines.res_computers")}</h2>
           {machines.length > 0 && <span className="rs-meta">{t("machines.res_online", { online: machines.filter((m) => m.online).length, total: machines.length })}</span>}

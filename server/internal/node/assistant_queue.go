@@ -63,9 +63,6 @@ func (p *assistantProc) writeInput(in assistantInput) error {
 	p.mu.Lock()
 	p.written = slices.DeleteFunc(p.written, func(w assistantInput) bool { return !w.queued && time.Since(w.at) > assistantInputKeep })
 	p.written = append(p.written, in)
-	if !p.busy {
-		p.ttftStart, p.ttftRecorded, p.ttftTTFBMS, p.ttftMsgID = in.at, false, 0, ""
-	}
 	p.mu.Unlock()
 	if err := p.write(line); err != nil {
 		p.mu.Lock()
@@ -100,9 +97,7 @@ func (p *assistantProc) commandLifecycle(id, state string) bool {
 		// A message queued behind a turn starts its own once that turn's result cleared busy (measured on 2.1.322:
 		// started 3 ms after the result, the model's first token seconds later). Its turn is under way from here: the
 		// next result ends it, and one taken into a turn still running finds busy set already.
-		now := time.Now()
-		p.busy, p.lastActive = true, now
-		p.ttftStart, p.ttftRecorded, p.ttftTTFBMS, p.ttftMsgID = now, false, 0, ""
+		p.busy, p.lastActive = true, time.Now()
 		return true
 	}
 	return was

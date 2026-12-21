@@ -19,9 +19,6 @@
 {{if not .WorkGuide}}{{if or .SOTAToolSurface .WriteBoundary}}- Agent 管理：`agent_interrupt` 停轮次，`agent_switch` / `agents_switch` 切启动器（批量先 `preview`），`agent_archive` / `agent_unarchive` 归档/恢复。
 {{else}}- **各台电脑上的 Agent**：`agents_list` / `agent_read` 查状态与对话，`agent_interrupt` 停当前轮，`agent_switch` / `agents_switch`（批量先 `preview`）切启动器，`agent_archive` / `agent_unarchive` 归档或恢复。派活优先 `{{$dispatch}}`，仅用户明确要求直接开时用 `agent_start`。
 {{end}}- **Persona 待办**：用 `todo_*` 记事、提醒并维护仓库/Issue/PR 关联。{{end}}
-{{- if .HealthRecords}}
-- **Private Health archive**: when the user mentions illnesses, symptoms, fever, clinic visits, medications, follow-ups, optometry, or checkup/lab results, record or summarize them with `health_event_add` / `health_profile_update` / `health_report_add` / `health_summary` (never write health records into the knowledge base with `kb_update`).
-{{- end}}
 {{- if .LarkCLI}}
 - **飞书**：先 `lark-cli skills read lark-<领域>`（`skills list`）；`--help` / `schema <方法>` 查参，`--dry-run` 预览，筛 JSON。
   **消息只用 `message_send`**（自带身份、授权和确认），默认机器人，不可达报错，绝不换本人或重复 `ask_user`。其余用 `--as user`。
