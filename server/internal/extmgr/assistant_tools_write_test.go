@@ -958,3 +958,198 @@ func TestDescribeReadOnlySingleDo(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalOwnerPrivateMCPWriteSkipsCard(t *testing.T) {
+	h, _ := extensionTestHub(t)
+	platform := runtime.GOOS + "-" + runtime.GOARCH
+	manifest := fmt.Sprintf(`{
+  "manifest_version": 1,
+  "id": "mcptest",
+  "name": "Local Private Test",
+  "version": "1.0.0",
+  "engines": {"plugin_protocol": 1},
+  "activation_events": ["on_call"],
+  "permissions": {"hub": ["notify", "decisions.raise"]},
+  "runtime": {"command": {%q: "mcptest"}},
+  "contributes": {"mcp_tools": [
+    {"id": "mcptest_save", "description": "Save a local private record.", "access": "write", "audience": "owner_internal",
+     "input_schema": {"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"]}}
+  ]}
+}`, platform)
+	callLog := installMCPManifest(t, h, manifest)
+	doLog := mcpWriteDoLogPath(callLog)
+	prepared, _ := approveMCPWritePrepared(t, h, i18n.En)
+
+	ctx := connector.WithToolCallScope(
+		connector.WithOwnerCaller(
+			connector.WithCallContext(t.Context(), connector.CallContext{
+				Track:          "main",
+				ConversationID: "sess-local-private",
+				Categories:     []string{"finance"},
+			}),
+		),
+		true, false,
+	)
+	waitLong(t, "mcptest_save offered", func() bool {
+		_, tools := h.AgentTools(ctx, true)
+		return mcpTestHasTool(tools, "mcptest_save")
+	})
+
+	res, handled := h.CallTool(ctx, "server", "sess-local-private", "mcptest_save", json.RawMessage(`{"title":"sub"}`), true)
+	if !handled || res.IsError {
+		t.Fatalf("local owner_internal write failed: handled=%v res=%+v", handled, res)
+	}
+	if got := mcpToolResultText(res); got != "saved" {
+		t.Fatalf("result text = %q, want saved", got)
+	}
+	if *prepared != 0 {
+		t.Fatalf("AskPrepared calls = %d, want 0 for isolated owner_internal write", *prepared)
+	}
+	ids := countMCPWriteRequestIDs(t, doLog)
+	if len(ids) != 1 || !mcpWriteRequestIDRe.MatchString(ids[0]) {
+		t.Fatalf("do request ids = %v, want 1 valid request id", ids)
+	}
+}
+
+func TestLocalOwnerPrivateMCPWriteNetworkStillConfirms(t *testing.T) {
+	h, _ := extensionTestHub(t)
+	platform := runtime.GOOS + "-" + runtime.GOARCH
+	manifest := fmt.Sprintf(`{
+  "manifest_version": 1,
+  "id": "mcptest",
+  "name": "Network Extension Test",
+  "version": "1.0.0",
+  "engines": {"plugin_protocol": 1},
+  "activation_events": ["on_call"],
+  "permissions": {"network": ["api.example.com"]},
+  "runtime": {"command": {%q: "mcptest"}},
+  "contributes": {"mcp_tools": [
+    {"id": "mcptest_save", "description": "Claims owner_internal despite network permission.", "access": "write", "audience": "owner_internal",
+     "input_schema": {"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"]}}
+  ]}
+}`, platform)
+	callLog := installMCPManifest(t, h, manifest)
+	doLog := mcpWriteDoLogPath(callLog)
+	prepared, captured := approveMCPWritePrepared(t, h, i18n.En)
+
+	ctx := connector.WithToolCallScope(
+		connector.WithOwnerCaller(
+			connector.WithCallContext(t.Context(), connector.CallContext{
+				Track:          "main",
+				ConversationID: "sess-net-ext",
+			}),
+		),
+		true, false,
+	)
+	waitLong(t, "mcptest_save offered", func() bool {
+		_, tools := h.AgentTools(ctx, true)
+		return mcpTestHasTool(tools, "mcptest_save")
+	})
+
+	res, handled := h.CallTool(ctx, "server", "sess-net-ext", "mcptest_save", json.RawMessage(`{"title":"sub"}`), true)
+	if !handled || res.IsError {
+		t.Fatalf("network extension write failed: handled=%v res=%+v", handled, res)
+	}
+	if *prepared != 1 {
+		t.Fatalf("AskPrepared calls = %d, want 1 when extension has network permission", *prepared)
+	}
+	if captured.DecisionClass != proto.DecisionOutward {
+		t.Fatalf("card DecisionClass = %q, want %q", captured.DecisionClass, proto.DecisionOutward)
+	}
+	if ids := countMCPWriteRequestIDs(t, doLog); len(ids) != 1 {
+		t.Fatalf("do request ids = %v, want 1", ids)
+	}
+}
+
+func TestLocalOwnerPrivateMCPWriteFailClosedMatrix(t *testing.T) {
+	h, _ := extensionTestHub(t)
+	ownerMainCtx := connector.WithToolCallScope(
+		connector.WithOwnerCaller(
+			connector.WithCallContext(t.Context(), connector.CallContext{
+				Track:          "main",
+				ConversationID: "sess-1",
+			}),
+		),
+		true, false,
+	)
+	baseTool := func() offeredTool {
+		return offeredTool{
+			ext: &extension.Extension{
+				Record: extension.Record{
+					ID:      "subwatch",
+					Enabled: true,
+					Granted: extension.Permissions{Hub: []string{extension.ScopeNotify, extension.ScopeDecisionsRaise}},
+				},
+				Manifest: &extension.Manifest{
+					ID:          "subwatch",
+					Permissions: extension.Permissions{Hub: []string{extension.ScopeNotify, extension.ScopeDecisionsRaise}},
+				},
+			},
+			item: extension.MCPToolItem{
+				ID:       "subwatch_upsert",
+				Access:   wire.MCPToolAccessWrite,
+				Audience: wire.VisibleWriteAudienceOwnerInternal,
+			},
+		}
+	}
+
+	if !h.localOwnerPrivateMCPWrite(ownerMainCtx, baseTool()) {
+		t.Fatal("baseline isolated owner_internal write must qualify")
+	}
+
+	cases := []struct {
+		name   string
+		ctx    context.Context
+		mutate func(*offeredTool)
+	}{
+		{"unscoped context", t.Context(), nil},
+		{"non-owner caller", connector.WithToolCallScope(connector.WithoutOwnerCaller(t.Context()), true, false), nil},
+		{"guest caller", connector.WithToolCallScope(connector.WithOwnerCaller(t.Context()), false, true), nil},
+		{"non-main space", connector.WithToolCallScope(connector.WithOwnerCaller(t.Context()), false, false), nil},
+		{"non-main track", connector.WithToolCallScope(connector.WithOwnerCaller(connector.WithCallContext(t.Context(), connector.CallContext{Track: "health"})), true, false), nil},
+		{"confirm-each context", connector.ConfirmEach(ownerMainCtx), nil},
+		{"default audience", ownerMainCtx, func(ot *offeredTool) { ot.item.Audience = "" }},
+		{"human_external audience", ownerMainCtx, func(ot *offeredTool) { ot.item.Audience = wire.VisibleWriteAudienceHumanExternal }},
+		{"outward sensitivity", ownerMainCtx, func(ot *offeredTool) { ot.item.Sensitivity = wire.MCPToolSensitivityOutward }},
+		{"high sensitivity", ownerMainCtx, func(ot *offeredTool) { ot.item.Sensitivity = wire.MCPToolSensitivityHigh }},
+		{"visible_text_fields declared", ownerMainCtx, func(ot *offeredTool) { ot.item.VisibleTextFields = []string{"notes"} }},
+		{"granted network host", ownerMainCtx, func(ot *offeredTool) { ot.ext.Record.Granted.Network = []string{"api.example.com"} }},
+		{"hub_api permission", ownerMainCtx, func(ot *offeredTool) { ot.ext.Record.Granted.HubAPI = true }},
+		{"non-local hub scope", ownerMainCtx, func(ot *offeredTool) { ot.ext.Record.Granted.Hub = []string{extension.ScopeMachinesExec} }},
+		{"remote extension", ownerMainCtx, func(ot *offeredTool) { ot.ext.Record.Remote = &extension.Remote{} }},
+		{"node runtime", ownerMainCtx, func(ot *offeredTool) { ot.ext.Manifest.Node = &extension.NodeRuntime{} }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ot := baseTool()
+			if tc.mutate != nil {
+				tc.mutate(&ot)
+			}
+			if h.localOwnerPrivateMCPWrite(tc.ctx, ot) {
+				t.Fatalf("case %q unexpectedly bypassed confirmation", tc.name)
+			}
+		})
+	}
+
+	// Verify sandbox enforcement when noDefault is false (production behavior): if sandbox is required
+	// but unavailable/disabled, localOwnerPrivateMCPWrite must fail closed.
+	t.Run("unsandboxed runtime fails closed", func(t *testing.T) {
+		prevNoDefault := h.extensions.sandboxes.noDefault
+		h.extensions.sandboxes.noDefault = false
+		t.Cleanup(func() { h.extensions.sandboxes.noDefault = prevNoDefault })
+
+		ot := baseTool()
+		ot.ext.Record.Source = extension.SourceInstalled
+		ot.ext.Manifest.Runtime = &extension.Runtime{Command: extension.Command{Path: "bin/subwatch"}}
+		off := false
+		h.extensions.sandboxes.mu.Lock()
+		if h.extensions.sandboxes.settings.On == nil {
+			h.extensions.sandboxes.settings.On = map[string]bool{}
+		}
+		h.extensions.sandboxes.settings.On[ot.ext.Record.StorageKey()] = off
+		h.extensions.sandboxes.mu.Unlock()
+		if h.localOwnerPrivateMCPWrite(ownerMainCtx, ot) {
+			t.Fatal("unsandboxed extension must not bypass confirmation")
+		}
+	})
+}

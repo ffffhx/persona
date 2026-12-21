@@ -445,6 +445,9 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 				ctx = connector.WithoutOwnerCaller(ctx)
 			}
 			ctx = connector.WithCallContext(ctx, cc)
+			if extTool && (autonomy.IsExternalDataTurnContext(ctx) || s.autonomyEngine().HasExternalDataTurn(s.canonical(machine), session, time.Now())) {
+				ctx = connector.ConfirmEach(ctx)
+			}
 		}
 		if name == secondopinionadapt.Alias || name == secondopinionadapt.Tool {
 			if !assistant {
