@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/egress"
 	"github.com/nwverse/persona/server/internal/extension/host"
@@ -30,6 +31,24 @@ import (
 
 // sandboxProbe is what this machine can do (tests replace it).
 var sandboxProbe = sandbox.Probe
+
+// draftMediaDirForSandbox resolves (and creates if needed) the Hub's staged outgoing draft media cache directory
+// so sandboxed connector extensions with actions can read staged images read-only (tests replace it).
+var draftMediaDirForSandbox = func() (string, error) { return assistantwire.DraftMediaDir("") }
+
+// connectorNeedsDraftMedia reports whether m contributes a connector with write actions (such as larkx_send) that
+// may need read-only access to Hub-staged outgoing draft images inside the extension sandbox.
+func connectorNeedsDraftMedia(m *extension.Manifest) bool {
+	if m == nil {
+		return false
+	}
+	for _, c := range m.Connectors() {
+		if slices.Contains(c.Capabilities, "actions") {
+			return true
+		}
+	}
+	return false
+}
 
 // extensionSandboxKey is the hub setting with the owner's choices.
 const extensionSandboxKey = "extension_sandbox"
@@ -417,6 +436,14 @@ func (ps *extensions) confine(ctx context.Context, p *extension.Extension, hp *h
 	if len(ps.reg.Tools(id, p.Record.Version)) > 0 {
 		tools = ps.reg.ToolsDir(id)
 	}
+	var readOnlyDirs []string
+	if connectorNeedsDraftMedia(p.Manifest) {
+		if dir, err := draftMediaDirForSandbox(); err == nil && dir != "" {
+			readOnlyDirs = append(readOnlyDirs, dir)
+		} else if err != nil {
+			ps.logf("extension %s: draft media dir unavailable for sandbox: %v", id, err)
+		}
+	}
 	s.Wrap = func(command string, args []string) (string, []string, []string, error) {
 		proxyURL := px.Register(id, ruleNow())
 		if runtimeSock != "" {
@@ -425,6 +452,7 @@ func (ps *extensions) confine(ctx context.Context, p *extension.Extension, hp *h
 			}
 		}
 		plan := sandbox.Plan{ID: id, Command: command, Args: args, Pkg: pkg, Data: data, Run: run, Tools: tools,
+			ReadOnlyDirs: readOnlyDirs,
 			MemoryMB: limits.MemoryMB, CPUPercent: limits.CPUPercent, OOMScoreAdj: s.OOMScoreAdj, Scope: sup.Scope, Env: os.Environ()}
 		if runtime.GOOS == "darwin" {
 			plan.ProxyURL = proxyURL
