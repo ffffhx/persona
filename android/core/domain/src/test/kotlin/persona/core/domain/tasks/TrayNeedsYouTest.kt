@@ -137,4 +137,38 @@ class TrayNeedsYouTest {
         assertEquals(listOf(TrayDraft.Inbox(inbox), TrayDraft.Feed(message)), trayDrafts(listOf(inbox), listOf(message)))
         assertEquals("mail-1", TrayDraft.Feed(message).id)
     }
+
+    @Test fun standaloneOutgoingDraftsWithoutRefStayDistinctAndIncludeImageOnly() {
+        val outgoing = listOf(
+            FeedItem("out-1", "main", at, "message", ref = null, body = buildJsonObject {
+                put("source", "larkx"); put("chat", "Product Sync"); put("chat_id", "oc_1")
+                put("tool", "larkx_send"); put("draft", "First draft")
+            }),
+            FeedItem("out-2", "main", at, "message", ref = "", body = buildJsonObject {
+                put("source", "larkx"); put("chat", "Release Room"); put("chat_id", "oc_2")
+                put("tool", "larkx_send"); put("draft", "Second draft")
+            }),
+            FeedItem("out-3", "main", at, "message", ref = "", body = buildJsonObject {
+                put("source", "larkx"); put("chat_id", "oc_3"); put("tool", "larkx_send")
+                put("image", "/cache/persona-draft-media/shot.png")
+            }),
+            FeedItem("out-4", "main", at, "message", ref = null, body = buildJsonObject {
+                put("source", "larkx"); put("chat", "QA Group"); put("chat_id", "oc_4")
+                put("tool", "larkx_send"); put("draft", "Fourth draft")
+            }),
+            FeedItem("out-5", "main", at, "message", ref = null, body = buildJsonObject {
+                put("source", "larkx"); put("chat", "Ops Group"); put("chat_id", "oc_5")
+                put("tool", "larkx_send"); put("draft", "Fifth draft")
+            }),
+        )
+        val got = needs(emptyList(), feed = outgoing)
+        assertEquals(5, got.count)
+        assertEquals(5, got.drafts.size)
+        assertEquals(listOf("out-1", "out-2", "out-3", "out-4", "out-5"), got.drafts.map { it.id })
+        assertEquals("oc_3", got.drafts[2].title)
+        assertEquals(
+            listOf("draft:out-1", "draft:out-2", "draft:out-3", "draft:out-4", "draft:out-5"),
+            got.rows.map { it.key },
+        )
+    }
 }

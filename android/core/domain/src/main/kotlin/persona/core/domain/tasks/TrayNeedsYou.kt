@@ -19,15 +19,17 @@ sealed interface TrayDraft {
         override val text get() = draft.suggestion.text
     }
     data class Feed(val item: FeedItem) : TrayDraft {
-        override val id get() = item.field("item_id") ?: item.ref ?: item.id
-        override val title get() = item.field("chat") ?: item.field("title").orEmpty()
+        override val id get() = item.field("item_id")?.takeIf(String::isNotBlank) ?: item.ref?.takeIf(String::isNotBlank) ?: item.id
+        override val title get() = item.field("chat")?.takeIf(String::isNotBlank)
+            ?: item.field("chat_id")?.takeIf(String::isNotBlank)
+            ?: item.field("title").orEmpty()
         override val text get() = item.field("draft").orEmpty()
     }
 }
 
 /** The drafts waiting for Send: the Inbox's, then the feed's message cards that carry one, each item once. */
 fun trayDrafts(inbox: List<AssistantInboxDraft>, feed: List<FeedItem>): List<TrayDraft> =
-    (inbox.map { TrayDraft.Inbox(it) } + feed.filter { it.kind == "message" && it.canSend && it.field("draft")?.isNotBlank() == true }
+    (inbox.map { TrayDraft.Inbox(it) } + feed.filter { it.kind == "message" && it.canSend && it.hasDraftContent }
         .map { TrayDraft.Feed(it) }).distinctBy { it.id }
 
 /** The sessions of [conversation]'s open tasks' Agents, in [conversation]'s group: their cards are its tray's too. */

@@ -418,6 +418,37 @@ class HttpTasksApiTest {
         }
     }
 
+    @Test fun outgoingDraftSendAndMediaUseFeedRoutesWithManagerOwner() = runBlocking {
+        MockWebServer().use { server ->
+            val api = api(server)
+            val card = persona.core.contracts.FeedItem("out-1", "main", "2026-12-21T12:00:00Z", "message", ref = null)
+            api.noteFeedOwner(card, "mgr-alpha")
+            server.enqueue(
+                MockResponse().setBody(
+                    """{"item":{"id":"out-1","conversation":"main","at":"2026-12-21T12:00:00Z","kind":"message","body":{"chat_id":"oc_1","tool":"larkx_send","draft":"Hello","sent":"Hello","sent_at":"2026-12-21T12:01:00Z"}},"already":false}""",
+                ),
+            )
+            val updated = api.sendOutgoingDraft("out-1", "Hello")
+            val sendReq = server.takeRequest()
+            assertEquals("POST", sendReq.method)
+            assertEquals("/api/v1/assistant/feed/out-1/send?manager=mgr-alpha", sendReq.path)
+            assertEquals("""{"text":"Hello"}""", sendReq.body.readUtf8())
+            assertEquals("Hello", updated?.sent?.text)
+
+            val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+            server.enqueue(
+                MockResponse()
+                    .addHeader("Content-Type", "image/png")
+                    .setBody(okio.Buffer().write(pngBytes)),
+            )
+            val gotBytes = api.draftMediaBytes("out-1", 0)
+            val mediaReq = server.takeRequest()
+            assertEquals("GET", mediaReq.method)
+            assertEquals("/api/v1/assistant/feed/out-1/media/0?manager=mgr-alpha", mediaReq.path)
+            assertTrue(pngBytes.contentEquals(gotBytes))
+        }
+    }
+
     @Test fun aProjectGoesOnAndOffATodoByItsEscapedName() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setBody("""{"ok":true,"linked":2}"""))

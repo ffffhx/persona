@@ -58,6 +58,15 @@
     <string name="chat_tray_in_progress">进行中</string>
     <string name="chat_tasks_dismiss_draft">不处理</string>
     <string name="chat_tasks_draft_dismissed">已设为不处理，草稿未发送</string>
+    <string name="chat_tasks_discard_draft">丢弃</string>
+    <string name="chat_tasks_draft_discarded">已丢弃草稿，未发送</string>
+    <string name="chat_tasks_outgoing_draft_title">待发送消息草稿</string>
+    <string name="chat_tasks_message_sent">已以你的名义发出</string>
+    <string name="chat_tasks_reply_in_thread">在话题中回复</string>
+    <string name="chat_tasks_source_lark">飞书</string>
+    <string name="chat_tasks_source_mail">邮件</string>
+    <string name="chat_tasks_draft_image_missing">图片加载失败</string>
+    <string name="chat_tasks_draft_image_preview">预览 %1$s</string>
     <string name="chat_tasks_undo_draft">撤销</string>
     <!-- Over a task's card above Persona's composer: how many more its tasks ask (iOS TaskQuestions). -->
     <plurals name="chat_stack_more">
