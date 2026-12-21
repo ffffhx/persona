@@ -576,3 +576,47 @@ func TestLinuxSetupBindsNoForeignLink(t *testing.T) {
 		}
 	}
 }
+
+func TestReadOnlyDirsMountedLinuxAndDarwin(t *testing.T) {
+	mediaDir := filepath.Join(t.TempDir(), "persona-draft-media")
+	if err := os.MkdirAll(mediaDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	realMediaDir, err := filepath.EvalSymlinks(mediaDir)
+	if err != nil {
+		realMediaDir = mediaDir
+	}
+
+	plan := Plan{
+		ID:           "larkx",
+		Command:      "/x/pkg/bin/larkx",
+		Pkg:          "/x/pkg",
+		Data:         t.TempDir(),
+		Run:          "/x/run",
+		ProxySocket:  "/x/run/proxy.sock",
+		ProxyURL:     "http://ext:c@127.0.0.1:40001",
+		Self:         "/usr/local/bin/personad",
+		ReadOnlyDirs: []string{realMediaDir},
+	}
+
+	_, linuxArgs, _ := Linux("/usr/bin/bwrap", plan)
+	line := strings.Join(linuxArgs, " ")
+	wantBind := "--ro-bind " + realMediaDir + " " + realMediaDir
+	if !strings.Contains(line, wantBind) {
+		t.Fatalf("Linux bwrap args missing %q:\n%s", wantBind, line)
+	}
+	// Must appear before --remount-ro / so the mount stays read-only inside the sandbox.
+	if strings.Index(line, wantBind) > strings.Index(line, "--remount-ro /") {
+		t.Fatalf("ReadOnlyDirs mount must precede --remount-ro /:\n%s", line)
+	}
+
+	_, darwinArgs, _ := Darwin(plan)
+	profile := darwinArgs[1]
+	wantRule := `(allow file-read* (subpath "` + realMediaDir + `"))`
+	if !strings.Contains(profile, wantRule) {
+		t.Fatalf("Darwin profile missing %q:\n%s", wantRule, profile)
+	}
+	if strings.Contains(profile, `(allow file-write*`+` `+realMediaDir) || !strings.Contains(profile, "(deny file-write*)") {
+		t.Fatalf("Darwin profile must keep ReadOnlyDirs read-only:\n%s", profile)
+	}
+}
