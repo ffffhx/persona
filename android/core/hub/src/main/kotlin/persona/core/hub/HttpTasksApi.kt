@@ -79,6 +79,7 @@ private const val TODO_REVISION_HEADER = "X-Persona-Todos-Revision"
 private const val TODO_WRITE_SEQ_HEADER = "X-Persona-Todo-Write-Seq"
 private const val TODO_CLOSED_LIMIT = "50"
 private const val MAX_TODO_IMAGE_DOWNLOAD_BYTES = 8L * 1024L * 1024L
+private const val MAX_DRAFT_MEDIA_DOWNLOAD_BYTES = 10L * 1024L * 1024L
 private const val OP_ID_HEADER = "X-Persona-Op-Id"
 
 /**
@@ -1288,6 +1289,40 @@ class HttpTasksApi internal constructor(
     override suspend fun inboxReply(itemId: String, text: String, card: String?) {
         call(path("inbox", itemId, "reply"), "POST", buildJsonObject { put("text", text); card?.let { put("card", it) } })
     }
+
+    override suspend fun sendOutgoingDraft(cardId: String, text: String): FeedItem? {
+        val owner = feedOwners[cardId] ?: persona.core.contracts.api.ManagerRoster.ASSISTANT_MANAGER
+        feedOwners[cardId] = owner
+        val response = call(
+            path("assistant", "feed", cardId, "send", query = mapOf("manager" to owner)),
+            "POST",
+            buildJsonObject { put("text", text) },
+        )
+        return response["item"]?.let { JsonCodec.decodeFromJsonElement<FeedItem>(it) }
+    }
+
+    override suspend fun draftMediaBytes(cardId: String, index: Int): ByteArray =
+        withContext(Dispatchers.IO) {
+            val owner = feedOwners[cardId] ?: persona.core.contracts.api.ManagerRoster.ASSISTANT_MANAGER
+            val options = TasksRequestOptions(buffered = false)
+            requestWithOptions(
+                path("assistant", "feed", cardId, "media", index.toString(), query = mapOf("manager" to owner)),
+                "GET",
+                null,
+                options,
+            ).use { response ->
+                if (!response.isSuccessful) throw HubFailure.from(response)
+                val body = response.body ?: throw IOException("Empty draft media response")
+                if (body.contentLength() > MAX_DRAFT_MEDIA_DOWNLOAD_BYTES ||
+                    body.source().request(MAX_DRAFT_MEDIA_DOWNLOAD_BYTES + 1)
+                ) {
+                    throw IOException("Draft media too large")
+                }
+                val bytes = body.source().buffer.readByteArray()
+                if (bytes.isEmpty()) throw IOException("Empty draft media response")
+                bytes
+            }
+        }
 
     override suspend fun dismissMessage(cardId: String, draft: String): persona.core.contracts.api.MessageDraftDismissal {
         val owner = feedOwners[cardId] ?: persona.core.contracts.api.ManagerRoster.ASSISTANT_MANAGER

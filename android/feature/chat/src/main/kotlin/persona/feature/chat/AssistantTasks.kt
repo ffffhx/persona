@@ -12,17 +12,27 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -31,6 +41,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,9 +52,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import persona.core.designsystem.LocalizedFormats
@@ -251,7 +268,7 @@ private fun FeedLine(item: FeedItem, host: AssistantTaskHost) {
             }
             "today" -> TodayCard(item, host, todos)
             "brief" -> BriefCard(item, host)
-            "message" -> if (item.ref != null && item.id !in later) MessageCard(item, host, todos)
+            "message" -> if ((item.ref?.isNotBlank() == true || item.isOutgoingDraft) && item.id !in later) MessageCard(item, host, todos)
             // A live card: drawn where it was created, as the hub's latest version of it (docs/assistant/assistant-views.md "Live cards").
             "view" -> item.ref?.let { id -> persona.core.designsystem.LocalViewBlocks.current?.live?.invoke(id) }
             "notice" -> NoticeLine(item)
@@ -1050,28 +1067,56 @@ private fun TodayCard(item: FeedItem, host: AssistantTaskHost, todos: List<Todo>
 
 // ── message cards ──
 
+private const val DRAFT_THUMB_MAX_PX = 512
+private const val DRAFT_PREVIEW_MAX_PX = 1600
+
+private fun decodeBoundedDraftBitmap(bytes: ByteArray, maxDimensionPx: Int): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (bounds.outWidth / (sample * 2) >= maxDimensionPx || bounds.outHeight / (sample * 2) >= maxDimensionPx) {
+        sample *= 2
+    }
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+}
+
+@Composable
+private fun outgoingSourceLabel(source: String?): String? = when (source?.trim()?.lowercase()) {
+    "lark", "larkx", "feishu" -> stringResource(R.string.chat_tasks_source_lark)
+    "mail" -> stringResource(R.string.chat_tasks_source_mail)
+    null, "" -> null
+    else -> source.trim()
+}
+
 @Composable
 internal fun MessageCard(item: FeedItem, host: AssistantTaskHost, todos: List<Todo>, enabled: Boolean = true) {
-    if (item.ref == null) return
+    val outgoing = item.isOutgoingDraft
+    if (item.ref.isNullOrBlank() && !outgoing) return
     val feedback = persona.core.designsystem.LocalAppFeedback.current
     val resources = androidx.compose.ui.platform.LocalContext.current.resources
     val busy by host.tasks.busy.collectAsStateWithLifecycle()
     var draft by remember(item.id) { mutableStateOf(item.field("draft").orEmpty()) }
+    val images = remember(item) { item.draftImages() }
     val blank = if (!item.canSend) null else draftPlaceholder(draft)
     val todo = todos.firstOrNull { it.id == item.field("todo_id") }
     val send = persona.core.designsystem.JAction(stringResource(R.string.chat_tasks_send),
-        onClick = { host.tasks.sendMessage(item, draft, host.onError) }, enabled = enabled && blank == null && draft.isNotBlank())
+        onClick = { host.tasks.sendMessage(item, draft, host.onError) },
+        enabled = enabled && blank == null && (draft.isNotBlank() || (outgoing && images.isNotEmpty())))
     val later = persona.core.designsystem.JAction(stringResource(R.string.chat_tasks_later), onClick = { host.tasks.putOff(item.id) }, enabled = enabled)
-    val dismiss = persona.core.designsystem.JAction(stringResource(R.string.chat_tasks_dismiss_draft), onClick = {
+    val dismissLabel = stringResource(if (outgoing) R.string.chat_tasks_discard_draft else R.string.chat_tasks_dismiss_draft)
+    val dismissedNotice = resources.getString(if (outgoing) R.string.chat_tasks_draft_discarded else R.string.chat_tasks_draft_dismissed)
+    val dismiss = persona.core.designsystem.JAction(dismissLabel, onClick = {
         host.tasks.dismissMessage(item, host.onError) { dismissal ->
-            feedback?.notice(resources.getString(R.string.chat_tasks_draft_dismissed),
+            feedback?.notice(dismissedNotice,
                 persona.core.designsystem.FeedbackAction(resources.getString(R.string.chat_tasks_undo_draft)) {
                     host.tasks.undoDismissMessage(dismissal, host.onError)
                 })
         }
     }, enabled = enabled)
     // Every style shares the read-only -> Edit -> Done draft flow so outgoing replies stay protected from accidental edits.
-    GlassMessageCard(item, host, todo, draft, { draft = it }, blank, item.id in busy, send, later, dismiss)
+    GlassMessageCard(item, host, todo, draft, { draft = it }, blank, item.id in busy, send, later, dismiss, outgoing, images)
 }
 
 /** The task a message is about, live, in a well; a tap opens it. */
@@ -1089,15 +1134,148 @@ private fun MessageTaskRow(todo: Todo, host: AssistantTaskHost) {
     }
 }
 
+@Composable
+private fun DraftImagePreviewRow(
+    cardId: String,
+    images: List<persona.core.contracts.DraftImageMeta>,
+    host: AssistantTaskHost,
+) {
+    val palette = PersonaTheme.palette
+    val type = PersonaTheme.type
+    var previewIndex by remember(cardId) { mutableStateOf<Int?>(null) }
+    var previewBytes by remember(cardId) { mutableStateOf<Map<Int, ByteArray>>(emptyMap()) }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .testTag("message-card-images-$cardId"),
+        horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+    ) {
+        images.forEachIndexed { idx, img ->
+            var thumb by remember(cardId, idx) { mutableStateOf<Bitmap?>(null) }
+            var loading by remember(cardId, idx) { mutableStateOf(true) }
+            var failed by remember(cardId, idx) { mutableStateOf(false) }
+            LaunchedEffect(cardId, idx) {
+                loading = true
+                failed = false
+                try {
+                    val raw = host.tasks.draftMediaBytes(cardId, idx)
+                    val decoded = withContext(Dispatchers.IO) { decodeBoundedDraftBitmap(raw, DRAFT_THUMB_MAX_PX) }
+                    if (decoded != null) {
+                        thumb = decoded
+                        previewBytes = previewBytes + (idx to raw)
+                    } else {
+                        failed = true
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    failed = true
+                } finally {
+                    loading = false
+                }
+            }
+            val shape = PersonaTheme.shapes.controlShape
+            Column(
+                Modifier.width(Tokens.Size.box120),
+                verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs),
+            ) {
+                Box(
+                    Modifier
+                        .size(width = Tokens.Size.box120, height = Tokens.Size.box80)
+                        .clip(shape)
+                        .border(Tokens.Size.line, palette.line, shape)
+                        .background(palette.sunken)
+                        .then(
+                            if (thumb != null) {
+                                Modifier.clickable(
+                                    role = Role.Button,
+                                    onClickLabel = stringResource(R.string.chat_tasks_draft_image_preview, img.name),
+                                ) { previewIndex = idx }
+                            } else Modifier,
+                        )
+                        .testTag("message-card-image-$cardId-$idx"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    when {
+                        thumb != null -> Image(
+                            bitmap = thumb!!.asImageBitmap(),
+                            contentDescription = img.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        loading -> persona.core.designsystem.JSpinner()
+                        else -> Column(
+                            Modifier.padding(Tokens.Space.xs),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs),
+                        ) {
+                            JIcon(
+                                persona.core.designsystem.icons.PersonaIcons.photo,
+                                decorative = true,
+                                size = Tokens.Size.markS,
+                                tint = palette.danger.text,
+                            )
+                            Text(
+                                stringResource(R.string.chat_tasks_draft_image_missing),
+                                style = type.micro,
+                                color = palette.danger.text,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                Text(
+                    img.name,
+                    style = type.micro,
+                    color = palette.ink3,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+    val openIdx = previewIndex
+    if (openIdx != null) {
+        val raw = previewBytes[openIdx]
+        val fullBitmap = remember(cardId, openIdx, raw) {
+            raw?.let { decodeBoundedDraftBitmap(it, DRAFT_PREVIEW_MAX_PX) }
+        }
+        val title = images.getOrNull(openIdx)?.name.orEmpty()
+        persona.core.designsystem.JDialog(
+            onDismiss = { previewIndex = null },
+            title = title,
+            dismiss = stringResource(persona.core.designsystem.R.string.designsystem_close) to { previewIndex = null },
+        ) {
+            if (fullBitmap != null) {
+                Image(
+                    bitmap = fullBitmap.asImageBitmap(),
+                    contentDescription = title,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = Tokens.Size.box300)
+                        .clip(PersonaTheme.shapes.controlShape)
+                        .testTag("message-card-image-dialog-$cardId"),
+                )
+            }
+        }
+    }
+}
+
 /**
  * A message card on Glass, as iOS's `MessageCard`: who wrote where (a mail or group chat mark), the message behind a quote
  * bar, the task it is about, and the reply drafted from the task's progress, read until Edit opens it for typing; Send and
- * Edit, then Later and Don't handle. A sent, filed or dismissed card keeps its reply as text, with what became of it.
+ * Edit, then Later and Don't handle (or Discard for standalone outgoing drafts). A sent, filed or dismissed card keeps
+ * its reply as text, with what became of it.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun GlassMessageCard(item: FeedItem, host: AssistantTaskHost, todo: Todo?, draft: String, onDraft: (String) -> Unit,
     blank: String?, busy: Boolean, send: persona.core.designsystem.JAction, later: persona.core.designsystem.JAction,
-    dismiss: persona.core.designsystem.JAction) {
+    dismiss: persona.core.designsystem.JAction, outgoing: Boolean = false,
+    images: List<persona.core.contracts.DraftImageMeta> = emptyList()) {
     val palette = PersonaTheme.palette
     val type = PersonaTheme.type
     var editing by remember(item.id) { mutableStateOf(false) }
@@ -1108,27 +1286,109 @@ private fun GlassMessageCard(item: FeedItem, host: AssistantTaskHost, todo: Todo
     val dismissed = item.dismissedAt != null
     val open = sent == null && !filed && !dismissed && item.canSend
     val (heading, icon, tint) = when {
-        sent != null -> Triple(R.string.chat_tasks_message_replied, persona.core.designsystem.icons.PersonaIcons.done, palette.done.text)
-        dismissed -> Triple(R.string.chat_tasks_draft_dismissed, persona.core.designsystem.icons.PersonaIcons.handledElsewhere, palette.ink2)
+        sent != null -> Triple(
+            if (outgoing) R.string.chat_tasks_message_sent else R.string.chat_tasks_message_replied,
+            persona.core.designsystem.icons.PersonaIcons.done,
+            palette.done.text,
+        )
+        dismissed -> Triple(
+            if (outgoing) R.string.chat_tasks_draft_discarded else R.string.chat_tasks_draft_dismissed,
+            persona.core.designsystem.icons.PersonaIcons.handledElsewhere,
+            palette.ink2,
+        )
         filed -> Triple(R.string.chat_tasks_message_filed_title, persona.core.designsystem.icons.PersonaIcons.handledElsewhere, palette.ink2)
-        else -> Triple(R.string.chat_tasks_message_drafted, persona.core.designsystem.icons.PersonaIcons.draftReply, palette.accent)
+        else -> Triple(
+            if (outgoing) R.string.chat_tasks_outgoing_draft_title else R.string.chat_tasks_message_drafted,
+            persona.core.designsystem.icons.PersonaIcons.draftReply,
+            palette.accent,
+        )
     }
+    val sourceLabel = if (outgoing) outgoingSourceLabel(item.field("source")) else null
+    val headerLabel = if (outgoing) {
+        listOfNotNull(
+            sourceLabel,
+            item.field("chat")?.takeIf(String::isNotBlank) ?: item.field("chat_id")?.takeIf(String::isNotBlank),
+        ).joinToString(" · ")
+    } else {
+        listOfNotNull(item.field("sender"), item.field("chat")).filter(String::isNotEmpty).joinToString(" · ")
+    }
+    val quoteText = item.field("text").orEmpty()
+    val note = item.field("note")?.trim()?.takeIf(String::isNotEmpty)
+    val replyTo = if (outgoing) item.field("reply_to")?.trim()?.takeIf(String::isNotEmpty) else null
+    val mentions = remember(item, outgoing) { if (outgoing) item.draftMentions() else emptyList() }
     JCard(Modifier.testTag("message-card-${item.id}"), padding = Tokens.Space.l) {
         Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
                 JIcon(if (item.field("source") == "mail") persona.core.designsystem.icons.PersonaIcons.mail
                     else persona.core.designsystem.icons.PersonaIcons.groupChat, decorative = true, size = Tokens.Space.m,
                     tint = loop)
-                Text(listOfNotNull(item.field("sender"), item.field("chat")).filter(String::isNotEmpty).joinToString(" · "),
-                    style = type.caption, color = palette.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(headerLabel, style = type.caption, color = palette.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Row(Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
-                androidx.compose.foundation.layout.Box(Modifier.width(persona.core.designsystem.RichTextTokens.quoteBar).fillMaxHeight()
-                    .clip(CircleShape).background(loop))
-                Text(item.field("text").orEmpty(), Modifier.padding(start = Tokens.Space.m), style = type.body, color = palette.ink,
-                    maxLines = 4, overflow = TextOverflow.Ellipsis)
+            if (outgoing && (replyTo != null || mentions.isNotEmpty())) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+                    verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+                ) {
+                    if (replyTo != null) {
+                        Text(
+                            stringResource(R.string.chat_tasks_reply_in_thread),
+                            Modifier
+                                .clip(PersonaTheme.shapes.controlShape)
+                                .background(palette.sunken)
+                                .padding(horizontal = Tokens.Space.s, vertical = Tokens.Space.xxs),
+                            style = type.micro,
+                            color = palette.ink2,
+                            maxLines = 1,
+                        )
+                    }
+                    mentions.forEach { mention ->
+                        Text(
+                            "@${mention.displayLabel}",
+                            Modifier
+                                .clip(PersonaTheme.shapes.controlShape)
+                                .background(palette.statusSurface)
+                                .padding(horizontal = Tokens.Space.s, vertical = Tokens.Space.xxs),
+                            style = type.micro,
+                            color = palette.accent,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+            if (!outgoing || quoteText.isNotBlank()) {
+                Row(Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
+                    Box(Modifier.width(persona.core.designsystem.RichTextTokens.quoteBar).fillMaxHeight()
+                        .clip(CircleShape).background(loop))
+                    Text(quoteText, Modifier.padding(start = Tokens.Space.m), style = type.body, color = palette.ink,
+                        maxLines = 4, overflow = TextOverflow.Ellipsis)
+                }
             }
             if (todo != null) MessageTaskRow(todo, host)
+            if (outgoing && note != null && open) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(androidx.compose.foundation.layout.IntrinsicSize.Min)
+                        .clip(PersonaTheme.shapes.controlShape)
+                        .background(palette.sunken)
+                        .padding(Tokens.Space.m)
+                        .testTag("message-card-note-${item.id}"),
+                ) {
+                    Box(
+                        Modifier
+                            .width(Tokens.Size.bar)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .background(palette.line),
+                    )
+                    Text(
+                        note,
+                        Modifier.padding(start = Tokens.Space.s),
+                        style = type.caption,
+                        color = palette.ink2,
+                    )
+                }
+            }
             Column(Modifier.fillMaxWidth().clip(PersonaTheme.shapes.controlShape)
                 .background(if (filed || dismissed) palette.sunken else palette.statusSurface)
                 .padding(Tokens.Space.m), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
@@ -1145,6 +1405,9 @@ private fun GlassMessageCard(item: FeedItem, host: AssistantTaskHost, todo: Todo
                     if (displayed.isNotEmpty()) Text(displayed, style = type.body,
                         color = if (filed || dismissed) palette.ink2 else palette.ink)
                 }
+            }
+            if (images.isNotEmpty()) {
+                DraftImagePreviewRow(item.id, images, host)
             }
             if (blank != null) Text(stringResource(R.string.chat_tasks_message_blank, blank), style = type.caption, color = palette.danger.text)
             if (filed) Text(stringResource(R.string.chat_tasks_message_filed), style = type.caption, color = palette.ink2)
