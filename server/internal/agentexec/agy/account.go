@@ -325,19 +325,31 @@ func effectiveSignInStamp(tokenPath string, env []string, goos string, keychainS
 const KeyringPrefix = "go-keyring-base64:"
 
 func ParseToken(text string) (identity string, valid bool) {
+	id, _, valid := parseTokenWithEmail(text)
+	return id, valid
+}
+
+// TokenEmail extracts the trimmed id_token_email from a stored agy token blob, or "" when absent
+// or unparseable. Used to align managed profile AccountKeys with usagequota.AgyAccountKey(email).
+func TokenEmail(text string) string {
+	_, email, _ := parseTokenWithEmail(text)
+	return email
+}
+
+func parseTokenWithEmail(text string) (identity, email string, valid bool) {
 	raw := strings.TrimSpace(text)
 	if raw == "" {
-		return "content:" + SignInDigest(""), false
+		return "content:" + SignInDigest(""), "", false
 	}
 	doc := raw
 	if rest, ok := strings.CutPrefix(raw, KeyringPrefix); ok {
 		b, err := base64.StdEncoding.DecodeString(rest)
 		if err != nil {
-			return "content:" + SignInDigest(raw), false
+			return "content:" + SignInDigest(raw), "", false
 		}
 		doc = strings.TrimSpace(string(b))
 		if doc == "" {
-			return "content:" + SignInDigest(raw), false
+			return "content:" + SignInDigest(raw), "", false
 		}
 	}
 	var value struct {
@@ -357,13 +369,14 @@ func ParseToken(text string) (identity string, valid bool) {
 			refresh = token.RefreshToken
 			access = token.AccessToken
 		}
-		email, rt, at := Deref(value.Email), Deref(refresh), Deref(access)
-		if strings.TrimSpace(email) != "" || strings.TrimSpace(rt) != "" {
-			return "account:" + SignInDigest(email) + ":" + SignInDigest(rt), true
+		rawEmail, rt, at := Deref(value.Email), Deref(refresh), Deref(access)
+		trimmedEmail := strings.TrimSpace(rawEmail)
+		if trimmedEmail != "" || strings.TrimSpace(rt) != "" {
+			return "account:" + SignInDigest(rawEmail) + ":" + SignInDigest(rt), trimmedEmail, true
 		}
-		return "content:" + SignInDigest(raw), strings.TrimSpace(at) != ""
+		return "content:" + SignInDigest(raw), "", strings.TrimSpace(at) != ""
 	}
-	return "content:" + SignInDigest(raw), false
+	return "content:" + SignInDigest(raw), "", false
 }
 
 // SignInIdentity is who a stored agy token belongs to: hashes of its email and refresh token (an access-token

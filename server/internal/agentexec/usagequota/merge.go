@@ -37,6 +37,17 @@ func MergeUsage(kept, found map[string]proto.UsageNodeAccount, now time.Time) ma
 			a.Name, a.Plan, a.AccountKey = previous.Name, previous.Plan, previous.AccountKey
 			a.AccountLabel = previous.AccountLabel
 		}
+		// Keep a previously resolved plan on a managed profile when a subsequent CLI read has no live daemon status.
+		if strings.HasPrefix(k, proto.AgyProfileSource+":") && IsAgyUsageProvider(a.Provider) && IsAgyUsageProvider(previous.Provider) &&
+			a.AccountKey != "" && a.AccountKey == previous.AccountKey {
+			if a.Plan == "" && previous.Plan != "" {
+				a.Plan = previous.Plan
+				a.Name = previous.Plan
+			}
+			if a.AccountLabel == "" && previous.AccountLabel != "" {
+				a.AccountLabel = previous.AccountLabel
+			}
+		}
 		// Preserve a carried Claude tier on an unnamed status-line drop across repeated refreshes and CLI sample
 		// expiry while its active plan window still identifies the same account.
 		if IsClaudeStatusKey(k) && hadPrev && previous.Details == nil && a.Details == nil &&
