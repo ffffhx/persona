@@ -102,6 +102,8 @@
   "refresh_loading": "更新中…",
   "refresh_success": "更新しました",
   "refresh_error": "更新できませんでした。前回の数値を表示しています。",
+  "card_collapse": "利用上限を折りたたむ",
+  "card_expand": "利用上限を展開",
   "details_unavailable": "アカウント情報を取得できません。使用量は引き続き表示されます。",
   "view_in_resources": "リソースで見る",
   "use_active": "{machines} で使用中",
