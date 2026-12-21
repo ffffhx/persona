@@ -39,21 +39,7 @@ var errDraftImageInvalid = errors.New("invalid draft image")
 // It intentionally lives under the user's cache directory (never under ~/.persona, ~/.claude, etc.)
 // so connectors like larkx_send — which reject paths containing .persona — can safely read staged images.
 func (s *Service) draftMediaDir() (string, error) {
-	base := strings.TrimSpace(s.draftMediaRoot)
-	if base == "" {
-		if cacheDir, err := os.UserCacheDir(); err == nil && strings.TrimSpace(cacheDir) != "" {
-			base = filepath.Join(cacheDir, "persona-draft-media")
-		} else {
-			base = filepath.Join(os.TempDir(), "persona-draft-media")
-		}
-	}
-	if err := os.MkdirAll(base, 0o700); err != nil {
-		return "", fmt.Errorf("create draft media dir: %w", err)
-	}
-	if real, err := filepath.EvalSymlinks(base); err == nil && real != "" {
-		return real, nil
-	}
-	return filepath.Clean(base), nil
+	return assistantwire.DraftMediaDir(s.draftMediaRoot)
 }
 
 // sniffDraftImage validates magic bytes against the exact set of inline image formats accepted by larkx_send / lark_send
