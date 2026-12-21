@@ -60,6 +60,15 @@
     <string name="chat_tray_in_progress">In progress</string>
     <string name="chat_tasks_dismiss_draft">Don\'t handle</string>
     <string name="chat_tasks_draft_dismissed">Draft dismissed; nothing was sent</string>
+    <string name="chat_tasks_discard_draft">Discard</string>
+    <string name="chat_tasks_draft_discarded">Draft discarded; nothing was sent</string>
+    <string name="chat_tasks_outgoing_draft_title">Draft to send</string>
+    <string name="chat_tasks_message_sent">Sent as you</string>
+    <string name="chat_tasks_reply_in_thread">Reply in thread</string>
+    <string name="chat_tasks_source_lark">Lark</string>
+    <string name="chat_tasks_source_mail">Mail</string>
+    <string name="chat_tasks_draft_image_missing">Image unavailable</string>
+    <string name="chat_tasks_draft_image_preview">Preview %1$s</string>
     <string name="chat_tasks_undo_draft">Undo</string>
     <!-- Over a task's card above Persona's composer: how many more its tasks ask (iOS TaskQuestions). -->
     <plurals name="chat_stack_more">
