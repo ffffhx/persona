@@ -1,6 +1,7 @@
 package quota
 
 import (
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestNewCSRFTokenAndWithServerTokenEnv(t *testing.T) {
@@ -79,5 +81,28 @@ func TestReadNativeJSONCSRFAndLaunchDirChildPID(t *testing.T) {
 	}
 	if got := LaunchDirChildPID(dir); got != 0 {
 		t.Fatalf("owner file without childPid returned %d, want 0", got)
+	}
+}
+
+func TestNativeQuotaRetryAfter(t *testing.T) {
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for value, want := range map[string]time.Duration{
+		"": 0, "-1": 0, "bad": 0, "18446744073709551615": 0, " 300 ": 5 * time.Minute,
+		now.Add(45 * time.Minute).Format(http.TimeFormat): 45 * time.Minute,
+		now.Add(-time.Minute).Format(http.TimeFormat):     0,
+	} {
+		if got := retryAfter(value, now); got != want {
+			t.Errorf("retryAfter(%q)=%v, want %v", value, got, want)
+		}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "2700")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+	_, err := ReadNativeJSON(t.Context(), NativeHTTPClient(), srv.Listener.Addr().(*net.TCPAddr).Port, "", "RetrieveUserQuotaSummary", "{}", 1024)
+	var status *NativeStatusError
+	if !errors.As(err, &status) || status.StatusCode != http.StatusTooManyRequests || status.RetryAfter != 45*time.Minute {
+		t.Fatalf("lost native quota response status or delay: %#v", err)
 	}
 }

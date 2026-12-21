@@ -32,7 +32,6 @@ const (
 	agyStatusTimeout     = 1500 * time.Millisecond
 	agyStatusCacheTTL    = 5 * time.Minute
 	agyUsageMinInterval  = 5 * time.Minute
-	agyUsageErrorBackoff = 30 * time.Minute
 	agyUsageProbeTimeout = 25 * time.Second
 	// agyUsageCLITimeout bounds `agy usage --json` (about 4 s on agy 1.5.24) inside agyUsageProbeTimeout.
 	agyUsageCLITimeout     = 15 * time.Second
@@ -44,7 +43,7 @@ const (
 	// agyWrapperIdentityTTL is how long a wrapper's account from GetUserStatus labels its `usage --json` readings.
 	agyWrapperIdentityTTL = 6 * time.Hour
 	// agyWrapperIdentityRetry is how long a failed account read waits before the next ACP start.
-	agyWrapperIdentityRetry = agyUsageErrorBackoff
+	agyWrapperIdentityRetry = agyUsageLongCooldown
 	agyUsageParallel        = 3
 	agyUsagePrefix          = "agy-launcher:"
 )
@@ -61,9 +60,13 @@ var (
 type agyUsageProbe struct {
 	next   time.Time
 	failed bool
+	// fails counts consecutive transient failures (after the initial quick retry) for the 5/10/20/30-minute backoff;
+	// a success, a rate limit, or a refusal clears it (usagewindows_agy_backoff.go).
+	fails int
 }
 
 type agyUsageLauncher struct {
+	failure    *agyUsageFailure // local to one attempt, including its CLI and ACP fallbacks
 	name       string
 	path       string
 	profileID  string
@@ -158,6 +161,10 @@ func (n *Node) collectAgyWrapperUsage(
 		}
 		allWrappers[sourceKey] = target
 		if !force && now.Before(previous[l.Name].next) {
+			// Identity collision checks must also respect a failed source’s cooldown.
+			if previous[l.Name].failed {
+				delete(allWrappers, sourceKey)
+			}
 			continue
 		}
 		due = append(due, target)
@@ -169,7 +176,26 @@ func (n *Node) collectAgyWrapperUsage(
 	updates := make(map[string]agyUsageProbe)
 	failedSources := make(map[string]bool)
 	var mu sync.Mutex
-	probeTargets := func(targets []agyUsageLauncher, forceIdentity bool) {
+	// probeOnce reads one source and reports why it failed (failure kind and Retry-After) when it gave no windows.
+	probeOnce := func(target agyUsageLauncher) (proto.UsageNodeAccount, bool, agyUsageFailureKind, time.Duration) {
+		probeCtx, cancel := context.WithTimeout(ctx, agyUsageProbeTimeout)
+		defer cancel()
+		target.failure = &agyUsageFailure{}
+		var account proto.UsageNodeAccount
+		if target.profileID != "" {
+			account = n.probeAgyProfileUsage(probeCtx, target)
+		} else {
+			account = agyUsageProbeFunc(probeCtx, target)
+		}
+		if probeCtx.Err() != nil || len(account.Windows) == 0 {
+			return account, false, target.failure.kind, target.failure.retryAfter
+		}
+		return account, true, agyUsageTransient, 0
+	}
+	// Only scheduled rounds retry a transient failure in place: a manual refresh answers its caller at once, and the
+	// collision recheck below is itself a second read.
+	quickRetry := mode != usageRefreshManual
+	probeTargets := func(targets []agyUsageLauncher, forceIdentity, retry bool) {
 		var probes errgroup.Group
 		probes.SetLimit(agyUsageParallel)
 		for _, target := range targets {
@@ -184,14 +210,14 @@ func (n *Node) collectAgyWrapperUsage(
 				if forceIdentity || previous[target.name].failed {
 					agyWrapperState.invalidateIdentity(agyWrapperStateKey(target))
 				}
-				started := agyUsageNow()
-				probeCtx, cancel := context.WithTimeout(ctx, agyUsageProbeTimeout)
-				defer cancel()
-				var account proto.UsageNodeAccount
-				if target.profileID != "" {
-					account = n.probeAgyProfileUsage(probeCtx, target)
-				} else {
-					account = agyUsageProbeFunc(probeCtx, target)
+				account, ok, kind, retryAfter := probeOnce(target)
+				if !ok && retry && previous[target.name].fails == 0 && kind == agyUsageTransient && ctx.Err() == nil {
+					// One blip (timeout, network, 5xx, empty answer) gets a second read shortly, not a long wait.
+					agyWrapperState.invalidateIdentity(agyWrapperStateKey(target))
+					if !agyUsageSleep(ctx, agyUsageQuickRetry) {
+						return nil
+					}
+					account, ok, kind, retryAfter = probeOnce(target)
 				}
 				if ctx.Err() != nil {
 					return nil
@@ -199,14 +225,19 @@ func (n *Node) collectAgyWrapperUsage(
 				mu.Lock()
 				defer mu.Unlock()
 				sourceKey := target.sourceKey()
-				if probeCtx.Err() != nil || len(account.Windows) == 0 {
+				if !ok {
 					agyWrapperState.invalidateIdentity(agyWrapperStateKey(target))
-					updates[target.name] = agyUsageProbe{next: started.Add(agyUsageErrorBackoff), failed: true}
+					fails := 0
+					if kind == agyUsageTransient {
+						fails = previous[target.name].fails + 1
+					}
+					delay := agyUsageFailureDelay(kind, retryAfter, fails)
+					updates[target.name] = agyUsageProbe{next: agyUsageNow().Add(delay), failed: true, fails: fails}
 					failedSources[sourceKey] = true
 					delete(found, sourceKey)
 					return nil
 				}
-				updates[target.name] = agyUsageProbe{next: started.Add(agyUsageMinInterval)}
+				updates[target.name] = agyUsageProbe{next: agyUsageNow().Add(agyUsageMinInterval)}
 				delete(failedSources, sourceKey)
 				account.SourceKey = sourceKey
 				account.Launchers = []string{target.name}
@@ -217,13 +248,13 @@ func (n *Node) collectAgyWrapperUsage(
 		_ = probes.Wait()
 	}
 
-	probeTargets(due, force)
+	probeTargets(due, force, quickRetry)
 	if ctx.Err() != nil {
 		return nil
 	}
 	if !force {
 		if colliding := collidingAgyWrapperTargets(existing, found, allWrappers, failedSources, agyUsageNow()); len(colliding) > 0 {
-			probeTargets(colliding, true)
+			probeTargets(colliding, true, false)
 			if ctx.Err() != nil {
 				return nil
 			}
@@ -246,6 +277,10 @@ func (n *Node) probeAgyProfileUsage(ctx context.Context, launcher agyUsageLaunch
 	}
 	before, email, signedIn, err := profile.ReadSignInAccount(n.home, launcher.profileID)
 	if err != nil || !signedIn {
+		if err == nil {
+			// Signed out: no read can succeed until someone signs in again.
+			launcher.noteFailure(agyUsageRefused, 0)
+		}
 		return empty
 	}
 	account, result := agyUsageCLIProbe(ctx, launcher)
@@ -383,6 +418,10 @@ func probeAgyWrapperUsage(ctx context.Context, launcher agyUsageLauncher) proto.
 	cli := agyWrapperState.cliSupported(key, agyUsageNow())
 	if cli && idFresh {
 		account, result := agyUsageCLIProbe(ctx, launcher)
+		if launcher.coolingDown() {
+			agyWrapperState.invalidateIdentity(key)
+			return proto.UsageNodeAccount{}
+		}
 		switch result {
 		case agyUsageCLIRead:
 			if len(account.Windows) == 0 {
@@ -408,7 +447,7 @@ func probeAgyWrapperUsage(ctx context.Context, launcher agyUsageLauncher) proto.
 		agyWrapperState.storeIdentity(key, id, ok, agyUsageNow())
 		return account
 	}
-	if !cli {
+	if !cli || launcher.coolingDown() {
 		agyWrapperState.invalidateIdentity(key)
 		return account
 	}
@@ -534,7 +573,7 @@ func probeAgyWrapperUsageCLI(ctx context.Context, launcher agyUsageLauncher) (ac
 	if usagedir.Read(launcher.usageRoot, source, agyUsageNow(), func(gemini string) (bool, bool) {
 		started := time.Now()
 		account, result = runAgyUsageCLI(ctx, launcher, gemini)
-		return result == agyUsageCLIRead && len(account.Windows) > 0, ctx.Err() != nil || time.Since(started) >= agyUsageCLITimeout
+		return result == agyUsageCLIRead && len(account.Windows) > 0, launcher.coolingDown() || ctx.Err() != nil || time.Since(started) >= agyUsageCLITimeout
 	}) {
 		agyWrapperState.dirs.SourceOnly(key, agyUsageNow().Add(agyUsageCLIRetry))
 	}
@@ -598,6 +637,13 @@ func runAgyUsageCLI(ctx context.Context, launcher agyUsageLauncher, gemini strin
 	sampledAt := agyUsageNow().UTC()
 	windows, result := parseAgyUsageCLI(stdout.buf, stderr.buf, runErr == nil, sampledAt)
 	if result != agyUsageCLIRead {
+		// A nonzero exit with no usage envelope can also mean an explicit
+		// refusal. Do not blacklist the subcommand or retry through ACP.
+		kind := classifyAgyUsageText(stderr.buf)
+		if kind == agyUsageTransient {
+			kind = classifyAgyUsageText(stdout.buf)
+		}
+		launcher.noteFailure(kind, 0)
 		return empty, result
 	}
 	return proto.UsageNodeAccount{UsageAccount: proto.UsageAccount{
@@ -678,11 +724,11 @@ func probeAgyWrapperUsageACP(ctx context.Context, launcher agyUsageLauncher) (pr
 	lines := bufio.NewScanner(out)
 	lines.Buffer(make([]byte, 64<<10), 8<<20)
 	requests := json.NewEncoder(in)
-	if !agyUsageACPCall(requests, lines, 1, "initialize", map[string]any{
+	if !launcher.agyUsageACPCall(requests, lines, 1, "initialize", map[string]any{
 		"protocolVersion":    1,
 		"clientCapabilities": map[string]any{},
 		"clientInfo":         map[string]string{"name": "persona", "version": "0.1.0"},
-	}) || !agyUsageACPCall(requests, lines, 2, "session/list", map[string]any{}) {
+	}) || !launcher.agyUsageACPCall(requests, lines, 2, "session/list", map[string]any{}) {
 		return empty, none, false
 	}
 	port := waitAgyUsagePort(ctx, logPath)
@@ -696,6 +742,7 @@ func probeAgyWrapperUsageACP(ctx context.Context, launcher agyUsageLauncher) (pr
 	client := quota.NativeHTTPClient()
 	quotaRaw, err := quota.ReadNativeJSON(ctx, client, port, csrfToken, "RetrieveUserQuotaSummary", `{"request":{"forceRefresh":false}}`, 1<<20)
 	if err != nil {
+		launcher.noteFailure(classifyAgyUsageErr(err))
 		return empty, none, false
 	}
 	sampledAt := agyUsageNow().UTC()
@@ -775,7 +822,7 @@ func agyWrapperCommand(ctx context.Context, launcher agyUsageLauncher, dir strin
 }
 
 // agyUsageACPCall waits for the matching ACP reply, skipping shell startup output and unrelated notifications.
-func agyUsageACPCall(out *json.Encoder, lines *bufio.Scanner, id int, method string, params map[string]any) bool {
+func (launcher agyUsageLauncher) agyUsageACPCall(out *json.Encoder, lines *bufio.Scanner, id int, method string, params map[string]any) bool {
 	if err := out.Encode(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
 		return false
 	}
@@ -786,6 +833,9 @@ func agyUsageACPCall(out *json.Encoder, lines *bufio.Scanner, id int, method str
 			Error  json.RawMessage `json:"error"`
 		}
 		if json.Unmarshal(lines.Bytes(), &reply) == nil && reply.ID == id && (reply.Result != nil || reply.Error != nil) {
+			if reply.Error != nil {
+				launcher.noteFailure(classifyAgyUsageText(reply.Error), 0)
+			}
 			return reply.Result != nil && reply.Error == nil
 		}
 	}

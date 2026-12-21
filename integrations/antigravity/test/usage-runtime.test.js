@@ -58,6 +58,27 @@ async function waitForWorkerExit(pid) {
   })
 }
 
+test('the default ten-minute timer reads quota while idle and zero disables it', async (t) => {
+  const interval = globalThis.setInterval
+  const ticks = []
+  t.mock.method(globalThis, 'setInterval', (callback, ms, ...args) => {
+    if (ms === 10 * 60_000) ticks.push(callback)
+    return interval(callback, ms, ...args)
+  })
+  const { node, runtime, calls } = await fixture(t, ['usage_windows'], {})
+  await until('idle runtime connected', () => node.last('runtime.sessions'))
+  assert.equal(ticks.length, 1)
+  assert.deepEqual(calls(), [])
+  ticks[0]()
+  await until('idle quota report', () => node.last('usage.windows'))
+  assert.deepEqual(calls().map(c => c.method), ['RetrieveUserQuotaSummary', 'GetUserStatus'])
+  assert.deepEqual(calls()[0].params, { request: { forceRefresh: false } })
+  await runtime.stop()
+
+  await fixture(t, ['usage_windows'], { usageWindowsEveryMs: 0 })
+  assert.equal(ticks.length, 1, 'explicit zero must leave polling disabled')
+})
+
 test('agy polls native quota summaries and publishes normalized usage windows', async (t) => {
   const { node, runtime, quotaFile, calls } = await fixture(t, ['usage_windows'])
   const params = await until('first usage window report', () => node.last('usage.windows'))
@@ -156,7 +177,7 @@ test('terminal activity backs off after a failed quota read', async (t) => {
   assert.equal(node.last('usage.windows'), undefined)
 })
 
-test('default runtime never spawns an idle ACP process for quota and samples from live workers without keeping them awake', async (t) => {
+test('default runtime starts without an idle ACP process for quota and samples from live workers without keeping them awake', async (t) => {
   const { home, node, quotaFile, calls, starts } = await fixture(t, ['usage_windows', 'assistant_pids'], {
     sharedAcpIdleMs: 250, assistantAcpIdleMs: 250,
   })
