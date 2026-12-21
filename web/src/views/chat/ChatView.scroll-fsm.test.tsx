@@ -827,4 +827,136 @@ describe("ChatView scroll FSM regression guards", () => {
     expect(top).toBe(1935);
     expect(host.querySelector("[data-jump-pill]")).toBeNull();
   });
+
+  it("never forces scroll to bottom on historyRewritten when reader is unpinned and anchor row disappears or re-IDs", async () => {
+    const sc = setupOpened({ loading: false, hasMore: true });
+    await act(async () => {
+      await vi.dynamicImportSettled();
+      await vi.advanceTimersByTimeAsync(50);
+    });
+
+    // Scroll up into history (unpinned, JumpPill visible).
+    act(() => {
+      sc.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }));
+    });
+    top = 900;
+    act(() => sc.dispatchEvent(new Event("scroll")));
+    expect(host.querySelector("[data-jump-pill]")).not.toBeNull();
+
+    // History rewrite replaces transcript items with different IDs (e.g. AGY revision/cut rotation) so anchorRow is null.
+    size = { ...size, scrollHeight: 3400 };
+    Object.assign(transcript, {
+      items: [
+        { id: "rewritten-u1#0", seq: 101, role: "user", kind: "text", text: "Rewritten turn 1" },
+        { id: "rewritten-a1#0", seq: 102, role: "assistant", kind: "text", text: "Rewritten reply 1" },
+      ],
+      history: "agy:h2:revision:deadbeef",
+      replaceEpoch: 1,
+    });
+    render();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    // Must remain unpinned at 900 (never snapped to 3400 - 800 = 2600) with JumpPill still visible.
+    expect(top).toBe(900);
+    expect(host.querySelector("[data-jump-pill]")).not.toBeNull();
+
+    // Subsequent resize/stream growth must also keep reader unpinned instead of snapping to bottom.
+    size = { ...size, scrollHeight: 4200 };
+    for (const cb of state.resizeCallbacks) {
+      act(() => cb([]));
+    }
+    expect(top).toBe(900);
+    expect(host.querySelector("[data-jump-pill]")).not.toBeNull();
+  });
+
+  it("clears unfoldWasAtEnd on upward scroll so a later HtmlCard resize + send never snaps to bottom", async () => {
+    const sc = setupOpened({ loading: false, hasMore: false });
+    await act(async () => {
+      await vi.dynamicImportSettled();
+      await vi.advanceTimersByTimeAsync(50);
+    });
+
+    // Click a disclosure while at bottom (sets unfoldWasAtEnd = true), then immediately wheel up before UNFOLD_PAUSE fires.
+    const btn = document.createElement("button");
+    btn.setAttribute("aria-expanded", "false");
+    sc.append(btn);
+    act(() => {
+      btn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    act(() => {
+      sc.dispatchEvent(new WheelEvent("wheel", { deltaY: -240, bubbles: true }));
+    });
+    top = 1200;
+    act(() => sc.dispatchEvent(new Event("scroll")));
+    expect(host.querySelector("[data-jump-pill]")).not.toBeNull();
+
+    // Later while unpinned, an HtmlCard resizes (sets scrollMode = "disclosure_anchored") right before user sends.
+    const card = document.createElement("div");
+    card.setAttribute("data-assistant-card", "html");
+    sc.append(card);
+    act(() => {
+      card.dispatchEvent(new CustomEvent("persona:html-card-resize", { bubbles: true }));
+    });
+
+    const box = host.querySelector("textarea")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "Send after HtmlCard resize");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-composer.send")}"]`)!.click();
+    });
+    size = { ...size, scrollHeight: 4800 };
+    for (const cb of state.resizeCallbacks) {
+      act(() => cb([]));
+    }
+    expect(top).toBe(1200);
+    expect(host.querySelector("[data-jump-pill]")).not.toBeNull();
+  });
+
+  it("guards against accidental near-bottom re-pin during post-send shrink hold and active bottom cushion", async () => {
+    const sc = setupOpened({ loading: false, hasMore: false });
+    await act(async () => {
+      await vi.dynamicImportSettled();
+      await vi.advanceTimersByTimeAsync(50);
+    });
+
+    // Scroll up 70px from bottom (max = 3200, top = 3130, gap = 70 < REPIN_NEAR=100).
+    act(() => {
+      sc.dispatchEvent(new WheelEvent("wheel", { deltaY: -70, bubbles: true }));
+    });
+    top = 3130;
+    act(() => sc.dispatchEvent(new Event("scroll")));
+    expect(host.querySelector("[data-jump-pill]")).not.toBeNull();
+
+    // Send while unpinned: arms post-send hold so small downward drift still > REPIN_AT_BOTTOM (8px) does not re-pin.
+    const box = host.querySelector("textarea")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "Unpinned near-bottom send");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-composer.send")}"]`)!.click();
+    });
+
+    // Tiny +10px scroll while still 60px above bottom must NOT re-pin.
+    top = 3140;
+    act(() => sc.dispatchEvent(new Event("scroll")));
+    expect(host.querySelector("[data-jump-pill]")).not.toBeNull();
+
+    // Streaming growth must NOT snap to bottom.
+    size = { ...size, scrollHeight: 4600 };
+    for (const cb of state.resizeCallbacks) {
+      act(() => cb([]));
+    }
+    expect(top).toBe(3140);
+    expect(host.querySelector("[data-jump-pill]")).not.toBeNull();
+
+    // Scrolling all the way to the true bottom (gap <= REPIN_AT_BOTTOM) re-pins cleanly.
+    top = 4600 - 800;
+    act(() => sc.dispatchEvent(new Event("scroll")));
+    expect(host.querySelector("[data-jump-pill]")).toBeNull();
+  });
 });
