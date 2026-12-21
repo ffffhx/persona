@@ -8,9 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/agentexec/usagequota"
 )
 
 func TestDiscoverLiveDaemonsFiltersAndOrdersNewestFirst(t *testing.T) {
@@ -81,8 +84,24 @@ func TestProbeLiveDaemonsFallbackAndRateLimit(t *testing.T) {
 		{pid: 1, httpPort: failing.Listener.Addr().(*net.TCPAddr).Port, csrfToken: "bad-csrf"},
 		{pid: 2, httpPort: healthy.Listener.Addr().(*net.TCPAddr).Port, csrfToken: "good-csrf"},
 	}, func() time.Time { return now })
-	if !ok || len(acct.Windows) != 1 || acct.Windows[0].UsedPercent != 40 || acct.Plan != "Google AI Ultra" || acct.AccountLabel != "ultra@example.com" {
-		t.Fatalf("probeLiveDaemons = (%+v, %v)", acct, ok)
+	wantKey := usagequota.AgyAccountKey("ultra@example.com")
+	if !ok || len(acct.Windows) != 1 || acct.Windows[0].UsedPercent != 40 || acct.Plan != "Google AI Ultra" || acct.AccountLabel != "ultra@example.com" || acct.AccountKey != wantKey {
+		t.Fatalf("probeLiveDaemons = (%+v, %v), want AccountKey=%q", acct, ok, wantKey)
+	}
+
+	cfgDir := t.TempDir()
+	daemonDir := filepath.Join(cfgDir, "daemon")
+	if err := os.MkdirAll(daemonDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	port := healthy.Listener.Addr().(*net.TCPAddr).Port
+	desc := `{"pid":42,"httpPort":` + strconv.Itoa(port) + `,"csrfToken":"good-csrf"}`
+	if err := os.WriteFile(filepath.Join(daemonDir, "cli_42.json"), []byte(desc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	name, plan, email, statusOK := ProbeProfileDaemonUserStatus(t.Context(), NativeHTTPClient(), cfgDir, func(pid int) bool { return pid == 42 }, nil)
+	if !statusOK || name != "ultra@example.com" || plan != "Google AI Ultra" || email != "ultra@example.com" {
+		t.Fatalf("ProbeProfileDaemonUserStatus = (%q, %q, %q, %v)", name, plan, email, statusOK)
 	}
 
 	var secondCalled atomic.Bool

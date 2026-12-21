@@ -148,6 +148,7 @@ class ChatDraftEditor(
                             if (read.attachments.isEmpty() && !read.hasPickedSavedPrompt) state.editMessage(read.text)
                             else state.load(read.composerDraft())
                             state.sessionVersion = read.sessionVersion
+                            state.restoredFromDisk = state.hasContent
                         }
                     }
                 } catch (_: SnapshotApplyConflictException) { }
@@ -161,11 +162,15 @@ class ChatDraftEditor(
                 flow.collect { version ->
                     composer.value?.let { state ->
                         state.currentSessionVersion = version
-                        if (state.sessionVersion == null) state.sessionVersion = version
-                        else if (!state.hasContent) state.sessionVersion = version
-                        else if (!state.oldVersion) state.sessionVersion = DraftSessionVersion(
-                            state.sessionVersion?.history ?: version.history,
-                            state.sessionVersion?.instance ?: version.instance)
+                        when {
+                            version.replaced -> Unit
+                            state.sessionVersion == null || !state.hasContent -> state.sessionVersion = version
+                            !state.restoredFromDisk || state.focused -> state.sessionVersion = version
+                            !state.oldVersion -> state.sessionVersion = DraftSessionVersion(
+                                state.sessionVersion?.history ?: version.history,
+                                state.sessionVersion?.instance ?: version.instance,
+                            )
+                        }
                     }
                 }
             } }

@@ -955,7 +955,12 @@ internal fun PersonaShell(session: ShellSession, openNavigation: MutableState<((
             onMachineSelected = { machine = it },
             terminalsAvailable = terminalsAvailable,
             listOwner = agentsListOwner,
-            usage = { SidebarUsageStrip(sidebarUsage.value) { sidebarDestination(MachinesRoute) } },
+            usage = {
+                SidebarUsageStrip(
+                    accounts = sidebarUsage.value,
+                    modifier = Modifier.padding(horizontal = Tokens.Space.l, vertical = Tokens.Space.xs),
+                ) { sidebarDestination(MachinesRoute) }
+            },
             homeTerminalAvailable = homeTerminalAvailable,
         ) else null
         val rootKeys: Set<Any> = remember { listOf<NavKey>(AssistantRoute, AgentsRoute).map { NavEntry(it) {}.contentKey }.toSet() }

@@ -45,26 +45,39 @@ func AgyUsageEmail(name string) string {
 	return strings.ToLower(CleanText(name, 0))
 }
 
+func isAgyTitledName(name string) bool {
+	trimmed := strings.TrimSpace(name)
+	return strings.EqualFold(trimmed, "Antigravity") ||
+		(strings.HasPrefix(trimmed, "Antigravity ") && !strings.Contains(trimmed, "@"))
+}
+
 // AgyUsageLabel returns the meaningful display label of an Antigravity account, dropping the
-// generic "Antigravity" title and plan-only names.
+// generic "Antigravity" title, profile-scoped "Antigravity <DisplayName>" titles, and plan-only names.
 func AgyUsageLabel(a proto.UsageAccount) string {
 	if a.AccountLabel != "" {
 		return a.AccountLabel
 	}
-	if a.Name == a.Plan || strings.EqualFold(strings.TrimSpace(a.Name), "Antigravity") {
+	if a.Name == a.Plan || isAgyTitledName(a.Name) {
 		return ""
 	}
 	return a.Name
 }
 
-// NormalizeAgyUsageTitle keeps the label metadata while titling the account by its plan (or the
-// generic Antigravity name) for non-local-file Antigravity readings.
+// NormalizeAgyUsageTitle keeps the label metadata while titling the account by its plan (or an
+// explicit profile-scoped "Antigravity <DisplayName>" title, else the generic "Antigravity" name)
+// for non-local-file Antigravity readings.
 func NormalizeAgyUsageTitle(a *proto.UsageAccount) {
 	if a.ReadingSource == proto.UsageReadingLocalFile || !IsAgyUsageProvider(a.Provider) {
 		return
 	}
 	a.AccountLabel = CleanText(AgyUsageLabel(*a), 128)
-	a.Name = cmp.Or(a.Plan, "Antigravity")
+	if a.Plan != "" {
+		a.Name = a.Plan
+	} else if isAgyTitledName(a.Name) {
+		a.Name = CleanText(a.Name, 128)
+	} else {
+		a.Name = "Antigravity"
+	}
 }
 
 // IsBuiltinAgyRuntimeSource reports a built-in "runtime:agy" slot or its keyed variants.
@@ -307,7 +320,9 @@ func ApplyAgyWrapperIdentity(account proto.UsageNodeAccount, name, plan, account
 func DedupeAgyUsage(accounts map[string]proto.UsageNodeAccount) {
 	isAgySample := func(source string, account proto.UsageNodeAccount) bool {
 		return IsAgyUsageProvider(account.Provider) &&
-			(strings.HasPrefix(source, "runtime:agy") || strings.HasPrefix(source, AgyUsagePrefix))
+			(strings.HasPrefix(source, "runtime:agy") ||
+				strings.HasPrefix(source, AgyUsagePrefix) ||
+				strings.HasPrefix(source, proto.AgyProfileSource+":"))
 	}
 	emailKeys := make(map[string]string)
 	for source, account := range accounts {
@@ -321,6 +336,18 @@ func DedupeAgyUsage(accounts map[string]proto.UsageNodeAccount) {
 				emailKeys[email] = account.AccountKey
 			}
 		}
+	}
+
+	mergeMetadata := func(winner, loser proto.UsageNodeAccount, launchers []string) proto.UsageNodeAccount {
+		winner.Launchers = launchers
+		if winner.Plan == "" && loser.Plan != "" {
+			winner.Plan = loser.Plan
+			winner.Name = loser.Plan
+		}
+		if winner.AccountLabel == "" && loser.AccountLabel != "" {
+			winner.AccountLabel = loser.AccountLabel
+		}
+		return winner
 	}
 
 	latest := make(map[string]string)
@@ -354,13 +381,11 @@ func DedupeAgyUsage(accounts map[string]proto.UsageNodeAccount) {
 		mergedLaunchers := MergeUsageLaunchers(account.Launchers, prevAccount.Launchers)
 		order := account.SampledAt.Compare(prevAccount.SampledAt)
 		if order > 0 || order == 0 && source > previous {
-			account.Launchers = mergedLaunchers
-			accounts[source] = account
+			accounts[source] = mergeMetadata(account, prevAccount, mergedLaunchers)
 			delete(accounts, previous)
 			latest[group] = source
 		} else {
-			prevAccount.Launchers = mergedLaunchers
-			accounts[previous] = prevAccount
+			accounts[previous] = mergeMetadata(prevAccount, account, mergedLaunchers)
 			delete(accounts, source)
 		}
 	}
