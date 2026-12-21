@@ -193,3 +193,73 @@ func TestAgyWarmCompactionConfigTracksActiveSessionAndSettings(t *testing.T) {
 	setSettings(t, s, func(v *Settings) { v.MainCompactWindow = &off })
 	check("second", 0, "agy-active")
 }
+
+func TestPendingInteractionSessionsForExcludesNonBlockingAskUser(t *testing.T) {
+	ctx := context.Background()
+	s := newTestService(t, newFakeHub().withMachine())
+
+	const (
+		nonBlockingOnly = "agy-nonblocking-only"
+		blockingWaitAsk = "agy-blocking-ask"
+		blockingPerm    = "agy-blocking-perm"
+		blockingSecret  = "agy-blocking-secret"
+		blockingPlan    = "agy-blocking-plan"
+		mixedSession    = "agy-mixed-cards"
+	)
+
+	s.fleet.mu.Lock()
+	s.fleet.interactions = map[string]*pending{
+		"ix_nonblocking": {ix: proto.Interaction{
+			ID: "ix_nonblocking", MachineID: "server", SessionID: nonBlockingOnly,
+			Kind: proto.IxQuestion, ToolName: "ask_user", Resumable: true,
+		}},
+		"ix_blocking_ask": {ix: proto.Interaction{
+			ID: "ix_blocking_ask", MachineID: "server", SessionID: blockingWaitAsk,
+			Kind: proto.IxQuestion, ToolName: "ask_user", Resumable: false,
+		}},
+		"ix_blocking_perm": {ix: proto.Interaction{
+			ID: "ix_blocking_perm", MachineID: "server", SessionID: blockingPerm,
+			Kind: proto.IxPermission, ToolName: "Bash", Detachable: true, Resumable: true,
+		}},
+		"ix_blocking_secret": {ix: proto.Interaction{
+			ID: "ix_blocking_secret", MachineID: "server", SessionID: blockingSecret,
+			Kind: proto.IxScreen, Secret: true,
+		}},
+		"ix_blocking_plan": {ix: proto.Interaction{
+			ID: "ix_blocking_plan", MachineID: "server", SessionID: blockingPlan,
+			Kind: proto.IxPlan, ToolName: "ExitPlanMode",
+		}},
+		"ix_mixed_nonblocking": {ix: proto.Interaction{
+			ID: "ix_mixed_nonblocking", MachineID: "server", SessionID: mixedSession,
+			Kind: proto.IxQuestion, ToolName: "ask_user", Resumable: true,
+		}},
+		"ix_mixed_blocking": {ix: proto.Interaction{
+			ID: "ix_mixed_blocking", MachineID: "server", SessionID: mixedSession,
+			Kind: proto.IxPermission, ToolName: "secret_fill",
+			Fields: []proto.Field{{Key: "password", Secret: true}},
+		}},
+	}
+	s.fleet.mu.Unlock()
+
+	want := []string{blockingWaitAsk, blockingPerm, blockingPlan, blockingSecret, mixedSession}
+	slices.Sort(want)
+
+	got := s.pendingInteractionSessionsFor("server")
+	if !slices.Equal(got, want) {
+		t.Fatalf("pendingInteractionSessionsFor = %v, want %v", got, want)
+	}
+
+	call, ok := s.agyNodeConfigureCall(ctx, "server")
+	if !ok {
+		t.Fatal("agyNodeConfigureCall returned ok=false")
+	}
+	var payload struct {
+		Pending []string `json:"pending_interaction_sessions"`
+	}
+	if err := json.Unmarshal(call.Params, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(payload.Pending, want) {
+		t.Fatalf("node.configure pending_interaction_sessions = %v, want %v", payload.Pending, want)
+	}
+}

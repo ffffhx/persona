@@ -156,6 +156,20 @@ func (c *Component) tryMainAutoCompact(ctx context.Context, machine, sid string,
 }
 
 func (c *Component) mainAutoCompactSessionIdle(machine string, sess proto.Session, policy maincompact.Policy, ignoreQueuedRelays bool) bool {
+	checkedPending := false
+	if sess.PendingInteractions > 0 && (sess.Status == proto.StatusIdle || sess.Status == proto.StatusDone) {
+		blocking, nonBlocking := c.inspectPendingInteractions(machine, sess.SessionID)
+		checkedPending = true
+		if blocking {
+			return false
+		}
+		if nonBlocking >= sess.PendingInteractions {
+			sess.PendingInteractions = 0
+			if sess.State == proto.StateNeedsYou {
+				sess.State = ""
+			}
+		}
+	}
 	if !maincompact.SessionRowIdle(sess, c.host.BackgroundRunning(sess)) {
 		return false
 	}
@@ -168,33 +182,66 @@ func (c *Component) mainAutoCompactSessionIdle(machine string, sess proto.Sessio
 			return false
 		}
 	}
-	return !c.host.MeetingTurnNow(machine, sess.SessionID) && !c.HasPendingInteraction(machine, sess.SessionID)
+	if c.host.MeetingTurnNow(machine, sess.SessionID) {
+		return false
+	}
+	if checkedPending {
+		return true
+	}
+	return !c.HasPendingInteraction(machine, sess.SessionID)
 }
 
-// HasPendingInteraction is whether a question or a fleet interaction from machine's session sid, or folded under it,
-// waits for an answer.
+// HasPendingInteraction is whether a blocking question or fleet interaction from machine's session sid, or folded
+// under it, waits for an answer. Non-blocking ask_user cards (wait: false / released) do not hold a turn.
 func (c *Component) HasPendingInteraction(machine, sid string) bool {
-	matches := func(ix proto.Interaction) bool {
+	blocking, _ := c.inspectPendingInteractions(machine, sid)
+	return blocking
+}
+
+// inspectPendingInteractions checks whether any blocking interaction matches (machine, sid) directly or folded under
+// it, and counts distinct direct non-blocking ask_user cards that contribute to the decorated session row's
+// PendingInteractions / StateNeedsYou display fields.
+func (c *Component) inspectPendingInteractions(machine, sid string) (blocking bool, nonBlockingDirect int) {
+	matchesTarget := func(ix proto.Interaction) (direct, folded bool) {
 		if ix.SessionID == sid && (ix.MachineID == "" || ix.MachineID == machine) {
-			return true
+			return true, false
 		}
 		foldedMachine := ix.FoldedUnderMachineID
 		if foldedMachine == "" {
 			foldedMachine = ix.MachineID
 		}
-		return ix.FoldedUnder == sid && (foldedMachine == "" || foldedMachine == machine)
-	}
-	for _, ix := range c.host.PendingQuestions() {
-		if matches(ix) {
-			return true
+		if ix.FoldedUnder == sid && (foldedMachine == "" || foldedMachine == machine) {
+			return false, true
 		}
+		return false, false
 	}
-	if c.host.FleetOn() {
-		for _, ix := range c.host.PendingInteractions() {
-			if matches(ix) {
+	seenNonBlocking := map[string]struct{}{}
+	scan := func(list []proto.Interaction) bool {
+		for _, ix := range list {
+			direct, folded := matchesTarget(ix)
+			if !direct && !folded {
+				continue
+			}
+			if !ix.AskedWithoutWaiting() {
 				return true
 			}
+			if direct && ix.NeedsAnswer() && !ix.Delegating {
+				if ix.ID != "" {
+					if _, dup := seenNonBlocking[ix.ID]; dup {
+						continue
+					}
+					seenNonBlocking[ix.ID] = struct{}{}
+				}
+				nonBlockingDirect++
+			}
 		}
+		return false
 	}
-	return false
+	if scan(c.host.PendingQuestions()) {
+		return true, 0
+	}
+	if c.host.FleetOn() && scan(c.host.PendingInteractions()) {
+		return true, 0
+	}
+	return false, nonBlockingDirect
 }
