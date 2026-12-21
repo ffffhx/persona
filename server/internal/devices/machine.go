@@ -1414,12 +1414,6 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 			m.forgetIfStopped()
 		}
 		return
-	case "ttft":
-		if !m.stopped() {
-			m.d.onTTFT(m.cfg.ID, params, time.Now())
-			m.forgetIfStopped()
-		}
-		return
 	}
 	if strings.HasPrefix(event, "net.") {
 		return // net.* events belong solely to the manager

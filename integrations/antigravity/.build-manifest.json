@@ -55,9 +55,9 @@
       "outSha256": "3bf8f0f23bae2669198e85b58c7d3ee85a31d8d7262cc3f63e0c4df72496323c"
     },
     "src/live-tps.ts": {
-      "srcSha256": "3b446a9959b8fab5b92557016030d186000cca4a6b556accf938b393fc6598a0",
+      "srcSha256": "ce68cd63297390b5cc19f9f2605930ffe3e8627a35288c382285e90857a0afe8",
       "out": "lib/live-tps.js",
-      "outSha256": "d2a15a6e9e43f2cd89332e1519295e5b8a3a62b8317d5840178784004d9160ff"
+      "outSha256": "b8ceb973d1271fe0243473fc2985284cec74212ee450a31efe5cef01ff852bf3"
     },
     "src/media-guard.js": {
       "srcSha256": "5fa6b4889c743bf12bc9c78ef443791ee24490928d7397875660f44d66d9ec90",

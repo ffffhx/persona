@@ -388,7 +388,6 @@ func (d *Devices) forgetMachine(id string) {
 	}
 	d.usage.forget(id)
 	d.metrics.forget(id)
-	d.ttft.forget(id)
 }
 
 func (d *Devices) metricsStore() metricsStore {
@@ -699,7 +698,6 @@ func (d *Devices) metricsRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, map[string]any{"machines": list, "step": 60})
 	})
-	mux.HandleFunc("GET /api/v1/metrics/ttft", d.handleMetricsTTFT)
 	mux.HandleFunc("GET /api/v1/machines/{id}/metrics", func(w http.ResponseWriter, r *http.Request) {
 		m := d.machineByID(r.PathValue("id"))
 		if m == nil {

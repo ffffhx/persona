@@ -763,7 +763,6 @@ func New(o Options) *Service {
 	s.capabilityInventory().InventoryRoutes(s.handle)
 	s.workouts().Routes()
 	s.healthRoutes(o.HealthCatalogDir) // the Health module (health_layer.go)
-	s.healthRecordRoutes()             // private Health records archive (health_records.go)
 	s.schedule().ScheduleRoutes()
 	s.schedule().ScheduleGrantRoutes()
 	s.overviewDigestRoutes() // PR-D2: server-owned overview digest (overviewdigest component)

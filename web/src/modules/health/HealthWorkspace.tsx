@@ -421,7 +421,6 @@ function HealthChatActions({ sid, list, phone, open, toggle }: { sid?: string; l
   }));
   return (
     <>
-      <IconButton icon="activity" label={t("health.back_to_records")} onClick={() => navigate(healthRoute({ records: true }))} testId="health-open-records" />
       {entries.length > 0 && (
         <IconButton icon="clock" label={t("health.history")} onClick={phone ? () => setHistoryOpen(true) : menu.open} active={Boolean(menu.anchor) || historyOpen} />
       )}
