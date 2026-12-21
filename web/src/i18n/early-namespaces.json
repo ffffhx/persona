@@ -570,6 +570,8 @@
   "ui-markdown.wrap",
   "usage.balance_remaining",
   "usage.balance_unavailable",
+  "usage.card_collapse",
+  "usage.card_expand",
   "usage.company_badge",
   "usage.not_connected",
   "usage.refresh_",

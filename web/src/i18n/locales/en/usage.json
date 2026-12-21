@@ -105,6 +105,8 @@
   "refresh_loading": "Refreshing…",
   "refresh_success": "Refreshed",
   "refresh_error": "Couldn't refresh. Showing the last numbers.",
+  "card_collapse": "Collapse subscription limits",
+  "card_expand": "Expand subscription limits",
   "details_unavailable": "Account details aren't available. Usage is still shown.",
   "view_in_resources": "View in Resources",
   "use_active": "In use on {machines}",

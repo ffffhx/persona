@@ -10,9 +10,13 @@ export const SIDEBAR_USAGE_KEY = "persona.sidebar-usage";
 /** The alert level: remaining headroom in percentage points (above a protection reserve, when there is one) below which
  *  a quota turns orange and the card shows. Red stays below 5. A whole number from 10 to 90. */
 export const SIDEBAR_USAGE_ALERT_KEY = "persona.sidebar-usage-alert";
+/** Whether the classic sidebar quota card is collapsed to its single-line header ("1") or expanded (default / absent). */
+export const SIDEBAR_USAGE_COLLAPSED_KEY = "persona.sidebar-usage-collapsed";
 export const USAGE_ALERT_DEFAULT = 20;
 export const USAGE_ALERT_MIN = 10;
 export const USAGE_ALERT_MAX = 90;
+
+let collapsedFallback = false;
 
 function subscribe(l: () => void) {
   addEventListener("storage", l);
@@ -25,6 +29,31 @@ function read(key: string): string | null {
   } catch {
     return null;
   }
+}
+
+export function sidebarUsageCollapsed(): boolean {
+  try {
+    const raw = localStorage.getItem(SIDEBAR_USAGE_COLLAPSED_KEY);
+    if (raw === null) return false;
+    return raw === "1" || raw === "true";
+  } catch {
+    return collapsedFallback;
+  }
+}
+
+export function setSidebarUsageCollapsed(collapsed: boolean): void {
+  collapsedFallback = collapsed;
+  try {
+    if (collapsed) localStorage.setItem(SIDEBAR_USAGE_COLLAPSED_KEY, "1");
+    else localStorage.removeItem(SIDEBAR_USAGE_COLLAPSED_KEY);
+  } catch {
+    // storage unavailable: fall back to in-memory state for this session
+  }
+  dispatchEvent(new StorageEvent("storage", { key: SIDEBAR_USAGE_COLLAPSED_KEY }));
+}
+
+export function useSidebarUsageCollapsed(): boolean {
+  return useSyncExternalStore(subscribe, sidebarUsageCollapsed, () => false);
 }
 
 export function sidebarUsageMode(): SidebarUsageMode {
