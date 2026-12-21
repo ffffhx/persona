@@ -241,7 +241,7 @@ func TestAgyUsageProbeACPAndNativeHTTP(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake ACP launcher uses a POSIX shell")
 	}
-	for _, mode := range []string{"success from PATH script", "success from login shell", "status failure", "cancel during ACP", "cancel during HTTP"} {
+	for _, mode := range []string{"success from PATH script", "success from login shell", "status failure", "region rejected", "rate limit envelope", "cancel during ACP", "cancel during HTTP"} {
 		t.Run(mode, func(t *testing.T) {
 			fixture := t.TempDir()
 			logFile, pidFile, tokenFile := filepath.Join(fixture, "log-path"), filepath.Join(fixture, "pid"), filepath.Join(fixture, "csrf")
@@ -271,6 +271,15 @@ func TestAgyUsageProbeACPAndNativeHTTP(t *testing.T) {
 						t.Errorf("quota request body = %s", body)
 					}
 					quotaRequested <- struct{}{}
+					switch mode {
+					case "region rejected":
+						w.WriteHeader(http.StatusBadRequest)
+						_, _ = io.WriteString(w, `{"code":"failed_precondition","message":"User location is not supported"}`)
+						return
+					case "rate limit envelope":
+						_, _ = io.WriteString(w, `{"error":{"code":"resource_exhausted"}}`)
+						return
+					}
 					if mode == "cancel during HTTP" {
 						<-r.Context().Done()
 						return
@@ -318,7 +327,7 @@ if [ -z "$PERSONA_TEST_AGY_BLOCK_ACP" ]; then
 fi
 while IFS= read -r request; do :; done
 `)
-			target := agyUsageLauncher{name: "agy-a", path: launcher}
+			target := agyUsageLauncher{name: "agy-a", path: launcher, failure: &agyUsageFailure{}}
 			if mode == "success from login shell" {
 				t.Setenv("HOME", fixture)
 				t.Setenv("SHELL", "/bin/bash")
@@ -350,6 +359,9 @@ while IFS= read -r request; do :; done
 			case <-time.After(5 * time.Second):
 				t.Fatal("probe did not return")
 			}
+			if (mode == "region rejected" || mode == "rate limit envelope") && !target.coolingDown() {
+				t.Fatalf("explicit quota refusal should skip fallback and quick retry")
+			}
 			if strings.HasPrefix(mode, "success") || mode == "status failure" {
 				wantName, wantPlan, wantKey := "ACCOUNT-A@Example.COM", "Pro", codexUsageKey("agy:account-a@example.com")
 				if mode == "status failure" {
@@ -361,7 +373,7 @@ while IFS= read -r request; do :; done
 					t.Fatalf("unexpected account %+v", account)
 				}
 			} else if len(account.Windows) != 0 || len(statusRequested) != 0 {
-				t.Errorf("canceled probe returned an account or requested status: %+v", account)
+				t.Errorf("failed probe returned an account or requested status: %+v", account)
 			}
 			path, err := os.ReadFile(logFile)
 			if err != nil {
