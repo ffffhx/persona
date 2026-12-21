@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -223,7 +224,7 @@ func (h *Manager) callMCPWrite(ctx context.Context, by asker, t offeredTool, arg
 		op.InitialWait = mcpOutwardInitialWait
 	}
 	var outcome approval.Outcome
-	if mixedRead(ctx, t, approvedArgs, describeRaw, describe) {
+	if mixedRead(ctx, t, approvedArgs, describeRaw, describe) || h.localOwnerPrivateMCPWrite(ctx, t) {
 		outcome.Text, err = op.Apply(ctx, proto.Resolution{})
 	} else {
 		outcome, err = h.waitPrepared(ctx, ix, op)
@@ -363,6 +364,7 @@ func formatMCPWriteRevisionTime(t time.Time) string {
 // makes the pending card stale even when id, access and version happen to match.
 func sameMCPWriteContribution(a, b wire.MCPToolItem) bool {
 	return a.ID == b.ID && a.Access == b.Access && a.Agents == b.Agents &&
+		a.Audience == b.Audience && a.Sensitivity == b.Sensitivity &&
 		a.Description == b.Description && bytes.Equal(a.InputSchema, b.InputSchema)
 }
 
@@ -403,6 +405,85 @@ func mixedRead(ctx context.Context, t offeredTool, args, raw json.RawMessage, d 
 	switch input["action"] {
 	case "list", "get", "search", "status", "view":
 		return true
+	}
+	return false
+}
+
+// localOwnerPrivateMCPWrite reports whether an extension write tool is provably confined to owner-private
+// local extension storage and may run directly in the owner's main assistant space without an outward
+// external-service confirmation card. Every check fails closed:
+//   - Caller must be an owner main-space assistant call (never guest, domain space, confirm-each, or unscoped).
+//   - Tool must explicitly declare audience "owner_internal", normal/omitted sensitivity, and no visible_text_fields.
+//   - Extension must have no external/shared egress (no remote runtime, node runtime, network hosts, owner-allowed
+//     egress hosts, browser/hub_api/gh_login/launcher_keys/usage_gateways/agent_runtimes/auth_relay permissions,
+//     connectors/channels/messaging/host_integrations/external tools, and only owner-local hub scopes such as
+//     notify and decisions.raise).
+//   - When OS sandboxing applies (outside unit-test noDefault mode), the sandbox must be active so the process
+//     cannot open external sockets outside the manifest.
+func (h *Manager) localOwnerPrivateMCPWrite(ctx context.Context, t offeredTool) bool {
+	if connector.ConfirmsEach(ctx) {
+		return false
+	}
+	main, guest, scoped := connector.ToolCallScopeOf(ctx)
+	if !scoped || !main || guest || !connector.OwnerCallerOf(ctx) {
+		return false
+	}
+	if cc, ok := connector.CallContextOf(ctx); ok && cc.Track != "" && cc.Track != "main" {
+		return false
+	}
+	item := t.item
+	if item.Access != wire.MCPToolAccessWrite && item.Access != wire.MCPToolAccessMixed {
+		return false
+	}
+	if item.Audience != wire.VisibleWriteAudienceOwnerInternal {
+		return false
+	}
+	if item.Sensitivity != "" && item.Sensitivity != wire.MCPToolSensitivityNormal {
+		return false
+	}
+	if len(item.VisibleTextFields) > 0 {
+		return false
+	}
+	return h.isIsolatedOwnerLocalExtension(ctx, t.ext)
+}
+
+func (h *Manager) isIsolatedOwnerLocalExtension(ctx context.Context, p *extension.Extension) bool {
+	if p == nil || p.Manifest == nil {
+		return false
+	}
+	rec := p.Record
+	m := p.Manifest
+	if rec.Remote != nil || m.Node != nil {
+		return false
+	}
+	if hasExternalExtensionPerms(m.Permissions) || hasExternalExtensionPerms(rec.Granted) {
+		return false
+	}
+	if len(m.Connectors()) > 0 || len(m.Channels()) > 0 || len(m.Messaging()) > 0 ||
+		len(m.HostIntegrations) > 0 || len(m.Tools) > 0 {
+		return false
+	}
+	if h != nil && h.extensions != nil {
+		if len(h.extensions.ownerTargets(rec.StorageKey())) > 0 {
+			return false
+		}
+		if sandboxApplies(p) && !h.extensions.sandboxes.noDefault && !h.extensions.sandboxOf(ctx, p).Active {
+			return false
+		}
+	}
+	return true
+}
+
+func hasExternalExtensionPerms(perms extension.Permissions) bool {
+	if len(perms.Network) > 0 || perms.Browser != nil || perms.HubAPI ||
+		perms.GhLogin || perms.LauncherKeys || perms.UsageGateways ||
+		perms.AgentRuntimes || perms.AuthRelay {
+		return true
+	}
+	for _, scope := range perms.Hub {
+		if scope != extension.ScopeNotify && scope != extension.ScopeDecisionsRaise {
+			return true
+		}
 	}
 	return false
 }
