@@ -21,6 +21,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import persona.core.contracts.FeedItem
 import persona.core.contracts.FeedResponse
+import persona.core.contracts.JsonCodec
 import persona.core.contracts.ServerEvent
 import persona.core.contracts.TaskPlan
 import persona.core.contracts.Todo
@@ -69,6 +70,7 @@ class MessageCardTest {
 
     private class Api(val gate: CompletableDeferred<Unit>, var items: List<FeedItem>, val page: Int = 500) : TasksApi {
         val replies = mutableListOf<Triple<String, String, String?>>()
+        val outgoingSends = mutableListOf<Pair<String, String>>()
         val dismissals = mutableListOf<Pair<String, String>>()
         val owners = mutableListOf<Pair<String, String?>>()
         override fun noteFeedOwner(item: FeedItem, manager: String?) { owners += item.id to manager }
@@ -93,7 +95,7 @@ class MessageCardTest {
             dismissGate?.await()
             dismissError?.let { throw it }
             val old = items.single { it.id == cardId }
-            assertEquals(old.field("draft"), draft)
+            assertEquals(old.field("draft").orEmpty(), draft)
             val updated = old.copy(body = JsonObject((old.body as JsonObject) + mapOf(
                 "dismissed_at" to JsonPrimitive("2026-11-11T10:00:00Z"), "dismissal_id" to JsonPrimitive("dismissal-one"))))
             items = items.map { if (it.id == cardId) updated else it }
@@ -118,6 +120,17 @@ class MessageCardTest {
         override suspend fun inboxReply(itemId: String, text: String, card: String?) {
             replies += Triple(itemId, text, card)
             gate.await()
+        }
+        override suspend fun sendOutgoingDraft(cardId: String, text: String): FeedItem? {
+            outgoingSends += cardId to text
+            gate.await()
+            val old = items.single { it.id == cardId }
+            val updated = old.copy(body = JsonObject((old.body as JsonObject) + mapOf(
+                "sent_at" to JsonPrimitive("2026-11-11T10:05:00Z"),
+                "sent" to JsonPrimitive(text),
+            )))
+            items = items.map { if (it.id == cardId) updated else it }
+            return updated
         }
     }
 
@@ -449,5 +462,59 @@ class MessageCardTest {
         store.sendMessage(card(), "【预计今晚 / 几点前】修好") { errors += it }
         assertTrue(api.replies.isEmpty())
         assertTrue(errors.single().message.orEmpty().contains("【预计今晚 / 几点前】"))
+    }
+
+    @Test fun standaloneOutgoingDraftSendsViaFeedEndpointAndSupportsImageOnlyDismiss() = runBlocking {
+        val outgoing = FeedItem(
+            id = "out-1",
+            conversation = "c1",
+            at = "2026-11-04T10:00:00Z",
+            kind = "message",
+            ref = null,
+            body = JsonCodec.parseToJsonElement(
+                """{"source":"larkx","chat":"Design Review","chat_id":"oc_design","tool":"larkx_send","draft":"Updated mockups attached","mentions":[{"id":"ou_1","name":"Alex"}],"images":[{"id":"img_1","name":"preview.png","width":640,"height":480,"size":2048}]}""",
+            ),
+        )
+        assertTrue(outgoing.isOutgoingDraft)
+        assertTrue(outgoing.hasDraftContent)
+        assertEquals(listOf("preview.png"), outgoing.draftImages().map { it.name })
+        assertEquals(listOf("Alex"), outgoing.draftMentions().map { it.displayLabel })
+
+        val gate = CompletableDeferred<Unit>()
+        val api = Api(gate, listOf(outgoing))
+        val store = TasksStore(api, Connection(), CoroutineScope(Dispatchers.Unconfined))
+        store.load("c1")
+        val errors = mutableListOf<Throwable>()
+        store.sendMessage(outgoing, "Updated mockups attached") { errors += it }
+        store.sendMessage(outgoing, "Updated mockups attached") { errors += it }
+        assertTrue("out-1" in store.busy.value)
+        gate.complete(Unit)
+        assertTrue(api.replies.isEmpty())
+        assertEquals(listOf("out-1" to "Updated mockups attached"), api.outgoingSends)
+        assertEquals("Updated mockups attached", store.feeds.value["c1"]?.single()?.sent?.text)
+        assertTrue(errors.isEmpty())
+
+        val imageOnly = FeedItem(
+            id = "out-img",
+            conversation = "c1",
+            at = "2026-11-04T10:01:00Z",
+            kind = "message",
+            ref = null,
+            body = buildJsonObject {
+                put("source", "larkx"); put("chat_id", "oc_design"); put("tool", "larkx_send")
+                put("image", "/cache/persona-draft-media/photo.png")
+            },
+        )
+        assertTrue(imageOnly.isOutgoingDraft)
+        assertTrue(imageOnly.hasDraftContent)
+        val dismissApi = Api(CompletableDeferred(Unit), listOf(imageOnly))
+        val dismissStore = TasksStore(dismissApi, Connection(), CoroutineScope(Dispatchers.Unconfined))
+        dismissStore.load("c1")
+        var receipt: persona.core.contracts.api.MessageDraftDismissal? = null
+        dismissStore.dismissMessage(imageOnly, { throw it }) { receipt = it }
+        assertEquals(listOf("out-img" to ""), dismissApi.dismissals)
+        assertFalse(dismissStore.feeds.value["c1"]!!.single().canSend)
+        dismissStore.undoDismissMessage(receipt!!, { throw it })
+        assertTrue(dismissStore.feeds.value["c1"]!!.single().canSend)
     }
 }

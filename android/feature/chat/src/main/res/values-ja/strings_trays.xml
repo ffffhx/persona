@@ -58,6 +58,15 @@
     <string name="chat_tray_in_progress">進行中</string>
     <string name="chat_tasks_dismiss_draft">対応しない</string>
     <string name="chat_tasks_draft_dismissed">対応を見送りました。下書きは送信していません</string>
+    <string name="chat_tasks_discard_draft">破棄</string>
+    <string name="chat_tasks_draft_discarded">下書きを破棄しました。送信していません</string>
+    <string name="chat_tasks_outgoing_draft_title">送信予定の下書き</string>
+    <string name="chat_tasks_message_sent">あなたとして送信済み</string>
+    <string name="chat_tasks_reply_in_thread">スレッドで返信</string>
+    <string name="chat_tasks_source_lark">Lark</string>
+    <string name="chat_tasks_source_mail">メール</string>
+    <string name="chat_tasks_draft_image_missing">画像を読み込めません</string>
+    <string name="chat_tasks_draft_image_preview">%1$s をプレビュー</string>
     <string name="chat_tasks_undo_draft">元に戻す</string>
     <!-- Over a task's card above Persona's composer: how many more its tasks ask (iOS TaskQuestions). -->
     <plurals name="chat_stack_more">
