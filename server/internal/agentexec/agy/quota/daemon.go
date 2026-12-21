@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/usagequota"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -130,6 +131,40 @@ func ProbeProfileDaemons(
 	return probeLiveDaemons(ctx, client, daemons, now)
 }
 
+// ProbeProfileDaemonUserStatus queries live local language-server daemons under
+// <configDir>/daemon/cli_*.json for GetUserStatus only (no quota RPC), returning the first
+// valid identity (name, plan, email).
+func ProbeProfileDaemonUserStatus(
+	ctx context.Context,
+	client *http.Client,
+	configDir string,
+	alive func(int) bool,
+	owned func(os.FileInfo) bool,
+) (name, plan, email string, ok bool) {
+	daemons := discoverLiveDaemons(configDir, alive, owned)
+	if len(daemons) == 0 {
+		return "", "", "", false
+	}
+	if client == nil {
+		client = NativeHTTPClient()
+	}
+	for _, d := range daemons {
+		if ctx.Err() != nil {
+			return "", "", "", false
+		}
+		statusCtx, statusCancel := context.WithTimeout(ctx, daemonStatusPerTry)
+		statusRaw, statusErr := ReadNativeJSON(statusCtx, client, d.httpPort, d.csrfToken, "GetUserStatus", `{"metadata":{}}`, 64<<10)
+		statusCancel()
+		if statusErr != nil {
+			continue
+		}
+		if us, parsed := ParseUserStatusJSON(statusRaw); parsed {
+			return us.Name, us.Plan, us.Email, true
+		}
+	}
+	return "", "", "", false
+}
+
 func probeLiveDaemons(
 	ctx context.Context,
 	client *http.Client,
@@ -179,7 +214,7 @@ func probeLiveDaemons(
 			}
 			continue
 		}
-		var plan, name string
+		var plan, name, accountKey string
 		statusCtx, statusCancel := context.WithTimeout(ctx, daemonStatusPerTry)
 		statusRaw, statusErr := ReadNativeJSON(statusCtx, client, d.httpPort, d.csrfToken, "GetUserStatus", `{"metadata":{}}`, 64<<10)
 		statusCancel()
@@ -187,6 +222,7 @@ func probeLiveDaemons(
 			if us, ok := ParseUserStatusJSON(statusRaw); ok {
 				name = us.Name
 				plan = us.Plan
+				accountKey = usagequota.AgyAccountKey(us.Email)
 			}
 		}
 		return proto.UsageNodeAccount{
@@ -198,6 +234,7 @@ func probeLiveDaemons(
 				SampledAt:    sampledAt,
 				Windows:      windows,
 			},
+			AccountKey: accountKey,
 		}, Transient, 0, true
 	}
 	return proto.UsageNodeAccount{}, lastFailure, lastRetry, false

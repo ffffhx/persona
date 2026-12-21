@@ -75,6 +75,9 @@ func ReadSignInAccount(home, id string) (identity, email string, signedIn bool, 
 	return readAgyProfileSignInAccount(home, id)
 }
 
+// ReadSignInEmail reads the profile's id_token_email when present in its sign-in file.
+func ReadSignInEmail(home, id string) (string, error) { return readAgyProfileSignInEmail(home, id) }
+
 // Binding maps a sign-in identity to a dedupe binding key.
 func Binding(identity string, signedIn bool) string { return agyProfileBinding(identity, signedIn) }
 

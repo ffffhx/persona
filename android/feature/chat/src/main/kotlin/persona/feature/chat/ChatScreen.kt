@@ -2112,6 +2112,9 @@ private fun ChatPageActiveFooter(
         val trayInboxDrafts = remember(inboxDrafts, owner, managerChoice.defaultId) {
             inboxDrafts.filter { (it.manager ?: managerChoice.defaultId) == owner }
         }
+        val ownDecisionEntry = remember(isMainConversation, ctx.pageRequests.decisions, trayRequests) {
+            showToDecideEntry(isMainConversation, ctx.pageRequests.decisions, trayRequests)
+        }
         AssistantTrays(
             host, assistantTrays, trayRequests, trayInboxDrafts,
             maximumHeight = footerMeasure.trayMax,
@@ -2133,7 +2136,7 @@ private fun ChatPageActiveFooter(
             modifier = Modifier.layoutId(AssistantTrayFooterSlot),
             maximumHeightForChrome = footerMeasure.trayMaxForChrome,
             under = ctx.computerPill?.let { pill -> { pill(Modifier) } },
-            leading = { ToDecideEntry(decisionIds, decisionState, showingDecision, showDecisions) },
+            leading = if (ownDecisionEntry) ({ ToDecideEntry(decisionIds, decisionState, showingDecision, showDecisions) }) else null,
         )
         TaskRouteChip(host)
     }

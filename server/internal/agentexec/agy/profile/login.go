@@ -108,6 +108,11 @@ func readAgyProfileSignInAccount(home, id string) (identity, email string, valid
 	return identity, agy.TokenEmail(string(contents)), valid, nil
 }
 
+func readAgyProfileSignInEmail(home, id string) (string, error) {
+	_, email, _, err := readAgyProfileSignInAccount(home, id)
+	return email, err
+}
+
 func agyProfileBinding(identity string, signedIn bool) string {
 	if !signedIn {
 		return ""

@@ -64,13 +64,19 @@ internal fun resetIn(resetsAt: String?, now: Instant, zone: java.time.ZoneId = j
 }
 
 /**
+ * An account's fullest window. A per-model allowance does not count while the plan's own windows
+ * are there: one model running out is not the account running out.
+ */
+internal fun fullestWindow(a: UsageAccount): UsageWindow? {
+    val plan = a.windows.filter { it.model.isNullOrBlank() }
+    return (plan.ifEmpty { a.windows }).maxByOrNull { it.usedPercent }
+}
+
+/**
  * The used percentage of an account's fullest window. A per-model allowance does not count while the plan's own windows
  * are there: one model running out is not the account running out.
  */
-internal fun fullest(a: UsageAccount): Double {
-    val plan = a.windows.filter { it.model.isNullOrBlank() }
-    return (plan.ifEmpty { a.windows }).maxOfOrNull { it.usedPercent } ?: 0.0
-}
+internal fun fullest(a: UsageAccount): Double = fullestWindow(a)?.usedPercent ?: 0.0
 
 /** The fullest first, stale ones last (the web's sidebar draws the first two). */
 internal fun orderedAccounts(accounts: List<UsageAccount>): List<UsageAccount> =
