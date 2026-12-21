@@ -106,3 +106,27 @@ func TestNativeQuotaRetryAfter(t *testing.T) {
 		t.Fatalf("lost native quota response status or delay: %#v", err)
 	}
 }
+
+func TestNativeQuotaFailureDetails(t *testing.T) {
+	for _, tc := range []struct {
+		status  int
+		message string
+		want    FailureKind
+	}{
+		{400, "User location is not supported", Refused},
+		{400, "Eligibility check failed: network timeout", Transient},
+		{412, "RESOURCE_EXHAUSTED", RateLimited},
+		{503, "upstream unavailable", Transient},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = io.WriteString(w, tc.message)
+		}))
+		_, err := ReadNativeJSON(t.Context(), NativeHTTPClient(), srv.Listener.Addr().(*net.TCPAddr).Port, "", "RetrieveUserQuotaSummary", "{}", 1024)
+		srv.Close()
+		var status *NativeStatusError
+		if !errors.As(err, &status) || status.DetailKind != tc.want || status.Error() != "Antigravity native request failed" {
+			t.Errorf("HTTP %d: unexpected classification or unsanitized error", tc.status)
+		}
+	}
+}

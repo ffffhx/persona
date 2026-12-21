@@ -177,7 +177,7 @@ func (n *Node) collectAgyWrapperUsage(
 	failedSources := make(map[string]bool)
 	var mu sync.Mutex
 	// probeOnce reads one source and reports why it failed (failure kind and Retry-After) when it gave no windows.
-	probeOnce := func(target agyUsageLauncher) (proto.UsageNodeAccount, bool, agyUsageFailureKind, time.Duration) {
+	probeOnce := func(target agyUsageLauncher) (proto.UsageNodeAccount, bool, quota.FailureKind, time.Duration) {
 		probeCtx, cancel := context.WithTimeout(ctx, agyUsageProbeTimeout)
 		defer cancel()
 		target.failure = &agyUsageFailure{}
@@ -190,7 +190,7 @@ func (n *Node) collectAgyWrapperUsage(
 		if probeCtx.Err() != nil || len(account.Windows) == 0 {
 			return account, false, target.failure.kind, target.failure.retryAfter
 		}
-		return account, true, agyUsageTransient, 0
+		return account, true, quota.Transient, 0
 	}
 	// Only scheduled rounds retry a transient failure in place: a manual refresh answers its caller at once, and the
 	// collision recheck below is itself a second read.
@@ -211,7 +211,7 @@ func (n *Node) collectAgyWrapperUsage(
 					agyWrapperState.invalidateIdentity(agyWrapperStateKey(target))
 				}
 				account, ok, kind, retryAfter := probeOnce(target)
-				if !ok && retry && previous[target.name].fails == 0 && kind == agyUsageTransient && ctx.Err() == nil {
+				if !ok && retry && previous[target.name].fails == 0 && kind == quota.Transient && ctx.Err() == nil {
 					// One blip (timeout, network, 5xx, empty answer) gets a second read shortly, not a long wait.
 					agyWrapperState.invalidateIdentity(agyWrapperStateKey(target))
 					if !agyUsageSleep(ctx, agyUsageQuickRetry) {
@@ -228,7 +228,7 @@ func (n *Node) collectAgyWrapperUsage(
 				if !ok {
 					agyWrapperState.invalidateIdentity(agyWrapperStateKey(target))
 					fails := 0
-					if kind == agyUsageTransient {
+					if kind == quota.Transient {
 						fails = previous[target.name].fails + 1
 					}
 					delay := agyUsageFailureDelay(kind, retryAfter, fails)
@@ -279,7 +279,7 @@ func (n *Node) probeAgyProfileUsage(ctx context.Context, launcher agyUsageLaunch
 	if err != nil || !signedIn {
 		if err == nil {
 			// Signed out: no read can succeed until someone signs in again.
-			launcher.noteFailure(agyUsageRefused, 0)
+			launcher.noteFailure(quota.Refused, 0)
 		}
 		return empty
 	}
@@ -639,9 +639,9 @@ func runAgyUsageCLI(ctx context.Context, launcher agyUsageLauncher, gemini strin
 	if result != agyUsageCLIRead {
 		// A nonzero exit with no usage envelope can also mean an explicit
 		// refusal. Do not blacklist the subcommand or retry through ACP.
-		kind := classifyAgyUsageText(stderr.buf)
-		if kind == agyUsageTransient {
-			kind = classifyAgyUsageText(stdout.buf)
+		kind := quota.ClassifyFailureText(stderr.buf)
+		if kind == quota.Transient {
+			kind = quota.ClassifyFailureText(stdout.buf)
 		}
 		launcher.noteFailure(kind, 0)
 		return empty, result
@@ -748,6 +748,14 @@ func probeAgyWrapperUsageACP(ctx context.Context, launcher agyUsageLauncher) (pr
 	sampledAt := agyUsageNow().UTC()
 	windows := parseAgyQuotaWindows(quotaRaw, sampledAt)
 	if len(windows) == 0 {
+		// Some workers return an error envelope with HTTP 200. Inspect only
+		// the error so timestamps or model names cannot trigger a cooldown.
+		var reply struct {
+			Error json.RawMessage `json:"error"`
+		}
+		if json.Unmarshal(quotaRaw, &reply) == nil {
+			launcher.noteFailure(quota.ClassifyFailureText(reply.Error), 0)
+		}
 		return empty, none, false
 	}
 	id, ok := queryAgyUserStatusPort(ctx, client, port, csrfToken)
@@ -834,7 +842,7 @@ func (launcher agyUsageLauncher) agyUsageACPCall(out *json.Encoder, lines *bufio
 		}
 		if json.Unmarshal(lines.Bytes(), &reply) == nil && reply.ID == id && (reply.Result != nil || reply.Error != nil) {
 			if reply.Error != nil {
-				launcher.noteFailure(classifyAgyUsageText(reply.Error), 0)
+				launcher.noteFailure(quota.ClassifyFailureText(reply.Error), 0)
 			}
 			return reply.Result != nil && reply.Error == nil
 		}
