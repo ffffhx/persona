@@ -665,3 +665,119 @@ func TestTheBookAsksTheNodeAndTheHost(t *testing.T) {
 	h.Logf("note %d", 1)
 	wantCalls(t, "a log line", f.h.took(), []string{"Logf note 1"})
 }
+
+func TestNonBlockingAskUserAllowsAutoCompaction(t *testing.T) {
+	ctx := context.Background()
+	nonBlocking := proto.Interaction{
+		ID:        "ix_nonblocking",
+		MachineID: box,
+		SessionID: "main",
+		Kind:      proto.IxQuestion,
+		ToolName:  "ask_user",
+		Resumable: true,
+	}
+
+	t.Run("non-blocking ask_user does not block HasPendingInteraction or TurnSettled", func(t *testing.T) {
+		f := newFixture(t)
+		f.h.fleet = true
+		f.h.questions = []proto.Interaction{nonBlocking}
+		f.h.interactions = []proto.Interaction{nonBlocking}
+		// Match decorated fleet row where Needs You + PendingInteractions=1 reflects the open card.
+		row := overThreshold("main")
+		row.State = proto.StateNeedsYou
+		row.PendingInteractions = 1
+		f.setSession(row)
+
+		if f.c.HasPendingInteraction(box, "main") {
+			t.Fatal("HasPendingInteraction returned true for non-blocking ask_user card")
+		}
+		f.c.TurnSettled(ctx, box, "main")
+		if want := []deviceCall{compactCall("main")}; !reflect.DeepEqual(f.h.devices, want) {
+			t.Fatalf("device calls = %+v, want %+v", f.h.devices, want)
+		}
+	})
+
+	t.Run("non-blocking ask_user folded under main does not block", func(t *testing.T) {
+		f := newFixture(t)
+		f.h.fleet = true
+		folded := nonBlocking
+		folded.ID = "ix_folded_nonblocking"
+		folded.SessionID = "agent"
+		folded.FoldedUnder = "main"
+		f.h.interactions = []proto.Interaction{folded}
+		f.setSession(overThreshold("main"))
+
+		if f.c.HasPendingInteraction(box, "main") {
+			t.Fatal("HasPendingInteraction returned true for folded non-blocking ask_user card")
+		}
+		f.c.TurnSettled(ctx, box, "main")
+		if want := []deviceCall{compactCall("main")}; !reflect.DeepEqual(f.h.devices, want) {
+			t.Fatalf("device calls = %+v, want %+v", f.h.devices, want)
+		}
+	})
+
+	t.Run("unaccounted PendingInteractions still blocks even with one non-blocking card in both lists", func(t *testing.T) {
+		f := newFixture(t)
+		f.h.fleet = true
+		f.h.questions = []proto.Interaction{nonBlocking}
+		f.h.interactions = []proto.Interaction{nonBlocking}
+		row := overThreshold("main")
+		row.State = proto.StateNeedsYou
+		row.PendingInteractions = 2 // 1 non-blocking + 1 unaccounted card
+		f.setSession(row)
+
+		f.c.TurnSettled(ctx, box, "main")
+		if len(f.h.devices) != 0 {
+			t.Fatalf("compacted with unaccounted PendingInteractions=2: %+v", f.h.devices)
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		ix   proto.Interaction
+	}{
+		{"blocking ask_user wait=true", proto.Interaction{
+			ID: "ix_wait", MachineID: box, SessionID: "main", Kind: proto.IxQuestion, ToolName: "ask_user", Resumable: false,
+		}},
+		{"permission approval", proto.Interaction{
+			ID: "ix_perm", MachineID: box, SessionID: "main", Kind: proto.IxPermission, ToolName: "Bash",
+		}},
+		{"detachable resumable permission", proto.Interaction{
+			ID: "ix_detach", MachineID: box, SessionID: "main", Kind: proto.IxPermission, ToolName: "Bash", Detachable: true, Resumable: true,
+		}},
+		{"owner proposal permission", proto.Interaction{
+			ID: "ix_prop", MachineID: box, SessionID: "main", Kind: proto.IxPermission, ToolName: "owner_action_batch",
+			OwnerProposal: true, ApprovalBatchID: "oab_1", Resumable: true, NoExpiry: true,
+		}},
+		{"secret screen prompt", proto.Interaction{
+			ID: "ix_secret", MachineID: box, SessionID: "main", Kind: proto.IxScreen, Secret: true,
+		}},
+		{"password form permission", proto.Interaction{
+			ID: "ix_fields", MachineID: box, SessionID: "main", Kind: proto.IxPermission, ToolName: "secret_fill",
+			Fields: []proto.Field{{Key: "password", Secret: true}},
+		}},
+		{"start or plan card", proto.Interaction{
+			ID: "ix_plan", MachineID: box, SessionID: "main", Kind: proto.IxPlan, ToolName: "ExitPlanMode",
+		}},
+	} {
+		t.Run("blocking "+tc.name+" still suppresses compaction", func(t *testing.T) {
+			f := newFixture(t)
+			f.h.fleet = true
+			// Include the non-blocking ask_user alongside the blocking card to verify blocking always wins.
+			f.h.questions = []proto.Interaction{nonBlocking}
+			f.h.interactions = []proto.Interaction{nonBlocking, tc.ix}
+			row := overThreshold("main")
+			row.State = proto.StateNeedsYou
+			row.PendingInteractions = 2
+			f.setSession(row)
+
+			if !f.c.HasPendingInteraction(box, "main") {
+				t.Fatalf("HasPendingInteraction = false for %s, want true", tc.name)
+			}
+			f.c.TurnSettled(ctx, box, "main")
+			if len(f.h.devices) != 0 {
+				t.Fatalf("compacted despite %s: %+v", tc.name, f.h.devices)
+			}
+		})
+	}
+}

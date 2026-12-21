@@ -172,6 +172,11 @@ func (s *Service) pendingInteractionSessionsFor(machine string) []string {
 		if p == nil || p.claimed || p.ix.MachineID != machine || p.ix.SessionID == "" {
 			continue
 		}
+		// Non-blocking ask_user cards (wait: false / released) do not hold a live turn, so they must not
+		// suppress Node-side automatic idle/warm/pre-input compaction.
+		if p.ix.AskedWithoutWaiting() {
+			continue
+		}
 		seen[p.ix.SessionID] = struct{}{}
 	}
 	s.fleet.mu.Unlock()
