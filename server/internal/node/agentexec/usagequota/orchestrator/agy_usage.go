@@ -343,6 +343,14 @@ func ProbeAgyWrapperACP(
 	sampledAt := d.nowTime().UTC()
 	windows := quota.ParseQuotaWindows(quotaRaw, sampledAt)
 	if len(windows) == 0 {
+		// Some workers return an error envelope with HTTP 200. Inspect only
+		// the error so timestamps or model names cannot trigger a cooldown.
+		var reply struct {
+			Error json.RawMessage `json:"error"`
+		}
+		if json.Unmarshal(quotaRaw, &reply) == nil {
+			d.noteTextFailure(reply.Error)
+		}
 		return empty, none, false
 	}
 	us, ok := quota.QueryUserStatusPort(ctx, client, port, csrfToken)

@@ -141,6 +141,7 @@ func acpCall(out *json.Encoder, lines *bufio.Scanner, id int, method string, par
 type NativeStatusError struct {
 	StatusCode int
 	RetryAfter time.Duration
+	DetailKind FailureKind // provider error in a generic client error response
 }
 
 func (*NativeStatusError) Error() string { return "Antigravity native request failed" }
@@ -201,7 +202,14 @@ func ReadNativeJSON(ctx context.Context, client *http.Client, port int, csrfToke
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, &NativeStatusError{StatusCode: resp.StatusCode, RetryAfter: retryAfter(resp.Header.Get("Retry-After"), time.Now())}
+		status := &NativeStatusError{StatusCode: resp.StatusCode, RetryAfter: retryAfter(resp.Header.Get("Retry-After"), time.Now())}
+		// Connect may report a regional restriction as failed_precondition
+		// (HTTP 400). Keep only its classification, never the response body.
+		if method == "RetrieveUserQuotaSummary" && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusPreconditionFailed) {
+			detail, _ := io.ReadAll(io.LimitReader(resp.Body, min(limit, 8<<10)))
+			status.DetailKind = ClassifyFailureText(detail)
+		}
+		return nil, status
 	}
 	readLimit := limit
 	if readLimit < math.MaxInt64 {

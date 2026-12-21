@@ -135,7 +135,7 @@ func (n *Node) collectAgyWrapperUsage(
 	updates := make(map[string]agyUsageProbe)
 	failedSources := make(map[string]bool)
 	var mu sync.Mutex
-	probeOnce := func(target agyUsageLauncher) (proto.UsageNodeAccount, bool, agyUsageFailureKind, time.Duration) {
+	probeOnce := func(target agyUsageLauncher) (proto.UsageNodeAccount, bool, quota.FailureKind, time.Duration) {
 		var failure agyUsageFailure
 		target.failure = &failure
 		probeCtx, cancel := context.WithTimeout(ctx, orchestrator.AgyProbeTimeout)
@@ -152,7 +152,7 @@ func (n *Node) collectAgyWrapperUsage(
 		if probeCtx.Err() != nil || len(account.Windows) == 0 {
 			return proto.UsageNodeAccount{}, false, failure.kind, failure.retryAfter
 		}
-		return account, true, agyUsageTransient, 0
+		return account, true, quota.Transient, 0
 	}
 	probeTargets := func(targets []agyUsageLauncher, forceIdentity, retry bool) {
 		var probes errgroup.Group
@@ -170,7 +170,7 @@ func (n *Node) collectAgyWrapperUsage(
 					n.usageWin.agyWrapper.InvalidateIdentity(agyWrapperStateKey(target))
 				}
 				account, ok, kind, retryAfter := probeOnce(target)
-				if !ok && retry && previous[target.name].fails == 0 && kind == agyUsageTransient && ctx.Err() == nil {
+				if !ok && retry && previous[target.name].fails == 0 && kind == quota.Transient && ctx.Err() == nil {
 					// One blip (timeout, network, 5xx, empty answer) gets a second read shortly, not a long wait.
 					n.usageWin.agyWrapper.InvalidateIdentity(agyWrapperStateKey(target))
 					if !agyUsageSleep(ctx, agyUsageQuickRetry) {
@@ -187,7 +187,7 @@ func (n *Node) collectAgyWrapperUsage(
 				if !ok {
 					n.usageWin.agyWrapper.InvalidateIdentity(agyWrapperStateKey(target))
 					fails := 0
-					if kind == agyUsageTransient {
+					if kind == quota.Transient {
 						fails = previous[target.name].fails + 1
 					}
 					delay := agyUsageFailureDelay(kind, retryAfter, fails)
@@ -236,6 +236,9 @@ func (n *Node) probeAgyProfileUsage(ctx context.Context, launcher agyUsageLaunch
 	}
 	before, email, signedIn, err := profile.ReadSignInAccount(n.home, launcher.profileID)
 	if err != nil || !signedIn {
+		if err == nil {
+			launcher.noteFailure(quota.Refused, 0)
+		}
 		return empty
 	}
 	var account proto.UsageNodeAccount
@@ -306,7 +309,7 @@ func (n *Node) agyUsageDeps(launcher agyUsageLauncher) orchestrator.AgyUsageDeps
 		readAgyWrapperGemini,
 	).WithFailureHooks(
 		launcher.coolingDown,
-		func(text []byte) { launcher.noteFailure(classifyAgyUsageText(text), 0) },
+		func(text []byte) { launcher.noteFailure(quota.ClassifyFailureText(text), 0) },
 		func(err error) {
 			kind, after := classifyAgyUsageErr(err)
 			launcher.noteFailure(kind, after)
