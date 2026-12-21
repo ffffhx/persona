@@ -118,7 +118,7 @@ func (s *Service) draftDecisionRoutes() {
 		case errors.Is(err, errDraftToolUnavailable):
 			apierr.Write(w, http.StatusServiceUnavailable, err)
 		case err != nil:
-			apierr.Write(w, http.StatusBadGateway, err)
+			apierr.WriteCode(w, http.StatusBadGateway, "outgoing_draft_send_failed", err)
 		default:
 			apierr.WriteJSON(w, map[string]any{"item": item, "already": already})
 		}
