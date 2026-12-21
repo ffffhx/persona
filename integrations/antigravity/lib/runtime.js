@@ -47,6 +47,10 @@ function stepStatusFailed(step) {
 // A person's Stop is acknowledged once agy took the cancel, not when the turn finishes: the app unlocks at once and the
 // next status push settles the row. Programmatic callers (agent_interrupt, session.close, recovery) keep the full wait.
 const INTERACTIVE_INTERRUPT_SETTLE_MS = 450;
+// Without a timer the default account's quota was read only around its own turns, so an idle Ultra card went stale
+// for hours. Every 10 minutes the runtime re-reads it with RetrieveUserQuotaSummary (a quota read, never a model
+// request); options.usageWindowsEveryMs 0 turns the timer off.
+const DEFAULT_USAGE_WINDOWS_EVERY_MS = 10 * 60_000;
 function createAgyRuntime(options={}) {
   const fileVersions = createFileVersions();
   const loadedPromptNoticeIds = new Set();
@@ -5810,7 +5814,7 @@ async function interrupt(params){const rawId=ownedId(params.session_id),pid=toPe
   }, wait);
   catalogTimer.unref?.();
 }
-const usageWindowsEveryMs=options.usageWindowsEveryMs??0,usageWindowsTtlMs=options.usageWindowsTtlMs??15*6e4;let usageWindowsTimer,usageWindowsFlight,usageWindowsSample,usageWindowsRetryAt=0,usageWindowsError="",usageStatusError="",usageWindowsNoted=!1,usageStatus,usageCliRetryAt=0,usageAccountGen=0;function resetUsageCache(){usageWindowsSample=void 0,usageStatus=void 0,usageWindowsError="",usageWindowsRetryAt=0,usageWindowsFlight=void 0,usageAccountGen++}const usageCliAbort=new AbortController,usageCliRetryMs=options.usageCliRetryMs??864e5,usageStatusTtlMs=options.usageStatusTtlMs??216e5;function usageWindowsFresh(){return usageWindowsSample&&Date.now()-Date.parse(usageWindowsSample.sampled_at)<usageWindowsTtlMs}function onHub(connected){connected?(catalog.length?publishModels():autoAvailable===!1&&publishLaunchers(),usageWindowsFresh()&&!keyMode()?rt.usageWindows(usageWindowsSample):refreshUsageWindows(),rt.sessionsChanged(0)):a2aTokens.clear()}// Without a live worker, `agy usage --json` (1.5.22+) replaces a cold ACP start. It names no account, so it runs only
+const usageWindowsEveryMs=options.usageWindowsEveryMs??DEFAULT_USAGE_WINDOWS_EVERY_MS,usageWindowsTtlMs=options.usageWindowsTtlMs??15*6e4;let usageWindowsTimer,usageWindowsFlight,usageWindowsSample,usageWindowsRetryAt=0,usageWindowsError="",usageStatusError="",usageWindowsNoted=!1,usageStatus,usageCliRetryAt=0,usageAccountGen=0;function resetUsageCache(){usageWindowsSample=void 0,usageStatus=void 0,usageWindowsError="",usageWindowsRetryAt=0,usageWindowsFlight=void 0,usageAccountGen++}const usageCliAbort=new AbortController,usageCliRetryMs=options.usageCliRetryMs??864e5,usageStatusTtlMs=options.usageStatusTtlMs??216e5;function usageWindowsFresh(){return usageWindowsSample&&Date.now()-Date.parse(usageWindowsSample.sampled_at)<usageWindowsTtlMs}function onHub(connected){connected?(catalog.length?publishModels():autoAvailable===!1&&publishLaunchers(),usageWindowsFresh()&&!keyMode()?rt.usageWindows(usageWindowsSample):refreshUsageWindows(),rt.sessionsChanged(0)):a2aTokens.clear()}// Without a live worker, `agy usage --json` (1.5.22+) replaces a cold ACP start. It names no account, so it runs only
 // while a worker's GetUserStatus is <6h old under the same sign-in stamp; else ACP as before. No-subcommand: ACP for a day.
 async function checkProfileQuota(acp) {
   const sequence = acp.sequence;
