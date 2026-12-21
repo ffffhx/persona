@@ -112,14 +112,14 @@ func TestAgyUsageRefusalSkipsRetryAndFallback(t *testing.T) {
 }
 
 func TestAgyUsageCLIFailureClassification(t *testing.T) {
-	for text, want := range map[string]agyUsageFailureKind{
-		"deadline exceeded": agyUsageTransient, "connection reset": agyUsageTransient, "HTTP 503": agyUsageTransient,
-		"HTTP 429": agyUsageRateLimited, "rate limit exceeded": agyUsageRateLimited, "rate_limit_exceeded": agyUsageRateLimited, "RESOURCE_EXHAUSTED": agyUsageRateLimited,
-		"not signed in": agyUsageRefused, "unauthenticated": agyUsageRefused, "permission_denied": agyUsageRefused,
-		"Eligibility check failed: not currently available in your location": agyUsageRefused,
-		"account not eligible": agyUsageRefused, "Eligibility check failed: network timeout": agyUsageTransient,
+	for text, want := range map[string]quota.FailureKind{
+		"deadline exceeded": quota.Transient, "connection reset": quota.Transient, "HTTP 503": quota.Transient,
+		"HTTP 429": quota.RateLimited, "rate limit exceeded": quota.RateLimited, "rate_limit_exceeded": quota.RateLimited, "RESOURCE_EXHAUSTED": quota.RateLimited,
+		"not signed in": quota.Refused, "unauthenticated": quota.Refused, "permission_denied": quota.Refused,
+		"Eligibility check failed: not currently available in your location": quota.Refused,
+		"account not eligible": quota.Refused, "Eligibility check failed: network timeout": quota.Transient,
 	} {
-		if got := classifyAgyUsageText([]byte(text)); got != want {
+		if got := quota.ClassifyFailureText([]byte(text)); got != want {
 			t.Errorf("%q: %v, want %v", text, got, want)
 		}
 	}
@@ -129,7 +129,7 @@ func TestAgyUsageCLIFailureClassification(t *testing.T) {
 	path := writeExecutable(t, filepath.Join(t.TempDir(), "agy-region"), "#!/bin/sh\necho 'not available in your region' >&2\nexit 1\n")
 	l := agyUsageLauncher{name: "agy-region", path: path, failure: &agyUsageFailure{}}
 	probeAgyWrapperUsageCLI(t.Context(), l)
-	if l.failure.kind != agyUsageRefused {
+	if l.failure.kind != quota.Refused {
 		t.Fatalf("nonzero CLI exit: %+v", l.failure)
 	}
 }
