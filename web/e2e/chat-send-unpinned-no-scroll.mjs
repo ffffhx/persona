@@ -18,6 +18,14 @@
 //     |anchorDrift| <= 1 px, |scrollTopDrift| <= 1 px, JumpPill stays visible.
 // D)  Pinned at bottom + JumpPill click: clicking JumpPill returns to bottom (gap <= 2) & hides pill;
 //     sending while already pinned at bottom follows to bottom (gap <= 2) as usual.
+// E)  Image/screenshot attachment send while running (near-bottom): paste PNG -> composer grows ->
+//     send queued -> image preview collapses + post-send hold blocks near-bottom (<100px) accidental re-pin ->
+//     streaming deltas do not pull viewport to bottom, 0 white/empty frames, |scrollTopDrift| <= 1 px on send.
+// F)  AGY history rotation (historyRewritten with re-ID'd/replaced rows) while unpinned:
+//     scrolled up reading history -> send -> server rotates history & replaces tail ->
+//     0 forced scroll-to-bottom, |scrollTopDrift| <= 1 px, JumpPill stays visible.
+// G)  Consecutive sends (text + screenshot) while running & streaming ->
+//     0 forced scroll-to-bottom, 0 empty frames, |anchorDrift| <= 1 px, |scrollTopDrift| <= 1 px.
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
@@ -72,6 +80,21 @@ function makeTurns(prefix, count) {
 }
 
 const multiLineDraft = Array.from({ length: 6 }, (_, i) => `Multi-line follow-up line ${i + 1}: checking composer shrink compensation.`).join("\n");
+const PNG_64_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAWElEQVR4nO3PQQ0AIAwEsenfNBb4xARwQ3M3e9V1zX0H2L8A/QboN0C/AfoN0G+AfgP0G6DfAP0G6DdAvwH6DdBvgH4D9Bug3wD9Bug3QL8B+g3Qb4B+A3YD634B9W7H0SAAAAAASUVORK5CYII=";
+
+async function pasteScreenshot(page) {
+  await page.evaluate((b64) => {
+    const bin = atob(b64);
+    const arr = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    const dt = new DataTransfer();
+    dt.items.add(new File([arr], "screenshot.png", { type: "image/png" }));
+    const ta = document.querySelector("[data-chat-dock] textarea");
+    ta.focus({ preventScroll: true });
+    ta.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  }, PNG_64_BASE64);
+}
 
 async function installSampler(page, anchorLineId) {
   await page.evaluate(
@@ -110,6 +133,7 @@ async function installSampler(page, anchorLineId) {
             anchorTop,
             pillVisible: Boolean(pill),
             pillText: pill?.textContent?.trim() ?? null,
+            renderedRows: cur.querySelectorAll("[data-line], [data-virtual-row], section[data-segment]").length,
           });
         }
         if (!state.stop) requestAnimationFrame(sample);
@@ -133,7 +157,9 @@ async function stopSampler(page) {
     let maxClientHeight = 0;
     let pillDroppedFrames = 0;
     let missingAnchorFrames = 0;
+    let emptyFrames = 0;
     for (const f of frames) {
+      if (f.renderedRows === 0) emptyFrames++;
       if (f.anchorTop === null) {
         missingAnchorFrames++;
       } else {
@@ -159,12 +185,14 @@ async function stopSampler(page) {
       maxAbsScrollTopDrift: Math.round(maxAbsScrollTopDrift * 100) / 100,
       minGap: Math.round(minGap * 100) / 100,
       maxGap: Math.round(maxGap * 100) / 100,
+      finalGap: last ? Math.round(last.gap * 100) / 100 : null,
       baseClientHeight: s.baseClientHeight,
       minClientHeight,
       maxClientHeight,
       clientHeightDelta: maxClientHeight - minClientHeight,
       pillDroppedFrames,
       missingAnchorFrames,
+      emptyFrames,
       finalPillText: last?.pillText ?? null,
     };
   });
@@ -264,6 +292,7 @@ try {
     capabilities: { read: true, send: true, interrupt: true },
   };
 
+  let mainHistory = "h-main";
   const sockets = new Set();
   const sends = [];
   const pushWs = (payload) => {
@@ -278,11 +307,14 @@ try {
     if (!url.pathname.startsWith("/api/")) return route.continue();
     const path = url.pathname.replace(/^\/api\/v1/, "");
 
+    if (req.method() === "POST" && path.endsWith("/files")) {
+      return route.fulfill({ json: { path: "/tmp/screenshot.png", name: "screenshot.png", size: 128 } });
+    }
     if (req.method() === "POST" && path.endsWith("/messages")) {
       const body = req.postDataJSON();
       sends.push({ path, ...body });
       await delay(80);
-      return route.fulfill({ json: { delivered: true } });
+      return route.fulfill({ json: { delivered: true, queued: mainSession.state === "working" } });
     }
     if (req.method() !== "GET") return route.fulfill({ json: { ok: true } });
 
@@ -301,7 +333,7 @@ try {
     }
     if (path === `/sessions/${MID}/${MAIN_SID}/items`) {
       return route.fulfill({
-        json: { items: mainItems, has_more: false, more_after: false, history: "h-main", from_seq: 1, to_seq: mainItems.at(-1).seq },
+        json: { items: mainItems, has_more: false, more_after: false, history: mainHistory, from_seq: 1, to_seq: mainItems.at(-1).seq },
       });
     }
     if (path === `/sessions/${MID}/${AGENT_SID}/items`) {
@@ -488,6 +520,121 @@ try {
   // Finish main session idle
   mainSession = { ...mainSession, state: "idle", status: "idle", queued: [] };
   pushWs({ type: "sessions", machine_id: MID, sessions: [mainSession, agentSession] });
+
+  // ── Scenario E: Image/screenshot attachment send while running (near-bottom) + post-send hold ──
+  if (await page.locator("[data-jump-pill]").isVisible()) {
+    await page.locator("[data-jump-pill]").click();
+    await page.waitForFunction((sel) => {
+      const sc = document.querySelector(sel);
+      return sc && sc.scrollHeight - sc.scrollTop - sc.clientHeight <= 2 && !document.querySelector("[data-jump-pill]");
+    }, CHAT, { timeout: 5000 });
+  }
+  mainSession = { ...mainSession, state: "working", status: "working", queued: [] };
+  pushWs({ type: "sessions", machine_id: MID, sessions: [mainSession, agentSession] });
+  await page.mouse.move(640, 360);
+  await page.mouse.wheel(0, -70);
+  await page.waitForSelector("[data-jump-pill]");
+  await delay(180);
+
+  await pasteScreenshot(page);
+  await delay(250);
+  await input.fill("带截图排队补充消息");
+  await delay(150);
+  const anchorE = await pickVisibleAnchor(page);
+  assert.ok(anchorE && anchorE.gap >= 60, `E setup failed: ${JSON.stringify(anchorE)}`);
+  await installSampler(page, anchorE.id);
+
+  await sendBtn.click();
+  await delay(160);
+  const sentE = sends.at(-1);
+  mainSession = { ...mainSession, state: "working", status: "working", queued: [sentE?.text || "带截图排队补充消息"] };
+  pushWs({ type: "sessions", machine_id: MID, sessions: [mainSession, agentSession] });
+  await delay(120);
+  // Small +10px wheel down while still ~60px above bottom must NOT re-pin during post-send hold
+  await page.mouse.move(640, 360);
+  await page.mouse.wheel(0, 10);
+  await delay(100);
+  // Active turn streams tall reply while user stays unpinned
+  pushWs({
+    type: "delta",
+    machine_id: MID,
+    session_id: MAIN_SID,
+    text: Array.from({ length: 12 }, (_, k) => `Streaming after image send line ${k + 1}`).join("\n\n"),
+  });
+  await delay(260);
+
+  summary.E_image_send_near_bottom_hold = await stopSampler(page);
+  console.log("E (image send near-bottom + post-send hold):", JSON.stringify(summary.E_image_send_near_bottom_hold));
+  check(summary.E_image_send_near_bottom_hold.finalGap > 100, `E jumped to bottom (finalGap=${summary.E_image_send_near_bottom_hold.finalGap})`);
+  check(summary.E_image_send_near_bottom_hold.maxAbsScrollTopDrift <= 12, `E drifted beyond intentional +10px wheel (drift=${summary.E_image_send_near_bottom_hold.maxAbsScrollTopDrift}px)`);
+  check(summary.E_image_send_near_bottom_hold.pillDroppedFrames === 0, `E JumpPill disappeared for ${summary.E_image_send_near_bottom_hold.pillDroppedFrames} frames`);
+  check(summary.E_image_send_near_bottom_hold.emptyFrames === 0, `E had ${summary.E_image_send_near_bottom_hold.emptyFrames} empty/white frames`);
+
+  // ── Scenario G: Consecutive sends (text + screenshot) while running & streaming in middle of history ──
+  await page.mouse.move(640, 360);
+  await page.mouse.wheel(0, -1600);
+  await page.waitForSelector("[data-jump-pill]");
+  await delay(200);
+  const anchorG = await pickVisibleAnchor(page);
+  assert.ok(anchorG && anchorG.gap > 800, `G setup failed: ${JSON.stringify(anchorG)}`);
+  await installSampler(page, anchorG.id);
+
+  await input.fill("连续第一条纯文字补充");
+  await sendBtn.click();
+  await delay(140);
+  await pasteScreenshot(page);
+  await delay(220);
+  await input.fill("连续第二条带图补充");
+  await sendBtn.click();
+  await delay(160);
+  mainSession = { ...mainSession, state: "working", status: "working", queued: ["连续第一条纯文字补充", "连续第二条带图补充"] };
+  pushWs({ type: "sessions", machine_id: MID, sessions: [mainSession, agentSession] });
+  pushWs({ type: "delta", machine_id: MID, session_id: MAIN_SID, text: "Streaming after consecutive text+image sends...\n\nMore lines." });
+  await delay(260);
+
+  summary.G_consecutive_text_and_image_running = await stopSampler(page);
+  console.log("G (consecutive text + image while running):", JSON.stringify(summary.G_consecutive_text_and_image_running));
+  check(summary.G_consecutive_text_and_image_running.maxAbsAnchorDrift <= 1, `G anchor drifted ${summary.G_consecutive_text_and_image_running.maxAbsAnchorDrift}px`);
+  check(summary.G_consecutive_text_and_image_running.maxAbsScrollTopDrift <= 1, `G scrollTop drifted ${summary.G_consecutive_text_and_image_running.maxAbsScrollTopDrift}px`);
+  check(summary.G_consecutive_text_and_image_running.pillDroppedFrames === 0, `G JumpPill disappeared for ${summary.G_consecutive_text_and_image_running.pillDroppedFrames} frames`);
+  check(summary.G_consecutive_text_and_image_running.emptyFrames === 0, `G had ${summary.G_consecutive_text_and_image_running.emptyFrames} empty frames`);
+
+  // ── Scenario F: AGY history rotation (historyRewritten + re-ID'd rows) while unpinned ──
+  const anchorF = await pickVisibleAnchor(page);
+  assert.ok(anchorF && anchorF.gap > 800, `F setup failed: ${JSON.stringify(anchorF)}`);
+  await installSampler(page, anchorF.id);
+
+  await input.fill("触发 AGY history rotation 时仍不吸底");
+  await sendBtn.click();
+  await delay(140);
+  mainHistory = "h-main:revision:deadbeef:cut:1";
+  const rewrittenItems = mainItems.map((it) => ({ ...it, id: it.id.replace("Main-", "MainRev-") }));
+  const seqF = rewrittenItems.at(-1).seq + 1;
+  rewrittenItems.push({ id: `MainRev-send-${seqF}#0`, seq: seqF, ts: new Date().toISOString(), role: "user", kind: "text", text: "触发 AGY history rotation 时仍不吸底" });
+  mainItems = rewrittenItems;
+  pushWs({
+    type: "items",
+    machine_id: MID,
+    session_id: MAIN_SID,
+    history: mainHistory,
+    from_seq: 1,
+    to_seq: seqF,
+    has_more: false,
+    items: mainItems,
+  });
+  await delay(300);
+
+  summary.F_agy_history_rotation_unpinned = await stopSampler(page);
+  console.log("F (AGY history rotation while unpinned):", JSON.stringify(summary.F_agy_history_rotation_unpinned));
+  check(summary.F_agy_history_rotation_unpinned.maxAbsScrollTopDrift <= 1, `F scrollTop drifted ${summary.F_agy_history_rotation_unpinned.maxAbsScrollTopDrift}px on history rewrite`);
+  check(summary.F_agy_history_rotation_unpinned.minGap > 800, `F jumped toward bottom (minGap=${summary.F_agy_history_rotation_unpinned.minGap})`);
+  check(summary.F_agy_history_rotation_unpinned.pillDroppedFrames === 0, `F JumpPill disappeared for ${summary.F_agy_history_rotation_unpinned.pillDroppedFrames} frames`);
+  check(summary.F_agy_history_rotation_unpinned.emptyFrames === 0, `F had ${summary.F_agy_history_rotation_unpinned.emptyFrames} empty frames`);
+
+  mainSession = { ...mainSession, state: "idle", status: "idle", queued: [] };
+  pushWs({ type: "sessions", machine_id: MID, sessions: [mainSession, agentSession] });
+  pushWs({ type: "delta", machine_id: MID, session_id: MAIN_SID, text: "" });
+  await delay(150);
 
   // ── Scenario D: Click JumpPill -> returns to bottom cleanly, then pinned send still follows bottom ──
   if (await page.locator("[data-jump-pill]").isVisible()) {
