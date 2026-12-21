@@ -80,9 +80,15 @@ func (s *Service) pendingInteractionSessionsFor(machine string) []string {
 	}
 	seen := map[string]struct{}{}
 	for _, v := range s.fleet.activeCardViews() {
-		if !v.Claimed() && v.MachineID() == machine && v.SessionID() != "" {
-			seen[v.SessionID()] = struct{}{}
+		if v.Claimed() || v.MachineID() != machine || v.SessionID() == "" {
+			continue
 		}
+		// Non-blocking ask_user cards (wait: false / released) do not hold a live turn, so they must not
+		// suppress Node-side automatic idle/warm/pre-input compaction.
+		if v.Ix().AskedWithoutWaiting() {
+			continue
+		}
+		seen[v.SessionID()] = struct{}{}
 	}
 	out := make([]string, 0, len(seen))
 	for sid := range seen {
