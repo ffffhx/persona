@@ -13,14 +13,15 @@ import (
 // the chain budget and the error text. The node shell owns locks, the tool-search memory and the goroutine that runs
 // the chain; this value only decides which branch applies. Fields are private with accessors.
 type Verdict struct {
-	missing        bool // the failure is a model-route rejection
-	unavailable    bool // a switched chain hit a model the gateway does not serve
-	transient404   bool // a model that answered recently now reports missing: a passing gateway failure
-	deferScheduler bool // an ordinary service failure belongs to the manager's durable scheduler
-	ordinary       bool // the turn is replayable through the bounded recovery chain
-	toolSearch     bool // the endpoint refused tool search: one same-model restart with every tool
-	protectedStop  bool // a protected/execution-pinned conversation must not auto-switch
-	stop           bool // no recovery applies: the failure is the user's to see
+	missing                   bool // the failure is a model-route rejection
+	unavailable               bool // a switched chain hit a model the gateway does not serve
+	transient404              bool // a model that answered recently now reports missing: a passing gateway failure
+	transientGateway698020001 bool // transient Team Plan 698020001 Responses API error: seamless same-model backoff retry
+	deferScheduler            bool // an ordinary service failure belongs to the manager's durable scheduler
+	ordinary                  bool // the turn is replayable through the bounded recovery chain
+	toolSearch                bool // the endpoint refused tool search: one same-model restart with every tool
+	protectedStop             bool // a protected/execution-pinned conversation must not auto-switch
+	stop                      bool // no recovery applies: the failure is the user's to see
 }
 
 // Missing reports a model-route rejection.
@@ -31,6 +32,9 @@ func (v Verdict) Unavailable() bool { return v.unavailable }
 
 // Transient404 reports the recently-answered transient missing case.
 func (v Verdict) Transient404() bool { return v.transient404 }
+
+// TransientGateway698020001 reports a transient Team Plan 698020001 Responses API failure.
+func (v Verdict) TransientGateway698020001() bool { return v.transientGateway698020001 }
 
 // DeferScheduler reports the ordinary service-failure branch.
 func (v Verdict) DeferScheduler() bool { return v.deferScheduler }
@@ -56,14 +60,15 @@ func ClassifyFailure(failed, strict, executionProtected, switched, toolSearchFor
 	v.unavailable = v.missing && switched
 	v.transient404 = v.missing && !v.unavailable && replyModel != "" && !repliedAt.IsZero() &&
 		now.Sub(repliedAt) < answeredRecently
-	v.deferScheduler = failed && (!strict || modelretry.Permanent(result) || modelretry.LocalNetworkFailure(result)) &&
+	v.transientGateway698020001 = failed && TransientGateway698020001(result)
+	v.deferScheduler = failed && !v.transientGateway698020001 && (!strict || modelretry.Permanent(result) || modelretry.LocalNetworkFailure(result)) &&
 		(modelretry.Temporary(result) || modelretry.Permanent(result) || slices.Contains(kinds, ModelServiceFailure) ||
 			len(kinds) > 0 && kinds[0] == proto.TurnErrorTransient) &&
 		!SafeguardsRefusal(result) && !ModelRouteUnavailable(result) && !assistantwire.ToolSearchRefused(result) &&
 		Reason(result) != proto.ModelRecoveryReasonQuota
-	v.ordinary = v.unavailable || v.transient404 || Recoverable(failed, result, kinds)
+	v.ordinary = v.unavailable || v.transient404 || v.transientGateway698020001 || Recoverable(failed, result, kinds)
 	v.toolSearch = failed && agent == "claude" && !toolSearchForceOff && assistantwire.ToolSearchRefused(result)
-	v.protectedStop = !strict && !v.toolSearch && (executionProtected || protected)
+	v.protectedStop = !strict && !v.toolSearch && !v.transientGateway698020001 && (executionProtected || protected)
 	v.stop = !v.ordinary && !v.toolSearch
 	return v
 }

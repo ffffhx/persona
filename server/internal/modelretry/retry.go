@@ -3,6 +3,7 @@ package modelretry
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"math/rand/v2"
@@ -61,9 +62,50 @@ func containsMarker(text string, markers []string) bool {
 	return false
 }
 
+// TransientCodexGateway698020001 recognizes ByteDance Team Plan's transient
+// Responses API failure payload:
+//   {"error":{"code":"698020001","message":"GPT Responses API request failed","type":"invalid_request_error"}}
+// Even though the gateway returns HTTP 400 with type "invalid_request_error",
+// error code 698020001 is emitted transiently and succeeds on retry. Other HTTP
+// 400 / invalid_request_error codes remain permanent and fail fast.
+func TransientCodexGateway698020001(text string) bool {
+	if !strings.Contains(text, "698020001") {
+		return false
+	}
+	s := strings.TrimSpace(text)
+	for i := 0; i < len(s); i++ {
+		if s[i] != '{' {
+			continue
+		}
+		var env struct {
+			Error *struct {
+				Code any `json:"code"`
+			} `json:"error"`
+		}
+		dec := json.NewDecoder(strings.NewReader(s[i:]))
+		dec.UseNumber()
+		if err := dec.Decode(&env); err == nil && env.Error != nil && env.Error.Code != nil {
+			switch v := env.Error.Code.(type) {
+			case string:
+				if strings.TrimSpace(v) == "698020001" {
+					return true
+				}
+			case json.Number:
+				if strings.TrimSpace(v.String()) == "698020001" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // Temporary requires positive evidence of a recoverable failure. Permanent
 // evidence wins even when an error also quotes an upstream temporary failure.
 func Temporary(text string) bool {
+	if TransientCodexGateway698020001(text) {
+		return true
+	}
 	return !Permanent(text) && (AccountExhausted(text) || LocalNetworkFailure(text) || RateLimited(text) || upstreamFailure(text) ||
 		gatewayFailure(text) || containsMarker(text, transientNetworkWords))
 }
@@ -232,6 +274,9 @@ func GatewayOrUpstreamFailure(text string) bool {
 
 // Permanent recognizes explicit evidence that continuation cannot fix.
 func Permanent(text string) bool {
+	if TransientCodexGateway698020001(text) {
+		return false
+	}
 	return hasStatusCode(text, permanentStatusCodes) || containsMarker(text, assistantwire.AuthErrorWords) ||
 		assistantwire.InlineMediaBudgetErrorText(text) || containsMarker(text, permanentWords)
 }

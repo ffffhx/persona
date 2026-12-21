@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -33,7 +34,11 @@ func CodexTurnErrorRecovery(raw json.RawMessage) (text, kind string, modelServic
 	}
 	var plain string
 	if json.Unmarshal(raw, &plain) == nil { // an error that is just its message
-		return firstText(plain), "", false
+		text = firstText(plain)
+		if modelretry.TransientCodexGateway698020001(text) {
+			return text, proto.TurnErrorTransient, true
+		}
+		return text, "", false
 	}
 	var e struct {
 		Message string          `json:"message"`
@@ -47,8 +52,12 @@ func CodexTurnErrorRecovery(raw json.RawMessage) (text, kind string, modelServic
 	if len(info) == 0 || string(info) == "null" {
 		info = e.Camel
 	}
+	text = firstText(e.Message)
+	if modelretry.TransientCodexGateway698020001(text) {
+		return text, proto.TurnErrorTransient, true
+	}
 	kind, modelService = codexErrorKind(info)
-	return firstText(e.Message), kind, modelService
+	return text, kind, modelService
 }
 
 func firstText(s string) string {

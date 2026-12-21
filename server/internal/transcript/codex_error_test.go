@@ -39,11 +39,29 @@ func TestCodexTurnError(t *testing.T) {
 		{"no message", `{"codex_error_info":"server_overloaded"}`, CodexTurnFailed, proto.TurnErrorTransient},
 		{"just a message", `"boom"`, "boom", ""},
 		{"not an object", `[1]`, CodexTurnFailed, ""},
+		{"Team Plan transient 698020001 with other info",
+			`{"message":"{\"error\":{\"code\":\"698020001\",\"message\":\"GPT Responses API request failed\",\"type\":\"invalid_request_error\"}}","codex_error_info":"other"}`,
+			`{"error":{"code":"698020001","message":"GPT Responses API request failed","type":"invalid_request_error"}}`,
+			proto.TurnErrorTransient},
+		{"Team Plan transient 698020001 with HTTP 400 info",
+			`{"message":"{\"error\":{\"code\":\"698020001\",\"message\":\"GPT Responses API request failed\",\"type\":\"invalid_request_error\"}}","codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":400}}}`,
+			`{"error":{"code":"698020001","message":"GPT Responses API request failed","type":"invalid_request_error"}}`,
+			proto.TurnErrorTransient},
+		{"non-698020001 HTTP 400 remains user error",
+			`{"message":"{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"too long\",\"type\":\"invalid_request_error\"}}","codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":400}}}`,
+			`{"error":{"code":"context_length_exceeded","message":"too long","type":"invalid_request_error"}}`,
+			proto.TurnErrorUser},
 	} {
 		text, kind := CodexTurnError(json.RawMessage(tc.raw))
 		if text != tc.text || kind != tc.kind {
 			t.Errorf("%s: CodexTurnError(%s) = %q, %q; want %q, %q", tc.name, tc.raw, text, kind, tc.text, tc.kind)
 		}
+	}
+	if _, kind, ms := CodexTurnErrorRecovery(json.RawMessage(`{"message":"{\"error\":{\"code\":\"698020001\",\"message\":\"GPT Responses API request failed\",\"type\":\"invalid_request_error\"}}","codex_error_info":"other"}`)); kind != proto.TurnErrorTransient || !ms {
+		t.Fatalf("698020001 recovery classification = (%q, %v), want (%q, true)", kind, ms, proto.TurnErrorTransient)
+	}
+	if _, kind, ms := CodexTurnErrorRecovery(json.RawMessage(`{"message":"{\"error\":{\"code\":\"698020002\",\"message\":\"bad request\",\"type\":\"invalid_request_error\"}}","codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":400}}}`)); kind != proto.TurnErrorUser || ms {
+		t.Fatalf("non-698020001 400 recovery classification = (%q, %v), want (%q, false)", kind, ms, proto.TurnErrorUser)
 	}
 }
 

@@ -25,3 +25,14 @@ func ToolSearchRetry(spent *bool) bool {
 	*spent = true
 	return true
 }
+
+// TransientGateway698020001Retry reserves one bounded same-model retry for
+// transient 698020001 Responses API failures. It returns the 1-based retry
+// attempt and true while under limit, or the spent count and false once capped.
+func TransientGateway698020001Retry(used *int, limit int) (int, bool) {
+	if limit <= 0 || *used >= limit {
+		return *used, false
+	}
+	*used++
+	return *used, true
+}

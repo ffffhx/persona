@@ -37,6 +37,13 @@ func SafeguardsRefusal(result string) bool {
 		strings.Contains(t, "can't help with this") && strings.Contains(t, "start a new session to continue")
 }
 
+// TransientGateway698020001 reports whether the error is ByteDance Team Plan's
+// transient 698020001 Responses API failure, which arrives as HTTP 400
+// invalid_request_error but succeeds on bounded backoff retry.
+func TransientGateway698020001(result string) bool {
+	return modelretry.TransientCodexGateway698020001(result)
+}
+
 // RecoverableError is deliberately narrower than the Agents' transient-continuation rule. Only the failure classes in
 // #3204 replay a request: an upstream safeguards refusal, throttling, or a 5xx. In particular, the hub's own 400s,
 // authentication, model routing, usage limits and over-context requests remain the user's to fix. limitWords: the
@@ -47,8 +54,8 @@ func RecoverableError(failed bool, result string, limitWords bool) bool {
 		return false
 	}
 	t := strings.ToLower(strings.TrimSpace(result))
-	if SafeguardsRefusal(t) {
-		return true // the provider's transient refusal may itself be an HTTP 400 (#3204)
+	if SafeguardsRefusal(t) || TransientGateway698020001(result) {
+		return true // the provider's transient refusal or 698020001 gateway error may itself be an HTTP 400
 	}
 	if limitWords && (strings.Contains(t, "usage limit") || strings.Contains(t, "usage_limit") || strings.Contains(t, "account_quota_exhausted")) {
 		return false // no record to say otherwise: a subscription reset is not an ordinary 429 retry
@@ -99,7 +106,7 @@ func Recoverable(failed bool, result string, kinds []string) bool {
 		case proto.TurnErrorUsageLimit:
 			return false
 		case proto.TurnErrorUser:
-			if !SafeguardsRefusal(result) {
+			if !SafeguardsRefusal(result) && !TransientGateway698020001(result) {
 				return false
 			}
 		}

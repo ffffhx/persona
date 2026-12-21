@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -38,7 +39,22 @@ type assistantTurnRecovery struct {
 	// toolSearchRetried: the turn was resent once in a new process with every tool loaded after its endpoint refused
 	// tool search (#10365). Its own budget: the same-model and next-model ones stay as they were.
 	toolSearchRetried bool
+	// gateway698020001Retries counts bounded same-model retries spent on transient Team Plan 698020001 Responses API
+	// errors; backoffCancel/backoffGen abort an active backoff sleep immediately on user cancellation without racing
+	// a subsequent retry attempt.
+	gateway698020001Retries int
+	backoffCancel           context.CancelFunc
+	backoffGen              uint64
 }
+
+var (
+	// Transient 698020001 backoff retry policy: 8 retries (9 total attempts, within 8-10 attempts) with jittered
+	// exponential backoff (500ms -> 8s cap). Package vars allow deterministic fast unit tests.
+	codex698020001MaxRetries     = 8
+	codex698020001BaseDelay      = 500 * time.Millisecond
+	codex698020001MaxDelay       = 8 * time.Second
+	assistantRecoveryBackoffWait = modelretry.Wait
+)
 
 // recoveryReg is the AttachWithTransport table shared by every generation and keeper (#33387); callers hold n.mu and compound sections also take registry.mu (n->reg).
 func (n *Node) recoveryReg() *assistantrecovery.Registry[*assistantTurnRecovery] {
@@ -282,13 +298,20 @@ func (n *Node) cancelAssistantRecovery(id string) {
 	r := reg.Lookup(id)
 	held := r != nil && (r.running || r.pending != nil)
 	p := n.processes.Session(id)
+	var cancelBackoff context.CancelFunc
 	if r != nil && p != nil {
 		p.mu.Lock()
 		p.turnRecovery = r // cancellation of the map entry does not rewrite this process's busy turn
 		p.mu.Unlock()
 	}
+	if r != nil {
+		cancelBackoff, r.backoffCancel = r.backoffCancel, nil
+	}
 	reg.Delete(id)
 	n.mu.Unlock()
+	if cancelBackoff != nil {
+		cancelBackoff()
+	}
 	if held && p != nil {
 		p.mu.Lock()
 		p.busy = false
@@ -481,6 +504,47 @@ func (n *Node) recoverAssistantResultFor(p *assistantProc, expected *assistantTu
 	if !ordinary { // a refusal again, its one retry spent: the user's to see
 		n.mu.Unlock()
 		return false
+	}
+	if v.TransientGateway698020001() {
+		attempt, ok := assistantrecovery.TransientGateway698020001Retry(&r.gateway698020001Retries, codex698020001MaxRetries)
+		if !ok {
+			n.mu.Unlock()
+			return false
+		}
+		delay := modelretry.DelayWithHint(codex698020001BaseDelay, codex698020001BaseDelay/2, codex698020001MaxDelay, attempt-1, 0, true)
+		backoffCtx, backoffCancel := context.WithCancel(context.Background())
+		r.backoffGen++
+		gen := r.backoffGen
+		r.backoffCancel = backoffCancel
+		r.lastResult = result
+		r.running = true
+		done := make(chan struct{})
+		setTurnRecoveryDone(reg, r, done)
+		n.mu.Unlock()
+
+		p.mu.Lock()
+		p.busy = true
+		p.mu.Unlock()
+		n.logger.Printf("assistant %s: transient 698020001 gateway error; retrying attempt %d/%d in %v",
+			short(p.id), attempt, codex698020001MaxRetries, delay.Round(time.Millisecond))
+		go func() {
+			defer func() {
+				clearTurnRecoveryDone(reg, r, done)
+				close(done)
+			}()
+			waited := assistantRecoveryBackoffWait(backoffCtx, delay)
+			backoffCancel()
+			n.mu.Lock()
+			if r.backoffGen == gen {
+				r.backoffCancel = nil
+			}
+			n.mu.Unlock()
+			if !waited {
+				return
+			}
+			n.runAssistantRecovery(p, r, launcher, cwd, execution, current, true)
+		}()
+		return true
 	}
 	if unavailable {
 		n.noteUnavailable(launcher, key)
