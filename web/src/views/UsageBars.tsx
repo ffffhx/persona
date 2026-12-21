@@ -4,10 +4,10 @@
 // refresh with continuous spinner, company-funded launcher badges, and probe/missed-sleep diagnostics (auto-clearing
 // once a newer successful sample arrives) — without a redundant click popover.
 // Collapsed rail ("compact" / "icon") variants retain the compact trigger + UsagePopover for narrow spaces.
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { formatDate, t as tr } from "../i18n";
 import { markId } from "../lib/agent-kind";
-import { useSidebarUsageMode, useUsageAlertAt } from "../lib/sidebar-usage";
+import { setSidebarUsageCollapsed, useSidebarUsageCollapsed, useSidebarUsageMode, useUsageAlertAt } from "../lib/sidebar-usage";
 import {
   canonicalUsageProvider,
   classicBalanceTone,
@@ -206,6 +206,8 @@ export function UsageBars({
   const tick = useNow(30_000, fixedNow === undefined);
   const now = fixedNow ?? tick;
   const [open, setOpen] = useState(false);
+  const collapsed = useSidebarUsageCollapsed();
+  const bodyId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
   useEscapeClose(open, () => setOpen(false));
   const pinnedIds = usePinnedUsageAccounts();
@@ -440,17 +442,22 @@ export function UsageBars({
 
   const refreshing = refreshState.status === "running";
   const refreshedClock = refreshState.at ? formatDate(refreshState.at, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : "";
+  const toggleLabel = collapsed ? tr("usage.card_expand") : tr("usage.card_collapse");
 
   return (
     <div
       className="relative shrink-0 px-2.5 pb-2 pt-1"
       data-usage-bars
       data-usage-variant="classic"
+      data-usage-collapsed={collapsed ? "true" : "false"}
       data-ui-placement="core/navigation.sidebar-usage"
     >
       <div
         title={tr("usage.title")}
-        className="flex max-h-[45vh] w-full flex-col gap-1.5 overflow-y-auto rounded-control bg-surface px-2.5 py-2 text-left shadow-hairline"
+        className={cx(
+          "flex w-full flex-col rounded-control bg-surface px-2.5 text-left shadow-hairline",
+          collapsed ? "py-1.5" : "max-h-[45vh] gap-1.5 overflow-y-auto py-2",
+        )}
       >
         <div className="flex items-center gap-1.5">
           <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-ink-3">{tr("usage.title")}</span>
@@ -477,116 +484,138 @@ export function UsageBars({
             {refreshing ? <Spinner size={12} /> : <Icon name="rotate-cw" size={11} stroke={2.1} aria-hidden="true" />}
             <span>{refreshing ? tr("usage.refresh_loading") : tr("usage.refresh_now")}</span>
           </button>
+          <button
+            type="button"
+            data-testid="usage-card-toggle"
+            aria-expanded={!collapsed}
+            aria-controls={!collapsed ? bodyId : undefined}
+            aria-label={toggleLabel}
+            title={toggleLabel}
+            onClick={() => setSidebarUsageCollapsed(!collapsed)}
+            className="touch-hit inline-flex size-5 shrink-0 items-center justify-center rounded-control text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+          >
+            <Icon
+              name="chevron"
+              size={12}
+              stroke={2.1}
+              aria-hidden="true"
+              className={cx("transition-transform duration-150", collapsed && "rotate-180")}
+            />
+          </button>
         </div>
 
-        {visibleAccounts.map((a, i) => {
-          const from = sourceNames(a);
-          const status = probeHelpers ? probeHelpers.probeText(a, now) : basicAccountStatus(a);
-          const title = [from.length ? tr("usage.sources_title", { sources: from.join(" · ") }) : "", a.stale ? tr("usage.stale_title") : ""].filter(Boolean).join(" · ");
-          const rowClass = cx("flex flex-col gap-1", i > 0 && "border-t border-line pt-1.5", a.stale && "opacity-60");
-          const statusEl = status ? (
-            <small data-usage-probe={a.id} className={cx("block text-[10.5px] leading-tight text-ink-3", !a.stale && !a.probe?.reason && !a.problem && "truncate")}>
-              {status}
-            </small>
-          ) : null;
+        {!collapsed && (
+          <div id={bodyId} data-usage-card-body className="flex shrink-0 flex-col gap-1.5">
+            {visibleAccounts.map((a, i) => {
+              const from = sourceNames(a);
+              const status = probeHelpers ? probeHelpers.probeText(a, now) : basicAccountStatus(a);
+              const title = [from.length ? tr("usage.sources_title", { sources: from.join(" · ") }) : "", a.stale ? tr("usage.stale_title") : ""].filter(Boolean).join(" · ");
+              const rowClass = cx("flex flex-col gap-1", i > 0 && "border-t border-line pt-1.5", a.stale && "opacity-60");
+              const statusEl = status ? (
+                <small data-usage-probe={a.id} className={cx("block text-[10.5px] leading-tight text-ink-3", !a.stale && !a.probe?.reason && !a.problem && "truncate")}>
+                  {status}
+                </small>
+              ) : null;
 
-          if (!a.windows.length && isBalanceAccount(a)) {
-            const amount = a.balance ? formatClassicBalance(a.balance) : "—";
-            const available = a.balance ? a.balance.available !== false && Boolean((a.balance.amount || a.balance.total || "").trim()) : false;
-            const tone: RemainingTone = a.balance ? classicBalanceTone(a.balance) : "red";
-            return (
-              <div key={a.id} data-usage-balance={a.id} data-usage-item="balance" className={rowClass} title={title || undefined}>
-                <div className="flex items-center gap-1.5">
-                  <span aria-hidden className={cx("h-2 w-2 shrink-0 rounded-full", TONE_BG[tone])} />
-                  <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-ink">{a.name}</span>
-                  <span className={cx("shrink-0 text-[11.5px] font-medium tabular-nums", TONE_TEXT[tone])}>
-                    {available ? tr("usage.balance_remaining", { amount }) : tr("usage.balance_unavailable")}
+              if (!a.windows.length && isBalanceAccount(a)) {
+                const amount = a.balance ? formatClassicBalance(a.balance) : "—";
+                const available = a.balance ? a.balance.available !== false && Boolean((a.balance.amount || a.balance.total || "").trim()) : false;
+                const tone: RemainingTone = a.balance ? classicBalanceTone(a.balance) : "red";
+                return (
+                  <div key={a.id} data-usage-balance={a.id} data-usage-item="balance" className={rowClass} title={title || undefined}>
+                    <div className="flex items-center gap-1.5">
+                      <span aria-hidden className={cx("h-2 w-2 shrink-0 rounded-full", TONE_BG[tone])} />
+                      <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-ink">{a.name}</span>
+                      <span className={cx("shrink-0 text-[11.5px] font-medium tabular-nums", TONE_TEXT[tone])}>
+                        {available ? tr("usage.balance_remaining", { amount }) : tr("usage.balance_unavailable")}
+                      </span>
+                    </div>
+                    {statusEl}
+                  </div>
+                );
+              }
+
+              const wins = sidebarWindows(a);
+              const dotClass = wins.length
+                ? TONE_BG[classicRemainingTone(Math.min(...wins.map((w) => remainingPercent(w.used_percent))))]
+                : emptyWindowDotClass(a);
+
+              return (
+                <div
+                  key={a.id}
+                  data-usage-account={a.id}
+                  data-usage-notice-strip={wins.length === 0 && Boolean(a.notice?.trim() || a.headline?.trim()) ? a.id : undefined}
+                  data-usage-item="quota"
+                  className={rowClass}
+                  title={title || undefined}
+                >
+                  <div className="flex items-center gap-1.5">
+                    <span aria-hidden className={cx("h-2 w-2 shrink-0 rounded-full", dotClass)} />
+                    <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium leading-tight text-ink">{a.name}</span>
+                  </div>
+                  {statusEl}
+                  {wins.length > 0 && (
+                    <div className="flex flex-col gap-1">
+                      {wins.map((w) => {
+                        const rem = remainingPercent(w.used_percent);
+                        const tone = classicRemainingTone(rem);
+                        const reset = resetLabel(w.resets_at, now);
+                        const label = w.model
+                          ? tr("usage.window_model_remaining_label", { name: a.name, window: w.label, model: w.model, percent: shown(rem) })
+                          : tr("usage.window_remaining_label", { name: a.name, window: w.label, percent: shown(rem) });
+                        const detail = (probeHelpers ? probeHelpers.windowProbeText(a, w, now) : "") || w.note?.trim() || "";
+                        const windowText = w.title?.trim() || (w.model ? `${w.label} · ${w.model}` : w.label);
+                        return (
+                          <div key={windowKey(w)} data-usage-window={w.label} data-usage-model={w.model || undefined} className="flex flex-col gap-0.5">
+                            <div className="flex items-baseline gap-1.5 text-[11px] leading-tight">
+                              <span className="min-w-0 truncate font-mono text-[10.5px] text-ink-3" title={windowText}>
+                                {windowText}
+                              </span>
+                              <span className={cx("shrink-0 font-medium tabular-nums", TONE_TEXT[tone])}>
+                                {tr("usage.left_short", { percent: shown(rem) })}
+                              </span>
+                              {reset && <span className="ml-auto shrink-0 text-right text-[10.5px] tabular-nums text-ink-3">{reset}</span>}
+                            </div>
+                            {detail && <small className="block text-[10.5px] leading-tight text-ink-3">{detail}</small>}
+                            <Meter used={w.used_percent} label={label} />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {company.map((entry, i) => (
+              <div
+                key={`c:${entry.id}`}
+                data-usage-company={entry.id}
+                className={cx("flex items-center gap-1.5", (visibleAccounts.length > 0 || i > 0) && "border-t border-line pt-1.5")}
+                title={entry.note || undefined}
+              >
+                <span aria-hidden className="h-2 w-2 shrink-0 rounded-full bg-accent" />
+                <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-ink">{entry.id}</span>
+                {entry.badge && (
+                  <span className="shrink-0 rounded-full px-1.5 py-0.5 text-[10.5px] font-medium text-accent-ink" style={COMPANY_BADGE_STYLE}>
+                    {entry.badge}
                   </span>
-                </div>
-                {statusEl}
+                )}
               </div>
-            );
-          }
+            ))}
 
-          const wins = sidebarWindows(a);
-          const dotClass = wins.length
-            ? TONE_BG[classicRemainingTone(Math.min(...wins.map((w) => remainingPercent(w.used_percent))))]
-            : emptyWindowDotClass(a);
-
-          return (
-            <div
-              key={a.id}
-              data-usage-account={a.id}
-              data-usage-notice-strip={wins.length === 0 && Boolean(a.notice?.trim() || a.headline?.trim()) ? a.id : undefined}
-              data-usage-item="quota"
-              className={rowClass}
-              title={title || undefined}
-            >
-              <div className="flex items-center gap-1.5">
-                <span aria-hidden className={cx("h-2 w-2 shrink-0 rounded-full", dotClass)} />
-                <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium leading-tight text-ink">{a.name}</span>
+            {showUnconnected && unconnected.slice(0, 4).map((p, i) => (
+              <div
+                key={`_${p.id}`}
+                data-usage-unconnected={p.id}
+                className={cx("flex items-baseline gap-2 text-xs text-ink-3", i > 0 && "border-t border-line pt-1.5")}
+              >
+                <span className="min-w-0 flex-1 truncate">{p.title}</span>
+                <span className="shrink-0">{tr("usage.not_connected")}</span>
               </div>
-              {statusEl}
-              {wins.length > 0 && (
-                <div className="flex flex-col gap-1">
-                  {wins.map((w) => {
-                    const rem = remainingPercent(w.used_percent);
-                    const tone = classicRemainingTone(rem);
-                    const reset = resetLabel(w.resets_at, now);
-                    const label = w.model
-                      ? tr("usage.window_model_remaining_label", { name: a.name, window: w.label, model: w.model, percent: shown(rem) })
-                      : tr("usage.window_remaining_label", { name: a.name, window: w.label, percent: shown(rem) });
-                    const detail = (probeHelpers ? probeHelpers.windowProbeText(a, w, now) : "") || w.note?.trim() || "";
-                    const windowText = w.title?.trim() || (w.model ? `${w.label} · ${w.model}` : w.label);
-                    return (
-                      <div key={windowKey(w)} data-usage-window={w.label} data-usage-model={w.model || undefined} className="flex flex-col gap-0.5">
-                        <div className="flex items-baseline gap-1.5 text-[11px] leading-tight">
-                          <span className="min-w-0 truncate font-mono text-[10.5px] text-ink-3" title={windowText}>
-                            {windowText}
-                          </span>
-                          <span className={cx("shrink-0 font-medium tabular-nums", TONE_TEXT[tone])}>
-                            {tr("usage.left_short", { percent: shown(rem) })}
-                          </span>
-                          {reset && <span className="ml-auto shrink-0 text-right text-[10.5px] tabular-nums text-ink-3">{reset}</span>}
-                        </div>
-                        {detail && <small className="block text-[10.5px] leading-tight text-ink-3">{detail}</small>}
-                        <Meter used={w.used_percent} label={label} />
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          );
-        })}
-
-        {company.map((entry, i) => (
-          <div
-            key={`c:${entry.id}`}
-            data-usage-company={entry.id}
-            className={cx("flex items-center gap-1.5", (visibleAccounts.length > 0 || i > 0) && "border-t border-line pt-1.5")}
-            title={entry.note || undefined}
-          >
-            <span aria-hidden className="h-2 w-2 shrink-0 rounded-full bg-accent" />
-            <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-ink">{entry.id}</span>
-            {entry.badge && (
-              <span className="shrink-0 rounded-full px-1.5 py-0.5 text-[10.5px] font-medium text-accent-ink" style={COMPANY_BADGE_STYLE}>
-                {entry.badge}
-              </span>
-            )}
+            ))}
           </div>
-        ))}
-
-        {showUnconnected && unconnected.slice(0, 4).map((p, i) => (
-          <div
-            key={`_${p.id}`}
-            data-usage-unconnected={p.id}
-            className={cx("flex items-baseline gap-2 text-xs text-ink-3", i > 0 && "border-t border-line pt-1.5")}
-          >
-            <span className="min-w-0 flex-1 truncate">{p.title}</span>
-            <span className="shrink-0">{tr("usage.not_connected")}</span>
-          </div>
-        ))}
+        )}
       </div>
     </div>
   );

@@ -116,6 +116,8 @@
   "refresh_partial": "Some quotas couldn’t be updated.",
   "refresh_error": "Couldn't refresh. Showing the last numbers.",
   "refresh_error_no_quota": "Couldn't refresh.",
+  "card_collapse": "Collapse subscription limits",
+  "card_expand": "Expand subscription limits",
   "details_unavailable": "Account details aren't available. Usage is still shown.",
   "view_in_resources": "View in Resources",
   "use_active": "In use on {machines}",

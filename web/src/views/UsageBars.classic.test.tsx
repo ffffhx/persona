@@ -10,7 +10,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../i18n";
-import { sidebarUsageMode } from "../lib/sidebar-usage";
+import { SIDEBAR_USAGE_COLLAPSED_KEY, sidebarUsageCollapsed, sidebarUsageMode } from "../lib/sidebar-usage";
 import { classicRemainingTone, type UsageAccount } from "../lib/usage-windows";
 import { UsageBars } from "./UsageBars";
 import { probeText } from "./UsageProbeText";
@@ -193,5 +193,146 @@ describe("classic sidebar always-on horizontal quota card", () => {
     };
     const textAfterRecovery = probeText(recovered, NOW);
     expect(textAfterRecovery).not.toContain("机器睡眠中");
+  });
+
+  it("toggles collapse/expand with accessible labels, persists to localStorage, and keeps refresh independent", async () => {
+    const onRefresh = vi.fn(async () => {});
+    const accounts: UsageAccount[] = [
+      {
+        id: "agy-pro",
+        provider: "antigravity",
+        name: "Antigravity",
+        sampled_at: iso(-60_000),
+        windows: [{ label: "5h", window_minutes: 300, used_percent: 20, model: "Gemini 3.1 Pro", resets_at: iso(2 * H) }],
+      },
+      {
+        id: "deepseek",
+        provider: "deepseek",
+        name: "DeepSeek",
+        sampled_at: iso(-60_000),
+        windows: [],
+        balance: { amount: "66.37", currency: "CNY" },
+      },
+    ];
+    const company: CompanyQuotaEntry[] = [{ id: "cc-byted", badge: t("usage.company_badge") }];
+
+    act(() => {
+      root.render(<UsageBars accounts={accounts} company={company} now={NOW} onRefresh={onRefresh} />);
+    });
+
+    // Default expanded: toggle button exposes aria-expanded="true" & aria-controls, localStorage stays clean.
+    const toggle = () => host.querySelector<HTMLButtonElement>('[data-testid="usage-card-toggle"]')!;
+    const refresh = () => host.querySelector<HTMLButtonElement>('[data-testid="usage-card-refresh"]')!;
+    const card = () => host.querySelector<HTMLElement>('[data-usage-variant="classic"]')!;
+
+    expect(sidebarUsageCollapsed()).toBe(false);
+    expect(localStorage.getItem(SIDEBAR_USAGE_COLLAPSED_KEY)).toBeNull();
+    expect(card().getAttribute("data-usage-collapsed")).toBe("false");
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    expect(toggle().getAttribute("aria-label")).toBe(t("usage.card_collapse"));
+    const bodyId = toggle().getAttribute("aria-controls");
+    expect(bodyId).toBeTruthy();
+    const bodyEl = document.getElementById(bodyId!);
+    expect(bodyEl).not.toBeNull();
+    expect(bodyEl?.hasAttribute("data-usage-card-body")).toBe(true);
+    expect(host.querySelector('[data-usage-account="agy-pro"]')).not.toBeNull();
+
+    // Clicking "立即刷新" while expanded must NOT collapse the card.
+    await act(async () => {
+      refresh().click();
+      await Promise.resolve();
+    });
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector('[data-usage-refresh-status="success"]')).not.toBeNull();
+    expect(host.querySelector('[data-usage-account="agy-pro"]')).not.toBeNull();
+
+    // Clicking collapse hides the body rows while keeping title, refresh status, refresh button, and toggle button.
+    act(() => {
+      toggle().click();
+    });
+    expect(sidebarUsageCollapsed()).toBe(true);
+    expect(localStorage.getItem(SIDEBAR_USAGE_COLLAPSED_KEY)).toBe("1");
+    expect(card().getAttribute("data-usage-collapsed")).toBe("true");
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    expect(toggle().getAttribute("aria-label")).toBe(t("usage.card_expand"));
+    expect(toggle().getAttribute("aria-controls")).toBeNull();
+    expect(host.querySelector("[data-usage-card-body]")).toBeNull();
+    expect(host.querySelector("[data-usage-account]")).toBeNull();
+    expect(host.querySelector("[data-usage-balance]")).toBeNull();
+    expect(host.querySelector("[data-usage-company]")).toBeNull();
+    expect(card().textContent).toContain(t("usage.title"));
+    expect(host.querySelector('[data-usage-refresh-status="success"]')).not.toBeNull();
+
+    // Clicking "立即刷新" while collapsed must NOT expand the card.
+    await act(async () => {
+      refresh().click();
+      await Promise.resolve();
+    });
+    expect(onRefresh).toHaveBeenCalledTimes(2);
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector("[data-usage-card-body]")).toBeNull();
+
+    // Remounting (simulating page reload) remembers the collapsed state from localStorage.
+    act(() => root.unmount());
+    root = createRoot(host);
+    act(() => {
+      root.render(<UsageBars accounts={accounts} company={company} now={NOW} onRefresh={onRefresh} />);
+    });
+    expect(card().getAttribute("data-usage-collapsed")).toBe("true");
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector("[data-usage-card-body]")).toBeNull();
+
+    // Expanding restores the full classic card and clears the persisted flag back to default.
+    act(() => {
+      toggle().click();
+    });
+    expect(sidebarUsageCollapsed()).toBe(false);
+    expect(localStorage.getItem(SIDEBAR_USAGE_COLLAPSED_KEY)).toBeNull();
+    expect(card().getAttribute("data-usage-collapsed")).toBe("false");
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector('[data-usage-account="agy-pro"]')).not.toBeNull();
+    expect(host.querySelector('[data-usage-balance="deepseek"]')).not.toBeNull();
+    expect(host.querySelector('[data-usage-company="cc-byted"]')).not.toBeNull();
+  });
+
+  it("synchronizes collapse state across multiple mounted sidebar instances and localizes toggle labels", async () => {
+    const accounts: UsageAccount[] = [{
+      id: "codex-sync",
+      provider: "codex",
+      name: "Codex Plus",
+      sampled_at: iso(-60_000),
+      windows: [{ label: "5h", window_minutes: 300, used_percent: 30, resets_at: iso(2 * H) }],
+    }];
+
+    for (const [lang, collapseLabel, expandLabel] of [
+      ["zh-Hans", "收起订阅额度", "展开订阅额度"],
+      ["en", "Collapse subscription limits", "Expand subscription limits"],
+      ["ja", "利用上限を折りたたむ", "利用上限を展開"],
+    ] as const) {
+      await initI18n(lang);
+      act(() => {
+        root.render(
+          <>
+            <div data-desktop-sidebar><UsageBars accounts={accounts} now={NOW} /></div>
+            <div data-mobile-drawer><UsageBars accounts={accounts} now={NOW} /></div>
+          </>,
+        );
+      });
+      const desktopToggle = host.querySelector<HTMLButtonElement>('[data-desktop-sidebar] [data-testid="usage-card-toggle"]')!;
+      const drawerToggle = host.querySelector<HTMLButtonElement>('[data-mobile-drawer] [data-testid="usage-card-toggle"]')!;
+      expect(desktopToggle.getAttribute("aria-label")).toBe(collapseLabel);
+      expect(drawerToggle.getAttribute("aria-label")).toBe(collapseLabel);
+
+      act(() => desktopToggle.click());
+      expect(desktopToggle.getAttribute("aria-expanded")).toBe("false");
+      expect(drawerToggle.getAttribute("aria-expanded")).toBe("false");
+      expect(drawerToggle.getAttribute("aria-label")).toBe(expandLabel);
+
+      act(() => drawerToggle.click());
+      expect(desktopToggle.getAttribute("aria-expanded")).toBe("true");
+      expect(drawerToggle.getAttribute("aria-expanded")).toBe("true");
+    }
+    await initI18n("zh-Hans");
   });
 });

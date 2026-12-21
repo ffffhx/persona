@@ -533,6 +533,8 @@
   "ui-searchfield",
   "usage.balance_remaining",
   "usage.balance_unavailable",
+  "usage.card_collapse",
+  "usage.card_expand",
   "usage.codex_local_reading",
   "usage.company_badge",
   "usage.days",
