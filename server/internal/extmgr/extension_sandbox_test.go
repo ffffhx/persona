@@ -664,3 +664,96 @@ func TestSetSandboxPersistFailureKeepsMemoryConsistent(t *testing.T) {
 		t.Fatalf("failed setSandbox(null) mutated sandbox state: %+v", st)
 	}
 }
+
+func TestConnectorSandboxMountsDraftMediaReadOnly(t *testing.T) {
+	mediaDir := filepath.Join(t.TempDir(), "persona-draft-media")
+	if err := os.MkdirAll(mediaDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	realMediaDir, err := filepath.EvalSymlinks(mediaDir)
+	if err != nil {
+		realMediaDir = mediaDir
+	}
+
+	origProbe := sandboxProbe
+	origDraftDir := draftMediaDirForSandbox
+	t.Cleanup(func() {
+		sandboxProbe = origProbe
+		draftMediaDirForSandbox = origDraftDir
+	})
+	sandboxProbe = func() sandbox.Support {
+		if runtime.GOOS == "darwin" {
+			return sandbox.Support{OS: "darwin", SandboxExec: true}
+		}
+		return sandbox.Support{OS: "linux", Bwrap: "/usr/bin/bwrap"}
+	}
+	draftMediaDirForSandbox = func() (string, error) { return realMediaDir, nil }
+
+	h, _ := extensionTestHub(t)
+	h.extensions.sandboxes.noDefault = false
+	ps := h.extensions
+
+	// A connector extension with write actions (like larkx) gets the staged draft media dir mounted read-only.
+	connExt := &extension.Extension{
+		Dir: t.TempDir(),
+		Record: extension.Record{
+			ID:     "larkx",
+			Source: extension.SourceInstalled,
+		},
+		Manifest: &extension.Manifest{
+			ID:      "larkx",
+			Runtime: &extension.Runtime{Command: extension.Command{Path: "bin/larkx"}, HTTP: true},
+			Contributes: map[string]json.RawMessage{
+				"connectors": json.RawMessage(`[{"id":"larkx","name":"Feishu","capabilities":["tools","actions"]}]`),
+			},
+		},
+	}
+	if !connectorNeedsDraftMedia(connExt.Manifest) {
+		t.Fatal("connector with actions capability must need draft media")
+	}
+	connSpec := &host.Spec{HTTP: true}
+	if err := ps.confine(context.Background(), connExt, &hubExtension{}, connSpec); err != nil {
+		t.Fatalf("confine connector: %v", err)
+	}
+	if connSpec.Wrap == nil {
+		t.Fatal("expected sandbox wrapper for connector extension")
+	}
+	_, connArgs, _, err := connSpec.Wrap(filepath.Join(connExt.Dir, "bin/larkx"), nil)
+	if err != nil {
+		t.Fatalf("wrap connector: %v", err)
+	}
+	connCmd := strings.Join(connArgs, " ")
+	if !strings.Contains(connCmd, realMediaDir) {
+		t.Fatalf("sandboxed actions connector must mount draft media dir %q read-only, got:\n%s", realMediaDir, connCmd)
+	}
+
+	// A non-connector extension (or read-only connector without actions) must NOT receive draft media access.
+	otherExt := &extension.Extension{
+		Dir: t.TempDir(),
+		Record: extension.Record{
+			ID:     "readonly-conn",
+			Source: extension.SourceInstalled,
+		},
+		Manifest: &extension.Manifest{
+			ID:      "readonly-conn",
+			Runtime: &extension.Runtime{Command: extension.Command{Path: "bin/ext"}, HTTP: true},
+			Contributes: map[string]json.RawMessage{
+				"connectors": json.RawMessage(`[{"id":"ro","name":"ReadOnly","capabilities":["tools","inbox"]}]`),
+			},
+		},
+	}
+	if connectorNeedsDraftMedia(otherExt.Manifest) {
+		t.Fatal("read-only connector without actions must not need draft media")
+	}
+	otherSpec := &host.Spec{HTTP: true}
+	if err := ps.confine(context.Background(), otherExt, &hubExtension{}, otherSpec); err != nil {
+		t.Fatalf("confine non-actions extension: %v", err)
+	}
+	_, otherArgs, _, err := otherSpec.Wrap(filepath.Join(otherExt.Dir, "bin/ext"), nil)
+	if err != nil {
+		t.Fatalf("wrap non-actions extension: %v", err)
+	}
+	if strings.Contains(strings.Join(otherArgs, " "), realMediaDir) {
+		t.Fatalf("non-actions extension must not mount draft media dir %q", realMediaDir)
+	}
+}
