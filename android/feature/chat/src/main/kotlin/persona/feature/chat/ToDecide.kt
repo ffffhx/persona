@@ -30,6 +30,28 @@ internal data class ToDecideCard(val request: Interaction, val task: Boolean, va
     val id: String get() = request.id
 }
 
+/**
+ * Whether the assistant action bar needs a separate "To decide" capsule alongside "Needs you"
+ * (matching Web's `ownDecisionEntry` in `Tasks.tsx` / `DecisionPager.tsx`).
+ *
+ * In the main conversation, live [Interaction] cards already collected into [trayRequests]
+ * (excluding display mirrors and supervisor-held cards) are folded into "Needs you", keeping
+ * "Needs you" as the single urgent entry. Non-main conversations, or any live decision card not
+ * covered by "Needs you", keep the separate "To decide" capsule.
+ */
+internal fun showToDecideEntry(
+    isMainConversation: Boolean,
+    decisions: List<ToDecideCard>,
+    trayRequests: List<Interaction>,
+): Boolean {
+    if (decisions.isEmpty()) return false
+    if (!isMainConversation) return true
+    val collectedIds = trayRequests.asSequence()
+        .filterNot { it.isDisplayMirror || it.isSupervisorHeld }
+        .mapTo(HashSet()) { it.id }
+    return decisions.any { it.id !in collectedIds }
+}
+
 private val TaskDecisionKinds = setOf("question", "plan", "permission", "screen", "elicitation")
 
 /** Preserve the conversation's own order and use stable oldest-first order for its tasks. */

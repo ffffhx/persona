@@ -74,6 +74,11 @@ func (m *AgyWrapperMemory) identity(key string, now time.Time, freshTTL, failedT
 
 // StoreIdentity records an account read. A failed read (ok=false) stores the
 // zero identity so a later successful round starts clean.
+// Identity returns the cached identity for key if still fresh at now.
+func (m *AgyWrapperMemory) Identity(key string, now time.Time) (AgyIdentity, bool) {
+	return m.identity(key, now, agyWrapperIdentityTTL, agyWrapperIdentityRetry)
+}
+
 func (m *AgyWrapperMemory) StoreIdentity(key string, id AgyIdentity, ok bool, now time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

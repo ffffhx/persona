@@ -24,7 +24,10 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-var agyProfileDaemonProbe = probeAgyProfileLiveDaemonUsage
+var (
+	agyProfileDaemonProbe       = probeAgyProfileLiveDaemonUsage
+	agyProfileDaemonStatusProbe = probeAgyProfileLiveDaemonStatus
+)
 
 const (
 	agyStatusTimeout  = quota.StatusTimeout
@@ -39,10 +42,11 @@ type agyUsageProbe struct {
 }
 
 type agyUsageLauncher struct {
-	name       string
-	path       string
-	profileID  string
-	profileEnv map[string]string
+	name        string
+	path        string
+	profileID   string
+	displayName string
+	profileEnv  map[string]string
 	// usageRoot is the folder of usage-only directories (usagedir.Folder in the node's data directory), "" for none.
 	usageRoot string
 	// gemini is the ~/.gemini this launcher's agy uses when it is known: a profile's, or the one a wrapper's agy
@@ -118,6 +122,7 @@ func (n *Node) collectAgyWrapperUsage(
 		target := agyUsageLauncher{name: l.Name, usageRoot: usageRoot}
 		if l.Source == agyProfileSource {
 			target.profileID = string(l.ProfileID)
+			target.displayName = l.DisplayName
 		} else if l.Source == "path" {
 			target.path = scripts[l.Name]
 		}
@@ -262,8 +267,84 @@ func (n *Node) probeAgyProfileUsage(ctx context.Context, launcher agyUsageLaunch
 	if after, _, _, err := profile.ReadSignInAccount(n.home, launcher.profileID); status != quota.CLIStatusRead || len(account.Windows) == 0 || err != nil || before != after {
 		return empty
 	}
-	account.AccountKey, account.AccountLabel = profile.UsageAccount(before, email)
+	idKey := agyProfileIdentityKey(launcher.profileID, before)
+	now := n.usageNow()
+	if account.AccountKey != "" && (account.Plan != "" || account.AccountLabel != "") {
+		n.usageWin.agyWrapper.StoreIdentity(idKey, usagequota.AgyIdentity{
+			Name: account.AccountLabel, Plan: account.Plan, AccountKey: account.AccountKey,
+		}, true, now)
+	} else {
+		id, fresh := n.usageWin.agyWrapper.Identity(idKey, now)
+		if !fresh && ctx.Err() == nil {
+			if liveID, ok := agyProfileDaemonStatusProbe(ctx, env["ANTIGRAVITY_CLI_CONFIG_DIR"]); ok {
+				id = liveID
+				n.usageWin.agyWrapper.StoreIdentity(idKey, id, true, now)
+			}
+		}
+		if account.Plan == "" && id.Plan != "" {
+			account.Plan = id.Plan
+		}
+		if account.AccountLabel == "" && id.Name != "" {
+			account.AccountLabel = id.Name
+		}
+		if account.AccountKey == "" && id.AccountKey != "" {
+			account.AccountKey = id.AccountKey
+		}
+	}
+	if account.AccountKey == "" || account.AccountLabel == "" {
+		fallbackKey, fallbackLabel := profile.UsageAccount(before, email)
+		if account.AccountLabel == "" && fallbackLabel != "" {
+			account.AccountLabel = fallbackLabel
+		}
+		if account.AccountKey == "" && fallbackKey != "" {
+			account.AccountKey = fallbackKey
+		}
+	}
+	if account.AccountKey == "" {
+		if labelEmail := usagequota.AgyUsageEmail(account.AccountLabel); labelEmail != "" {
+			account.AccountKey = usagequota.AgyAccountKey(labelEmail)
+		}
+	}
+	if account.AccountKey == "" {
+		account.AccountKey = agy.SignInDigest(before)
+	}
+	if account.Plan != "" {
+		account.Name = account.Plan
+	} else {
+		displayName := strings.TrimSpace(launcher.displayName)
+		if displayName == "" {
+			if profiles, loadErr := loadAgyProfiles(n.home); loadErr == nil {
+				for _, p := range profiles {
+					if p.ID == launcher.profileID {
+						displayName = strings.TrimSpace(p.DisplayName)
+						break
+					}
+				}
+			}
+		}
+		if displayName != "" {
+			account.Name = "Antigravity " + displayName
+		} else {
+			account.Name = "Antigravity"
+		}
+	}
 	return account
+}
+
+func agyProfileIdentityKey(profileID, signIn string) string {
+	return agyProfileScope(profileID) + "\x00" + signIn
+}
+
+func probeAgyProfileLiveDaemonStatus(ctx context.Context, configDir string) (usagequota.AgyIdentity, bool) {
+	var owned func(os.FileInfo) bool
+	if osproc.PosixFileMode {
+		owned = osproc.OwnedByMe
+	}
+	name, plan, email, ok := quota.ProbeProfileDaemonUserStatus(ctx, quota.NativeHTTPClient(), configDir, osproc.Alive, owned)
+	if !ok {
+		return usagequota.AgyIdentity{}, false
+	}
+	return usagequota.AgyIdentity{Name: name, Plan: plan, AccountKey: usagequota.AgyAccountKey(email)}, true
 }
 
 func (n *Node) probeAgyProfileFallback(ctx context.Context, launcher agyUsageLauncher, configDir string) (proto.UsageNodeAccount, bool) {

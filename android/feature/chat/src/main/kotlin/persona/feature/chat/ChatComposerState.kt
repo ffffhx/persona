@@ -118,10 +118,15 @@ class ChatComposerState(initial: ChatComposerDraft = ChatComposerDraft()) {
     private var fieldValue by mutableStateOf(TextFieldValue(initial.text, TextRange(initial.text.length)))
     internal var hasPickedSavedPrompt by mutableStateOf(initial.hasPickedSavedPrompt)
         private set
+    /** True only when populated by loading a non-empty persisted draft from disk; cleared on active editing. */
+    var restoredFromDisk by mutableStateOf(false)
     var value: TextFieldValue
         get() = fieldValue
         set(value) {
-            if (value.text != fieldValue.text) hasPickedSavedPrompt = false
+            if (value.text != fieldValue.text) {
+                hasPickedSavedPrompt = false
+                if (focused) restoredFromDisk = false
+            }
             fieldValue = value
         }
     var draftLoaded by mutableStateOf(false)
@@ -165,6 +170,7 @@ class ChatComposerState(initial: ChatComposerDraft = ChatComposerDraft()) {
     }
 
     internal fun beginEdit() {
+        if (focused) restoredFromDisk = false
         if (!hasContent) sessionVersion = currentSessionVersion
     }
 
@@ -203,7 +209,13 @@ class ChatComposerState(initial: ChatComposerDraft = ChatComposerDraft()) {
     }
 
     fun clearIfUnchanged(sent: ChatComposerDraft) {
-        if (draft == sent) { value = TextFieldValue(); attachments = emptyList(); skills = emptyList(); sessionVersion = currentSessionVersion }
+        if (draft == sent) {
+            value = TextFieldValue()
+            attachments = emptyList()
+            skills = emptyList()
+            sessionVersion = currentSessionVersion
+            restoredFromDisk = false
+        }
     }
 
     /** Fills an empty composer with a stored draft: the composer is drawn before the draft is read (#4045). */
