@@ -429,4 +429,28 @@ func TestMCPToolsAgentEligibility(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("write gaining owner_internal audience asks for consent again", func(t *testing.T) {
+		old := parse(mcpTool(func(it map[string]any) {
+			it["id"] = "examplenotes_save"
+			it["access"] = "write"
+		}))
+		m := parse(mcpTool(func(it map[string]any) {
+			it["id"] = "examplenotes_save"
+			it["access"] = "write"
+			it["audience"] = "owner_internal"
+		}))
+		if got := mcpToolConsent(m); !slices.Equal(got, []string{"examplenotes_save:write:owner_internal"}) {
+			t.Fatalf("mcpToolConsent = %v", got)
+		}
+		if Digest(old) == Digest(m) {
+			t.Fatal("adding owner_internal to a write tool must change the consent digest")
+		}
+		if !MorePermissions(&Extension{Full: old, Record: Record{Granted: old.Permissions}}, m) {
+			t.Fatal("MorePermissions must be true when a write tool newly claims owner_internal")
+		}
+		if MorePermissions(&Extension{Full: m, Record: Record{Granted: m.Permissions}}, old) {
+			t.Fatal("removing owner_internal narrows permission and must not ask again")
+		}
+	})
 }
