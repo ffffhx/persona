@@ -326,6 +326,7 @@ private class ChatPageActions {
     val onFollowTimeline: () -> Unit = { current.followTimeline() }
     val onRevealWithheldTimeline: () -> Unit = { current.advanceTimeline() }
     val onFollowEnd: () -> Unit = { current.followEnd() }
+    val onFollowEndIfPinned: () -> Unit = { current.followEndIfPinned() }
     val onExpand: (Item) -> Unit = { item -> current.expand(item) }
     val onToggle: (String) -> Unit = { id -> current.toggle(id) }
     val onSendDefault: () -> Unit = { current.send() }
@@ -368,7 +369,7 @@ private class ChatPageActions {
                 ChatLinkContext.editMessage(selection, instruction, ctx.pageReader.context.resources),
                 selection.id,
             )
-            ctx.followEnd()
+            ctx.followEndIfPinned()
         }
     }
     val onLinkVisibilityChanged: (Boolean) -> Unit = { visible ->
@@ -567,6 +568,11 @@ private class ChatPageContext(
 
     fun followEnd() {
         chatList.returnToLatest()
+    }
+
+    /** Keep sending anchored to the newest end only when already following; never yank an unpinned reader to bottom. */
+    fun followEndIfPinned() {
+        if (chatList.followsEnd) chatList.returnToLatest()
     }
 
     fun expand(item: Item) {
@@ -927,7 +933,7 @@ private fun ChatPage(inputs: ChatPageInputs) {
             try { sessions.refresh() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
             try { pageSession.refreshDetail() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
         },
-        followEnd = actions.onFollowEnd,
+        followEnd = actions.onFollowEndIfPinned,
         onNotice = { message -> if (feedback?.notice(message) != true) actions.onNotice(message) },
         onOwnSend = { resendId, payload ->
             ownSendStore.record(
@@ -1224,7 +1230,7 @@ private fun ChatPage(inputs: ChatPageInputs) {
         followUpState = followUpState,
     )
     actions.current = ctx
-    flags.timelineFollow.value = actions.onFollowEnd
+    flags.timelineFollow.value = actions.onFollowEndIfPinned
     val rowActions = messageActions.actions
     ChatPageContentEffects(
         pageHeaderFold.chatList, pageHeaderFold.openWork, pageProjection.liveWorkLines, flags.previousLiveWork,
