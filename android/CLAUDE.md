@@ -29,9 +29,13 @@ Inspect changed screens in light and dark mode. From the repository root, check 
 
 ```sh
 python3 scripts/ci/changed_ratchets.py --ui-only --base origin/main --head HEAD &&
+scripts/check-android-anti-jump.sh &&
 cd android && ./gradlew test lint :app:moduleGuard &&
 ./gradlew -Ppersona.modules= :app:testDebugUnitTest :app:lintDebug
 ```
+
+For chat-area scroll/send/composer/streaming changes, run the fast Android anti-jump gate directly
+(`scripts/check-android-anti-jump.sh` or `cd android && ./gradlew testAndroidAntiJump`).
 
 ## Docs
 

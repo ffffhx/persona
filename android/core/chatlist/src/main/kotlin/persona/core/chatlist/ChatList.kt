@@ -11,8 +11,11 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -39,6 +42,26 @@ private data class ScrollEdgeSnapshot(
     val canScrollBackward: Boolean,
     val scrolling: Boolean,
     val revealing: Boolean,
+)
+
+private data class UnpinnedAnchorLock(
+    /** Visible rows in newest-to-oldest order: (key, sizePx, screenTopPx). */
+    val rows: List<Triple<Any, Int, Int>>,
+    val baseNewestEdgePx: Int,
+    val epoch: Int,
+)
+
+private data class UnpinnedLayoutFrame(
+    val baseNewestEdgePx: Int,
+    val actualNewestEdgePx: Int,
+    val visibleItems: List<Triple<Any, Int, Int>>, // (key, offset, size)
+    val followsEnd: Boolean,
+    val restored: Boolean,
+    val programmatic: Boolean,
+    val scrolling: Boolean,
+    val expanding: Boolean,
+    val revealing: Boolean,
+    val epoch: Int,
 )
 
 @Stable
@@ -98,6 +121,12 @@ class ChatListState internal constructor(
         private set
     internal var revealApplied by mutableStateOf(false)
         private set
+    /** Measured bottom edge of the [ChatList] container in root coordinates, used to keep unpinned reading anchors stationary across footer/inset changes. */
+    internal var listBottomInRootPx by mutableIntStateOf(-1)
+    /** External bottom content padding passed to [ChatList] before any temporary unpinned bottom cushion is added. */
+    internal var baseBottomPaddingPx by mutableIntStateOf(-1)
+    /** Temporary bottom padding cushion that absorbs unconsumed post-send composer shrink when unpinned near bottom, preventing shrink-clamp jumps. */
+    internal var unpinnedBottomCushionPx by mutableIntStateOf(0)
     /** A tapped fold is still being held in place. */
     val expanding: Boolean get() = expansionAnchor != null
     internal var rowIds: List<String> = emptyList()
@@ -160,6 +189,7 @@ class ChatListState internal constructor(
     fun returnToLatest() {
         epoch++
         clearReveal()
+        unpinnedBottomCushionPx = 0
         restored = true
         position = position.copy(rowId = null, offsetPx = 0, followsEnd = true)
         latestRequest++
@@ -348,7 +378,7 @@ fun ChatListEffects(
                     state.dragged && state.restored) {
                     triggerReveal()
                 } else if (atLatest && !withheld && state.revealAnchor == null && state.dragged && state.restored &&
-                    (missedFollow || (!state.followsEnd && settledAtBottom))) {
+                    (missedFollow || (!state.followsEnd && settledAtBottom && (userScrollPending || priorEdge.revealing)))) {
                     state.returnToLatest()
                     handledLatestRequest = state.latestRequest
                 }
@@ -402,6 +432,18 @@ fun ChatListEffects(
                 state.capture()
                 reconcileFollow(edge)
             }
+        }
+
+        launch {
+            holdUnpinnedAnchor(
+                state = state,
+                activeDrags = activeDrags,
+                onSettled = {
+                    anchor = scrollEdge()
+                    previousEdge = anchor
+                    state.capture()
+                },
+            )
         }
     }
     LaunchedEffect(state, ready, rowIds, rowAliases, foreground, state.epoch) {
@@ -561,6 +603,154 @@ fun ChatListEffects(
     }
 }
 
+/**
+ * Keeps the visible reading anchor stationary on screen while idle and unpinned (`!state.followsEnd`).
+ *
+ * In `reverseLayout = true`, every visible row's screen Y is:
+ * `screenTop(item) = (listBottomInRoot - beforeContentPadding) - offset - size`.
+ * When the composer grows/shrinks, dynamic footer chrome changes the bottom inset, or a bottom-clipped row
+ * below the reading anchor resizes (e.g. outbox settle), this compensates via `scrollBy(-drift)` and holds
+ * any bottom-floor shrink-clamp shortfall in `unpinnedBottomCushionPx`.
+ */
+private suspend fun holdUnpinnedAnchor(
+    state: ChatListState,
+    activeDrags: Set<DragInteraction.Start>,
+    onSettled: () -> Unit,
+) {
+    var locked: UnpinnedAnchorLock? = null
+
+    fun belowSig(items: List<Triple<Any, Int, Int>>, anchorIndex: Int): Int {
+        var h = 1
+        for (i in 0 until anchorIndex) {
+            val (k, _, sz) = items[i]
+            h = 31 * h + k.hashCode()
+            h = 31 * h + sz
+        }
+        return h
+    }
+
+    fun captureLock(frame: UnpinnedLayoutFrame): UnpinnedAnchorLock? {
+        if (frame.visibleItems.isEmpty()) return null
+        return UnpinnedAnchorLock(
+            rows = frame.visibleItems.map { (key, offset, size) ->
+                Triple(key, size, frame.actualNewestEdgePx - offset - size)
+            },
+            baseNewestEdgePx = frame.baseNewestEdgePx,
+            epoch = frame.epoch,
+        )
+    }
+
+    snapshotFlow {
+        val layout = state.list.layoutInfo
+        val height = layout.viewportSize.height
+        if (height > 0) {
+            val containerBottom = if (state.listBottomInRootPx >= 0) state.listBottomInRootPx else height
+            val baseBottom = if (state.baseBottomPaddingPx >= 0) state.baseBottomPaddingPx else layout.beforeContentPadding
+            UnpinnedLayoutFrame(
+                baseNewestEdgePx = containerBottom - baseBottom,
+                actualNewestEdgePx = containerBottom - layout.beforeContentPadding,
+                visibleItems = layout.visibleItemsInfo.sortedBy { it.index }.map { Triple(it.key, it.offset, it.size) },
+                followsEnd = state.followsEnd,
+                restored = state.restored,
+                programmatic = state.programmaticScroll,
+                scrolling = state.list.isScrollInProgress,
+                expanding = state.expansionAnchor != null,
+                revealing = state.revealAnchor != null,
+                epoch = state.epoch,
+            )
+        } else null
+    }.distinctUntilChanged().collect { frame ->
+        if (frame == null) return@collect
+        if (frame.followsEnd) {
+            locked = null
+            if (state.unpinnedBottomCushionPx != 0) state.unpinnedBottomCushionPx = 0
+            return@collect
+        }
+        if (!frame.restored || frame.programmatic || frame.scrolling ||
+            frame.expanding || frame.revealing || activeDrags.isNotEmpty()
+        ) {
+            locked = null
+            return@collect
+        }
+        val prev = locked
+        if (prev == null || prev.epoch != frame.epoch) {
+            locked = captureLock(frame)
+            return@collect
+        }
+        val prevByKey = prev.rows.associateBy { it.first }
+        var matchedIdx = -1
+        var prevRow: Triple<Any, Int, Int>? = null
+        for (i in frame.visibleItems.indices) {
+            val (k, _, sz) = frame.visibleItems[i]
+            val candidate = prevByKey[k]
+            if (candidate != null && candidate.second == sz) {
+                matchedIdx = i
+                prevRow = candidate
+                break
+            }
+        }
+        if (matchedIdx < 0 || prevRow == null) {
+            locked = captureLock(frame)
+            return@collect
+        }
+        val (anchorKey, curOffset, curSize) = frame.visibleItems[matchedIdx]
+        val prevAnchorIdx = prev.rows.indexOfFirst { it.first == anchorKey }
+        val edgeChanged = frame.baseNewestEdgePx != prev.baseNewestEdgePx
+        val belowChanged = prevAnchorIdx < 0 ||
+            belowSig(frame.visibleItems, matchedIdx) != belowSig(prev.rows, prevAnchorIdx)
+        if (!edgeChanged && !belowChanged) {
+            locked = captureLock(frame)
+            return@collect
+        }
+        val curScreenTop = frame.actualNewestEdgePx - curOffset - curSize
+        val drift = curScreenTop - prevRow.third
+        if (abs(drift) <= 1) {
+            locked = captureLock(frame)
+            return@collect
+        }
+        state.programmaticScroll = true
+        try {
+            if (drift < 0) {
+                val release = minOf(state.unpinnedBottomCushionPx, -drift)
+                if (release > 0) state.unpinnedBottomCushionPx -= release
+                val remaining = drift + release
+                if (abs(remaining) > 1) state.list.scrollBy(-remaining.toFloat())
+            } else {
+                val offsetBefore = curOffset
+                val consumed = state.list.scrollBy(-drift.toFloat())
+                val offsetAfter = state.list.layoutInfo.visibleItemsInfo
+                    .firstOrNull { it.key == anchorKey }?.offset
+                val actualIncrease = if (offsetAfter != null) {
+                    offsetAfter - offsetBefore
+                } else {
+                    (-consumed).roundToInt()
+                }
+                val shortfall = (drift - actualIncrease).coerceAtLeast(0)
+                if (shortfall > 1) state.unpinnedBottomCushionPx += shortfall
+            }
+        } finally {
+            state.programmaticScroll = false
+            onSettled()
+            val latestLayout = state.list.layoutInfo
+            val latestHeight = latestLayout.viewportSize.height
+            val latestContainerBottom = if (state.listBottomInRootPx >= 0) state.listBottomInRootPx else latestHeight
+            val latestActualEdge = latestContainerBottom - latestLayout.beforeContentPadding
+            val latestVisible = latestLayout.visibleItemsInfo.sortedBy { it.index }
+            locked = if (latestVisible.isNotEmpty()) {
+                UnpinnedAnchorLock(
+                    rows = latestVisible.map { info ->
+                        val targetTop = if (info.key == anchorKey) prevRow.third
+                            else latestActualEdge - info.offset - info.size
+                        Triple(info.key, info.size, targetTop)
+                    },
+                    baseNewestEdgePx = frame.baseNewestEdgePx,
+                    epoch = frame.epoch,
+                )
+            } else null
+        }
+    }
+}
+
 /** Whether a held fold header still has to move. A one-pixel rounding difference is settled, as the ordinary hold
  *  already treats it; a rise-to-top hold only ever moves the header up, never back down. */
 internal fun expansionNeedsScroll(visibleOffset: Int, target: Int, riseToTop: Boolean): Boolean =
@@ -595,6 +785,28 @@ fun ChatList(
     verticalArrangement: Arrangement.Vertical,
     content: LazyListScope.() -> Unit,
 ) {
-    LazyColumn(state = state.list, reverseLayout = true, modifier = modifier,
-        contentPadding = contentPadding, verticalArrangement = verticalArrangement, content = content)
+    val density = LocalDensity.current
+    val baseBottomPaddingPx = with(density) { contentPadding.calculateBottomPadding().roundToPx() }
+    SideEffect { state.baseBottomPaddingPx = baseBottomPaddingPx }
+    val cushionPx = state.unpinnedBottomCushionPx
+    val effectivePadding = if (cushionPx > 0) {
+        val layoutDirection = LocalLayoutDirection.current
+        val cushionDp = with(density) { cushionPx.toDp() }
+        PaddingValues(
+            start = contentPadding.calculateStartPadding(layoutDirection),
+            top = contentPadding.calculateTopPadding(),
+            end = contentPadding.calculateEndPadding(layoutDirection),
+            bottom = contentPadding.calculateBottomPadding() + cushionDp,
+        )
+    } else contentPadding
+    LazyColumn(
+        state = state.list,
+        reverseLayout = true,
+        modifier = modifier.onGloballyPositioned { coords ->
+            state.listBottomInRootPx = (coords.positionInRoot().y + coords.size.height).roundToInt()
+        },
+        contentPadding = effectivePadding,
+        verticalArrangement = verticalArrangement,
+        content = content,
+    )
 }
