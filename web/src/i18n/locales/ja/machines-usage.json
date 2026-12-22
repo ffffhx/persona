@@ -53,5 +53,7 @@
   "chart_rpm": "概算 RPM",
   "rpm_title": "概算リクエスト数 / 分（RPM）",
   "rpm_per_minute_value": "約 {n} 件/分",
-  "rpm_chart_summary": "概算リクエスト数：この期間に {total} 件、最大 1 分あたり {peak}"
+  "rpm_chart_summary": "概算リクエスト数：この期間に {total} 件、最大 1 分あたり {peak}",
+  "personal_deepseek": "個人 DeepSeek",
+  "company_deepseek": "会社 DeepSeek"
 }

@@ -199,7 +199,7 @@ func (n *Node) collectAgyWrapperUsage(
 	}
 	// Only scheduled rounds retry a transient failure in place: a manual refresh answers its caller at once, and the
 	// collision recheck below is itself a second read.
-	quickRetry := mode != usageRefreshManual
+	quickRetry := !force
 	probeTargets := func(targets []agyUsageLauncher, forceIdentity, retry bool) {
 		var probes errgroup.Group
 		probes.SetLimit(agyUsageParallel)

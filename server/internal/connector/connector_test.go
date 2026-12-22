@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 
 // fake is a connector with every capability, on made-up data.
 type fake struct {
+	mu        sync.Mutex
 	id        string
 	status    Status
 	described []string
@@ -41,7 +43,9 @@ func (f *fake) Call(_ context.Context, name string, args json.RawMessage) (strin
 }
 
 func (f *fake) Describe(_ context.Context, name string, args json.RawMessage) (Action, string, error) {
+	f.mu.Lock()
 	f.described = append(f.described, name+":"+string(args))
+	f.mu.Unlock()
 	if string(args) == `{"bad":true}` {
 		return Action{}, "", errors.New("bad arguments")
 	}
@@ -49,8 +53,10 @@ func (f *fake) Describe(_ context.Context, name string, args json.RawMessage) (A
 }
 
 func (f *fake) Do(_ context.Context, name string, args json.RawMessage) (string, error) {
+	f.mu.Lock()
 	f.did = append(f.did, name)
 	f.args = append(f.args, string(args))
+	f.mu.Unlock()
 	return "done", nil
 }
 
