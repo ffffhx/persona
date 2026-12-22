@@ -20,7 +20,8 @@ import (
 // or "Risk: high-risk-write". Reads run at once; writes, and commands whose risk cannot be read, are confirmed on the
 // phone with the whole command on the card. A command lark-cli does not have runs too: it changes nothing, and lark-cli
 // itself tells the assistant so. `auth qrcode` only draws a URL as a QR code here, so it runs like a local download
-// (#23263). Only the user may log in or out, change configuration or update lark-cli.
+// (#23263). Only the user may log in or out, change configuration or update lark-cli; adding scopes to the account
+// already signed in is asked on the phone and run by the manager (scope_grant.go).
 
 // LarkRisk asks lark-cli for a command's risk level ("" when it cannot say, LarkCLIMissing when lark-cli has no such
 // command).
@@ -133,6 +134,9 @@ func ParseLarkCLIArgsWithOpts(args []string, risk LarkRisk, opts LarkDownloadOpt
 				c.Risk = "read"
 			}
 			return c, "", true
+		}
+		if len(words) > 1 && words[1] == "login" {
+			return c, LarkLoginRefusal, false // adding scopes is taken off the command before this (scope_grant.go)
 		}
 		return c, "lark-cli 的登录、退出和授权由他自己在 hub 所在的机器上做（lark-cli auth login），不要替他运行。", false
 	case words[0] == "config" || words[0] == "profile" || words[0] == "update":
