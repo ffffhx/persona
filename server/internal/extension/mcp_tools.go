@@ -236,9 +236,6 @@ func mcpToolConsent(m *Manifest) []string {
 	var out []string
 	for _, t := range m.MCPTools() {
 		c := string(t.ID) + ":" + t.Access
-		if t.Access != wire.MCPToolAccessRead && t.Audience == wire.VisibleWriteAudienceOwnerInternal {
-			c += ":owner_internal"
-		}
 		if t.Agents {
 			c += ":agents"
 		}
@@ -248,9 +245,8 @@ func mcpToolConsent(m *Manifest) []string {
 	return slices.Compact(out)
 }
 
-// newMCPTools are m's tools old (nil: none) did not have as they are now: a new name, a read tool that now writes,
-// or a write/mixed tool newly claiming owner_internal audience (which can skip per-use outward confirmation on
-// isolated local extensions). One that only reads now asks for less and is not among them.
+// newMCPTools are m's tools old (nil: none) did not have as they are now: a new name, or a read tool that now writes.
+// One that only reads now asks for less and is not among them.
 func newMCPTools(old, m *Manifest) []MCPToolItem {
 	var was []MCPToolItem
 	if old != nil {
@@ -259,9 +255,7 @@ func newMCPTools(old, m *Manifest) []MCPToolItem {
 	var out []MCPToolItem
 	for _, t := range m.MCPTools() {
 		i := slices.IndexFunc(was, func(o MCPToolItem) bool { return o.ID == t.ID })
-		if i < 0 ||
-			(t.Access != wire.MCPToolAccessRead && was[i].Access != t.Access) ||
-			(t.Access != wire.MCPToolAccessRead && t.Audience == wire.VisibleWriteAudienceOwnerInternal && was[i].Audience != wire.VisibleWriteAudienceOwnerInternal) {
+		if i < 0 || t.Access != wire.MCPToolAccessRead && was[i].Access != t.Access {
 			out = append(out, t)
 		}
 	}
