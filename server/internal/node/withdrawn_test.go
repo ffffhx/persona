@@ -3,6 +3,7 @@ package node
 import (
 	"cmp"
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -361,6 +362,68 @@ func TestWithdrawnAfterStop(t *testing.T) {
 			eventually(t, "Stop detects the returned prompt", func() bool { return n.isWithdrawn(t, "u2") })
 			if sim.pressed() != "esc" || len(sim.sent) != 0 || sim.box == "" {
 				t.Fatal("Stop resubmitted or cleared the prompt")
+			}
+		})
+	}
+}
+
+// A Monitor event begins a turn beside the message Claude took back, before any check saw the words in the box. The
+// message is no longer the end of the transcript, but its words still block every send until one of them clears them.
+func TestSendAfterWithdrawnAndBackgroundEvent(t *testing.T) {
+	withSubmitGrace(t, 0)
+	const event = "<task-notification>\n<task-id>b0</task-id>\n<summary>Monitor event: \"checks\"</summary>\n<event>pass</event>\n</task-notification>"
+	at := time.Now().Add(-time.Minute)
+	line := func(kind, uuid, parent, rest string, after time.Duration) string {
+		return `{"type":"` + kind + `","uuid":"` + uuid + `","parentUuid":"` + parent + `","timestamp":"` +
+			at.Add(after).UTC().Format(time.RFC3339Nano) + `",` + rest + `}`
+	}
+	notice := func(parent string) []string {
+		return []string{
+			line("user", "e1", parent, `"origin":{"kind":"task-notification"},"message":{"role":"user","content":`+strconv.Quote(event)+`}`, 10*time.Second),
+			line("assistant", "a3", "e1", `"message":{"id":"m3","role":"assistant","content":[{"type":"text","text":"checks passed"}]}`, 12*time.Second),
+			line("system", "t3", "a3", `"subtype":"turn_duration","durationMs":1000`, 13*time.Second),
+		}
+	}
+	for _, tc := range []struct {
+		name, parent, box, keys string
+		seen, working           bool
+	}{
+		{name: "never seen", parent: "t1", box: "按这个做", keys: "ctrl+k ctrl+u"},
+		{name: "seen before the event", parent: "t1", box: "按这个做", keys: "ctrl+k ctrl+u", seen: true},
+		{name: "edited", parent: "t1", box: "按这个做，先跑测试"},
+		{name: "someone's draft", parent: "t1", box: "别的草稿"},
+		{name: "working on the event", parent: "t1", box: "按这个做", working: true},
+		{name: "event under the message", parent: "x2", box: "按这个做"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sim := newWithdrawSim(tc.box)
+			n, path := withdrawNode(t, sim, withdrawLines(at))
+			n.echoes.expect(echoRecord{SessionID: withdrawID, ClientMsgID: "cid", Text: "按这个做", SentAt: at, Line: "u2", In: echoInTranscript})
+			if tc.seen && !n.lookOnce(withdrawID, "w1:p1") {
+				t.Fatal("no verdict before the event")
+			}
+			for _, l := range notice(tc.parent) {
+				appendEchoTestLine(t, path, l)
+			}
+			sim.workLine, sim.escHint = tc.working, tc.working
+			err := n.send(t.Context(), withdrawID, "next", nil, sendOpts{})
+			if sim.pressed() != tc.keys {
+				t.Fatalf("keys %q, want %q (send: %v)", sim.pressed(), tc.keys, err)
+			}
+			if tc.keys == "" {
+				if rewindCode(t, err) != "input_draft" || sim.box != tc.box || len(sim.sent) != 0 {
+					t.Fatalf("lost draft: %v, box %q, sent %q", err, sim.box, sim.sent)
+				}
+				return
+			}
+			r, _ := n.echoes.record(withdrawID, "cid")
+			if err != nil || len(sim.sent) != 1 || sim.sent[0] != "next" || !n.isWithdrawn(t, "u2") || r.Withdrawn.IsZero() {
+				t.Fatalf("send %v, sent %q, withdrawal %v", err, sim.sent, r.Withdrawn)
+			}
+			// The same words typed at the computer afterwards are a draft.
+			sim.box = "按这个做"
+			if err := n.send(t.Context(), withdrawID, "again", nil, sendOpts{}); rewindCode(t, err) != "input_draft" || sim.box == "" {
+				t.Fatalf("cleared twice: %v", err)
 			}
 		})
 	}

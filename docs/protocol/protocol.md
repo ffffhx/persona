@@ -6263,7 +6263,8 @@ becomes the next turn).
   status, the title without the work spinner, no work line above the input box) with exactly those words back in its
   input box. One of them alone, or words edited in the box, is no verdict: the message stays as sent. Codex and the other
   runtimes keep their own behaviour. A message with a later one beside it and nothing under it is the same fact read from
-  the file alone (`transcript/withdrawn.go`), which also holds across node restarts.
+  the file alone (`transcript/withdrawn.go`), which also holds across node restarts. A background task's notification
+  (a Monitor event, a finished task) that starts a turn beside the message says the same.
 - **What the apps get**: every item of the message (its words, its pictures) carries `withdrawn: true`, and the
   transcript's history token moves, so the apps read the chat again. The turn is over: the session is not working, and
   nothing waits for a reply to it. The items stay in the transcript, for history and search.
@@ -6278,7 +6279,9 @@ becomes the next turn).
   (a message typed on the computer has no sending device), and two composers holding them could send them twice.
 - **Sending again**: a send already holds the session input lock. If the background checks ran too early or
   missed that lock, the send can establish the withdrawal itself. Host activity and an explicit Stop also
-  allow a new set of checks on the next rest. The node never resubmits a withdrawn message.
+  allow a new set of checks on the next rest. Turns that background events start afterwards leave the words in the
+  box, so a send still recovers them as long as no newer message of the user's follows. The node never resubmits a
+  withdrawn message.
 - **Protecting drafts**: before clearing, the node checks the same session, pane and latest unanswered line,
   reads the resting terminal again and compares visible rows, including whitespace and paste numbers. Only
   plausible wrapping at the terminal width can replace a line break or separating space. A terminal cannot

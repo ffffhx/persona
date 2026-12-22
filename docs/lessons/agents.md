@@ -54,6 +54,10 @@ deliberately sending the same words again. A paste may already have been replace
 Its label and line count cannot authorize clearing. A queue receipt needs a new enqueue for this input.
 Only count replies on the visible turn. A late reply on an abandoned branch can still update retry metadata.
 
+An Agent waiting on a Monitor gets events after the takeback. Each starts a turn beside the withdrawn message, so that
+message is no longer the end of the transcript while its words still fill the box. Test a send after such an event, not
+only one straight after Escape.
+
 ## An Antigravity input box can follow an eligibility refusal (#36447)
 
 Check a fresh terminal start separately from a working ACP session. A resident terminal server has its own

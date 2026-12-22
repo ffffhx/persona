@@ -19,7 +19,8 @@ import (
 // box. The model never has it: the next message is written beside it (the same parent), not under it.
 //
 // The file alone says so once that next message is there: a message of the user's with nothing under it and a later one
-// beside it was taken back (branchTree.add). Before that, only the terminal says it (the words back in the input box),
+// beside it was taken back (branchTree.add). So does a background task's notification beside it: Claude began a turn for
+// the event from where the message had hung. Before that, only the terminal says it (the words back in the input box),
 // so the node, which reads both, tells the file (File.Withdraw). Either way the message's items stay (history, search)
 // and carry proto.Item.Withdrawn, and the history token counts the withdrawn messages (".w<n>"): a client that already
 // has the items reads them again. A message Claude goes on from after all (a reply, a notice or a message under it) is
@@ -221,8 +222,32 @@ func (f *File) barePrompt() (treeRec, bool) {
 func (f *File) CurrentWithdrawal(uuid string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	r, ok := f.barePrompt()
-	return ok && r.uuid == uuid && f.tree.withdrawn[uuid] && f.currentOnDisk()
+	r, ok := f.withdrawnPrompt()
+	return ok && r.uuid == uuid && f.currentOnDisk()
+}
+
+// LatestWithdrawal is the user's newest message when it is marked withdrawn, and the time of its line. Turns that
+// background events began since do not matter: they are not the user's, and leave the words in the input box.
+func (f *File) LatestWithdrawal() (uuid string, at time.Time, ok bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, ok := f.withdrawnPrompt()
+	return r.uuid, r.ts, ok
+}
+
+// withdrawnPrompt is the latest user prompt when it is marked withdrawn and still has nothing under it.
+// The caller holds f.mu.
+func (f *File) withdrawnPrompt() (treeRec, bool) {
+	t := f.tree
+	if t == nil || len(f.partial) > 0 || len(f.meta.Queue) > 0 {
+		return treeRec{}, false
+	}
+	for i := len(t.recs) - 1; i >= 0; i-- {
+		if r := t.recs[i]; r.prompt {
+			return r, t.withdrawn[r.uuid] && !t.hidden[r.uuid] && t.bare(r.uuid)
+		}
+	}
+	return treeRec{}, false
 }
 
 // Check for an append or rewrite during a screen read or a wait for the push lock.
