@@ -494,3 +494,54 @@ func TestWithdrawalNeedsCompleteCurrentTranscript(t *testing.T) {
 		t.Fatal("tool call arrived during the screen read")
 	}
 }
+
+// A Monitor event that starts a turn beside an unanswered message marks it withdrawn. One that grows from the message,
+// or comes beside an answered one, does not. The mark goes when Claude answers the message after all.
+func TestNoticeBesideAMessageWithdrawsIt(t *testing.T) {
+	const event = "<task-notification>\n<task-id>b0</task-id>\n<summary>Monitor event</summary>\n</task-notification>"
+	for _, tc := range []struct {
+		name, parent string
+		answered     bool
+		want         []string
+	}{
+		{"beside", "t1", false, []string{"二"}},
+		{"under", "x2", false, nil},
+		{"answered", "t1", true, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := &tline{}
+			l.user("u1", "", "一", 1)
+			l.reply("a1", "u1", "答一", 2)
+			l.turnEnd("t1", "a1", 3)
+			l.user("u2", "t1", "二", 4)
+			l.attachment("x2", "u2", "environment", 4)
+			if tc.answered {
+				l.reply("a2", "x2", "答二", 5)
+			}
+			p := writeLines(t, l)
+			f := NewFile(p)
+			f.RefreshSpan()
+			more := &tline{}
+			more.user("e1", tc.parent, event, 6)
+			more.reply("a3", "e1", "checks passed", 7)
+			appendLines(t, p, more)
+			f.RefreshSpan()
+			wantWithdrawn(t, allItems(f), tc.want...)
+			uuid, at, ok := f.LatestWithdrawal()
+			if ok != (tc.want != nil) || ok && (uuid != "u2" || at.IsZero() || !f.CurrentWithdrawal("u2")) {
+				t.Fatalf("LatestWithdrawal %q %v %v", uuid, at, ok)
+			}
+			if !ok {
+				return
+			}
+			late := &tline{}
+			late.reply("a2", "x2", "答二", 8)
+			appendLines(t, p, late)
+			f.RefreshSpan()
+			wantWithdrawn(t, allItems(f))
+			if _, _, ok := f.LatestWithdrawal(); ok {
+				t.Fatal("an answered message stays withdrawn")
+			}
+		})
+	}
+}

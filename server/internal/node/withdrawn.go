@@ -139,14 +139,22 @@ func (n *Node) lookForWithdrawalLocked(ctx context.Context, id, pane string, sen
 	w := previous
 	recorded := w.line != "" && f.CurrentWithdrawal(w.line)
 	if !recorded {
-		line, _, at, ok := f.Unanswered()
-		if !ok {
+		if line, _, at, ok := f.Unanswered(); ok {
+			w = withdrawnTurn{line: line, at: at}
+			if r, ok := n.echoes.byLine(id, line); ok && !r.Withdrawn.IsZero() {
+				recorded = n.withdrawn(id, f, w)
+			}
+		} else if line, at, ok := f.LatestWithdrawal(); ok && !n.withdraws.covers(id, at) {
+			// A background event began a turn beside the message, so the transcript says by itself that Claude took it
+			// back. Its words are still in the box. Once cleared, covers keeps them from authorizing another clear.
+			w, recorded = withdrawnTurn{line: line, at: at}, true
+			n.withdraws.set(id, w)
+			if r, ok := n.echoes.markWithdrawn(id, line, time.Now()); ok {
+				n.notifyEcho(r)
+			}
+		} else {
 			n.missedWithdrawal(id, "no unanswered prompt")
 			return withdrawnTurn{}, true
-		}
-		w = withdrawnTurn{line: line, at: at}
-		if r, ok := n.echoes.byLine(id, line); ok && !r.Withdrawn.IsZero() {
-			recorded = n.withdrawn(id, f, w)
 		}
 	}
 	if recorded && (w.pane != "" || !sending) {
