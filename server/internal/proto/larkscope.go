@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -49,14 +50,16 @@ const (
 	LarkScopeFailed         = "failed"          // lark-cli could not start or finish it
 )
 
-var larkScope = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]*(:[A-Za-z0-9_.-]+)*$`)
+var larkScope = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]*(:[A-Za-z0-9_.-]+)*$`)
+})
 
 // CleanLarkScopes checks a list of scopes and drops repeats; false when it is empty, too long or holds a word that is
 // no scope.
 func CleanLarkScopes(scopes []string) ([]string, bool) {
 	var out []string
 	for _, s := range scopes {
-		if len(s) > 100 || !larkScope.MatchString(s) {
+		if len(s) > 100 || !larkScope().MatchString(s) {
 			return nil, false
 		}
 		if !slices.Contains(out, s) {
