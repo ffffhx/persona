@@ -1,4 +1,4 @@
-package usagequota
+package usagequota_test
 
 import (
 	"reflect"
@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec/agy/quota"
+	"github.com/nwverse/persona/server/internal/agentexec/usagequota"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -79,7 +80,7 @@ func TestDedupeAgyUsagePreservesMergedLaunchers(t *testing.T) {
 		},
 	}
 
-	DedupeAgyUsage(accounts)
+	usagequota.DedupeAgyUsage(accounts)
 	if len(accounts) != 2 {
 		t.Fatalf("expected 2 deduplicated accounts, got %+v", accounts)
 	}
@@ -119,7 +120,7 @@ func TestDedupeAgyUsageByEmail(t *testing.T) {
 					UsageAccount: proto.UsageAccount{Provider: "agy", Name: "alice@example.com", SampledAt: now},
 				}
 			}
-			DedupeAgyUsage(accounts)
+			usagequota.DedupeAgyUsage(accounts)
 			if len(accounts) != tc.want {
 				t.Fatalf("expected %d accounts, got %+v", tc.want, accounts)
 			}

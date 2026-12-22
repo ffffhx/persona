@@ -4,7 +4,7 @@
 // agyUsageCLIResult sentinels, which this test mirrors with the quota status constants. The
 // process/state-machine tests stay in the node root.
 
-package usagequota
+package usagequota_test
 
 import (
 	"strconv"
