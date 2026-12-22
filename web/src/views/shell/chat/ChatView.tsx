@@ -2351,6 +2351,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       if (!atEnd.current && cushionPx.current > 0 && e.deltaY > 0 && sc.scrollHeight - sc.scrollTop - sc.clientHeight <= 2) {
         setCushion(sc, 0);
         follow(true);
+        if (!detached) decisionScroll.current?.input(sc, e.deltaY);
         return;
       }
       // A short page that fits the viewport has no scroll range, so the browser sends no scroll event. After the

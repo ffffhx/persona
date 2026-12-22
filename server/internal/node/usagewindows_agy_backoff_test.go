@@ -56,7 +56,7 @@ func TestAgyUsageRetrySequence(t *testing.T) {
 	}
 	var state map[string]agyUsageProbe
 	poll := func() map[string]agyUsageProbe {
-		return n.collectAgyWrapperUsage(t.Context(), state, nil, make(map[string]proto.UsageNodeAccount), usageRefreshScheduled)
+		return n.collectAgyWrapperUsage(t.Context(), state, nil, make(map[string]proto.UsageNodeAccount), false)
 	}
 	for i, minutes := range []int{5, 10, 20, 30, 30} {
 		state = poll()
@@ -110,7 +110,7 @@ func TestAgyUsageRefusalSkipsRetryAndFallback(t *testing.T) {
 			l.noteFailure(classifyAgyUsageErr(fmt.Errorf("quota: %w", &quota.NativeStatusError{StatusCode: tc.status, RetryAfter: tc.after})))
 			return proto.UsageNodeAccount{}, agyUserIdentity{}, false
 		}
-		state := n.collectAgyWrapperUsage(t.Context(), nil, nil, make(map[string]proto.UsageNodeAccount), usageRefreshScheduled)
+		state := n.collectAgyWrapperUsage(t.Context(), nil, nil, make(map[string]proto.UsageNodeAccount), false)
 		if p := state["agy-a"]; !p.failed || p.fails != 0 || p.next.Sub(now) != tc.want {
 			t.Errorf("status %d: %+v delay=%v", tc.status, p, p.next.Sub(now))
 		}
@@ -157,7 +157,7 @@ func TestAgyUsageCancelDuringQuickRetry(t *testing.T) {
 		return oldSleep(ctx, d)
 	}
 	n := &Node{home: t.TempDir()}
-	state := n.collectAgyWrapperUsage(ctx, nil, nil, make(map[string]proto.UsageNodeAccount), usageRefreshScheduled)
+	state := n.collectAgyWrapperUsage(ctx, nil, nil, make(map[string]proto.UsageNodeAccount), false)
 	if calls != 1 || ctx.Err() == nil || state != nil {
 		t.Fatalf("cancelled retry: calls=%d err=%v state=%v", calls, ctx.Err(), state)
 	}
@@ -204,9 +204,9 @@ func TestAgyProfileUsageEligibilityRefusalFallback(t *testing.T) {
 			}
 			w.Header().Set("Content-Type", "application/json")
 			switch r.URL.Path {
-			case agyNativeService + "RetrieveUserQuotaSummary":
+			case quota.NativeService + "RetrieveUserQuotaSummary":
 				_, _ = io.WriteString(w, `{"response":{"groups":[{"displayName":"Gemini Models","buckets":[{"window":"5h","remainingFraction":0.8,"resetTime":"2026-12-21T18:00:00Z"},{"window":"weekly","remainingFraction":0.5,"resetTime":"2026-12-28T14:00:00Z"}]}]}}`)
-			case agyNativeService + "GetUserStatus":
+			case quota.NativeService + "GetUserStatus":
 				_, _ = io.WriteString(w, `{"userStatus":{"email":"ultra@example.com","userTier":{"id":"g1-ultra-tier","name":"Google AI Ultra"}}}`)
 			default:
 				http.NotFound(w, r)
@@ -219,7 +219,7 @@ func TestAgyProfileUsageEligibilityRefusalFallback(t *testing.T) {
 			fmt.Sprintf(`{"pid":%d,"httpPort":%d,"csrfToken":"ultra-csrf-token"}`, os.Getpid(), port))
 
 		found := map[string]proto.UsageNodeAccount{}
-		updates := n.collectAgyWrapperUsage(t.Context(), nil, nil, found, usageRefreshScheduled)
+		updates := n.collectAgyWrapperUsage(t.Context(), nil, nil, found, false)
 		p := updates["agy@ultra"]
 		if p.failed || p.fails != 0 || p.next.Sub(now) != agyUsageMinInterval {
 			t.Fatalf("expected normal interval after daemon fallback, got %+v (delay=%v)", p, p.next.Sub(now))
@@ -251,7 +251,7 @@ func TestAgyProfileUsageEligibilityRefusalFallback(t *testing.T) {
 		}
 
 		found := map[string]proto.UsageNodeAccount{}
-		updates := n.collectAgyWrapperUsage(t.Context(), nil, nil, found, usageRefreshScheduled)
+		updates := n.collectAgyWrapperUsage(t.Context(), nil, nil, found, false)
 		if acpCalls != 1 {
 			t.Fatalf("acpCalls = %d, want 1", acpCalls)
 		}
@@ -271,7 +271,7 @@ func TestAgyProfileUsageEligibilityRefusalFallback(t *testing.T) {
 			return proto.UsageNodeAccount{}, agyUserIdentity{}, false
 		}
 		found := map[string]proto.UsageNodeAccount{}
-		updates := n.collectAgyWrapperUsage(t.Context(), nil, nil, found, usageRefreshScheduled)
+		updates := n.collectAgyWrapperUsage(t.Context(), nil, nil, found, false)
 		if len(found) != 0 {
 			t.Fatalf("expected no sample, got %+v", found)
 		}
@@ -293,7 +293,7 @@ func TestAgyProfileUsageEligibilityRefusalFallback(t *testing.T) {
 			return proto.UsageNodeAccount{}, agyUserIdentity{}, false
 		}
 		found := map[string]proto.UsageNodeAccount{}
-		updates := n.collectAgyWrapperUsage(t.Context(), nil, nil, found, usageRefreshScheduled)
+		updates := n.collectAgyWrapperUsage(t.Context(), nil, nil, found, false)
 		if len(found) != 0 {
 			t.Fatalf("expected no sample, got %+v", found)
 		}
