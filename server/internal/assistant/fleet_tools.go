@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/channelroute"
 	"github.com/nwverse/persona/server/internal/assistant/externalsources"
 	"github.com/nwverse/persona/server/internal/assistant/exttools"

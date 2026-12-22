@@ -22,6 +22,7 @@ import (
 const (
 	agyUsageQuickRetry    = 15 * time.Second
 	agyUsageBackoffBase   = 5 * time.Minute
+	agyUsageErrorBackoff  = agyUsageBackoffBase
 	agyUsageBackoffMax    = 30 * time.Minute
 	agyUsageLongCooldown  = 30 * time.Minute
 	agyUsageRetryAfterMax = 6 * time.Hour

@@ -3,6 +3,8 @@ package quota
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/agentexec/usagequota"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -222,7 +223,7 @@ func probeLiveDaemons(
 			if us, ok := ParseUserStatusJSON(statusRaw); ok {
 				name = us.Name
 				plan = us.Plan
-				accountKey = usagequota.AgyAccountKey(us.Email)
+				accountKey = agyEmailAccountKey(us.Email)
 			}
 		}
 		return proto.UsageNodeAccount{
@@ -238,4 +239,14 @@ func probeLiveDaemons(
 		}, Transient, 0, true
 	}
 	return proto.UsageNodeAccount{}, lastFailure, lastRetry, false
+}
+
+// agyEmailAccountKey matches usagequota.AgyAccountKey without importing usagequota
+// (whose whitebox tests import this package).
+func agyEmailAccountKey(cleanEmail string) string {
+	if cleanEmail == "" {
+		return ""
+	}
+	digest := sha256.Sum256([]byte("agy:" + strings.ToLower(cleanEmail)))
+	return hex.EncodeToString(digest[:])
 }

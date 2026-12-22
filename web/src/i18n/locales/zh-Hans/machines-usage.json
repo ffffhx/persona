@@ -53,5 +53,7 @@
   "chart_rpm": "准 RPM",
   "rpm_title": "准每分钟请求数（RPM）",
   "rpm_per_minute_value": "约 {n} 次/分",
-  "rpm_chart_summary": "准每分钟请求数：该时段共 {total} 次请求，峰值每分钟 {peak}"
+  "rpm_chart_summary": "准每分钟请求数：该时段共 {total} 次请求，峰值每分钟 {peak}",
+  "personal_deepseek": "个人 DeepSeek",
+  "company_deepseek": "公司 DeepSeek"
 }

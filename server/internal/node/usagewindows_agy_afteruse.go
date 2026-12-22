@@ -135,7 +135,7 @@ func (n *Node) readAgyProfileAfterUse(ctx context.Context, launcher string) {
 	probeFn := st.agyAfterUseProbe
 	st.mu.Unlock()
 
-	target := agyUsageLauncher{name: launcher, profileID: id}
+	target := agyUsageLauncher{name: launcher, profileID: id, failure: new(agyUsageFailure)}
 	if n.dir != "" {
 		target.usageRoot = filepath.Join(n.dir, usagedir.Folder)
 	}
@@ -165,7 +165,9 @@ func (n *Node) readAgyProfileAfterUse(ctx context.Context, launcher string) {
 		now := time.Now()
 		st.setAccounts(usagequota.MergeUsage(st.accounts, map[string]proto.UsageNodeAccount{source: account}, now), now)
 	} else {
-		st.agyProbes[launcher] = agyUsageProbe{next: started.Add(orchestrator.AgyErrorBackoff), failed: true}
+		fails := st.agyProbes[launcher].fails + 1
+		delay := agyUsageFailureDelay(target.failure.kind, target.failure.retryAfter, fails)
+		st.agyProbes[launcher] = agyUsageProbe{next: started.Add(delay), failed: true, fails: fails}
 	}
 	st.mu.Unlock()
 	if read {

@@ -53,5 +53,7 @@
   "chart_rpm": "~RPM",
   "rpm_title": "Approx. requests per minute",
   "rpm_per_minute_value": "~{n} req/min",
-  "rpm_chart_summary": "Approximate requests per minute: {total} requests in this range, peak {peak} per minute"
+  "rpm_chart_summary": "Approximate requests per minute: {total} requests in this range, peak {peak} per minute",
+  "personal_deepseek": "Personal DeepSeek",
+  "company_deepseek": "Company DeepSeek"
 }
