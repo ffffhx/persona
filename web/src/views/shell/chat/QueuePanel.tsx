@@ -1260,6 +1260,7 @@ function DefaultQueueOfflineStatus({ feedback }: { feedback: SendFeedback | unde
 
 function QueueSendStatusView({ feedback, offline }: { feedback: SendFeedback | undefined; offline: boolean }) {
   const label = feedback === "unknown" ? t("lib-outbox.delivery_unknown") :
+    feedback === "queued" ? t("lib-outbox.delivery_queued") :
     feedback === "processing" ? t("chat-segmentview.processing") :
     offline ? t("chat-chatview.waiting_for_hub") : t("chat-segmentview.sending");
   return (

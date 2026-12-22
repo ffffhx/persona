@@ -210,6 +210,48 @@ describe("per-message hub feedback", () => {
     vi.advanceTimersByTime(60_000); expect(feedback()).toBe("unknown");
     expect(fake.send).toHaveBeenCalledTimes(2);
   });
+  describe("a message taken while the conversation is busy", () => {
+    const working = { state: "working", state_since: "2026-11-12T09:00:00Z" };
+    const update = (patch: Record<string, unknown>) => { fake.row = { ...fake.row!, ...patch } as unknown as Session; fake.changes.forEach(f => f()); };
+    const dequeued = () => {
+      update(working);
+      const flight = beginMessageSend("example", "chat", "message", "Follow up");
+      flight.finish("delivered");
+      markMessageQueued("example", "chat", "message");
+      resumeMessageHandoff("example", "chat", "message", "Follow up");
+      return flight;
+    };
+    it("says queued, not uncertain, when its transcript copy takes longer than a minute", () => {
+      dequeued();
+      vi.advanceTimersByTime(59_999); expect(feedback()).toBe("processing");
+      vi.advanceTimersByTime(1); expect(feedback()).toBe("queued");
+      vi.advanceTimersByTime(10 * 60_000); expect(feedback()).toBe("queued");
+      expect(fake.send.mock.calls.every(([m]) => m.type === "subscribe")).toBe(true);
+      observeMessageItems("example", "chat", [{ id: "u2", seq: 2, role: "user", kind: "text", client_msg_id: "message", text: "Follow up", queued: true }]);
+      expect(feedback()).toBe("");
+    });
+    it("stays queued while the Agent also waits on the user", () => {
+      dequeued(); update({ state: "needs_you" });
+      vi.advanceTimersByTime(60_000); expect(feedback()).toBe("queued");
+    });
+    it("becomes uncertain only when the conversation rests and a minute later there is still no copy", () => {
+      dequeued(); vi.advanceTimersByTime(60_000); expect(feedback()).toBe("queued");
+      update({ state: "idle", state_since: "2026-11-12T10:05:00Z" }); expect(feedback()).toBe("processing");
+      vi.advanceTimersByTime(59_999); expect(feedback()).toBe("processing");
+      vi.advanceTimersByTime(1); expect(feedback()).toBe("unknown");
+    });
+    it("ends when the turn that took it is done", () => {
+      dequeued(); vi.advanceTimersByTime(60_000);
+      update({ state: "unread", state_since: "2026-11-12T10:05:00Z" }); expect(feedback()).toBe("");
+    });
+    it("stays uncertain when nothing says the message was taken", () => {
+      update(working);
+      const flight = beginMessageSend("example", "chat", "message", "Follow up");
+      receiveMessageSend(event("processing"));
+      vi.advanceTimersByTime(60_000); expect(feedback()).toBe("unknown");
+      flight.finish("unknown"); vi.advanceTimersByTime(60_000); expect(feedback()).toBe("unknown");
+    });
+  });
   it("ends stopped feedback without pretending the message failed or the turn finished", () => {
     const original = structuredClone(fake.row);
     const flight = beginMessageSend("example", "chat", "message");

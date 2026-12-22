@@ -6,6 +6,7 @@
   "delivered_unread": "Delivered, not confirmed as read",
   "cancelled": "Cancelled",
   "delivered_waiting_echo": "Waiting to be read",
+  "delivery_queued": "Queued. It will be handled after the current step.",
   "delivery_failed": "Confirmed failure",
   "delivery_not_recorded": "The Persona server has no record of this send. You can retry.",
   "delivery_check_failed": "Couldn’t check delivery. Your message is kept. Check your connection and retry the check.",

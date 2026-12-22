@@ -6,6 +6,7 @@
   "delivered_unread": "已送达，未确认已读",
   "cancelled": "已取消",
   "delivered_waiting_echo": "等待读取",
+  "delivery_queued": "已排队，当前步骤完成后处理",
   "delivery_failed": "已确认发送失败",
   "delivery_not_recorded": "Persona 服务器未查到这次发送，可以重发。",
   "delivery_check_failed": "暂时无法核对送达状态，消息已保留。请检查连接后再次核对。",

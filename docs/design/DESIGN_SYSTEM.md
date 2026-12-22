@@ -2912,7 +2912,9 @@ the turn works shows its state and local photo previews in its queue row as soon
 update confirms that row in place. Queued sends hand off atomically with zero blackout frames: while held in `Session.queued`,
 an entry belongs to the queue row alone (never duplicated as a transcript bubble), and when the server dequeues it
 before transcript items echo `client_msg_id`, the chat promotes that entry synchronously to a pending bubble with
-`Processing` feedback (`web/src/views/chat/queue-handoff.ts`). Explicit user withdrawal (`Delete`, `Pull back`, or
+`Processing` feedback (`web/src/views/chat/queue-handoff.ts`). An accepted message with no echo after a minute reads as
+queued while the conversation is busy; delivery is called uncertain only once it rests, or when nothing confirmed the
+send. Explicit user withdrawal (`Delete`, `Pull back`, or
 foreground `Interrupt`) stays separate from implicit server dequeue so cancelled rows never resurrect when
 `Session.queued` clears, and duplicate queued texts claim remaining server slots from the newest tail under FIFO
 dequeue. The full wire and reconnect rules are in `docs/protocol/protocol.md` ("Message feedback (#5258)"). Apply the

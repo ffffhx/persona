@@ -19,7 +19,8 @@ interface FeedbackDeps {
 }
 let deps: Pick<FeedbackDeps, "getSession" | "send" | "receiptsAllowed" | "watchCursor"> = { getSession: () => undefined, send: () => {} };
 
-export type SendFeedback = "sending" | "processing" | "unknown" | "";
+/** queued: the message was accepted and the conversation is still busy, so its transcript copy is only late. */
+export type SendFeedback = "sending" | "processing" | "queued" | "unknown" | "";
 type Phase = "sending" | "processing" | "delivered" | "failed" | "unknown";
 interface Flight {
   mid: string; sid: string; id: string; scope: string; phase: Phase; feedback: SendFeedback;
@@ -61,13 +62,19 @@ function reconcile(e: Flight, openOnly = false) {
   if (openOnly && cursor !== undefined) return;
   deps.send({ type: "subscribe", machine_id: e.mid, session_id: e.sid, ...(cursor ? { since_seq: cursor } : {}), lazy_images: true, fold_work: true });
 }
+/** The hub or the runtime took the message: its HTTP answer or receipt said so, or it was in Session.queued. */
+const accepted = (e: Flight) => e.phase === "delivered" || Boolean(e.queuedAccepted || e.handoff);
+const busy = (state: string) => state === "working" || state === "needs_you";
 function end(e: Flight) { clearTimeout(e.timer); e.feedback = ""; }
 function wait(e: Flight) {
   clearTimeout(e.timer);
   e.timer = setTimeout(() => {
     if (!current(e) || !e.feedback) return;
     if (e.echoed) { e.settled = true; end(e); publish(); return; }
-    e.feedback = "unknown";
+    // A busy Agent writes a message it took mid-turn only at its next step, and compaction alone can take minutes.
+    // handoffAuthority starts the wait again once the conversation is no longer busy.
+    const row = deps.getSession(e.mid, e.sid);
+    e.feedback = accepted(e) && row && busy(activityOf(row)) ? "queued" : "unknown";
     reconcile(e); // read the transcript; never retry a message on the strength of a receipt
     publish();
   }, 60_000);
@@ -416,9 +423,10 @@ function handoffAuthority() {
     const queued = !e.handoff && !e.echoed && e.text && (row.queued ?? []).filter(q => sameMessage(q, e.text!)).length > e.queued.filter(q => sameMessage(q, e.text!)).length;
     if (queued) { end(e); changed = true; continue; }
     const fresh = e.state !== "working" && (row.state_since !== e.since || state !== e.state);
-    const executing = (fresh || (!e.handoff && e.phase === "delivered" && e.feedback !== "unknown") || e.echoed) && (state === "working" || state === "needs_you");
+    const executing = (fresh || (!e.handoff && e.phase === "delivered" && e.feedback !== "unknown" && e.feedback !== "queued") || e.echoed) && busy(state);
     const completed = (e.handoff || e.state !== "working") && ((row.work?.phase === "done" && e.work !== "done") || (row.failure_reason && row.failure_reason !== e.failure) || ((e.handoff || fresh) && (state === "offline" || state === "unread")));
-    if (executing || completed) { e.settled = true; end(e); changed = true; }
+    if (executing || completed) { e.settled = true; end(e); changed = true; continue; }
+    if (e.feedback === "queued" && !busy(state)) { e.feedback = "processing"; wait(e); changed = true; }
   }
   return changed;
 }
