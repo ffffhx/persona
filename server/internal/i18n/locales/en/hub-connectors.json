@@ -36,5 +36,10 @@
   "doc_comment_label": "Document comment",
   "doc_comment_rule": "Rule: a document comment mentions you or replies to your comment.",
   "doc_mention_placeholder": "@someone",
-  "larkcli_name": "Lark · my messages"
+  "larkcli_name": "Lark · my messages",
+  "scope_grant_title": "Lark authorization: add permissions",
+  "scope_grant_summary": "Persona Assistant is asking to add these permissions to the signed-in Lark account “{account}”:\n{scopes}\n\nIf you allow it, you’ll get an authorization link to open and confirm. The signed-in account stays the same.",
+  "scope_grant_link_question": "Open the link to finish the Lark authorization",
+  "scope_grant_link_body": "[Open the authorization page]({url})\n\nPermissions to add:\n{scopes}\n\nSign in there with the same Lark account. The link works for 10 minutes. This card closes by itself when you’re done.",
+  "scope_grant_cancel": "Cancel authorization"
 }

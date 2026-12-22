@@ -476,6 +476,10 @@ type fakeHub struct {
 
 	// larkErr, when set, is assistant.lark's error: a manager that cannot answer it.
 	larkErr error
+
+	// scopeGrants are the lark.scope_grant requests, and scopeGrant their answer (larkgate_scope_grant_test.go).
+	scopeGrants []proto.LarkScopeGrantRequest
+	scopeGrant  *proto.LarkScopeGrantReply
 }
 
 // pushRow is a row's status in one sessions.changed push, and when it came.
@@ -516,6 +520,13 @@ func withFakeHub(t *testing.T, n *Node) *fakeHub {
 	fh := &fakeHub{answer: func(proto.Interaction) proto.Resolution { yes := true; return proto.Resolution{Allow: &yes} }, byEvent: map[string][]string{}}
 	hub.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 		switch method {
+		case proto.MethodLarkScopeGrant:
+			var p proto.LarkScopeGrantRequest
+			_ = json.Unmarshal(params, &p)
+			fh.mu.Lock()
+			defer fh.mu.Unlock()
+			fh.scopeGrants = append(fh.scopeGrants, p)
+			return fh.scopeGrant, nil
 		case "assistant.lark":
 			fh.mu.Lock()
 			err := fh.larkErr

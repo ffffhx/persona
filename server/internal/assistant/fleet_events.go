@@ -486,6 +486,16 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 			s.recordNodeDocWrite(ctx, machine, params)
 		}
 		return out, true, err
+	case proto.MethodLarkScopeGrant: // an assistant conversation asks for more lark-cli scopes (extmgr/connector_scope_grant.go)
+		g, ok := s.ext.(interface {
+			GrantConnectorScopes(ctx context.Context, machine string, params json.RawMessage) (any, error)
+		})
+		// lark-cli and its account are the assistant machine's: another computer has its own.
+		if !ok || !s.sameMachine(machine, s.settings(ctx).MachineID) {
+			return nil, true, errors.New("lark.scope_grant: not available for this computer")
+		}
+		out, err := g.GrantConnectorScopes(ctx, machine, params)
+		return out, true, err
 	case proto.MethodGateRelay: // a relayed command gate's call, for the extension's socket here (#12904)
 		r, ok := s.ext.(interface {
 			RelayGate(ctx context.Context, machine string, params json.RawMessage) (any, error)

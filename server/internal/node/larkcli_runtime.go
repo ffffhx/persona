@@ -124,6 +124,13 @@ func (n *Node) serveLarkCLIApproval(w http.ResponseWriter, r *http.Request, key 
 	c, reason, known := larkgate.ParseLarkCLIArgs(in.Args, n.larkCLIRisk(cfg), key.remote || n.isRemoteRuntimeSession(key.session), true)
 	if reason != "" {
 		reply.Reason = reason
+		if scopes, ok := larkgate.ScopeGrantArgs(in.Args, cfg.CLI.Profile); ok {
+			origin, _ := n.assistantOriginCwd(key.session)
+			guest, _, _, _, _ := n.guestSessionInfo(key.session, in.Cwd)
+			local := !key.space && !key.remote && !guest && origin != originInbox &&
+				!n.isRemoteRuntimeSession(key.session) && !identity.InSpace(in.Cwd)
+			reply.Reason = n.larkScopeGrant(r.Context(), cfg, key.session, scopes, local)
+		}
 		return
 	}
 	if reason := larkgate.LarkInvalidClientIDReason(c); reason != "" {

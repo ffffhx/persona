@@ -212,6 +212,15 @@ func (n *Node) larkCheckOutcomeCore(ctx context.Context, session, cwd, command s
 		return larkCheckOutcome{decision: "deny", reason: inboxLarkRefusal}, nil
 	}
 	if v.Deny != "" {
+		if cfg.CLI != nil && !writeRestricted {
+			if scopes, ok := larkgate.ScopeGrantCommand(command, cfg.CLI.Profile); ok {
+				if verdict, ruled := evalCustomRule(); ruled && verdict.Action() == proto.CommandGateActionDeny {
+					return larkCheckOutcome{decision: "deny", reason: cmdrules.FormatDenyReason(i18n.From(ctx), verdict.Rule()),
+						reasonCode: "custom_rule_denied"}, nil
+				}
+				return larkCheckOutcome{decision: "deny", reason: n.larkScopeGrant(ctx, cfg, session, scopes, access.LocalNonInbox())}, nil
+			}
+		}
 		return larkCheckOutcome{decision: "deny", reason: v.Deny}, nil
 	}
 	if !slices.ContainsFunc(v.Calls, func(c larkCall) bool { return larkgate.LarkDecision(cfg, c) == "deny" }) {

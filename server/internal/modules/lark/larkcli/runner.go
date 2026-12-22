@@ -244,6 +244,11 @@ type LoginProcess struct {
 // has its own ten-minute lifetime so the HTTP request that began the login may
 // finish while the process continues in the background.
 func (r *Runner) StartLogin(ctx context.Context) (*LoginProcess, error) {
+	return r.StartScopeLogin(ctx, ReadAsMeScopes)
+}
+
+// StartScopeLogin is StartLogin for the given scopes. lark-cli adds them to those the account already granted.
+func (r *Runner) StartScopeLogin(ctx context.Context, scopes []string) (*LoginProcess, error) {
 	profile, err := r.resolveProfile(ctx)
 	if err != nil {
 		return nil, err
@@ -255,7 +260,7 @@ func (r *Runner) StartLogin(ctx context.Context) (*LoginProcess, error) {
 	r.invalidateAuth()
 	loginCtx, cancel := context.WithTimeout(context.Background(), loginTimeout)
 	p := &LoginProcess{ready: make(chan struct{}), done: make(chan struct{}), cancel: cancel}
-	argv := profileArgs(profile, []string{"auth", "login", "--scope", strings.Join(ReadAsMeScopes, " ")})
+	argv := profileArgs(profile, []string{"auth", "login", "--scope", strings.Join(scopes, " ")})
 	wait, err := command(bin, argv, nil).StartLogin(loginCtx, p.line)
 	if err != nil {
 		cancel()
@@ -395,6 +400,9 @@ func (p *LoginProcess) Info() LoginInfo {
 	defer p.mu.Unlock()
 	return p.info
 }
+
+// Done is closed once the process has exited; Poll then has how it ended.
+func (p *LoginProcess) Done() <-chan struct{} { return p.done }
 
 // Poll reports whether the process exited. It never returns command output.
 func (p *LoginProcess) Poll() (bool, error) {

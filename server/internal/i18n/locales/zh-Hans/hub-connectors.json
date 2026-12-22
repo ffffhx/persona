@@ -36,5 +36,10 @@
   "doc_comment_label": "文档评论",
   "doc_comment_rule": "规则：文档评论提到了你，或回复了你参与过的评论。",
   "doc_mention_placeholder": "@某人",
-  "larkcli_name": "飞书 · 我的消息"
+  "larkcli_name": "飞书 · 我的消息",
+  "scope_grant_title": "飞书授权：新增权限",
+  "scope_grant_summary": "Persona 助手请求给已登录的飞书账号「{account}」新增以下权限：\n{scopes}\n\n同意后会给你一个授权链接，打开并确认后才生效。登录的账号不会变。",
+  "scope_grant_link_question": "打开链接，完成飞书授权",
+  "scope_grant_link_body": "[打开授权页面]({url})\n\n新增的权限：\n{scopes}\n\n请用同一个飞书账号确认。链接 10 分钟内有效，完成后这张卡会自动关闭。",
+  "scope_grant_cancel": "取消授权"
 }
