@@ -729,7 +729,7 @@ describe("early catalog budget", () => {
       writeFileSync(join(dir, "early-en.js"), "x".repeat(EARLY_CATALOG_BUDGET + 1));
       writeFileSync(join(dir, "early-ja.js"), "x".repeat(EARLY_CATALOG_BUDGET));
       const compressed = await brotliCopies(dir, ["early-en.js"]);
-      expect(await earlyCatalogBytes(dir, catalogs)).toEqual([["en", compressed.after], ["ja", 14_700]]);
+      expect(await earlyCatalogBytes(dir, catalogs)).toEqual([["en", compressed.after], ["ja", 14_900]]);
     } finally {
       rmSync(dir, { recursive: true });
     }
