@@ -102,6 +102,7 @@ import { applyCompleteSessions, reset } from "../../lib/store";
 import { navigate, useRoute } from "../../lib/router";
 import { addQuote, setQuotes } from "../../lib/drafts";
 import { jumpToComment } from "../../lib/comment-marks";
+import { jumpToConversationMessage, resetMessagePinsForTests } from "../../lib/message-pins";
 import { t } from "../../i18n";
 
 const { ChatView } = await import("../shell/chat/ChatView");
@@ -171,6 +172,7 @@ afterEach(async () => {
   act(() => root.unmount());
   host.remove();
   setQuotes("mac/s1", []);
+  resetMessagePinsForTests();
   reset();
   window.history.replaceState(null, "", "/");
   Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
@@ -956,6 +958,81 @@ describe("ChatView scroll FSM regression guards", () => {
 
     // Scrolling all the way to the true bottom (gap <= REPIN_AT_BOTTOM) re-pins cleanly.
     top = 4600 - 800;
+    act(() => sc.dispatchEvent(new Event("scroll")));
+    expect(host.querySelector("[data-jump-pill]")).toBeNull();
+  });
+
+  it("never snaps to bottom or re-enables following when history rewrite replaces row IDs mid-glide to an older row", async () => {
+    const sc = setupOpened({ loading: false, hasMore: true });
+    await act(async () => {
+      await import("./glide");
+      await vi.dynamicImportSettled();
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(top).toBe(3200);
+    expect(host.querySelector("[data-jump-pill]")).toBeNull();
+
+    // Give the older row a stable position far above the current viewport so landRow() starts a smooth upward glide.
+    const olderRow = sc.querySelector<HTMLElement>('[data-items~="u1#0"]')!;
+    expect(olderRow).not.toBeNull();
+    vi.spyOn(olderRow, "getBoundingClientRect").mockImplementation(() => {
+      const y = 400 - top;
+      return {
+        top: y,
+        bottom: y + 80,
+        left: 0,
+        right: 800,
+        width: 800,
+        height: 80,
+        x: 0,
+        y,
+        toJSON() {},
+      } as DOMRect;
+    });
+
+    // Click jump to the older message (landRow -> follow(false) + land + glideTo).
+    act(() => {
+      expect(jumpToConversationMessage("mac", "s1", { id: "u1#0" })).toBe(true);
+    });
+    // Advance partway through the upward glide so scrollTop is well below the post-rewrite bottom (2600) while still gliding.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(160);
+    });
+    const midGlideTop = top;
+    expect(midGlideTop).toBeLessThan(2400);
+    expect(midGlideTop).toBeGreaterThan(384);
+    expect(host.querySelector("[data-jump-pill]")).not.toBeNull();
+
+    // History rewrite replaces all row IDs while the older-row glide is still active.
+    size = { ...size, scrollHeight: 3400 };
+    Object.assign(transcript, {
+      items: [
+        { id: "rewritten-u1#0", seq: 101, role: "user", kind: "text", text: "Rewritten turn 1" },
+        { id: "rewritten-a1#0", seq: 102, role: "assistant", kind: "text", text: "Rewritten reply 1" },
+      ],
+      history: "agy:h2:revision:midglide",
+      replaceEpoch: 1,
+    });
+    render();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+
+    // Must stop the glide in place without snapping to bottom (3400 - 800 = 2600) or re-enabling following.
+    expect(top).toBe(midGlideTop);
+    expect(top).not.toBe(2600);
+    expect(host.querySelector("[data-jump-pill]")).not.toBeNull();
+
+    // Subsequent growth must keep the reader unpinned at midGlideTop.
+    size = { ...size, scrollHeight: 4200 };
+    for (const cb of state.resizeCallbacks) {
+      act(() => cb([]));
+    }
+    expect(top).toBe(midGlideTop);
+    expect(host.querySelector("[data-jump-pill]")).not.toBeNull();
+
+    // Manually scrolling all the way back to the true bottom still re-pins cleanly.
+    top = 4200 - 800;
     act(() => sc.dispatchEvent(new Event("scroll")));
     expect(host.querySelector("[data-jump-pill]")).toBeNull();
   });

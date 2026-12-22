@@ -3633,7 +3633,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     const liveCommitted = Boolean(saved && projectedLivePage !== undefined && saved.pages.delete(projectedLivePage));
     const otherCommitted = Boolean(saved && projectedOtherPage !== undefined && saved.pages.delete(projectedOtherPage));
     if (!saved || historyRewritten || ((liveCommitted || otherCommitted) && !saved.readers && !saved.pages.size)) earlierRead.current = null;
-    const wasJumpingToEnd = scrollMode.current === "jumping_to_end" || Boolean(gliding.current);
+    // Only a genuine jump-to-end (`toEnd()`) sets `scrollMode === "jumping_to_end"`.
+    // Glides targeting an older row (`landRow` / `returnFromPin`) also populate `gliding.current`,
+    // so checking `Boolean(gliding.current)` here would misclassify them as a jump to the bottom.
+    const wasJumpingToEnd = scrollMode.current === "jumping_to_end";
     if (historyRewritten) {
       stopGlide();
       // The guard stops the post-rewrite pin/clamp from cascading into older pages while the reader's rows are
@@ -3714,6 +3717,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
             pinEnd();
           } else {
             // Never yank an unpinned reader to the bottom on a history rewrite whose anchor disappeared or re-ID'd.
+            clearTimeout(jumping.current);
+            jumping.current = 0;
+            clearTimeout(landing.current?.quiet);
+            landing.current = null;
             setCushion(el, 0);
             if (scrollMode.current !== "reading") scrollMode.current = "reading";
             captureReadingAnchor(el);
@@ -3725,6 +3732,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
           follow(true);
           pinEnd();
         } else {
+          clearTimeout(jumping.current);
+          jumping.current = 0;
+          clearTimeout(landing.current?.quiet);
+          landing.current = null;
           setCushion(el, 0);
           if (scrollMode.current !== "reading") scrollMode.current = "reading";
           captureReadingAnchor(el);

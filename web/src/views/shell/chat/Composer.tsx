@@ -154,6 +154,67 @@ function joinDrafts(first: InlineDocument, second: InlineDocument): InlineDocume
   return first.length && second.length ? joinInline(first, ["\n"], second) : first.length ? first : second;
 }
 
+interface PendingSendSnapshot {
+  draft: string;
+  readyImages: string[];
+  files: string[];
+  pasted: string[];
+  contexts: string[];
+  quotes: string[];
+}
+
+interface PendingPreparingSend {
+  key: string;
+  now: boolean;
+  ids: string[];
+  explicitValue?: InlineDocument;
+  snapshot: PendingSendSnapshot;
+}
+
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+function capturePendingSendSnapshot(key: string, currentDoc: InlineDocument, queuedIds: readonly string[]): PendingSendSnapshot {
+  const queued = new Set(queuedIds);
+  return {
+    draft: writeInlineDraft(currentDoc),
+    readyImages: getComposerImages(key)
+      .filter((img) => !queued.has(img.id))
+      .map((img) => `${img.id}:${img.url}:${img.data.length}:${img.edited ? "edited" : "raw"}`),
+    files: getComposerFiles(key).map((file) => `${file.id}:${file.name}:${file.size}`),
+    pasted: getComposerPasted(key).map((block) => `${block.id}:${block.text.length}`),
+    contexts: getContexts(key).map((ref) => `${ref.id}:${ref.kind}:${ref.title}`),
+    quotes: getQuotes(key).list.map((q) =>
+      `${q.id ?? ""}:${q.text}:${q.images?.map((img) => `${img.name}:${img.data.length}`).join(",") ?? ""}`,
+    ),
+  };
+}
+
+function pendingSendMatchesSnapshot(queued: PendingPreparingSend, key: string, currentDoc: InlineDocument): boolean {
+  const queuedSet = new Set(queued.ids);
+  const preparingNow = getComposerPreparingImages(key);
+  const preparingSet = new Set(preparingNow.map((item) => item.id));
+  // Adding a new preparing image after queueing invalidates the queued send.
+  if (preparingNow.some((item) => !queuedSet.has(item.id))) return false;
+  const readyById = new Map(getComposerImages(key).map((img) => [img.id, img]));
+  // Every queued preparing image must still be decoding or have settled unedited into ready images.
+  for (const id of queued.ids) {
+    if (preparingSet.has(id)) continue;
+    const ready = readyById.get(id);
+    if (!ready || ready.edited) return false;
+  }
+  const current = capturePendingSendSnapshot(key, currentDoc, queued.ids);
+  return (
+    current.draft === queued.snapshot.draft &&
+    sameStringList(current.readyImages, queued.snapshot.readyImages) &&
+    sameStringList(current.files, queued.snapshot.files) &&
+    sameStringList(current.pasted, queued.snapshot.pasted) &&
+    sameStringList(current.contexts, queued.snapshot.contexts) &&
+    sameStringList(current.quotes, queued.snapshot.quotes)
+  );
+}
+
 // memo: a chat renders again for each transcript item, and this box takes none of them (ChatView keeps its props stable)
 export const Composer = memo(function Composer(props: React.ComponentProps<typeof ComposerBody>) {
   const plan = useContext(ComposerLayout);
@@ -509,7 +570,7 @@ function ComposerBody({
   storedTextRef.current = storedText;
   const recallRef = useRef(recall);
   recallRef.current = recall;
-  const pendingPreparingSend = useRef<{ key: string; now: boolean; ids: string[]; explicitValue?: InlineDocument } | null>(null);
+  const pendingPreparingSend = useRef<PendingPreparingSend | null>(null);
   const [queuedPreparingSend, setQueuedPreparingSend] = useState(false);
   const clearQueuedPreparingSend = useCallback(() => {
     pendingPreparingSend.current = null;
@@ -1244,13 +1305,14 @@ function ComposerBody({
     if (preparingNow.length) {
       if (editor || disabled || blocked || loadingDraft) return;
       const existing = pendingPreparingSend.current;
-      const ids = existing && existing.key === draftKey ? [...existing.ids] : [];
-      for (const item of preparingNow) if (!ids.includes(item.id)) ids.push(item.id);
+      const reuse = existing && existing.key === draftKey && pendingSendMatchesSnapshot(existing, draftKey, draftNow.current);
+      const ids = reuse ? [...existing.ids] : preparingNow.map((item) => item.id);
       pendingPreparingSend.current = {
         key: draftKey,
-        now: (existing && existing.key === draftKey ? existing.now : false) || now,
+        now: (reuse ? existing.now : false) || now,
         ids,
         explicitValue: liveDraft ? undefined : value,
+        snapshot: capturePendingSendSnapshot(draftKey, draftNow.current, ids),
       };
       setQueuedPreparingSend(true);
       return;
@@ -1363,6 +1425,7 @@ function ComposerBody({
   submitRef.current = submit;
 
   // Drain a send queued while pasted images were decoding once every queued preparing tile settles into ready images.
+  // Cancel immediately if the user edits the draft or adds/removes/modifies attachments before decode completes.
   useEffect(() => {
     const queued = pendingPreparingSend.current;
     if (!queued) return;
@@ -1370,18 +1433,17 @@ function ComposerBody({
       clearQueuedPreparingSend();
       return;
     }
-    if (preparing.length > 0) {
-      for (const item of preparing) {
-        if (!queued.ids.includes(item.id)) queued.ids.push(item.id);
-      }
+    if (!pendingSendMatchesSnapshot(queued, draftKey, draftNow.current)) {
+      clearQueuedPreparingSend();
       return;
     }
+    if (getComposerPreparingImages(draftKey).length > 0) return;
     clearQueuedPreparingSend();
     if (!mounted.current || keyNow.current !== draftKey || !canWriteDraft()) return;
     const readyIds = new Set(getComposerImages(draftKey).map((img) => img.id));
     if (!queued.ids.every((id) => readyIds.has(id))) return;
     void submitRef.current(queued.explicitValue ?? draftNow.current, queued.now);
-  }, [preparing, draftKey, disabled, blocked, loadingDraft, editor, dictating, clearQueuedPreparingSend]);
+  }, [doc, atts, preparing, files, pastedBlocks, contexts, quotes, draftKey, disabled, blocked, loadingDraft, editor, dictating, clearQueuedPreparingSend]);
 
   const confirmCommand = (confirmation: ConfirmState) => {
     if (pendingConfirmation.current !== confirmation) return;

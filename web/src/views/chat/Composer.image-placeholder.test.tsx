@@ -333,6 +333,93 @@ describe("Composer immediate image placeholder", () => {
     expect(sent).toHaveLength(0);
   });
 
+  it("cancels queued preparing send when draft text or attachments are edited before decode finishes, while untouched draft still sends and decode failure does not send", async () => {
+    const sent: Outgoing[] = [];
+    mount({ draftKey: "chat-a", onSend: async (m) => { sent.push(m); return true; } });
+
+    // 1. Queue draft A while image is decoding, then edit draft to B before decode finishes -> must NOT auto-send B.
+    typeText("Draft A");
+    triggerEntry("paste", [imageFile("pending-a.png")]);
+    await waitForRead(0);
+    await act(async () => {
+      textarea().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(sendButton().getAttribute("aria-busy")).toBe("true");
+
+    typeText("Draft B");
+    expect(sendButton().getAttribute("aria-busy")).toBeNull();
+
+    await settleRead(0, { mime: "image/jpeg", data: btoa("img-a") });
+    await act(async () => { await Promise.resolve(); });
+    expect(sent).toHaveLength(0);
+    expect(textarea().value).toBe("Draft B");
+    expect(readyButton("pending-a.png")).not.toBeNull();
+
+    // 2. Adding another image while queued also cancels the pending send instead of auto-sending the mutated set.
+    triggerEntry("paste", [imageFile("pending-b1.png")]);
+    await waitForRead(1);
+    await act(async () => {
+      textarea().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(sendButton().getAttribute("aria-busy")).toBe("true");
+
+    triggerEntry("paste", [imageFile("pending-b2.png")]);
+    await waitForRead(2);
+    expect(sendButton().getAttribute("aria-busy")).toBeNull();
+
+    await settleRead(1, { mime: "image/jpeg", data: btoa("img-b1") });
+    await settleRead(2, { mime: "image/jpeg", data: btoa("img-b2") });
+    await act(async () => { await Promise.resolve(); });
+    expect(sent).toHaveLength(0);
+
+    // 3. Removing an existing ready attachment while another image is preparing also cancels the pending send.
+    triggerEntry("paste", [imageFile("pending-b3.png")]);
+    await waitForRead(3);
+    await act(async () => {
+      textarea().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(sendButton().getAttribute("aria-busy")).toBe("true");
+
+    const removeReady = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("ui-attachmenttray.remove", { name: "pending-a.png" })}"]`)!;
+    act(() => { removeReady.click(); });
+    expect(sendButton().getAttribute("aria-busy")).toBeNull();
+
+    await settleRead(3, { mime: "image/jpeg", data: btoa("img-b3") });
+    await act(async () => { await Promise.resolve(); });
+    expect(sent).toHaveLength(0);
+
+    // Clear images and verify untouched draft A still auto-sends once its image decodes.
+    act(() => { setComposerImages("chat-a", []); });
+    typeText("Untouched Draft A");
+    triggerEntry("paste", [imageFile("ok-a.png")]);
+    await waitForRead(4);
+    await act(async () => {
+      textarea().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(sendButton().getAttribute("aria-busy")).toBe("true");
+    await settleRead(4, { mime: "image/jpeg", data: btoa("ok-bytes") });
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual({ text: "Untouched Draft A", images: [{ mime: "image/jpeg", data: btoa("ok-bytes") }] });
+    expect(sendButton().getAttribute("aria-busy")).toBeNull();
+
+    // 4. Decode failure aborts the queued send and preserves the draft.
+    typeText("Fail Draft");
+    triggerEntry("paste", [imageFile("broken-a.png")]);
+    await waitForRead(5);
+    await act(async () => {
+      textarea().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(sendButton().getAttribute("aria-busy")).toBe("true");
+    await act(async () => {
+      pendingReads[5].reject(new Error("decode failed"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(sent).toHaveLength(1);
+    expect(textarea().value).toBe("Fail Draft");
+    expect(sendButton().getAttribute("aria-busy")).toBeNull();
+  });
+
   it("isolates preparing tiles across conversation switches, carryDraft moves, deletion, and credential changes", async () => {
     const onSend = vi.fn(async () => true);
     mount({ draftKey: "chat-a", onSend });
