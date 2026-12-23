@@ -26,6 +26,9 @@ import { Collapse } from "../../ui/atoms";
 import { getState } from "../../lib/store";
 import type { Interaction, Session } from "../../lib/types";
 import { loadPages } from "../../lib/lazy-page";
+import enInteractions from "../../i18n/locales/en/chat-interactions.json";
+import jaInteractions from "../../i18n/locales/ja/chat-interactions.json";
+import zhHansInteractions from "../../i18n/locales/zh-Hans/chat-interactions.json";
 
 await loadPages();
 
@@ -552,6 +555,52 @@ describe("a card answering from the keyboard", () => {
       act(() => vi.advanceTimersByTime(400));
       expect(host.textContent).toContain("第一题");
       expect(host.textContent).not.toContain("第二题");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("spells out the way back on a card of several questions and keeps the answer it goes back to", async () => {
+    vi.useFakeTimers();
+    try {
+      const option = (label: string) => [...host.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")].find((b) => b.textContent?.includes(label))!;
+      act(() => root.render(<InteractionCard ix={threeQuestions} />));
+      const pager = host.querySelector(`[aria-label="${t("chat-interactions.question_navigation")}"]`)!;
+      const previous = pager.querySelector<HTMLButtonElement>("[data-question-previous]")!;
+      const counter = pager.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!;
+
+      // Words on the button itself, not only a spoken name; the spoken name starts with the words shown.
+      expect(previous.textContent).toBe(t("chat-interactions.previous_question_short"));
+      expect(previous.textContent!.trim()).not.toBe("");
+      expect(previous.getAttribute("aria-label")).toBe(t("chat-interactions.previous_question"));
+      for (const words of [enInteractions, zhHansInteractions, jaInteractions]) {
+        expect(words.previous_question_short.trim()).not.toBe("");
+        expect(words.previous_question.startsWith(words.previous_question_short)).toBe(true);
+      }
+
+      // The first question has nothing to go back to: the entry keeps its place but cannot be used.
+      expect(pager.firstElementChild).toBe(previous);
+      expect(previous.disabled).toBe(true);
+      act(() => previous.click());
+      expect(counter.textContent).toContain("1 / 3");
+      expect(host.textContent).toContain("第一题");
+
+      // Answer the first question, wait for the card to move on, then go back: the earlier answer is still picked.
+      act(() => option("B").click());
+      act(() => vi.advanceTimersByTime(400));
+      expect(host.textContent).toContain("第二题");
+      expect(counter.textContent).toContain("2 / 3");
+      expect(previous.isConnected).toBe(true);
+      expect(previous.disabled).toBe(false);
+      act(() => previous.click());
+      act(() => vi.advanceTimersByTime(400));
+      expect(host.textContent).toContain("第一题");
+      expect(host.textContent).not.toContain("第二题");
+      expect(counter.textContent).toContain("1 / 3");
+      expect(option("B").getAttribute("aria-pressed")).toBe("true");
+      expect(option("A").getAttribute("aria-pressed")).toBe("false");
+      expect(previous.disabled).toBe(true);
+      expect(calls).toEqual([]);
     } finally {
       vi.useRealTimers();
     }
