@@ -31,6 +31,7 @@ const (
 	ScopeReasonPredecessorMismatch    = "scope_predecessor_mismatch"
 	ScopeReasonDecisionStale          = "scope_decision_stale"
 	ScopeReasonDecisionMissingRound   = "scope_decision_missing_round"
+	ScopeReasonScopeChanged           = "scope_revision_changed"
 	ReasonProviderSwitchEscalation    = "provider_switch_escalation"
 )
 
@@ -41,8 +42,10 @@ func GrantTargetMachine(grant db.TodoDecisionRow) string {
 }
 
 // ValidateExecutionTargetInput validates an optional reviewer-proposed writable continuation target.
-func ValidateExecutionTargetInput(grantsExecute bool, machine, launcher, workspace, mode, role, host, model string, checkHost func(string) error) error {
-	hasAny := machine != "" || launcher != "" || workspace != "" || mode != "" || role != "" || host != "" || model != ""
+// Execution targets bind machine, launcher, workspace, mode, role, and host; model is a non-binding
+// launch preference and is intentionally excluded from execution permission binding.
+func ValidateExecutionTargetInput(grantsExecute bool, machine, launcher, workspace, mode, role, host string, checkHost func(string) error) error {
+	hasAny := machine != "" || launcher != "" || workspace != "" || mode != "" || role != "" || host != ""
 	if !hasAny {
 		return nil
 	}
@@ -68,8 +71,11 @@ func ValidateExecutionTargetInput(grantsExecute bool, machine, launcher, workspa
 }
 
 // BuildExecutionOfferWithTarget derives the owner decision card execution permission offer from preview,
-// binding the offer revision to the resolved target, canonical predecessor session, scope revision,
+// binding the offer revision to the resolved execution target fields (machine, launcher, agent, host,
+// workspace, role, mode, source, reason, allowed_modes), canonical predecessor session, scope revision,
 // and proposed target descriptor, while surfacing actionable refusal reasons instead of generic "unverified".
+// Model is a launch preference (not displayed on TodoExecutionPermission or persisted on TodoDecisionRow)
+// and is intentionally excluded from the offer revision.
 func BuildExecutionOfferWithTarget(
 	preview assistantwire.TaskPermissionPreview,
 	previewDiagnostic string,
@@ -101,7 +107,13 @@ func BuildExecutionOfferWithTarget(
 	if offer.AllowedModes == nil {
 		offer.AllowedModes = []string{}
 	}
-	offer.Revision = Revision([]any{preview.Revision, predMachine, sessionID, linkedAt, scope, targetKey})
+	// Hash bound offer fields (excluding non-binding preview.Model) together with predecessor and scope provenance.
+	offer.Revision = Revision([]any{
+		offer.Mode, offer.Source, offer.RoleLabel, offer.RoleHandle, offer.Machine, offer.Launcher,
+		offer.Agent, offer.Host, offer.Workspace, offer.Reason, offer.AllowedModes,
+		preview.Requested, preview.Effective,
+		predMachine, sessionID, linkedAt, scope, targetKey,
+	})
 	return offer
 }
 
@@ -142,10 +154,13 @@ func RefreshAskOptionOffersForEach(
 
 // DiagnoseContinuationDecision validates an execute-granting decision card recorded after linkedAt
 // and before scopeAt, returning the matched row or a distinct machine-readable refusal reason.
+// priorScope is the brief's scope revision immediately before the work_mode=execute transition:
+// when the decision recorded an approved scope revision, priorScope must match it verbatim;
+// otherwise priorScope must not post-date the decision (blocking rebind after intermediate scope edits).
 func DiagnoseContinuationDecision(
 	decisions []db.TodoDecisionRow,
 	todoID, decisionID, machineID, sessionID, askDecisionPrefix string,
-	linkedAt, scopeAt time.Time,
+	linkedAt, scopeAt, priorScope time.Time,
 ) (db.TodoDecisionRow, string) {
 	if decisionID == "" {
 		return db.TodoDecisionRow{}, ScopeReasonDecisionNotFound
@@ -179,6 +194,14 @@ func DiagnoseContinuationDecision(
 		}
 		if !asked.After(linkedAt) || asked.After(decision.CreatedAt) {
 			return db.TodoDecisionRow{}, ScopeReasonDecisionStale
+		}
+		if decision.ExecutionScopeRevision != "" {
+			approvedScope, err := time.Parse(time.RFC3339Nano, decision.ExecutionScopeRevision)
+			if err != nil || priorScope.IsZero() || !priorScope.Equal(approvedScope) {
+				return db.TodoDecisionRow{}, ScopeReasonScopeChanged
+			}
+		} else if !priorScope.IsZero() && priorScope.After(decision.CreatedAt) {
+			return db.TodoDecisionRow{}, ScopeReasonScopeChanged
 		}
 		return decision, ""
 	}

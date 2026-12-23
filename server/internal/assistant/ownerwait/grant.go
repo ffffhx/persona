@@ -11,6 +11,21 @@ import (
 // from an ask_user card (the same provenance task_review needs_user writes).
 const DecisionPrefix = "todo:decision@"
 
+// QuestionOffersGrant reports whether question on ix includes at least one option marked grants_execute.
+func QuestionOffersGrant(ix proto.Interaction, question string) bool {
+	for _, q := range ix.Questions {
+		if q.Question != question {
+			continue
+		}
+		for _, o := range q.Options {
+			if o.GrantsExecute {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // GrantOption reports whether the owner's answer selected an option explicitly marked grants_execute. Free text
 // or a label that does not exactly match a grant option never grants, even if the text mentions execution.
 func GrantOption(ix proto.Interaction, question, answer string) (proto.QuestionOption, bool) {

@@ -144,6 +144,13 @@ func TestCrossMachinePlanContinuationExecuteApproval(t *testing.T) {
 				if _, err := e.s.toolTaskScope(ctx, "server", "m1", later); err != nil {
 					t.Fatal(err)
 				}
+				// Replaying the original decision_id after an intermediate scope change must fail closed.
+				rebind, _ := json.Marshal(map[string]any{"todo_id": todo.ID, "work_mode": "execute", "decision_id": decisionID,
+					"change": "Attempt to rebind old decision after scope change", "why": "Test scope rebind guard"})
+				var blocked handoffBlockerError
+				if _, err := e.s.toolTaskScope(ctx, "server", "m1", rebind); !errors.As(err, &blocked) || blocked.code != "permission_escalation" || blocked.reason != permconfirm.ScopeReasonScopeChanged {
+					t.Fatalf("rebind after laterScope was not refused with %s: err=%v (%+v)", permconfirm.ScopeReasonScopeChanged, err, blocked)
+				}
 			}
 			continuation := map[string]any{
 				"title": "Continue the work", "prompt": "Continue the remaining work.", "machine": "server", "cwd": "/code/app", "launcher": "codex", "role": "worker", "readonly": false,

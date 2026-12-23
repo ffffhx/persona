@@ -69,6 +69,30 @@ func TestOwnerReadonlyApproval(t *testing.T) {
 		CreatedAt: at.Add(time.Minute)}}, time.Time{}); ok {
 		t.Fatal("legacy read-only start without a timestamp must fail closed")
 	}
+
+	// Explicit non-grant choice on an execution-offer decision card must block same-machine
+	// fallback and clear any earlier unscoped owner engagement until a newer approval arrives.
+	declined := db.TodoDecisionRow{Source: db.DecisionCard, Choice: "Keep read-only", CreatedAt: at.Add(2 * time.Minute), ExecutionOfferDenied: true}
+	if _, ok := OwnerReadonlyApproval([]db.TodoDecisionRow{declined}, at); ok {
+		t.Fatal("explicit Keep read-only choice on execution-offer card authorized writable takeover")
+	}
+	if !OwnerReadonlyDeclined([]db.TodoDecisionRow{declined}, at) {
+		t.Fatal("OwnerReadonlyDeclined did not report explicit execution-offer refusal")
+	}
+	earlier := db.TodoDecisionRow{Source: db.DecisionManual, Question: "Which branch?", Choice: "main", CreatedAt: at.Add(time.Minute)}
+	if _, ok := OwnerReadonlyApproval([]db.TodoDecisionRow{earlier, declined}, at); ok {
+		t.Fatal("earlier ordinary decision survived a later explicit Keep read-only card refusal")
+	}
+	if !OwnerReadonlyDeclined([]db.TodoDecisionRow{earlier, declined}, at) {
+		t.Fatal("OwnerReadonlyDeclined missed refusal after earlier ordinary decision")
+	}
+	laterApproval := db.TodoDecisionRow{Source: db.DecisionManual, Choice: "Proceed with writable fix", CreatedAt: at.Add(3 * time.Minute)}
+	if gotAt, ok := OwnerReadonlyApproval([]db.TodoDecisionRow{earlier, declined, laterApproval}, at); !ok || !gotAt.Equal(laterApproval.CreatedAt) {
+		t.Fatalf("fresh owner approval after refusal was blocked: at=%v ok=%v", gotAt, ok)
+	}
+	if OwnerReadonlyDeclined([]db.TodoDecisionRow{earlier, declined, laterApproval}, at) {
+		t.Fatal("fresh owner approval after refusal did not clear declined flag")
+	}
 }
 
 func TestPersistedReadonlyTaskModes(t *testing.T) {

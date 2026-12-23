@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	placementrank "github.com/nwverse/persona/server/internal/assistant/placement"
 	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -483,6 +484,7 @@ func TestBuildExecutionOfferActionableReasonsAndTargetDrift(t *testing.T) {
 
 func TestDiagnoseContinuationDecisionDistinctReasons(t *testing.T) {
 	linked := time.Unix(100, 0).UTC()
+	approvedScope := linked.Add(-10 * time.Second)
 	asked := linked.Add(10 * time.Second)
 	decided := asked.Add(5 * time.Second)
 	scopeAt := decided.Add(5 * time.Second)
@@ -491,9 +493,19 @@ func TestDiagnoseContinuationDecisionDistinctReasons(t *testing.T) {
 		ID: "dec1", TodoID: "t1", GrantsExecute: true, Source: db.DecisionCard,
 		SourceMachine: "box", SourceSession: "s1", SourceMessage: "ask:decision:" + asked.Format(time.RFC3339Nano),
 		CreatedAt: decided, ExecutionMachine: "work", ExecutionMode: proto.ModeBypass,
+		ExecutionScopeRevision: approvedScope.Format(time.RFC3339Nano),
 	}
-	if got, reason := permconfirm.DiagnoseContinuationDecision([]db.TodoDecisionRow{base}, "t1", "dec1", "box", "s1", "ask:decision:", linked, scopeAt); reason != "" || got.ID != "dec1" {
+	if got, reason := permconfirm.DiagnoseContinuationDecision([]db.TodoDecisionRow{base}, "t1", "dec1", "box", "s1", "ask:decision:", linked, scopeAt, approvedScope); reason != "" || got.ID != "dec1" {
 		t.Fatalf("valid decision diagnosed as %q (%+v)", reason, got)
+	}
+	// Intermediate scope change after approval (both persisted scope revision and legacy fallback) must fail closed.
+	if _, reason := permconfirm.DiagnoseContinuationDecision([]db.TodoDecisionRow{base}, "t1", "dec1", "box", "s1", "ask:decision:", linked, scopeAt, decided.Add(time.Second)); reason != permconfirm.ScopeReasonScopeChanged {
+		t.Fatalf("intermediate scope change reason = %q, want %q", reason, permconfirm.ScopeReasonScopeChanged)
+	}
+	legacyNoScopeRev := base
+	legacyNoScopeRev.ExecutionScopeRevision = ""
+	if _, reason := permconfirm.DiagnoseContinuationDecision([]db.TodoDecisionRow{legacyNoScopeRev}, "t1", "dec1", "box", "s1", "ask:decision:", linked, scopeAt, decided.Add(time.Second)); reason != permconfirm.ScopeReasonScopeChanged {
+		t.Fatalf("legacy post-approval scope change reason = %q, want %q", reason, permconfirm.ScopeReasonScopeChanged)
 	}
 	for _, tc := range []struct {
 		name   string
@@ -507,17 +519,70 @@ func TestDiagnoseContinuationDecisionDistinctReasons(t *testing.T) {
 		{"predecessor mismatch", func(r *db.TodoDecisionRow) { r.SourceSession = "other" }, "dec1", permconfirm.ScopeReasonPredecessorMismatch},
 		{"stale created", func(r *db.TodoDecisionRow) { r.CreatedAt = linked.Add(-time.Second) }, "dec1", permconfirm.ScopeReasonDecisionStale},
 		{"missing round", func(r *db.TodoDecisionRow) { r.SourceMessage = "ix_plain" }, "dec1", permconfirm.ScopeReasonDecisionMissingRound},
+		{"scope revision mismatch", func(r *db.TodoDecisionRow) {
+			r.ExecutionScopeRevision = approvedScope.Add(time.Second).Format(time.RFC3339Nano)
+		}, "dec1", permconfirm.ScopeReasonScopeChanged},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			row := base
 			if tc.mutate != nil {
 				tc.mutate(&row)
 			}
-			_, reason := permconfirm.DiagnoseContinuationDecision([]db.TodoDecisionRow{row}, "t1", tc.id, "box", "s1", "ask:decision:", linked, scopeAt)
+			_, reason := permconfirm.DiagnoseContinuationDecision([]db.TodoDecisionRow{row}, "t1", tc.id, "box", "s1", "ask:decision:", linked, scopeAt, approvedScope)
 			if reason != tc.want {
 				t.Fatalf("reason = %q, want %q", reason, tc.want)
 			}
 		})
+	}
+}
+
+func TestExecutionOfferModelPreferenceDoesNotAlterRevision(t *testing.T) {
+	linked := time.Unix(300, 0).UTC()
+	p1 := assistantwire.TaskPermissionPreview{
+		Effective: proto.ModeBypass, Requested: proto.ModeBypass, Source: "launcher",
+		Machine: "work", Launcher: "agy@ultra", Agent: "agy", Host: "companion",
+		Workspace: "/repo/worktree", Model: "gemini-3-pro", AllowedModes: []string{proto.ModeBypass},
+	}
+	p2 := p1
+	p2.Model = "claude-opus-4-6"
+	o1 := permconfirm.BuildExecutionOfferWithTarget(p1, "", "box", "s1", linked, "scope1", "target")
+	o2 := permconfirm.BuildExecutionOfferWithTarget(p2, "", "box", "s1", linked, "scope1", "target")
+	if o1.Revision == "" || o1.Revision != o2.Revision {
+		t.Fatalf("non-binding model preference changed offer revision: %q vs %q", o1.Revision, o2.Revision)
+	}
+	p3 := p1
+	p3.Workspace = "/repo/other"
+	o3 := permconfirm.BuildExecutionOfferWithTarget(p3, "", "box", "s1", linked, "scope1", "target")
+	if o3.Revision == o1.Revision {
+		t.Fatalf("bound workspace change did not alter offer revision: %q", o3.Revision)
+	}
+}
+
+func TestRollbackLegacyProjectionBlockedOnBothGrantAndFallbackPaths(t *testing.T) {
+	linked := time.Unix(100, 0).UTC()
+	asked := linked.Add(10 * time.Second)
+	decided := asked.Add(5 * time.Second)
+	scopeAt := decided.Add(5 * time.Second)
+	// Simulates a cross-machine grant row as projected by fork/main after rollback:
+	// legacy grants_execute=false, execution_mode="bypassPermissions", source_machine="machineA".
+	rolledBackRow := db.TodoDecisionRow{
+		ID:                 "dec_cross",
+		TodoID:             "t1",
+		Source:             db.DecisionCard,
+		SourceMachine:      "machineA",
+		SourceSession:      "s1",
+		SourceMessage:      "ask:decision:" + asked.Format(time.RFC3339Nano),
+		CreatedAt:          decided,
+		GrantsExecute:      false,
+		ExecutionMode:      proto.ModeBypass,
+		ExecutionLauncher:  "codex",
+		ExecutionWorkspace: "/code/app",
+	}
+	if _, ok := permconfirm.FindContinuationDecision([]db.TodoDecisionRow{rolledBackRow}, "t1", "dec_cross", "machineA", "s1", "ask:decision:", linked, scopeAt); ok {
+		t.Fatal("rolled-back cross-machine row unlocked FindContinuationDecision on source machine")
+	}
+	if _, ok := taskapp.OwnerReadonlyApproval([]db.TodoDecisionRow{rolledBackRow}, linked); ok {
+		t.Fatal("rolled-back cross-machine row unlocked OwnerReadonlyApproval on source machine")
 	}
 }
 
