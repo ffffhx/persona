@@ -201,7 +201,7 @@ describe("Tasks board & detail toolbar projections", () => {
       showBoardFind: true, showOpenDetail: true, showRowDecisionResume: false,
     });
     const listed: UIPlacementBucket = {
-      ...defaultBoardBucket, entries: [...defaultBoardBucket.entries, webEntry(TASKS_ROW_DECISION_RESUME, "hidden")],
+      ...defaultBoardBucket, entries: [...(defaultBoardBucket.entries ?? []), webEntry(TASKS_ROW_DECISION_RESUME, "hidden")],
     };
     const snapshot = (overrides: UIPlacementBucket[] = []): PublicPlacements => ({
       layout: { owner, revision: uIPlacementRevision("rev-1"), baseline: [listed, defaultDetailBucket], overrides },
