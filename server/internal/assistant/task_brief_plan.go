@@ -24,16 +24,21 @@ func briefRequiredForPolicy(t *PlanTask, modelLed bool) (string, error) {
 }
 
 func (s *Service) readonlyWriteApproval(ctx context.Context, id string) (time.Time, bool) {
+	at, approved, _ := s.readonlyWriteStatus(ctx, id)
+	return at, approved
+}
+
+func (s *Service) readonlyWriteStatus(ctx context.Context, id string) (time.Time, bool, bool) {
 	st, ok := s.store().(interface {
 		ListTodoDecisions(context.Context, string, bool) ([]db.TodoDecisionRow, error)
 	})
 	if !ok {
-		return time.Time{}, false
+		return time.Time{}, false, false
 	}
 	rows, err := st.ListTodoDecisions(ctx, id, false)
 	if err != nil {
 		s.logf("task %s: read-only writable-scope approval: %v", id, err)
-		return time.Time{}, false
+		return time.Time{}, false, false
 	}
 	readonlyAt := s.todoStages(ctx)[id].ReadonlyAt
 	if readonlyAt.IsZero() {
@@ -50,7 +55,8 @@ func (s *Service) readonlyWriteApproval(ctx context.Context, id string) (time.Ti
 	if todo, ok := s.todoNow(id); ok && readonlyAt.IsZero() {
 		readonlyAt = taskapp.ReadonlyAgentsFallback(len(todo.Agents), func(i int) (string, time.Time) { return todo.Agents[i].Source, todo.Agents[i].LinkedAt })
 	}
-	return taskapp.OwnerReadonlyApproval(rows, readonlyAt)
+	at, approved := taskapp.OwnerReadonlyApproval(rows, readonlyAt)
+	return at, approved, taskapp.OwnerReadonlyDeclined(rows, readonlyAt)
 }
 
 // openSuccessor is an open to-do that already carries on to-do id (continues, directly or down a chain of to-dos that
@@ -187,6 +193,9 @@ func (s *Service) observeReadonlyGuard(todo Todo, caller string) {
 func (s *Service) freshReadonlyContinuation(ctx context.Context, machine, conversation string, todo Todo, t *PlanTask) bool {
 	pred, ok := s.todoPredecessor(ctx, todo)
 	if !ok || machine == "" || t.Continues != todo.ID || t.Reroute != nil || t.Readonly {
+		return false
+	}
+	if _, _, declined := s.readonlyWriteStatus(ctx, todo.ID); declined {
 		return false
 	}
 	_, stopped, listed, err := s.todoAgentStopPresenceRow(ctx, pred.agent)

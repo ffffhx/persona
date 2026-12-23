@@ -252,7 +252,7 @@ func (s *Service) checkContinuationBlockers(ctx context.Context, todo Todo, targ
 	return nil
 }
 
-func (s *Service) diagnoseContinuationDecision(ctx context.Context, todo Todo, pred todoPredecessorInfo, decisionID string, scopeAt time.Time) (db.TodoDecisionRow, string) {
+func (s *Service) diagnoseContinuationDecision(ctx context.Context, todo Todo, pred todoPredecessorInfo, decisionID string, scopeAt, priorScope time.Time) (db.TodoDecisionRow, string) {
 	store := s.todoDB()
 	if store == nil || decisionID == "" {
 		return db.TodoDecisionRow{}, permconfirm.ScopeReasonDecisionNotFound
@@ -264,11 +264,11 @@ func (s *Service) diagnoseContinuationDecision(ctx context.Context, todo Todo, p
 	if err != nil {
 		return db.TodoDecisionRow{}, permconfirm.ScopeReasonDecisionNotFound
 	}
-	return permconfirm.DiagnoseContinuationDecision(decisions, todo.ID, decisionID, pred.agent.MachineID, pred.agent.SessionID, askDecisionPrefix, pred.agent.LinkedAt, scopeAt)
+	return permconfirm.DiagnoseContinuationDecision(decisions, todo.ID, decisionID, pred.agent.MachineID, pred.agent.SessionID, askDecisionPrefix, pred.agent.LinkedAt, scopeAt, priorScope)
 }
 
-func (s *Service) continuationDecision(ctx context.Context, todo Todo, pred todoPredecessorInfo, decisionID string, scopeAt time.Time) (db.TodoDecisionRow, bool) {
-	row, reason := s.diagnoseContinuationDecision(ctx, todo, pred, decisionID, scopeAt)
+func (s *Service) continuationDecision(ctx context.Context, todo Todo, pred todoPredecessorInfo, decisionID string, scopeAt, priorScope time.Time) (db.TodoDecisionRow, bool) {
+	row, reason := s.diagnoseContinuationDecision(ctx, todo, pred, decisionID, scopeAt, priorScope)
 	return row, reason == ""
 }
 
@@ -287,7 +287,8 @@ func (s *Service) continuationExecution(ctx context.Context, todo Todo, pred tod
 		}
 		if event.Todo == todo.ID && event.WorkMode == assistantwire.WorkModeExecute &&
 			event.At.After(pred.agent.LinkedAt) && event.ScopeRevision.Equal(brief.scopeRevision()) {
-			return s.continuationDecision(ctx, todo, pred, event.DecisionID, event.At)
+			priorScope := brief.scopeRevisionBefore(i)
+			return s.continuationDecision(ctx, todo, pred, event.DecisionID, event.At, priorScope)
 		}
 		break
 	}

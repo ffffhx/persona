@@ -39,21 +39,59 @@ func CheckReadonlyReuse(id, continuesWhy string, askedMode *string, capability s
 
 // OwnerReadonlyApproval returns the time of an effective owner decision made after the read-only dispatch.
 // Product policy treats that recorded owner engagement as approval for the supervisor's explicit writable
-// continuation. Scoped execution decisions are usable only through the matching scope and target check.
+// continuation. Scoped execution decisions are usable only through the matching scope and target check,
+// and an explicit non-grant choice on an execution-offer decision card (ExecutionOfferDenied) clears any
+// earlier unscoped engagement so same-machine fallback requires a fresh owner approval.
 func OwnerReadonlyApproval(rows []db.TodoDecisionRow, readonlyAt time.Time) (time.Time, bool) {
 	if readonlyAt.IsZero() {
 		return time.Time{}, false
 	}
+	var approvedAt time.Time
 	for _, row := range rows {
-		if row.ExecutionMode != "" || row.SupersededBy != "" || !row.CreatedAt.UTC().After(readonlyAt) {
+		if row.SupersededBy != "" || !row.CreatedAt.UTC().After(readonlyAt) {
+			continue
+		}
+		if row.ExecutionOfferDenied {
+			approvedAt = time.Time{}
+			continue
+		}
+		if row.ExecutionMode != "" || row.GrantsExecute {
 			continue
 		}
 		switch row.Source {
 		case db.DecisionManual, db.DecisionCard, db.DecisionThread:
-			return row.CreatedAt, true
+			if approvedAt.IsZero() || row.CreatedAt.After(approvedAt) {
+				approvedAt = row.CreatedAt
+			}
 		}
 	}
-	return time.Time{}, false
+	return approvedAt, !approvedAt.IsZero()
+}
+
+// OwnerReadonlyDeclined reports whether the owner's latest effective decision after readonlyAt
+// explicitly declined an execution-offer decision card without a subsequent owner approval.
+func OwnerReadonlyDeclined(rows []db.TodoDecisionRow, readonlyAt time.Time) bool {
+	if readonlyAt.IsZero() {
+		return false
+	}
+	declined := false
+	for _, row := range rows {
+		if row.SupersededBy != "" || !row.CreatedAt.UTC().After(readonlyAt) {
+			continue
+		}
+		if row.ExecutionOfferDenied {
+			declined = true
+			continue
+		}
+		if row.ExecutionMode != "" || row.GrantsExecute {
+			continue
+		}
+		switch row.Source {
+		case db.DecisionManual, db.DecisionCard, db.DecisionThread:
+			declined = false
+		}
+	}
+	return declined
 }
 
 // AdvanceReadonlyFallback tracks the latest non-resume agent link timestamp separately

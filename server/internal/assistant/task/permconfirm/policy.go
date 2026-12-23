@@ -245,6 +245,8 @@ func ValidateExecutionGrant(grant db.TodoDecisionRow, launcher, host, tier, cwd,
 }
 
 // ValidateExecutionStart verifies a continuation launch against its recorded owner decision grant.
+// It enforces machine, mode, role, launcher, agent, and host parity; model is a launch preference
+// and is intentionally not bound by decision-card execution grants.
 func ValidateExecutionStart(readonly bool, permission, machineID, machineEngine, taskMachine, execDecisionID string, launch assistantwire.ResolvedLaunchWire, fit models.StartAgent, grant db.TodoDecisionRow, grantOK bool) error {
 	if !SupportsConfirmedMode(machineEngine, launch, fit, permission) || readonly ||
 		machineID != taskMachine || launch.Capability == "readonly" || launch.LegacyMode != permission {
@@ -738,7 +740,7 @@ func ConflictReview(err error) (*assistantwire.PlanPermissionReview, bool) {
 
 // FindContinuationDecision matches an execute-granting decision card recorded after linkedAt and before scopeAt.
 func FindContinuationDecision(decisions []db.TodoDecisionRow, todoID, decisionID, machineID, sessionID, askDecisionPrefix string, linkedAt, scopeAt time.Time) (db.TodoDecisionRow, bool) {
-	row, reason := DiagnoseContinuationDecision(decisions, todoID, decisionID, machineID, sessionID, askDecisionPrefix, linkedAt, scopeAt)
+	row, reason := DiagnoseContinuationDecision(decisions, todoID, decisionID, machineID, sessionID, askDecisionPrefix, linkedAt, scopeAt, time.Time{})
 	return row, reason == ""
 }
 

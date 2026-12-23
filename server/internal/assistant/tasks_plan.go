@@ -1176,9 +1176,14 @@ func (s *Service) executionOffer(ctx context.Context, todo Todo) *assistantwire.
 }
 
 func (s *Service) executionOfferForTarget(ctx context.Context, todo Todo, target *executionTarget) *assistantwire.TodoExecutionPermission {
+	offer, _ := s.executionOfferWithScope(ctx, todo, target)
+	return offer
+}
+
+func (s *Service) executionOfferWithScope(ctx context.Context, todo Todo, target *executionTarget) (*assistantwire.TodoExecutionPermission, string) {
 	pred, ok := s.todoPredecessor(ctx, todo)
 	if !ok || !pred.executionNeedsApproval() {
-		return nil
+		return nil, ""
 	}
 	cand := PlanTask{
 		Machine:    pred.agent.MachineID,
@@ -1193,15 +1198,14 @@ func (s *Service) executionOfferForTarget(ctx context.Context, todo Todo, target
 		cand.Launcher = target.Launcher
 		cand.Tier = target.Role
 		cand.Host = target.Host
-		cand.Model = target.Model
 		requested = target.Mode
 	}
 	preview, diag := s.previewTaskPermissionWithDiag(ctx, cand, requested, false, false)
 	var scope string
 	if brief, exists := s.briefOfTodo(todo.ID); exists {
-		scope = brief.scopeRevision().UTC().String()
+		scope = brief.scopeRevision().UTC().Format(time.RFC3339Nano)
 	}
-	return permconfirm.BuildExecutionOfferWithTarget(preview, diag, pred.agent.MachineID, pred.agent.SessionID, pred.agent.LinkedAt, scope, target)
+	return permconfirm.BuildExecutionOfferWithTarget(preview, diag, pred.agent.MachineID, pred.agent.SessionID, pred.agent.LinkedAt, scope, target), scope
 }
 func (s *Service) checkExecutionMode(ctx context.Context, todo Todo, ask *acceptAsk, index int) (context.Context, error) {
 	var grants bool
@@ -1211,7 +1215,19 @@ func (s *Service) checkExecutionMode(ctx context.Context, todo Todo, ask *accept
 		grants, offer = ask.Options[index].GrantsExecute, ask.Options[index].ExecutionPermission
 		target = executionTargetAt(ask.OptionExecutionTargets, index)
 	}
-	return permconfirm.CheckExecutionMode(ctx, ctx.Value(ownerDecisionCardKey{}) == true, ask.ByDefault, ask.Check, ask.OutsideID, index >= 0, grants, offer, func() *assistantwire.TodoExecutionPermission { return s.executionOfferForTarget(ctx, todo, target) })
+	var verifiedScope string
+	nextCtx, err := permconfirm.CheckExecutionMode(ctx, ctx.Value(ownerDecisionCardKey{}) == true, ask.ByDefault, ask.Check, ask.OutsideID, index >= 0, grants, offer, func() *assistantwire.TodoExecutionPermission {
+		var liveOffer *assistantwire.TodoExecutionPermission
+		liveOffer, verifiedScope = s.executionOfferWithScope(ctx, todo, target)
+		return liveOffer
+	})
+	if err != nil {
+		return nextCtx, err
+	}
+	if verifiedScope != "" {
+		nextCtx = permconfirm.WithVerifiedScopeRevision(nextCtx, verifiedScope)
+	}
+	return nextCtx, nil
 }
 func (s *Service) bindExecutionGrant(t *PlanTask, grant db.TodoDecisionRow) error {
 	var wsNonNone, wsExisting bool

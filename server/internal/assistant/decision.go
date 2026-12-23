@@ -110,6 +110,8 @@ func decisionTerminal(t Todo, label string, asked time.Time) *SessionRef {
 }
 
 // executionTarget is the reviewer's proposed writable continuation target bound to a grants_execute option.
+// It binds machine, launcher, workspace, mode, role, and host; model is a non-binding launch preference
+// and is intentionally excluded from execution permission binding.
 type executionTarget struct {
 	Machine   string `json:"machine,omitempty"`
 	Launcher  string `json:"launcher,omitempty"`
@@ -117,7 +119,6 @@ type executionTarget struct {
 	Mode      string `json:"mode,omitempty"`
 	Role      string `json:"role,omitempty"`
 	Host      string `json:"host,omitempty"`
-	Model     string `json:"model,omitempty"`
 }
 
 func normalizeExecutionTarget(in *executionTarget, grantsExecute bool) (*executionTarget, error) {
@@ -131,10 +132,9 @@ func normalizeExecutionTarget(in *executionTarget, grantsExecute bool) (*executi
 		Mode:      strings.TrimSpace(in.Mode),
 		Role:      strings.TrimSpace(in.Role),
 		Host:      strings.TrimSpace(in.Host),
-		Model:     strings.TrimSpace(in.Model),
 	}
 	if err := permconfirm.ValidateExecutionTargetInput(
-		grantsExecute, norm.Machine, norm.Launcher, norm.Workspace, norm.Mode, norm.Role, norm.Host, norm.Model, models.CheckStartHostName,
+		grantsExecute, norm.Machine, norm.Launcher, norm.Workspace, norm.Mode, norm.Role, norm.Host, models.CheckStartHostName,
 	); err != nil {
 		return nil, err
 	}
@@ -570,8 +570,20 @@ func (s *Service) chooseOption(ctx context.Context, id, asked, label string) (ac
 
 type ownerDecisionCardKey struct{}
 
+func askOffersExecute(ask acceptAsk) bool {
+	return decideAsk(&ask) && ask.Check == "" && ask.OutsideID == "" &&
+		slices.ContainsFunc(ask.Options, func(o DecisionOption) bool { return o.GrantsExecute })
+}
+
 func ownerDecisionProvenance(ctx context.Context, todo Todo, ask acceptAsk, option DecisionOption, row db.TodoDecisionRow) db.TodoDecisionRow {
-	if ctx.Value(ownerDecisionCardKey{}) != true || ask.ByDefault {
+	if ask.ByDefault {
+		return row
+	}
+	offersExecute := askOffersExecute(ask)
+	if ctx.Value(ownerDecisionCardKey{}) != true {
+		if offersExecute {
+			row.ExecutionOfferDenied = true
+		}
 		return row
 	}
 	agent := lastAgent(todo)
@@ -581,6 +593,9 @@ func ownerDecisionProvenance(ctx context.Context, todo Todo, ask acceptAsk, opti
 	row.SourceMessage = projection.DecisionAskID(ask.AskedAt)
 	row.GrantsExecute = option.GrantsExecute && decideAsk(&ask) && ask.Check == "" && ask.OutsideID == "" &&
 		ask.MachineID == agent.MachineID && ask.SessionID == agent.SessionID
+	if offersExecute && !row.GrantsExecute {
+		row.ExecutionOfferDenied = true
+	}
 	permconfirm.ApplyDecisionProvenance(ctx, &row)
 	return row
 }

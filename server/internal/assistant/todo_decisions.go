@@ -342,6 +342,8 @@ func (s *Service) recordCardTodoDecisions(ctx context.Context, ix proto.Interact
 		if _, ok := ownerwait.GrantOption(ix, a.Question, a.Answer); ok {
 			row.GrantsExecute = true
 			row.SourceMessage = ownerwait.DecisionSourceMessage(ix.CreatedAt, at)
+		} else if ownerwait.QuestionOffersGrant(ix, a.Question) {
+			row.ExecutionOfferDenied = true
 		}
 		ok, err := s.insertDecision(insertCtx, st, row)
 		if err != nil {
