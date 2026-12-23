@@ -28,8 +28,10 @@ func dispatchSimilarityBudget(background bool, runLauncher string) time.Duration
 
 // similarDispatch asks the overlap judge whether task repeats one of todos. The proposed work is its title, goal and
 // instructions only. The owner message that triggered the dispatch stays out: it often covers several things,
-// including work already running, and its words would both steer the judge and ground its evidence.
-func (s *Service) similarDispatch(ctx context.Context, task PlanTask, todos []Todo, background bool) (Todo, bool) {
+// including work already running, and its words would both steer the judge and ground its evidence. request only
+// names that message: an open to-do dispatched from it is a candidate even before it has an Agent, so a reworded
+// second dispatch of the same ask is still judged.
+func (s *Service) similarDispatch(ctx context.Context, task PlanTask, request *BriefRequest, todos []Todo, background bool) (Todo, bool) {
 	proposed := clip(task.Title, 160) + "\n" + clip(task.Goal, 400) + "\n" + clip(stripContext(task.Prompt), 1200)
 	now := time.Now()
 	byID := make(map[string]Todo, len(todos))
@@ -37,7 +39,7 @@ func (s *Service) similarDispatch(ctx context.Context, task PlanTask, todos []To
 	for _, todo := range todos {
 		if todo.Cancelled() || todo.DoneAt != nil && now.Sub(*todo.DoneAt) > dispatchRecentClose || !slices.ContainsFunc(todo.Agents, func(agent TodoAgent) bool {
 			return agent.DismissedAt == nil && (agent.active() || todo.DoneAt != nil) && agent.SessionID != ""
-		}) {
+		}) && !(todo.DoneAt == nil && s.fromSameMessage(todo.ID, request)) {
 			continue
 		}
 		brief, _ := s.briefOfTodo(todo.ID)

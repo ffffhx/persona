@@ -136,26 +136,13 @@ func (s *Service) checkDispatchReuseAt(ctx context.Context, self, excludePlanID 
 		if todo.DoneAt != nil {
 			continue
 		}
-		sameRequest := false
-		if request != nil && request.MessageID != "" && request.Conversation != "" {
-			if brief, ok := s.briefOfTodo(todo.ID); ok && brief.Request != nil {
-				sameRequest = brief.Request.Conversation == request.Conversation && brief.Request.MessageID == request.MessageID
-			}
-		}
 		sameInbox := task.InboxItem != "" && todo.InboxItem == task.InboxItem
-		if sameRequest || sameInbox {
+		// One owner message often asks for several things, so it identifies an existing task only together with the
+		// same title. Another title from that message goes to the overlap judge below, like any other candidate.
+		if sameInbox || dispatchmatch.SameTitle(task.Title, todo.Title) && s.fromSameMessage(todo.ID, request) {
 			bound = append(bound, todo)
-			id := wireids.TodoID(todo.ID)
-			if sameInbox {
-				boundCertainty[id] = assistantwire.PlanOverlapCertaintyConfirmed
-				boundHard[id] = true
-			} else if sameRequest && dispatchmatch.SameTitle(task.Title, todo.Title) {
-				if boundCertainty[id] == "" {
-					boundCertainty[id] = assistantwire.PlanOverlapCertaintyConfirmed
-				}
-			} else if boundCertainty[id] == "" {
-				boundCertainty[id] = assistantwire.PlanOverlapCertaintySuspected
-			}
+			boundCertainty[wireids.TodoID(todo.ID)] = assistantwire.PlanOverlapCertaintyConfirmed
+			boundHard[wireids.TodoID(todo.ID)] = sameInbox
 		}
 	}
 	if len(exact) == 0 {
@@ -175,13 +162,22 @@ func (s *Service) checkDispatchReuseAt(ctx context.Context, self, excludePlanID 
 	} else {
 		// Several IDs can be mentioned for context. Still check whether the proposed work overlaps a task.
 		var found bool
-		todo, found = s.similarDispatch(ctx, task, eligible, background)
+		todo, found = s.similarDispatch(ctx, task, request, eligible, background)
 		if !found {
 			return nil
 		}
 		similar = true
 	}
 	return s.checkMatchedDispatchReuseAt(ctx, self, taskIndex, task, todo, similar, certainty, hardIdentity, strictReadonly, excludePlanID != "")
+}
+
+// fromSameMessage reports whether the to-do was dispatched from the owner message that request names.
+func (s *Service) fromSameMessage(todoID string, request *BriefRequest) bool {
+	if request == nil || request.MessageID == "" || request.Conversation == "" {
+		return false
+	}
+	brief, ok := s.briefOfTodo(todoID)
+	return ok && brief.Request != nil && brief.Request.Conversation == request.Conversation && brief.Request.MessageID == request.MessageID
 }
 
 func distinctReasonMap(task PlanTask) map[string]string {

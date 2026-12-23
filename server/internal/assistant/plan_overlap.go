@@ -373,15 +373,11 @@ func (s *Service) deterministicTaskOverlap(ctx context.Context, self, excludePla
 			continue
 		}
 
-		// 4. Same originating user message (conversation, message_id).
-		sameReq := false
-		if req != nil && req.Conversation != "" && req.MessageID != "" && todo.DoneAt == nil {
-			if brief, ok := s.briefOfTodo(todo.ID); ok && brief.Request != nil {
-				sameReq = brief.Request.Conversation == req.Conversation && brief.Request.MessageID == req.MessageID
-			}
-		}
+		// 4. Same originating user message (conversation, message_id) and the same title. One message often asks
+		//    for several things: another title from it is left to the overlap judge (checkDispatchReuseAt).
 		sameTitle := dispatchmatch.SameTitle(task.Title, todo.Title)
-		if sameReq && sameTitle && (task.Readonly || !s.todoStages(ctx)[todo.ID].Readonly) {
+		sameReq := sameTitle && todo.DoneAt == nil && s.fromSameMessage(todo.ID, req)
+		if sameReq && (task.Readonly || !s.todoStages(ctx)[todo.ID].Readonly) {
 			return s.makeOverlapMatch(ctx, taskIndex, assistantwire.PlanOverlapCertaintyConfirmed, false, todo)
 		}
 		if sameReq && dispatchmatch.SameOriginOrDirection(self, task.DirectionID, todo.Origin, todo.DirectionID) {

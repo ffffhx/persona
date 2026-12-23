@@ -154,7 +154,7 @@ func TestSimilarDispatchUsesLauncherBudgetAndLogsFailureReason(t *testing.T) {
 	s.logf = logs.logf
 	existing := seedOverlapTodo(t, s, f, "Fix the landscape crash on login", "", "login", "/code/other-worktree", "")
 	task := PlanTask{Title: "Reproduce the landscape login crash on a rotated phone", Prompt: "Reproduce the landscape login crash on a rotated phone"}
-	if got, matched := s.similarDispatch(ctx, task, []Todo{existing}, true); !matched || got.ID != existing.ID || dispatchSimilarityBudget(true, "") != dispatchSimilarityTimeout || !strings.Contains(directReq, `"effort":"high"`) || strings.Contains(directReq, `"disabled"`) {
+	if got, matched := s.similarDispatch(ctx, task, nil, []Todo{existing}, true); !matched || got.ID != existing.ID || dispatchSimilarityBudget(true, "") != dispatchSimilarityTimeout || !strings.Contains(directReq, `"effort":"high"`) || strings.Contains(directReq, `"disabled"`) {
 		t.Fatalf("direct API matched=%v id=%q budget=%s req=%q", matched, got.ID, dispatchSimilarityBudget(true, ""), directReq)
 	}
 	s.devs = devs
@@ -195,12 +195,12 @@ func TestSimilarDispatchUsesLauncherBudgetAndLogsFailureReason(t *testing.T) {
 			t.Fatalf("run[%d]=%+v, want fg(0..2)<=18s bg(3..4) in (18s,50s] low/optional", i, r)
 		}
 	}
-	if _, matched := s.similarDispatch(ctx, task, []Todo{existing}, true); matched || !strings.Contains(logs.String(), context.DeadlineExceeded.Error()) {
+	if _, matched := s.similarDispatch(ctx, task, nil, []Todo{existing}, true); matched || !strings.Contains(logs.String(), context.DeadlineExceeded.Error()) {
 		t.Fatalf("timeout matched=%v logs=%q", matched, logs.String())
 	}
 	logs.b.Reset()
 	putLaunchers(t, s)
-	if _, matched := s.similarDispatch(ctx, task, []Todo{existing}, false); matched || !strings.Contains(logs.String(), "dispatch reuse: similarity check unavailable:") || len(devs.runs) != 6 {
+	if _, matched := s.similarDispatch(ctx, task, nil, []Todo{existing}, false); matched || !strings.Contains(logs.String(), "dispatch reuse: similarity check unavailable:") || len(devs.runs) != 6 {
 		t.Fatalf("resolve failure matched=%v runs=%d logs=%q", matched, len(devs.runs), logs.String())
 	}
 }
