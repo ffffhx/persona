@@ -580,7 +580,7 @@ func companionRuns(list []proto.LauncherEnvelope, name string, managed bool) boo
 		name = proto.HostAgy // the node runs a managed agy launcher through the companion's base launcher
 	}
 	return slices.ContainsFunc(list, func(l proto.LauncherEnvelope) bool {
-		return l.Name == name && l.Agent == "agy" && compat.Source(l.Source) == proto.HostAgy
+		return l.Name == name && l.Agent == "agy" && (compat.Source(l.Source) == proto.HostAgy || l.Source == proto.AgyProfileSource)
 	})
 }
 

@@ -31,21 +31,44 @@ type todoPredecessorInfo struct {
 	boundReadonly bool
 }
 
-// todoPredecessor returns the active (or most recently linked) Agent for todo, with its live/decorated
+// canonicalPredecessorAgent selects the single authoritative predecessor Agent for todo,
+// shared across card creation (lastAgent), decision provenance, execution offer building,
+// scope validation, and continuation guards. Primary agents always take precedence over
+// spawned subagents; within each class, active agents beat inactive ones and the most
+// recently linked agent wins (with later slice index breaking equal-timestamp ties).
+func canonicalPredecessorAgent(todo Todo) (TodoAgent, bool) {
+	if len(todo.Agents) == 0 {
+		return TodoAgent{}, false
+	}
+	rank := func(a TodoAgent) int {
+		switch {
+		case a.Source != sourceSpawned && a.active():
+			return 4
+		case a.Source != sourceSpawned:
+			return 3
+		case a.active():
+			return 2
+		default:
+			return 1
+		}
+	}
+	picked := todo.Agents[0]
+	bestRank := rank(picked)
+	for i := 1; i < len(todo.Agents); i++ {
+		a := todo.Agents[i]
+		r := rank(a)
+		if r > bestRank || (r == bestRank && !a.LinkedAt.Before(picked.LinkedAt)) {
+			picked, bestRank = a, r
+		}
+	}
+	return picked, true
+}
+
+// todoPredecessor returns the canonical predecessor Agent for todo, with its live/decorated
 // session snapshot when available, falling back to the to-do's current plan assignment for persisted
 // permission/readonly metadata when the live session's permission mode is empty or unavailable (#12980).
 func (s *Service) todoPredecessor(ctx context.Context, todo Todo) (todoPredecessorInfo, bool) {
-	var picked TodoAgent
-	found := false
-	for _, a := range todo.Agents {
-		if a.active() {
-			if !found || !picked.active() || a.LinkedAt.After(picked.LinkedAt) {
-				picked, found = a, true
-			}
-		} else if !found || (!picked.active() && a.LinkedAt.After(picked.LinkedAt)) {
-			picked, found = a, true
-		}
-	}
+	picked, found := canonicalPredecessorAgent(todo)
 	if !found {
 		return todoPredecessorInfo{}, false
 	}
@@ -155,11 +178,12 @@ func (task PlanTask) continuationNeedsOwner(orchestrates bool) bool {
 	return task.HandoffOperationID != "" && (task.Reroute != nil || !orchestrates)
 }
 
-// handoffBlockerError carries a machine-readable refusal code for HTTP callers.
+// handoffBlockerError carries a machine-readable refusal code and distinct diagnostic reason for callers.
 type handoffBlockerError struct {
-	code string
-	msg  string
-	err  error
+	code   string
+	reason string
+	msg    string
+	err    error
 }
 
 func (e handoffBlockerError) Error() string { return e.msg }
@@ -228,16 +252,24 @@ func (s *Service) checkContinuationBlockers(ctx context.Context, todo Todo, targ
 	return nil
 }
 
-func (s *Service) continuationDecision(ctx context.Context, todo Todo, pred todoPredecessorInfo, decisionID string, scopeAt time.Time) (db.TodoDecisionRow, bool) {
+func (s *Service) diagnoseContinuationDecision(ctx context.Context, todo Todo, pred todoPredecessorInfo, decisionID string, scopeAt time.Time) (db.TodoDecisionRow, string) {
 	store := s.todoDB()
-	if store == nil || decisionID == "" || pred.agent.LinkedAt.IsZero() {
-		return db.TodoDecisionRow{}, false
+	if store == nil || decisionID == "" {
+		return db.TodoDecisionRow{}, permconfirm.ScopeReasonDecisionNotFound
+	}
+	if pred.agent.LinkedAt.IsZero() {
+		return db.TodoDecisionRow{}, permconfirm.ScopeReasonPredecessorMissing
 	}
 	decisions, err := store.ListTodoDecisions(ctx, todo.ID, false)
 	if err != nil {
-		return db.TodoDecisionRow{}, false
+		return db.TodoDecisionRow{}, permconfirm.ScopeReasonDecisionNotFound
 	}
-	return permconfirm.FindContinuationDecision(decisions, todo.ID, decisionID, pred.agent.MachineID, pred.agent.SessionID, askDecisionPrefix, pred.agent.LinkedAt, scopeAt)
+	return permconfirm.DiagnoseContinuationDecision(decisions, todo.ID, decisionID, pred.agent.MachineID, pred.agent.SessionID, askDecisionPrefix, pred.agent.LinkedAt, scopeAt)
+}
+
+func (s *Service) continuationDecision(ctx context.Context, todo Todo, pred todoPredecessorInfo, decisionID string, scopeAt time.Time) (db.TodoDecisionRow, bool) {
+	row, reason := s.diagnoseContinuationDecision(ctx, todo, pred, decisionID, scopeAt)
+	return row, reason == ""
 }
 
 func (s *Service) continuationExecution(ctx context.Context, todo Todo, pred todoPredecessorInfo) (db.TodoDecisionRow, bool) {
@@ -269,8 +301,9 @@ func (s *Service) checkContinuationPermission(ctx context.Context, todo Todo, pr
 	}
 	s.autopull.ObserveGuard(todo.ID, supervisorOf(todo), true)
 	return handoffBlockerError{
-		code: "permission_escalation",
-		msg: fmt.Sprintf("permission_escalation: provider switch cannot raise permissions on to-do %s from %q to %q",
-			todo.ID, cmp.Or(pred.permission(), "default"), cmp.Or(strings.TrimSpace(permission), "default")),
+		code:   "permission_escalation",
+		reason: permconfirm.ReasonProviderSwitchEscalation,
+		msg: fmt.Sprintf("permission_escalation (%s): provider switch cannot raise permissions on to-do %s from %q to %q",
+			permconfirm.ReasonProviderSwitchEscalation, todo.ID, cmp.Or(pred.permission(), "default"), cmp.Or(strings.TrimSpace(permission), "default")),
 	}
 }

@@ -576,12 +576,12 @@ func (s *Service) askConclusion(ctx context.Context, t Todo, in conclusionInput)
 			a.ResumeTerminal = s.todos.takeResumeTerminal(t.ID, in.Reviewer, a.AskedAt)
 		}
 		a.WhyOwner, a.Options, a.OptionLeadsFull = in.Decision.WhyOwner, in.Decision.Options, in.Decision.OptionLeadsFull
+		a.OptionExecutionTargets = cloneExecutionTargets(in.Decision.OptionExecutionTargets)
 		if in.Check == "" && slices.ContainsFunc(a.Options, func(option DecisionOption) bool { return option.GrantsExecute }) {
 			a.Options = slices.Clone(a.Options)
-			offer := s.executionOffer(ctx, t)
 			for index, option := range a.Options {
 				if option.GrantsExecute {
-					a.Options[index].ExecutionPermission = offer
+					a.Options[index].ExecutionPermission = s.executionOfferForTarget(ctx, t, executionTargetAt(a.OptionExecutionTargets, index))
 				}
 			}
 		}
@@ -612,24 +612,10 @@ func (s *Service) askConclusion(ctx context.Context, t Todo, in conclusionInput)
 	return s.postAsk(ctx, t, a)
 }
 
-// lastAgent is the primary agent that worked on t last, falling back to the
-// last spawned subagent only when no primary agent is attached (none: zero).
+// lastAgent returns the canonical predecessor agent of t (unified with todoPredecessor).
 func lastAgent(t Todo) TodoAgent {
-	if len(t.Agents) == 0 {
-		return TodoAgent{}
-	}
-	for i := len(t.Agents) - 1; i >= 0; i-- {
-		a := t.Agents[i]
-		if a.Source != sourceSpawned && a.ReleasedAt == nil && a.DismissedAt == nil {
-			return a
-		}
-	}
-	for i := len(t.Agents) - 1; i >= 0; i-- {
-		if t.Agents[i].Source != sourceSpawned {
-			return t.Agents[i]
-		}
-	}
-	return t.Agents[len(t.Agents)-1]
+	a, _ := canonicalPredecessorAgent(t)
+	return a
 }
 
 func validWebURL(raw string) string { return textfmt.ValidWebURL(raw) }

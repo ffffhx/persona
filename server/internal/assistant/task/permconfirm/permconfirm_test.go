@@ -42,6 +42,12 @@ func TestSupportsConfirmedMode(t *testing.T) {
 		{"agy", "companion", "agy", false, proto.ModeDefault, true}, // the companion applies it (runtime.js)
 		{"agy", "companion", "agy", false, "auto", false},
 		{"agy", proto.EngineHerdr, "agy", false, proto.ModeBypass, false},
+		// Managed Antigravity profiles (e.g. agy@ultra, source agy-profile) run on the companion runtime.
+		{"agy", "", proto.AgyProfileSource, false, proto.ModeBypass, true},
+		{"agy", "companion", proto.AgyProfileSource, false, proto.ModeBypass, true},
+		{"agy", "companion", proto.AgyProfileSource, false, proto.ModeDefault, false},
+		{"agy", "companion", proto.AgyProfileSource, false, "auto", false},
+		{"agy", proto.EngineHerdr, proto.AgyProfileSource, false, proto.ModeBypass, false},
 	} {
 		launch := assistantwire.ResolvedLaunchWire{LegacyLauncher: tc.agent, Host: tc.host}
 		fit := models.StartAgent{Agent: tc.agent, Snapshot: tc.agent, Source: tc.source, AutoAccept: tc.autoAccept}
@@ -409,5 +415,148 @@ func TestWorkerPermissionAfterPlanApproval(t *testing.T) {
 			permconfirm.MatchesWorkerMode(tc.mode, tc.capability, tc.actual, true) != tc.live {
 			t.Errorf("unexpected mode check: %+v", tc)
 		}
+	}
+}
+
+func TestBuildExecutionOfferActionableReasonsAndTargetDrift(t *testing.T) {
+	linked := time.Unix(200, 0).UTC()
+
+	nativePreview := assistantwire.TaskPermissionPreview{
+		Source: "native", Machine: "box", Launcher: "codex", Agent: "codex", Workspace: "/repo",
+		AllowedModes: []string{proto.ModeBypass}, Revision: "rev-native",
+	}
+	nativeOffer := permconfirm.BuildExecutionOfferWithTarget(nativePreview, "", "box", "s1", linked, "scope1", nil)
+	if nativeOffer.Reason != permconfirm.ReasonNativeUnpinned || len(nativeOffer.AllowedModes) != 0 {
+		t.Fatalf("native offer = %+v, want reason %q with empty allowed_modes", nativeOffer, permconfirm.ReasonNativeUnpinned)
+	}
+
+	offlinePreview := assistantwire.TaskPermissionPreview{
+		Reason: "unverified", Source: "device", Machine: "work", Launcher: "agy@ultra", Workspace: "/repo",
+		AllowedModes: []string{}, Revision: "rev-offline",
+	}
+	offlineOffer := permconfirm.BuildExecutionOfferWithTarget(offlinePreview, permconfirm.ReasonMachineUnreachable, "box", "s1", linked, "scope1", "target-work")
+	if offlineOffer.Reason != permconfirm.ReasonMachineUnreachable || len(offlineOffer.AllowedModes) != 0 {
+		t.Fatalf("offline offer = %+v, want reason %q", offlineOffer, permconfirm.ReasonMachineUnreachable)
+	}
+
+	// Per-option refresh preserves distinct targets and flags workspace/machine drift with actionable reasons.
+	opts := []assistantwire.TodoDecisionOption{
+		{
+			Label: "Fix on work", GrantsExecute: true,
+			ExecutionPermission: &assistantwire.TodoExecutionPermission{
+				Machine: "work", Workspace: "/repo/a", Mode: proto.ModeBypass, Source: "launcher",
+				AllowedModes: []string{proto.ModeBypass}, Revision: "r1",
+			},
+		},
+		{
+			Label: "Fix on box", GrantsExecute: true,
+			ExecutionPermission: &assistantwire.TodoExecutionPermission{
+				Machine: "box", Workspace: "/repo/b", Mode: proto.ModeDefault, Source: "agent",
+				AllowedModes: []string{proto.ModeDefault}, Revision: "r2",
+			},
+		},
+	}
+	refreshed := permconfirm.RefreshAskOptionOffersForEach(opts, func(i int, _ assistantwire.TodoDecisionOption) *assistantwire.TodoExecutionPermission {
+		if i == 0 {
+			return &assistantwire.TodoExecutionPermission{
+				Machine: "work", Workspace: "/repo/a", Launcher: "agy@ultra", Agent: "agy", Host: "companion",
+				Mode: proto.ModeBypass, Source: "launcher", AllowedModes: []string{proto.ModeBypass}, Revision: "r1-live",
+			}
+		}
+		return &assistantwire.TodoExecutionPermission{
+			Machine: "other-box", Workspace: "/repo/b", Launcher: "claude", Agent: "claude",
+			Mode: proto.ModeDefault, Source: "agent", AllowedModes: []string{proto.ModeDefault}, Revision: "r2-drift",
+		}
+	})
+	if refreshed[0].ExecutionPermission.Reason != "" || refreshed[0].ExecutionPermission.Revision != "r1-live" || refreshed[0].ExecutionPermission.Launcher != "agy@ultra" {
+		t.Fatalf("option 0 refresh = %+v", refreshed[0].ExecutionPermission)
+	}
+	if refreshed[1].ExecutionPermission.Reason != permconfirm.ReasonTargetChanged || len(refreshed[1].ExecutionPermission.AllowedModes) != 0 || refreshed[1].ExecutionPermission.Revision != "" {
+		t.Fatalf("drifted option 1 refresh = %+v, want reason %q", refreshed[1].ExecutionPermission, permconfirm.ReasonTargetChanged)
+	}
+
+	nilRefreshed := permconfirm.RefreshAskOptionOffersForEach(opts[:1], func(int, assistantwire.TodoDecisionOption) *assistantwire.TodoExecutionPermission {
+		return nil
+	})
+	if nilRefreshed[0].ExecutionPermission.Reason != permconfirm.ReasonPredecessorChanged {
+		t.Fatalf("nil refresh = %+v, want reason %q", nilRefreshed[0].ExecutionPermission, permconfirm.ReasonPredecessorChanged)
+	}
+}
+
+func TestDiagnoseContinuationDecisionDistinctReasons(t *testing.T) {
+	linked := time.Unix(100, 0).UTC()
+	asked := linked.Add(10 * time.Second)
+	decided := asked.Add(5 * time.Second)
+	scopeAt := decided.Add(5 * time.Second)
+
+	base := db.TodoDecisionRow{
+		ID: "dec1", TodoID: "t1", GrantsExecute: true, Source: db.DecisionCard,
+		SourceMachine: "box", SourceSession: "s1", SourceMessage: "ask:decision:" + asked.Format(time.RFC3339Nano),
+		CreatedAt: decided, ExecutionMachine: "work", ExecutionMode: proto.ModeBypass,
+	}
+	if got, reason := permconfirm.DiagnoseContinuationDecision([]db.TodoDecisionRow{base}, "t1", "dec1", "box", "s1", "ask:decision:", linked, scopeAt); reason != "" || got.ID != "dec1" {
+		t.Fatalf("valid decision diagnosed as %q (%+v)", reason, got)
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*db.TodoDecisionRow)
+		id     string
+		want   string
+	}{
+		{"not found", nil, "dec_missing", permconfirm.ScopeReasonDecisionNotFound},
+		{"no grant", func(r *db.TodoDecisionRow) { r.GrantsExecute = false }, "dec1", permconfirm.ScopeReasonDecisionNoGrant},
+		{"not card", func(r *db.TodoDecisionRow) { r.Source = db.DecisionManual }, "dec1", permconfirm.ScopeReasonDecisionNotCard},
+		{"predecessor mismatch", func(r *db.TodoDecisionRow) { r.SourceSession = "other" }, "dec1", permconfirm.ScopeReasonPredecessorMismatch},
+		{"stale created", func(r *db.TodoDecisionRow) { r.CreatedAt = linked.Add(-time.Second) }, "dec1", permconfirm.ScopeReasonDecisionStale},
+		{"missing round", func(r *db.TodoDecisionRow) { r.SourceMessage = "ix_plain" }, "dec1", permconfirm.ScopeReasonDecisionMissingRound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := base
+			if tc.mutate != nil {
+				tc.mutate(&row)
+			}
+			_, reason := permconfirm.DiagnoseContinuationDecision([]db.TodoDecisionRow{row}, "t1", tc.id, "box", "s1", "ask:decision:", linked, scopeAt)
+			if reason != tc.want {
+				t.Fatalf("reason = %q, want %q", reason, tc.want)
+			}
+		})
+	}
+}
+
+func TestCrossMachineGrantTargetBinding(t *testing.T) {
+	grant := db.TodoDecisionRow{
+		ID:                 "dec_rw",
+		SourceMachine:      "audit-box",
+		ExecutionMachine:   "work-box",
+		ExecutionMode:      proto.ModeBypass,
+		ExecutionWorkspace: "/repo/worktree",
+		ExecutionLauncher:  "agy@ultra",
+		ExecutionHost:      "companion",
+		ExecutionAgent:     "agy",
+	}
+	if got := permconfirm.GrantTargetMachine(grant); got != "work-box" {
+		t.Fatalf("GrantTargetMachine = %q, want work-box", got)
+	}
+	legacy := grant
+	legacy.ExecutionMachine = ""
+	if got := permconfirm.GrantTargetMachine(legacy); got != "audit-box" {
+		t.Fatalf("legacy GrantTargetMachine = %q, want audit-box", got)
+	}
+	if !permconfirm.ContinuationPermissionAllowed("plan", proto.ModeBypass, true, false, false, "audit-box", "work-box", true, grant) {
+		t.Fatal("approved cross-machine target grant refused")
+	}
+	if permconfirm.ContinuationPermissionAllowed("plan", proto.ModeBypass, true, false, false, "audit-box", "audit-box", true, grant) {
+		t.Fatal("old audit machine accepted despite work-box grant")
+	}
+	if permconfirm.ContinuationPermissionAllowed("plan", proto.ModeDefault, true, false, false, "audit-box", "work-box", true, grant) {
+		t.Fatal("mismatched mode accepted on cross-machine grant")
+	}
+	launch := assistantwire.ResolvedLaunchWire{Runtime: "agy", LegacyLauncher: "agy@ultra", Host: "companion", LegacyMode: proto.ModeBypass}
+	fit := models.StartAgent{Agent: "agy", Snapshot: "agy", Source: proto.AgyProfileSource}
+	if err := permconfirm.ValidateExecutionStart(false, proto.ModeBypass, "work-box", "herdr", "work-box", "dec_rw", launch, fit, grant, true); err != nil {
+		t.Fatalf("matching agy@ultra cross-machine execution start refused: %v", err)
+	}
+	if err := permconfirm.ValidateExecutionStart(false, proto.ModeBypass, "audit-box", "herdr", "audit-box", "dec_rw", launch, fit, grant, true); !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
+		t.Fatalf("wrong machine accepted on execution start: %v", err)
 	}
 }
