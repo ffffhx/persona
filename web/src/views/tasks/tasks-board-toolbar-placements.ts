@@ -1,6 +1,8 @@
 // Pure runtime projection for Core entries of `core/tasks.board-toolbar` (#28869 Phase 5-3).
 // Governs `core/tasks.board-find` and `core/tasks.open-detail` under Option A per-client scopes
 // (`web:regular` / `web:compact`). Module-owned `module/task-workspace/*` controls stay untouched.
+// `core/tasks.row-decision-resume` is the List view row's Show now for a decision put aside with Later: optional, so it
+// starts hidden and shows only once the owner pins it.
 import type { PublicPlacements } from "../../lib/ui-placements-client";
 import { projectUIPlacements, webUIPlacementScope, type UIPlacementFormFactor } from "../../lib/ui-placements-projection";
 import type { WebUIPlacementEntryID, WebUIPlacementRegionID } from "../../lib/ui-placements-registry";
@@ -10,12 +12,14 @@ export const TASKS_BOARD_TOOLBAR_REGION = "core/tasks.board-toolbar" satisfies W
 
 export const TASKS_BOARD_FIND = "core/tasks.board-find" satisfies WebUIPlacementEntryID;
 export const TASKS_OPEN_DETAIL = "core/tasks.open-detail" satisfies WebUIPlacementEntryID;
+export const TASKS_ROW_DECISION_RESUME = "core/tasks.row-decision-resume" satisfies WebUIPlacementEntryID;
 
 export const tasksBoardToolbarPlacementBinding = {
   region: TASKS_BOARD_TOOLBAR_REGION,
   entries: {
     [TASKS_BOARD_FIND]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [TASKS_OPEN_DETAIL]: { defaultVisibility: "pinned" as UIPlacementVisibility },
+    [TASKS_ROW_DECISION_RESUME]: { defaultVisibility: "hidden" as UIPlacementVisibility },
   },
 } as const;
 
@@ -32,6 +36,8 @@ export interface ProjectedTasksBoardToolbar {
   visible: readonly TasksBoardToolbarEntryID[];
   showBoardFind: boolean;
   showOpenDetail: boolean;
+  /** Whether a List view row offers Show now for its postponed decision. */
+  showRowDecisionResume: boolean;
   limit?: number;
 }
 
@@ -39,6 +45,7 @@ const BUNDLED_FALLBACK: ProjectedTasksBoardToolbar = {
   visible: BUNDLED_VISIBLE,
   showBoardFind: true,
   showOpenDetail: true,
+  showRowDecisionResume: false,
 };
 
 export function projectTasksBoardToolbar(
@@ -69,11 +76,14 @@ export function projectTasksBoardToolbar(
   const visible = cap !== undefined ? rawVisible.slice(0, cap) : rawVisible;
   const visibleSet = new Set<TasksBoardToolbarEntryID>(visible);
   const isShown = (id: TasksBoardToolbarEntryID) => (adoptedIds.has(id) ? visibleSet.has(id) : true);
+  // An optional entry is on only where the layout pins it; one the hub does not list stays off.
+  const pinnedById = new Map(visible.map((id) => [id, true] as const));
 
   return {
     visible,
     showBoardFind: isShown(TASKS_BOARD_FIND),
     showOpenDetail: isShown(TASKS_OPEN_DETAIL),
+    showRowDecisionResume: pinnedById.get(TASKS_ROW_DECISION_RESUME) === true,
     limit: bucket.limit,
   };
 }

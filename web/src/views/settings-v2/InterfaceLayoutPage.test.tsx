@@ -2354,13 +2354,15 @@ describe("InterfaceLayoutPage runtime behavior", () => {
 
     const hiddenToggle = host.querySelector<HTMLButtonElement>('[data-testid="uil-show-hidden-toggle"]')!;
     // The leader timeline retirement (#35466) leaves 13 default-hidden controls; the
-    // task outcomes settings row and core/message.background-activity (default hidden =
-    // folded, #36137) each add one, so the merged total is 15.
-    expect(hiddenToggle.textContent).toContain("(15)");
+    // task outcomes settings row, core/message.background-activity (default hidden =
+    // folded, #36137) and core/tasks.row-decision-resume (Show now on a task list row)
+    // each add one, so the merged total is 16.
+    expect(hiddenToggle.textContent).toContain("(16)");
     expect(host.querySelector('[data-vis-btn="core/conversation.new-segment:more"]')?.getAttribute("aria-pressed")).toBe("true");
     // Auto Rename, the row direction badge, the direction view switcher, inbox hand-off images, and Keep in Unread are all opt-in.
     expect(host.querySelector('[data-vis-btn="core/agents.row-promote-unread:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector('[data-vis-btn="core/inbox.handoff-images:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector('[data-vis-btn="core/tasks.row-decision-resume:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector('[data-vis-btn="core/conversation.auto-rename:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector('[data-vis-btn="core/navigation.conversation-row-direction-badge:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector('[data-vis-btn="core/composer.follow-up-mode:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
