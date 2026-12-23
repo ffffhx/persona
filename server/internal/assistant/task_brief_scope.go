@@ -217,6 +217,7 @@ func (s *Service) applyScope(ctx context.Context, t Todo, c scopeChange) (TaskBr
 		}
 		pred, ok := s.todoPredecessor(ctx, t)
 		var grant db.TodoDecisionRow
+		priorScope := brief.scopeRevision()
 		reason := ""
 		switch {
 		case !ok:
@@ -224,7 +225,7 @@ func (s *Service) applyScope(ctx context.Context, t Todo, c scopeChange) (TaskBr
 		case !pred.executionNeedsApproval():
 			reason = permconfirm.ScopeReasonPredecessorNotReadonly
 		default:
-			grant, reason = s.diagnoseContinuationDecision(ctx, t, pred, c.DecisionID, scopeAt)
+			grant, reason = s.diagnoseContinuationDecision(ctx, t, pred, c.DecisionID, scopeAt, priorScope)
 		}
 		if reason != "" {
 			return TaskBrief{}, handoffBlockerError{

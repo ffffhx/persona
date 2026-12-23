@@ -26,6 +26,8 @@ import (
 // that true when ticks come late (a restart in between); with ticks every 10 minutes it is at most six sends (the
 // first and five retries).
 // ExecutionTarget is the reviewer's proposed writable continuation target bound to a grants_execute option.
+// It binds machine, launcher, workspace, mode, role, and host; model is a non-binding launch preference
+// and is intentionally excluded from execution permission binding.
 type ExecutionTarget struct {
 	Machine   string `json:"machine,omitempty"`
 	Launcher  string `json:"launcher,omitempty"`
@@ -33,7 +35,6 @@ type ExecutionTarget struct {
 	Mode      string `json:"mode,omitempty"`
 	Role      string `json:"role,omitempty"`
 	Host      string `json:"host,omitempty"`
-	Model     string `json:"model,omitempty"`
 }
 
 const acceptPostWindow = 45 * time.Minute

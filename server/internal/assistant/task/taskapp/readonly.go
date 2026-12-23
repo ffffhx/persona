@@ -44,18 +44,51 @@ func CheckReadonlyReuse(id, continuesWhy string, askedMode *string, capability s
 // OwnerReadonlyApproval returns the time of an explicit execute grant made after the read-only dispatch.
 // Ordinary owner engagement is not permission to widen a task: only a live decision row marked grants_execute can
 // authorize the supervisor's writable continuation. Scoped execution decisions are usable only through the matching
-// scope and target check.
+// scope and target check, and an explicit non-grant choice on an execution-offer decision card (ExecutionOfferDenied)
+// clears any earlier unscoped approval until a newer explicit execute grant arrives.
 func OwnerReadonlyApproval(rows []db.TodoDecisionRow, readonlyAt time.Time) (time.Time, bool) {
 	if readonlyAt.IsZero() {
 		return time.Time{}, false
 	}
+	var approvedAt time.Time
 	for _, row := range rows {
-		if !row.GrantsExecute || row.ExecutionMode != "" || row.SupersededBy != "" || !row.CreatedAt.UTC().After(readonlyAt) {
+		if row.SupersededBy != "" || !row.CreatedAt.UTC().After(readonlyAt) {
 			continue
 		}
-		return row.CreatedAt, true
+		if row.ExecutionOfferDenied {
+			approvedAt = time.Time{}
+			continue
+		}
+		if !row.GrantsExecute || row.ExecutionMode != "" {
+			continue
+		}
+		if approvedAt.IsZero() || row.CreatedAt.After(approvedAt) {
+			approvedAt = row.CreatedAt
+		}
 	}
-	return time.Time{}, false
+	return approvedAt, !approvedAt.IsZero()
+}
+
+// OwnerReadonlyDeclined reports whether the owner's latest effective decision after readonlyAt
+// explicitly declined an execution-offer decision card without a subsequent explicit execute grant.
+func OwnerReadonlyDeclined(rows []db.TodoDecisionRow, readonlyAt time.Time) bool {
+	if readonlyAt.IsZero() {
+		return false
+	}
+	declined := false
+	for _, row := range rows {
+		if row.SupersededBy != "" || !row.CreatedAt.UTC().After(readonlyAt) {
+			continue
+		}
+		if row.ExecutionOfferDenied {
+			declined = true
+			continue
+		}
+		if row.GrantsExecute && row.ExecutionMode == "" {
+			declined = false
+		}
+	}
+	return declined
 }
 
 // InternalClosedReadonlyEligible only accepts original, internally commissioned reviews.

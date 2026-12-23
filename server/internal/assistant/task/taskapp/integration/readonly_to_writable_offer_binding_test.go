@@ -460,3 +460,257 @@ func TestExecutionOfferRefusalReasonsAndUnsupportedModes(t *testing.T) {
 		"execution_mode": proto.ModeBypass, "execution_revision": oldRev,
 	}, "", http.StatusConflict)
 }
+
+// TestScopeRebindBlockedAfterIntermediateScopeChange verifies P1 rw-scope-rebind:
+// once an intermediate scope change happens after an execution approval (either before or after
+// an initial task_scope binding), replaying task_scope(work_mode=execute, decision_id=...) with
+// the old decision_id must fail and must not resurrect the invalidated approval.
+func TestScopeRebindBlockedAfterIntermediateScopeChange(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		bindBeforeLaterMod bool
+	}{
+		{"rebind_after_initial_bind_and_later_scope", true},
+		{"bind_after_scope_changed_post_approval", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hub := newReadonlyToWritableJourneyHub()
+			svc, store := newInMemoryPermService(t, hub)
+
+			now := time.Now().UTC()
+			const auditSession = "codex-rebind-01"
+			const auditScratch = "/home/me/.persona/scratch/todo_rebind"
+			const targetWorktree = "/Users/me/works/persona-hub-rw-fix"
+
+			hub.setSessions("box", proto.Session{
+				SessionID: auditSession, MachineID: "box", Agent: "codex", Launcher: "codex",
+				Cwd: auditScratch, PermissionMode: proto.ModePlan, Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: now,
+			})
+			if _, err := runToolOn(t, svc, "server", "conv1", "agent_send", map[string]any{
+				"machine": "box", "session_id": auditSession, "text": "Audit read-only",
+				"task": map[string]any{"title": "Scope rebind audit", "readonly": true, "done_when": []string{"Root cause reported"}},
+			}); err != nil {
+				t.Fatalf("agent_send: %v", err)
+			}
+
+			rawTodos := permHTTP(t, svc, http.MethodGet, "/api/v1/todos", nil, "", http.StatusOK)
+			var list struct {
+				Todos []struct {
+					ID string `json:"id"`
+				} `json:"todos"`
+			}
+			if err := json.Unmarshal(rawTodos, &list); err != nil || len(list.Todos) != 1 {
+				t.Fatalf("todos: %v (%s)", err, rawTodos)
+			}
+			todoID := list.Todos[0].ID
+
+			// Ensure the task has a committed brief before the execution offer card is raised.
+			if _, err := runToolOn(t, svc, "server", "conv1", "task_scope", map[string]any{
+				"todo_id": todoID, "change": "Establish initial brief baseline", "why": "Record baseline scope",
+			}); err != nil {
+				t.Fatalf("initial task_scope: %v", err)
+			}
+
+			reviewArgs, _ := json.Marshal(map[string]any{
+				"todo_id":         todoID,
+				"verdict":         "needs_user",
+				"why_owner":       "irreversible",
+				"prior_decision":  "none",
+				"new_context":     "Audit complete; request writable approval.",
+				"headline":        "Approve writable continuation",
+				"recommend":       "Implement fix",
+				"cost_of_waiting": "Blocked",
+				"options": []map[string]any{
+					{
+						"label": "Implement fix", "leads_to": "Launch writable agy@ultra", "grants_execute": true,
+						"execution_target": map[string]any{
+							"machine": "work", "launcher": "agy@ultra", "workspace": targetWorktree, "mode": proto.ModeBypass,
+						},
+					},
+					{"label": "Keep read-only", "leads_to": "Stop after audit"},
+				},
+			})
+			if res := svc.Tool(t.Context(), assistant.ToolCall{
+				MachineID: "server", SessionID: "conv1", Name: "task_review", Arguments: reviewArgs,
+			}); res.IsError {
+				t.Fatalf("task_review: %+v", res)
+			}
+
+			rawTodo := permHTTP(t, svc, http.MethodGet, "/api/v1/todos/"+todoID, nil, "", http.StatusOK)
+			var todoResp struct {
+				Todo struct {
+					Ask *struct {
+						AskedAt string `json:"asked_at"`
+						Options []struct {
+							Label               string                     `json:"label"`
+							ExecutionPermission *w.TodoExecutionPermission `json:"execution_permission"`
+						} `json:"options"`
+					} `json:"ask"`
+				} `json:"todo"`
+			}
+			if err := json.Unmarshal(rawTodo, &todoResp); err != nil || todoResp.Todo.Ask == nil {
+				t.Fatalf("todo ask: %v (%s)", err, rawTodo)
+			}
+			offer := todoResp.Todo.Ask.Options[0].ExecutionPermission
+			if offer == nil || offer.Revision == "" {
+				t.Fatalf("expected verified offer, got %+v", offer)
+			}
+			permHTTP(t, svc, http.MethodPost, "/api/v1/todos/"+todoID+"/accept", map[string]string{
+				"asked_at": todoResp.Todo.Ask.AskedAt, "option": "Implement fix",
+				"execution_mode": proto.ModeBypass, "execution_revision": offer.Revision,
+			}, "", http.StatusOK)
+
+			decisions, err := store.ListTodoDecisions(t.Context(), todoID, false)
+			if err != nil || len(decisions) != 1 {
+				t.Fatalf("ListTodoDecisions = %+v (%v)", decisions, err)
+			}
+			decID := decisions[0].ID
+
+			if tc.bindBeforeLaterMod {
+				if _, err := runToolOn(t, svc, "server", "conv1", "task_scope", map[string]any{
+					"todo_id": todoID, "work_mode": "execute", "decision_id": decID,
+					"change": "Bind approved execution mode", "why": "Owner approved",
+				}); err != nil {
+					t.Fatalf("initial task_scope bind: %v", err)
+				}
+			}
+
+			// Intermediate scope modification invalidates the previously approved scope revision.
+			if _, err := runToolOn(t, svc, "server", "conv1", "task_scope", map[string]any{
+				"todo_id": todoID, "change": "Change another scope item", "why": "Revised agreement",
+			}); err != nil {
+				t.Fatalf("intermediate task_scope: %v", err)
+			}
+
+			// Replaying task_scope(work_mode=execute, decision_id=decID) MUST be refused.
+			if out, err := runToolOn(t, svc, "server", "conv1", "task_scope", map[string]any{
+				"todo_id": todoID, "work_mode": "execute", "decision_id": decID,
+				"change": "Rebind old execute decision after scope change", "why": "Replay stale approval",
+			}); err == nil {
+				t.Fatalf("rebind after intermediate scope change was accepted: %s", out)
+			}
+
+			// Planning writable continuation against the invalidated decision MUST also be refused.
+			if out, err := runToolOn(t, svc, "server", "conv1", "task_plan", map[string]any{
+				"tasks": []map[string]any{{
+					"title": "Launch after rebind", "prompt": "Apply fix", "role": "worker",
+					"machine": "work", "launcher": "agy@ultra", "cwd": targetWorktree,
+					"permission": proto.ModeBypass, "readonly": false,
+					"continues": todoID, "continues_why": "Attempt launch after intermediate scope change", "user_requested": true,
+				}},
+			}); err == nil {
+				t.Fatalf("task_plan after intermediate scope change was accepted: %s", out)
+			}
+			if got := len(hub.startedList()); got != 0 {
+				t.Fatalf("refused rebind started %d agent(s)", got)
+			}
+		})
+	}
+}
+
+// TestExplicitKeepReadonlyChoiceBlocksSameMachineFallback verifies P1 rw-nongrant-fallback:
+// when the owner explicitly selects a non-grant ("Keep read-only") option on an execution-offer
+// decision card, the same-machine owner-engagement fallback must NOT authorize writable takeover.
+func TestExplicitKeepReadonlyChoiceBlocksSameMachineFallback(t *testing.T) {
+	hub := newReadonlyToWritableJourneyHub()
+	svc, store := newInMemoryPermService(t, hub)
+
+	now := time.Now().UTC()
+	const auditSession = "codex-keep-ro-01"
+	const workspace = "/Users/me/works/persona-hub-rw-fix"
+
+	hub.setSessions("box", proto.Session{
+		SessionID: auditSession, MachineID: "box", Agent: "codex", Launcher: "codex",
+		Cwd: workspace, PermissionMode: proto.ModePlan, Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: now,
+	})
+	if _, err := runToolOn(t, svc, "server", "conv1", "agent_send", map[string]any{
+		"machine": "box", "session_id": auditSession, "text": "Inspect read-only",
+		"task": map[string]any{"title": "Keep read-only audit", "readonly": true, "done_when": []string{"Audit report ready"}},
+	}); err != nil {
+		t.Fatalf("agent_send: %v", err)
+	}
+	rawTodos := permHTTP(t, svc, http.MethodGet, "/api/v1/todos", nil, "", http.StatusOK)
+	var list struct {
+		Todos []struct {
+			ID string `json:"id"`
+		} `json:"todos"`
+	}
+	if err := json.Unmarshal(rawTodos, &list); err != nil || len(list.Todos) != 1 {
+		t.Fatalf("todos: %v (%s)", err, rawTodos)
+	}
+	todoID := list.Todos[0].ID
+
+	// Raise an execution-offer decision card with a writable option and a "Keep read-only" option.
+	reviewArgs, _ := json.Marshal(map[string]any{
+		"todo_id":         todoID,
+		"verdict":         "needs_user",
+		"why_owner":       "irreversible",
+		"prior_decision":  "none",
+		"new_context":     "Audit finished; ask whether to grant writable execution.",
+		"headline":        "Allow writable continuation?",
+		"recommend":       "Keep read-only",
+		"cost_of_waiting": "Blocked",
+		"options": []map[string]any{
+			{"label": "Keep read-only", "leads_to": "Stay in read-only mode"},
+			{
+				"label": "Implement fix", "leads_to": "Launch writable claude on box", "grants_execute": true,
+				"execution_target": map[string]any{
+					"machine": "box", "launcher": "claude", "workspace": workspace, "mode": proto.ModeDefault,
+				},
+			},
+		},
+	})
+	if res := svc.Tool(t.Context(), assistant.ToolCall{
+		MachineID: "server", SessionID: "conv1", Name: "task_review", Arguments: reviewArgs,
+	}); res.IsError {
+		t.Fatalf("task_review: %+v", res)
+	}
+
+	rawTodo := permHTTP(t, svc, http.MethodGet, "/api/v1/todos/"+todoID, nil, "", http.StatusOK)
+	var todoResp struct {
+		Todo struct {
+			Ask *struct {
+				AskedAt string `json:"asked_at"`
+			} `json:"ask"`
+		} `json:"todo"`
+	}
+	if err := json.Unmarshal(rawTodo, &todoResp); err != nil || todoResp.Todo.Ask == nil {
+		t.Fatalf("todo ask: %v (%s)", err, rawTodo)
+	}
+
+	// Owner explicitly chooses "Keep read-only" (GrantsExecute=false, ExecutionMode="").
+	permHTTP(t, svc, http.MethodPost, "/api/v1/todos/"+todoID+"/accept", map[string]string{
+		"asked_at": todoResp.Todo.Ask.AskedAt, "option": "Keep read-only",
+	}, "", http.StatusOK)
+
+	decisions, err := store.ListTodoDecisions(t.Context(), todoID, false)
+	if err != nil || len(decisions) != 1 || decisions[0].GrantsExecute || decisions[0].ExecutionMode != "" || !decisions[0].ExecutionOfferDenied {
+		t.Fatalf("expected non-grant denied decision row, got %+v (%v)", decisions, err)
+	}
+
+	// Switch brief work_mode without decision_id so we reach the same-machine owner-engagement
+	// fallback path (takeOver -> readonlyWriteApproval -> ContinuationPermissionAllowed).
+	if _, err := runToolOn(t, svc, "server", "conv1", "task_scope", map[string]any{
+		"todo_id": todoID, "work_mode": "execute",
+		"change": "Attempt writable phase on same machine", "why": "Test non-grant fallback guard",
+	}); err != nil {
+		t.Fatalf("task_scope: %v", err)
+	}
+
+	// Same-machine writable provider-switch continuation MUST be refused with permission_escalation
+	// (no fallback to owner engagement after an explicit Keep read-only choice).
+	out, err := runToolOn(t, svc, "server", "conv1", "task_plan", map[string]any{
+		"tasks": []map[string]any{{
+			"title": "Writable takeover on box", "prompt": "Edit code on box", "role": "worker",
+			"machine": "box", "launcher": "claude", "cwd": workspace,
+			"permission": proto.ModeBypass, "readonly": false,
+			"continues": todoID, "continues_why": "Attempt writable takeover despite Keep read-only", "user_requested": true,
+		}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "permission_escalation") {
+		t.Fatalf("expected permission_escalation refusal after explicit Keep read-only, got out=%q err=%v", out, err)
+	}
+	if got := len(hub.startedList()); got != 0 {
+		t.Fatalf("refused same-machine writable takeover started %d agent(s)", got)
+	}
+}
