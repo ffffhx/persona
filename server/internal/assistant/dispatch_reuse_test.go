@@ -157,6 +157,34 @@ func TestDispatchReuseSameOwnerMessageWithAnotherTitleGoesToTheJudge(t *testing.
 	}
 }
 
+// The read-only gate at Start holds for a match the server identified itself (#29999). A match that is only the
+// similarity judge's guess stays advisory once the caller has declared why the work is separate, as #29999 asked of
+// suspected matches; without a declaration the guess still refuses a writable start.
+func TestDispatchReuseReadonlyGateLeavesDeclaredJudgeGuessesAdvisory(t *testing.T) {
+	s, f, _ := briefService(t, "")
+	ctx := t.Context()
+	old := seedOverlapTodo(t, s, f, "Investigate the landscape crash on login", "", "login", "/code/app", similarityReply)
+	markReadonlyTodo(s, old.ID)
+	task := PlanTask{Title: "Reproduce the landscape login crash on a rotated phone", Prompt: "Reproduce the landscape login crash on a rotated phone"}
+
+	var overlap dispatchOverlap
+	if err := s.checkDispatchReuseForStart(ctx, "conv1", task, nil); !errors.As(err, &overlap) || overlap.todoID != old.ID {
+		t.Fatalf("an undeclared guess no longer refuses a writable start: %v", err)
+	}
+
+	task.DistinctFrom = []TaskDistinctFrom{{TodoID: old.ID, Reason: "Independent reproduction on another device"}}
+	if err := s.checkDispatchReuseForStart(ctx, "conv1", task, nil); err != nil {
+		t.Fatalf("a declared separation from a guessed overlap was refused by the read-only gate: %v", err)
+	}
+
+	// The owner's request names the read-only to-do: an identified match, so the declaration alone does not pass.
+	named := &BriefRequest{Text: "Fix what " + old.ID + " found", Conversation: "conv1", MessageID: "m9"}
+	overlap = dispatchOverlap{}
+	if err := s.checkDispatchReuseForStart(ctx, "conv1", task, named); !errors.As(err, &overlap) || overlap.todoID != old.ID {
+		t.Fatalf("a bare distinct_from passed the read-only gate for a named to-do: %v", err)
+	}
+}
+
 // A bare distinct_from reason must not waive the read-only scope gate (#29999). Only the owner Start carrying the
 // explicit override wording may pass a read-only investigation into a writable follow-up.
 func TestDispatchReuseDistinctFromDoesNotBypassReadonlyGate(t *testing.T) {

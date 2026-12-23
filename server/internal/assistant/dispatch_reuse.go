@@ -42,7 +42,7 @@ func (s *Service) checkDispatchReuse(ctx context.Context, self string, task Plan
 }
 
 // checkDispatchReuseForStart is the execution-time gate: a bare distinct_from reason cannot waive the read-only
-// scope gate once an Agent is actually started or a plan Start is resolved (#29999).
+// scope gate for an identified match once an Agent is actually started or a plan Start is resolved (#29999).
 func (s *Service) checkDispatchReuseForStart(ctx context.Context, self string, task PlanTask, request *BriefRequest) error {
 	return s.checkDispatchReuseAt(ctx, self, "", 0, task, request, true, false)
 }
@@ -193,7 +193,10 @@ func (s *Service) checkMatchedDispatchReuseAt(ctx context.Context, caller string
 	readonlyMismatch := s.todoStages(ctx)[todo.ID].Readonly && !task.Readonly
 	// At execution/Start time the read-only scope gate is stronger than a bare distinct_from declaration (#29999).
 	// Owner Start passes via override or closed distinct_from (#32128); a closed task_plan also passes with owner decision.
-	if strictReadonly && readonlyMismatch {
+	// The gate holds for a match the server identified itself (title, a named to-do or session, the Inbox item, the
+	// same message and title). A match that is only the overlap judge's guess stays advisory once the caller declares
+	// the separation, as #29999 asks of suspected matches; undeclared, the guess still refuses a writable start.
+	if strictReadonly && readonlyMismatch && !(similar && dispatchmatch.Covered(todo.ID, reasons)) {
 		_, approved := s.readonlyWriteApproval(ctx, todo.ID)
 		if dispatchmatch.ReadonlyGateSatisfied(todo.ID, todo.DoneAt != nil, reasons, ownerStarts(ctx), ownerOverlapOverrideReason) || dispatchmatch.ReadonlyClosedApproved(todo.ID, todo.closedForGood(), fromPlan, approved, reasons) {
 			return nil
