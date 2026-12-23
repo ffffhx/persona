@@ -30,6 +30,7 @@
   "question": "質問",
   "tool_loop_kicker": "ツール呼び出しのループの可能性",
   "previous_question": "前の質問",
+  "previous_question_short": "前の質問",
   "question_n": "質問{n}",
   "question_navigation": "質問の切り替え",
   "question_position": "全{total}問中{position}問目",

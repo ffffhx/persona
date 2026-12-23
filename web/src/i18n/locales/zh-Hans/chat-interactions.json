@@ -30,6 +30,7 @@
   "question": "提问",
   "tool_loop_kicker": "可能陷入工具调用循环",
   "previous_question": "上一题",
+  "previous_question_short": "上一题",
   "question_n": "第 {n} 题",
   "question_navigation": "题目导航",
   "question_position": "第 {position} 题，共 {total} 题",

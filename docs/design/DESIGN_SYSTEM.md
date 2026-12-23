@@ -3785,7 +3785,10 @@ Claude Code's AskUserQuestion, the assistant's ask_user and Codex's questions.
   review as not answered, and its main button opens the card at that question with every answer kept.
 - **Web chat** (#21875) shows a tabular `1 / N` counter between Previous and Next, with the draft-answer count beside
   the pager. The counter opens a list for jumping to any question, with the current and answered questions marked.
-  The pager, hints and send control fit on one row at phone widths. When a terminal question can be handed back,
+  Previous is a labelled text button, as on iOS and Android, because a bare chevron was not read as the way back to
+  change an answer; on the first question it stays in place, disabled, so the counter does not move. Next stays a
+  chevron. The pager and send control fit on one row at phone widths; the draft-answer count may wrap below them in
+  longer languages or at 320 pt. When a terminal question can be handed back,
   **Leave to computer** sits at the trailing edge of the question label row. Its tooltip and accessible description
   explain where to answer after the card closes.
 - **The plan pill folds** while a card asks something, so it never sits over the card's buttons.
