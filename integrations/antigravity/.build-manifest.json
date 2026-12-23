@@ -24,6 +24,16 @@
       "out": "lib/cold-history.js",
       "outSha256": "34274cdd6fbe509510bf64fe826c85692b269043f7586f36c49f27277f4d9e80"
     },
+    "src/delegation-harness-policy.js": {
+      "srcSha256": "0a3aba778eaaa7bc073a2288f2a036ec41188d4b123de86a0f4293fc6d32cacd",
+      "out": "lib/delegation-harness-policy.js",
+      "outSha256": "b97a09130630422eec78070b5d2c73426f60e6529e000153036790867e5f97f7"
+    },
+    "src/delegation-harness.js": {
+      "srcSha256": "32f98286e554bdc34141511e027f4cdfcb1711f850773a2e47da88567f341cb0",
+      "out": "lib/delegation-harness.js",
+      "outSha256": "7855ff5609396887d6772553887456534e0fc874308e344981aa38a93a8c6466"
+    },
     "src/desktop-errors.ts": {
       "srcSha256": "abe5c4e07d913937cd54ed5f2d33b08f469beeba92268ca18b95e76f5b8baa8a",
       "out": "lib/desktop-errors.js",
