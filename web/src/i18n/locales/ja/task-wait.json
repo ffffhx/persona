@@ -41,6 +41,7 @@
   "copy_draft": "下書きをコピー",
   "open_channel": "{channel}を開く",
   "summary_person_reply": "{target} の返信待ち",
+  "summary_owner": "{name}：{target}",
   "summary_merge_review": "{target} のレビュー・マージ待ち",
   "summary_pr_merge": "{target} のマージ待ち",
   "summary_external_event": "{target} 待ち",

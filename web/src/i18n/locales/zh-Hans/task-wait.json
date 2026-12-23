@@ -41,6 +41,7 @@
   "copy_draft": "复制草稿",
   "open_channel": "打开 {channel}",
   "summary_person_reply": "等 {target} 回复",
+  "summary_owner": "{name}：{target}",
   "summary_merge_review": "等 {target} 评审合并",
   "summary_pr_merge": "等 {target} 合并",
   "summary_external_event": "等 {target}",

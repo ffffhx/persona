@@ -63,6 +63,11 @@ export function waitSummary(wait: TodoWait, now = Date.now()): string {
   const kind = serverWaitReason(wait);
   const target = wait.waiting_on?.trim();
   const reason = wait.reason?.trim();
+  // A wait on the owner is theirs to end: say so instead of naming the kind, which reads as waiting on someone else.
+  if (wait.party === "owner") {
+    const what = reason || target;
+    return what ? t("task-wait.summary_owner", { name: waitName("owner"), target: what }) : waitName("owner");
+  }
   if (kind === "date") {
     if (target) {
       const time = formatWaitDateTarget(target, now);

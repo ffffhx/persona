@@ -31,3 +31,20 @@ export function trayTaskRoots(items: readonly RunningItem[], todos: readonly Tod
 }
 
 export { trayTaskRoots as parkedTaskRoots };
+
+/** Waiting's number: its visible roots, each once, without what the assistant rechecks by itself at a set time. Such
+ *  a row (wait party `assistant`, or a row with no wait of its own under a root that has one) asks nothing of anyone,
+ *  so it is listed and never counted (tray.go selfRecheck). A wait that names no party counts as it always did. */
+export function parkedCount(items: readonly RunningItem[], todos: readonly Todo[] = []): number {
+  const roots = trayTaskRoots(items, todos);
+  const byId = new Map<string, Todo>();
+  for (const item of items) if (item.kind === "task") byId.set(item.todo.id, item.todo);
+  const counted = new Set<string>();
+  for (const item of items) {
+    if (item.kind !== "task") continue;
+    const root = roots.get(item.todo.id) ?? item.todo.id;
+    const wait = item.todo.wait ?? byId.get(root)?.wait;
+    if (wait?.party !== "assistant") counted.add(root);
+  }
+  return counted.size;
+}

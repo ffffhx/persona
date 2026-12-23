@@ -43,6 +43,7 @@
       "expected": {
         "wait": {
           "kind": "person_reply",
+          "party": "someone_else",
           "waiting_on": "Alex",
           "reason": "Waiting for Alex to confirm the room quote",
           "wake_condition": "Alex replies in the email thread",
@@ -102,6 +103,7 @@
       "expected": {
         "wait": {
           "kind": "merge_review",
+          "party": "someone_else",
           "waiting_on": "Sam",
           "reason": "PR #418 is ready for Sam's review",
           "wake_condition": "Sam approves or requests changes on PR #418",
@@ -153,6 +155,7 @@
       "expected": {
         "wait": {
           "kind": "external_event",
+          "party": "event",
           "waiting_on": "App Store Review",
           "reason": "Waiting for App Store review to finish",
           "wake_condition": "Build status changes to Ready for Distribution",
@@ -196,6 +199,7 @@
       "expected": {
         "wait": {
           "kind": "date",
+          "party": "assistant",
           "waiting_on": "Launch day",
           "reason": "Wait until launch day morning",
           "wake_condition": "Publish at 09:00 UTC on launch day",
@@ -239,6 +243,7 @@
       "expected": {
         "wait": {
           "kind": "todo_handoff",
+          "party": "event",
           "waiting_on": "Migrate API schema",
           "reason": "Waiting for API schema migration to pass integration tests",
           "wake_condition": "Integration test suite passes on staging",
@@ -310,6 +315,7 @@
       "expected": {
         "wait": {
           "kind": "pr_merge",
+          "party": "event",
           "waiting_on": "PR #88",
           "reason": "Fix CSV escaping in export",
           "url": "https://github.com/example/app/pull/88",
@@ -344,6 +350,7 @@
       "expected": {
         "wait": {
           "kind": "pr_merge",
+          "party": "event",
           "waiting_on": "MR !19",
           "reason": "Sync recurring events",
           "url": "https://gitlab.example.com/team/app/-/merge_requests/19",
@@ -382,6 +389,7 @@
       "expected": {
         "wait": {
           "kind": "usage_limit",
+          "party": "event",
           "waiting_on": "Feedback Worker",
           "wake_at": "2026-11-18T12:00:00Z",
           "since": "2026-11-18T09:30:00Z"
@@ -428,6 +436,7 @@
       "expected": {
         "wait": {
           "kind": "agent",
+          "party": "event",
           "waiting_on": "Auth API Worker",
           "reason": "Waiting for backend auth PR to merge",
           "wake_condition": "Rebase and run end-to-end login tests",
@@ -476,6 +485,7 @@
       "expected": {
         "wait": {
           "kind": "external_event",
+          "party": "event",
           "waiting_on": "PR #512",
           "reason": "Waiting for CI checks on PR #512",
           "wake_condition": "Merge PR #512 once checks are green",
@@ -530,6 +540,7 @@
       "expected": {
         "wait": {
           "kind": "person_reply",
+          "party": "someone_else",
           "waiting_on": "Ryokan Hanami",
           "reason": "Waiting for the ryokan to confirm availability",
           "wake_condition": "Front desk replies by email",
@@ -625,6 +636,7 @@
       "expected": {
         "wait": {
           "kind": "external_event",
+          "party": "event",
           "waiting_on": "Build",
           "reason": "Build is running",
           "wake_condition": "Build completes",

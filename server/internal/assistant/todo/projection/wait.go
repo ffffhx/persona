@@ -149,6 +149,44 @@ func parkedWaitKind(pk *Parked) assistantwire.TodoWaitKind {
 	}
 }
 
+// partyOf is whose move ends a wait of kind, for a wait whose builder named no party: a reply, a review or a merge
+// is another person's, a date is the assistant's own look at that time, and the other kinds wait for no person. A
+// legacy or generic park does not say what it waits for, so it names no party. Only a builder knows that the person
+// waited for is the owner (buildRuntimeWait), and says so.
+func partyOf(kind assistantwire.TodoWaitKind) assistantwire.TodoWaitParty {
+	switch kind {
+	case assistantwire.TodoWaitKindPersonReply, assistantwire.TodoWaitKindMergeReview:
+		return assistantwire.TodoWaitPartySomeoneElse
+	case assistantwire.TodoWaitKindDate:
+		return assistantwire.TodoWaitPartyAssistant
+	case assistantwire.TodoWaitKindParked:
+		return ""
+	}
+	return assistantwire.TodoWaitPartyEvent
+}
+
+// settleWait names the party of the row's wait and files a wait on the owner where the owner looks for what is
+// theirs: under Needs you, not among the waits on other people and events. The row keeps its wait, as a park whose
+// follow-up came due does, so a client that files by the wait alone still lists it.
+func (p *placement) settleWait() {
+	w := p.wait
+	if w == nil {
+		return
+	}
+	if !w.Party.Valid() {
+		w.Party = partyOf(w.Kind)
+	}
+	if w.Party != assistantwire.TodoWaitPartyOwner || p.Section != assistantwire.TodoListSectionWaiting {
+		return
+	}
+	p.Phase, p.Section, p.Reason = assistantwire.TodoPhaseNeedsYou, assistantwire.TodoListSectionNeedsYou, assistantwire.TodoReasonOwnerDecides
+	p.Line = line(assistantwire.TodoLineKeyDecision, "text", cmp.Or(w.Reason, w.WaitingOn))
+	p.wake = time.Time{}
+	if p.boardSection != "" {
+		p.boardSection = "needs_you"
+	}
+}
+
 // runtimeWait reads the structured wait of an open task.
 func (r *reading) runtimeWait() *assistantwire.TaskWaitState {
 	f, w := r.f, r.f.WaitState
@@ -182,7 +220,8 @@ func buildRuntimeWait(w *assistantwire.TaskWaitState, at time.Time, blockers []a
 	}
 	switch w.WaitingOn {
 	case assistantwire.WaitUser:
-		out.Kind = assistantwire.TodoWaitKindPersonReply
+		// The person is the owner: the kind stays for clients that read only it, the party says whose reply it is.
+		out.Kind, out.Party = assistantwire.TodoWaitKindPersonReply, assistantwire.TodoWaitPartyOwner
 	case assistantwire.WaitDate:
 		out.Kind = assistantwire.TodoWaitKindDate
 		out.WakeAt = out.Until

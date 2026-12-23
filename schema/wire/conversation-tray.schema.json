@@ -56,7 +56,7 @@
         },
         "parked": {
           "$ref": "#/$defs/ConversationTrayEntry",
-          "description": "Parked: explicit holds and ready review or merge waits. n counts each group once."
+          "description": "Parked: explicit holds and ready review or merge waits. n counts each group once, without the rows marked uncounted."
         },
         "review": {
           "$ref": "#/$defs/ConversationTrayEntry",
@@ -115,7 +115,7 @@
         },
         "uncounted": {
           "type": "boolean",
-          "description": "Listed but not counted: a task nobody started, or one the To-dos page does not count open. Absent when the row counts."
+          "description": "Listed but not counted: a task nobody started, one the To-dos page does not count open, or in Parked a to-do the assistant rechecks by itself at a set time (wait party assistant) and an idle step that waits with it. Absent when the row counts."
         },
         "fresh": {
           "type": "boolean",

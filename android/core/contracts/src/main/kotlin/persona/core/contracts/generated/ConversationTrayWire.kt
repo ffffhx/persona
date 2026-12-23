@@ -51,7 +51,8 @@ data class ConversationTrayEntries(
      */
     val verify: ConversationTrayEntry? = null,
     /**
-     * Parked: explicit holds and ready review or merge waits. n counts each group once.
+     * Parked: explicit holds and ready review or merge waits. n counts each group once, without the rows marked
+     * uncounted.
      */
     val parked: ConversationTrayEntry? = null,
     /**
@@ -101,8 +102,9 @@ data class ConversationTrayRow(
      */
     val root: ConversationTrayRowKey? = null,
     /**
-     * Listed but not counted: a task nobody started, or one the To-dos page does not count open. Absent when the row
-     * counts.
+     * Listed but not counted: a task nobody started, one the To-dos page does not count open, or in Parked a to-do
+     * the assistant rechecks by itself at a set time (wait party assistant) and an idle step that waits with it.
+     * Absent when the row counts.
      */
     val uncounted: Boolean? = null,
     /**

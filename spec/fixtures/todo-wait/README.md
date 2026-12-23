@@ -24,4 +24,9 @@ Shared contract cases for `schema/wire/todo-wait.schema.json` (#16168): the serv
   ETag-stable while time passes.
 - When a parent to-do's leading child step rolls up into `waiting`, the parent inherits the step's `TodoWait` with
   `step` set to the step's title.
-- Non-waiting to-dos (working, needs_you, ready, todo, someday, done) emit no `wait` (`null` in fixtures).
+- Non-waiting to-dos (working, needs_you, ready, todo, someday, done) emit no `wait` (`null` in fixtures), with one
+  exception: a wait on the owner (`party` `owner`) is filed under `needs_you` and keeps its `wait`.
+- `party` (`TodoWaitParty`) says whose move ends the wait: `someone_else` for `person_reply` and `merge_review`,
+  `assistant` for `date` (the assistant looks again by itself at that time), `event` for the other kinds, and absent
+  for `parked`, which does not say what it waits for. `owner` is set only where the server knows the person waited
+  for is the owner (an Agent's `wait_state` with `waiting_on` `user`); its kind stays `person_reply`.
