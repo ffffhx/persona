@@ -1696,6 +1696,7 @@ export const WORKBENCH_REGIONS: readonly WorkbenchRegionDef[] = [
     items: [
       { id: "core/tasks.board-find", titleKey: "settings-ui-layout.item_tasks_board_find", descKey: "settings-ui-layout.item_tasks_board_find_desc", icon: "search", defaultVisibility: "pinned" },
       { id: "core/tasks.open-detail", titleKey: "settings-ui-layout.item_tasks_open_detail", descKey: "settings-ui-layout.item_tasks_open_detail_desc", icon: "external", defaultVisibility: "pinned" },
+      { id: "core/tasks.row-decision-resume", titleKey: "settings-ui-layout.item_tasks_row_decision_resume", descKey: "settings-ui-layout.item_tasks_row_decision_resume_desc", icon: "clock", defaultVisibility: "hidden" },
     ],
   },
   {

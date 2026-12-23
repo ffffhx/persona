@@ -739,6 +739,8 @@
   "item_tasks_refresh_desc": "最新のタスク詳細とタイムラインを再読み込みします。",
   "item_tasks_role_pipeline": "ロールパイプラインとして実行",
   "item_tasks_role_pipeline_desc": "進行中のタスクをコラボレーションロールのステージパイプラインに昇格します。",
+  "item_tasks_row_decision_resume": "タスク行の「今すぐ表示」",
+  "item_tasks_row_decision_resume_desc": "タスク一覧で、あとで対応にした判断を行から「今すぐ表示」で戻せるようにします。",
   "item_tasks_split": "タスクを分割",
   "item_tasks_split_desc": "タスクを小さなタスクに分けます。",
   "item_tasks_subtask": "サブタスクを追加",

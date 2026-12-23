@@ -1505,7 +1505,8 @@ The round and receipt identify which request can be restored. An already deferre
 and a newer request is visible immediately. The to-do and any independent Agent questions and delivery approvals keep
 their own state. The manager projects the active deferral in owner reads and refreshes the view when it expires.
 In Web To-dos and Tasks, the detail says when the request returns and offers **Show now**; the Tasks page's rows
-(Workspace tree and List view) carry the same line. The confirmation offers
+(Workspace tree and List view) carry the same line. A List view row offers **Show now** only where the owner pinned
+the optional placement `core/tasks.row-decision-resume` in Interface layout; it starts hidden. The confirmation offers
 **Undo**. Someday remains the owner's separate action for a whole to-do.
 
 ### Decisions raised outside a supervisor

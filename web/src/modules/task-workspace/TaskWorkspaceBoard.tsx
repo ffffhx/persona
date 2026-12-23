@@ -8,11 +8,12 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import type { TasksPageSlotProps } from "../../core/module-host";
 import { getCachedTaskDetail, taskCompositeKey, taskIdleCue, type TaskSummary } from "../../features/tasks";
-import { postponedDecision, TaskRowDecisionLater, usePostponedDecisions } from "../../features/tasks/DecisionLater";
+import { DecisionLaterNotice, postponedDecision, usePostponedDecisions, useTaskRowDecisionLater } from "../../features/tasks/DecisionLater";
 import { t } from "../../i18n";
 import { credentialOwner, errorText, subscribeCredentialOwner } from "../../lib/api";
 import { sameManager } from "../../lib/manager-choice";
 import { useStore } from "../../lib/store";
+import type { Todo } from "../../lib/todos";
 import { useUILab } from "../../lib/ui-lab-preferences";
 import { navigate } from "../../lib/router";
 import { parseTodoBoardSectionKey, type TodoBoardProjection } from "../../lib/todo-board-wire";
@@ -166,6 +167,12 @@ function groupingIcon(g: WorkspaceGrouping): "target" | "list" | "folder" {
     default:
       return "target";
   }
+}
+
+/** A tree row's postponed decision: when it shows again, and Show now through the row's own manager. */
+function TaskRowDecisionLater({ todo, manager, onSaved }: { todo: Todo; manager?: string; onSaved?: () => void }) {
+  const row = useTaskRowDecisionLater({ todo, manager, onSaved });
+  return row.later ? <DecisionLaterNotice compact later={row.later} busy={row.busy} onResume={row.resume} /> : null;
 }
 
 export function TaskWorkspaceBoard({

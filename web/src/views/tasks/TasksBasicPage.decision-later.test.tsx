@@ -8,6 +8,9 @@ import { resetManagerChoice } from "../../lib/manager-choice";
 import { resetRoster, setRoster, type ManagerList } from "../../lib/managers";
 import { getState, refreshTodos, reset } from "../../lib/store";
 import type { Todo } from "../../lib/todos";
+import type { PublicPlacements } from "../../lib/ui-placements-client";
+import { uIPlacementID, uIPlacementManagerID, uIPlacementRegionID, uIPlacementRevision, uIPlacementScope, type UIPlacementBucket } from "../../lib/ui-placements-wire";
+import { TASKS_BOARD_FIND, TASKS_BOARD_TOOLBAR_REGION, TASKS_OPEN_DETAIL, TASKS_ROW_DECISION_RESUME } from "./tasks-board-toolbar-placements";
 import { resetTasksRailCollapsedForTest } from "./tasks-split-layout";
 import { TasksBasicPage } from "./TasksBasicPage";
 
@@ -29,6 +32,32 @@ vi.hoisted(() => {
     matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false,
   })) as typeof window.matchMedia;
 });
+
+const placementsState = vi.hoisted(() => ({ value: undefined as PublicPlacements | undefined }));
+vi.mock("../../lib/ui-placements-client", async (original) => ({
+  ...(await original<typeof import("../../lib/ui-placements-client")>()),
+  usePublicUIPlacements: () => placementsState.value,
+}));
+
+/** The hub's layout for the board toolbar: Show now on a row is optional, so the catalog ships it hidden and the
+ *  owner's own choice (an override) is what pins it. */
+function layout(pinShowNow: boolean): PublicPlacements {
+  const entry = (id: string, visibility: "pinned" | "hidden") => ({ id: uIPlacementID(id), visibility, binding: { hosts: ["web"] } });
+  const baseline: UIPlacementBucket[] = [{
+    scope: uIPlacementScope("global"),
+    region_id: uIPlacementRegionID(TASKS_BOARD_TOOLBAR_REGION),
+    entries: [entry(TASKS_BOARD_FIND, "pinned"), entry(TASKS_OPEN_DETAIL, "pinned"), entry(TASKS_ROW_DECISION_RESUME, "hidden")],
+  }];
+  const overrides: UIPlacementBucket[] = pinShowNow ? [{
+    scope: uIPlacementScope("web:regular"),
+    region_id: uIPlacementRegionID(TASKS_BOARD_TOOLBAR_REGION),
+    entries: [{ id: uIPlacementID(TASKS_ROW_DECISION_RESUME), visibility: "pinned" }],
+  }] : [];
+  return {
+    layout: { owner: { kind: "hub_public", hub_scope: "hub-1", manager_id: uIPlacementManagerID("default") }, revision: uIPlacementRevision("rev-1"), baseline, overrides },
+    recommendation: { digest: "digest-1", baseline },
+  };
+}
 
 const flush = async (times = 8) => {
   for (let i = 0; i < times; i++) await act(async () => { await Promise.resolve(); });
@@ -68,6 +97,8 @@ beforeEach(() => {
   document.body.append(host);
   root = createRoot(host);
   laterWrites = [];
+  // the owner pinned Show now on rows; the cases about the default layout say so themselves
+  placementsState.value = layout(true);
 });
 
 afterEach(() => {
@@ -114,13 +145,27 @@ const notice = (id: string) => item(id).querySelector<HTMLElement>('[data-testid
 const showNow = (id: string) => notice(id)?.querySelector<HTMLButtonElement>("button") ?? null;
 
 describe("a postponed decision in the Tasks list", () => {
-  it("shows when it comes back and Show now on the task's row", async () => {
+  it.each([
+    ["the hub's default layout", () => layout(false)],
+    ["a hub that sends no layout", () => undefined],
+  ])("shows when it comes back and no Show now under %s", async (_name, placements) => {
+    placementsState.value = placements();
+    await renderList([decisionTodo(), plainTodo]);
+    expect(notice("todo_later")!.querySelector("p")!.textContent).toMatch(
+      new RegExp("^" + t("assistant-task-actions.later_until", { time: "(.+)" }) + "$"));
+    expect(notice("todo_later")!.closest('[role="group"]')!.getAttribute("aria-label")).toBe("Pick the hotel");
+    expect(showNow("todo_later")).toBeNull();
+    expect(item("todo_later").querySelector(`[data-ui-placement="${TASKS_ROW_DECISION_RESUME}"]`)).toBeNull();
+  });
+
+  it("shows when it comes back and Show now on the task's row once the owner pins it", async () => {
     await renderList([decisionTodo(), plainTodo]);
     expect(notice("todo_later")!.querySelector("p")!.textContent).toMatch(
       new RegExp("^" + t("assistant-task-actions.later_until", { time: "(.+)" }) + "$"));
     const button = showNow("todo_later")!;
     expect(button.textContent).toBe(t("assistant-task-actions.later_resume"));
     expect(button.disabled).toBe(false);
+    expect(button.getAttribute("data-ui-placement")).toBe(TASKS_ROW_DECISION_RESUME);
     // the button sits beside the row's own button, never inside it, and is named with its task for screen readers
     expect(button.closest(".tasks-core-row")).toBeNull();
     expect(button.closest('[role="group"]')!.getAttribute("aria-label")).toBe("Pick the hotel");

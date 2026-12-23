@@ -46,6 +46,7 @@ func globalSecondaryPageBuckets() []assistantwire.UIPlacementBucket {
 				hostedPlacement("core/tasks.board-find", pinned, "web", "android", "harmony", "ios"),
 				hostedPlacement("core/tasks.open-detail", pinned, "web", "android", "harmony", "ios"),
 				hostedPlacement("core/tasks.open-workspace", hidden, "android"),
+				web("core/tasks.row-decision-resume", hidden),
 			},
 		},
 		{
