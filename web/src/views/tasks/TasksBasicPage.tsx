@@ -46,6 +46,7 @@ import {
   type TaskCreateRetry,
   type TaskSummary,
 } from "../../features/tasks";
+import { postponedDecision, TaskRowDecisionLater, usePostponedDecisions } from "../../features/tasks/DecisionLater";
 import { TaskDetailView } from "./TaskDetailView";
 import { TasksRailToggle } from "./TasksRailToggle";
 import { useTasksRailCollapsed, useTasksSplitWidth } from "./tasks-split-layout";
@@ -94,6 +95,7 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
   const { TasksPageSlot, useHasTasksSlot, useTasksSlot } = useTasksSlotSurface();
   const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
   const rolesOn = useStore((s) => s.assistant?.collaboration_roles === true);
+  const postponed = usePostponedDecisions();
   const roster = useRoster();
   const chosenManager = useChosenManager();
   const shownManager = useShownManager();
@@ -833,6 +835,7 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
                         const cachedDetail = getCachedTaskDetail(task.manager, task.id);
                         const agentCount = cachedDetail?.detail.task.agents.length ?? 0;
                         const managerLabel = showManagerOnRows && task.manager ? managerNameOf(task.manager) : "";
+                        const postponedTodo = postponedDecision(postponed, task.id, task.manager);
 
                         return (
                           <li key={key} className="tasks-core-list-item">
@@ -899,6 +902,12 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
                                 <Suspense fallback={null}>
                                   <RolePipelineMiniRail todo={task} />
                                 </Suspense>
+                              </div>
+                            )}
+                            {/* a decision put aside with Later: when it shows again, and Show now, beside the row's own button */}
+                            {postponedTodo && (
+                              <div className="px-3 pb-2" role="group" aria-label={task.title} onClick={(e) => e.stopPropagation()}>
+                                <TaskRowDecisionLater todo={postponedTodo} manager={task.manager} onSaved={refreshList} />
                               </div>
                             )}
                           </li>
