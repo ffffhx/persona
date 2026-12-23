@@ -1,6 +1,6 @@
 import { createQueueJournal, type Input, type QueueState, type Receipt } from "../../runtime-sdk/lib/queue-journal.js";
 import { createHash } from "node:crypto";
-import { lstatSync, statSync } from "node:fs";
+import { lstatSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { isImageReference, localMediaPath, readMediaImageResult, type MediaReference } from "./media.js";
 import { cleanUserText, readTranscriptAsync } from "./map.js";
@@ -147,6 +147,18 @@ function mediaFileSig(filePath: string): string {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === "ENOENT" || code === "ENOTDIR") return "missing";
     return `err:${code ?? "unknown"}`;
+  }
+}
+
+function isUploadedImagePath(filePath: string, brain: string): boolean {
+  const expectedDir = join(brain, ".user_uploaded");
+  try {
+    if (!lstatSync(expectedDir).isDirectory()) return false;
+    const actualDir = dirname(filePath);
+    if (actualDir === expectedDir) return true;
+    return realpathSync(actualDir) === realpathSync(expectedDir);
+  } catch {
+    return false;
   }
 }
 
@@ -625,12 +637,12 @@ export function createQueuedInputs(agyDir: string, identity: SessionIdentity, op
       const ref = res.entry.refs[i];
       if (ref?.mime === img.mime && res.digests[i] === imageDigest(img.mime, img.data)) continue;
       if (!options?.jpegDigest || imgs.length > MAX_MEDIA_DIGESTS || ref?.kind !== "file" ||
-          ref.mime !== "image/jpeg" || dirname(ref.path) !== join(brain, ".user_uploaded") ||
+          ref.mime !== "image/jpeg" || !isUploadedImagePath(ref.path, brain) ||
           !["image/png", "image/webp", "image/jpeg"].includes(img.mime) ||
           await options.jpegDigest(img) !== res.digests[i]) {
         return { kind: "mismatch", refs: res.entry.refs };
       }
-      if (!refsUnchanged(res.entry.refs)) return { kind: "raced", refs: res.entry.refs };
+      if (!refsUnchanged(res.entry.refs) || !isUploadedImagePath(ref.path, brain)) return { kind: "raced", refs: res.entry.refs };
     }
     // findValidatedFull already compared both native exports. Recheck that its
     // full record still has the same bytes after the asynchronous encode.

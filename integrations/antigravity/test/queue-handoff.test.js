@@ -644,6 +644,82 @@ for (const { mime, data, jpeg: encoded } of jpegEchoes) {
   })
 }
 
+test('queued PNG confirms transcoded JPEG when native URI traverses a symlinked brain directory', { skip: process.platform === 'win32' }, async t => {
+  const [{ mime, data, jpeg: encoded }, other] = jpegEchoes
+  const { events, q, dir, brain, step, check } = nativeQueue(t, 'Compare via symlink', [{ mime, data }], { jpegDigest })
+  const uploadDir = join(brain, '.user_uploaded')
+  mkdirSync(uploadDir)
+  const realFile = join(uploadDir, 'uploaded_media_1700000000000.jpg')
+  writeFileSync(realFile, Buffer.from(encoded, 'base64'))
+
+  // Mirror an isolated AGY profile whose brain directory symlinks to the canonical brain dir.
+  const profileDir = mkdtempSync(join(tmpdir(), 'persona-agy-profile-'))
+  t.after(() => rmSync(profileDir, { recursive: true, force: true }))
+  symlinkSync(join(dir, 'brain'), join(profileDir, 'brain'))
+  const aliasedUri = join(profileDir, 'brain', SESSION, '.user_uploaded', 'uploaded_media_1700000000000.jpg')
+  const native = { ...step, media: [{ mime_type: 'image/jpeg', uri: aliasedUri }] }
+
+  // A JPEG placed outside this conversation's .user_uploaded (even with matching transcoded bytes) must still fail.
+  const outsideFile = join(profileDir, 'outside.jpg')
+  writeFileSync(outsideFile, Buffer.from(encoded, 'base64'))
+  assert.equal(await check([{ ...step, media: [{ mime_type: 'image/jpeg', uri: outsideFile }] }]), undefined)
+  assert.equal(events.at(-1).reason, 'mismatch')
+
+  // The symlinked profile path pointing to this conversation's real .user_uploaded dir must confirm and clear the queue.
+  assert.deepEqual(await check([native]), [])
+  assert.equal(q.hasDispatch(SESSION), false)
+  const restarted = createQueuedInputs(dir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+  assert.deepEqual(restarted.restore(SESSION), [])
+  await restarted.reconcile(SESSION, [native], () => false)
+  assert.equal(restarted.clientMsgId(SESSION, 11, step.content, 1, step.created_at, undefined, native), 'relay')
+
+  // Swapping the transcoded file still invalidates the pinned receipt.
+  writeFileSync(realFile, Buffer.from(other.jpeg, 'base64'))
+  assert.equal(restarted.clientMsgId(SESSION, 11, step.content, 1, step.created_at, undefined, native), undefined)
+})
+
+test('symlinked .user_uploaded directory or symlink retarget during encoding cannot confirm an upload', { skip: process.platform === 'win32' }, async t => {
+  const [{ mime, data, jpeg: encoded }] = jpegEchoes
+  // 1. .user_uploaded itself is a symlink -> reject even when target contains matching JPEG bytes.
+  {
+    const { q, brain, step, check } = nativeQueue(t, 'SymDir', [{ mime, data }], { jpegDigest })
+    const externalDir = mkdtempSync(join(tmpdir(), 'persona-agy-ext-'))
+    t.after(() => rmSync(externalDir, { recursive: true, force: true }))
+    writeFileSync(join(externalDir, 'photo.jpg'), Buffer.from(encoded, 'base64'))
+    symlinkSync(externalDir, join(brain, '.user_uploaded'))
+    const native = { ...step, media: [{ mime_type: 'image/jpeg', uri: join(brain, '.user_uploaded', 'photo.jpg') }] }
+    assert.equal(await check([native]), undefined)
+    assert.equal(q.lookup(SESSION, 'relay'), 'uncertain')
+  }
+  // 2. Profile brain symlink retargeted mid-encode -> must not confirm.
+  {
+    const profileDir = mkdtempSync(join(tmpdir(), 'persona-agy-swap-'))
+    const altBrain = join(profileDir, 'alt-brain', SESSION, '.user_uploaded')
+    mkdirSync(altBrain, { recursive: true })
+    writeFileSync(join(altBrain, 'photo.jpg'), Buffer.from(encoded, 'base64'))
+    t.after(() => rmSync(profileDir, { recursive: true, force: true }))
+
+    let swapped = false
+    const { q, dir, brain, step, check } = nativeQueue(t, 'SwapDir', [{ mime, data }], {
+      jpegDigest: async image => {
+        if (!swapped) {
+          swapped = true
+          unlinkSync(join(profileDir, 'brain'))
+          symlinkSync(join(profileDir, 'alt-brain'), join(profileDir, 'brain'))
+        }
+        return jpegDigest(image)
+      },
+    })
+    mkdirSync(join(brain, '.user_uploaded'))
+    writeFileSync(join(brain, '.user_uploaded', 'photo.jpg'), Buffer.from(encoded, 'base64'))
+    symlinkSync(join(dir, 'brain'), join(profileDir, 'brain'))
+    const aliasedUri = join(profileDir, 'brain', SESSION, '.user_uploaded', 'photo.jpg')
+    const native = { ...step, media: [{ mime_type: 'image/jpeg', uri: aliasedUri }] }
+    assert.equal(await check([native]), undefined)
+    assert.equal(q.lookup(SESSION, 'relay'), 'uncertain')
+  }
+})
+
 test('a missing encoder or a file swap during encoding cannot confirm an upload', async t => {
   const [{ mime, data, jpeg: encoded }, other] = jpegEchoes
   for (const swap of [false, true]) {
