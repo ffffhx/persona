@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import fixture from "../../../spec/fixtures/entries/cases.json";
 import { assistantEntries, decisionLaterKey, needsYouBySupervisor, taskRequestRouting, type AssistantEntriesInput, type NeedsYouItem } from "./assistant-entries";
 import { buildRowSteps } from "./assistant-overview";
-import { parkedTaskRoots } from "./parked-task-roots";
+import { parkedCount, parkedTaskRoots } from "./parked-task-roots";
 import { backgroundSupervisorTitle } from "./background-supervisor";
 import { directUserWaiting } from "./direct-waiting";
 import { ownerBadge, triageTodos } from "./todo-triage";
@@ -915,6 +915,37 @@ describe("a parked task's subtree in the Assistant's entries", () => {
     // one parked tree: one row and one in Parked's count
     expect(new Set(parkedTaskRoots(got.parked, todos).values())).toEqual(new Set(["t-parent"]));
     expect(buildRowSteps({ running: got.running, shelved: got.shelved, todos, sessions: [] }).size).toBe(0);
+  });
+
+  // Waiting's number is what waits on other people and events. What the assistant rechecks by itself at a set time is
+  // listed without being counted, an idle step under it too; a step with its own wait on someone still counts.
+  it("leaves the assistant's own rechecks out of Parked's count", () => {
+    const recheck = { ...parent, id: "t-recheck", wait: { kind: "date", party: "assistant", wake_at: "2026-12-04T09:00:00Z", since: at } } as Todo;
+    const idleStep: Todo = { ...first, id: "t-recheck-step", part_of: "t-recheck" };
+    const reply = { ...parent, id: "t-reply", wait: { kind: "person_reply", waiting_on: "Alex", party: "someone_else", since: at } } as Todo;
+    const unnamed = { ...parent, id: "t-unnamed", wait: { kind: "date", wake_at: "2026-12-05T09:00:00Z", since: at } } as Todo;
+    const todos = [recheck, idleStep, reply, unnamed];
+    const got = entries(todos);
+    expect(keys(got.parked)).toEqual(["task:t-recheck", "task:t-recheck-step", "task:t-reply", "task:t-unnamed"]);
+    expect(parkedCount(got.parked, todos)).toBe(2);
+
+    const review = { ...first, id: "t-review", part_of: "t-recheck", wait: { kind: "merge_review", waiting_on: "Sam", party: "someone_else", since: at } } as Todo;
+    const withStep = [recheck, review];
+    expect(parkedCount(entries(withStep).parked, withStep)).toBe(1);
+  });
+
+  // The manager files a wait on the owner under Needs you; the row keeps its wait, which must not pull it back into
+  // Parked or its count.
+  it("files a wait on the owner under Needs you, not Parked", () => {
+    const owner = {
+      ...parent, id: "t-owner",
+      view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
+      wait: { kind: "person_reply", reason: "Which venue do you prefer?", party: "owner", since: at },
+    } as Todo;
+    const got = entries([owner]);
+    expect(keys(got.needsYou)).toEqual(["task:t-owner"]);
+    expect(got.parked).toEqual([]);
+    expect(parkedCount(got.parked, [owner])).toBe(0);
   });
 
   it("folds through every level under a parked ancestor", () => {
