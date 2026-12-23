@@ -175,7 +175,7 @@ func (s *Service) checkDispatchReuseAt(ctx context.Context, self, excludePlanID 
 	} else {
 		// Several IDs can be mentioned for context. Still check whether the proposed work overlaps a task.
 		var found bool
-		todo, found = s.similarDispatch(ctx, task, request, eligible, background)
+		todo, found = s.similarDispatch(ctx, task, eligible, background)
 		if !found {
 			return nil
 		}

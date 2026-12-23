@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -100,6 +101,33 @@ func TestDispatchReuseChecksOverlapWhenRequestNamesMultipleTodos(t *testing.T) {
 	}
 }
 
+// The owner's message that triggered a dispatch can cover several things, including work that is already running.
+// Only the proposed title, goal and instructions say what the new task is, so only they reach the overlap judge and
+// only they can ground its evidence.
+func TestDispatchSimilarityIgnoresTheTriggeringOwnerMessage(t *testing.T) {
+	said := "The landscape crash on login is being fixed already. Separately, tidy the billing receipts export."
+	s, f, _ := briefService(t, said)
+	seedOverlapTodo(t, s, f, "Fix the landscape crash on login", "", "login", "/code/other-worktree",
+		`{"candidate":1,"proposed_evidence":"landscape crash on login","existing_evidence":"landscape crash on login"}`)
+	intent := "Tidy the billing receipts export"
+	got, refused := tool(t, s, "task_plan", briefTask(map[string]any{"title": intent, "prompt": intent + " on the login page",
+		"goal": "the billing receipts export is tidy", "owner_step": "outward"}))
+	if refused {
+		t.Fatalf("the owner's own words made unrelated work an overlap: %s", got)
+	}
+	f.mu.Lock()
+	asked := slices.Clone(f.dispatchAsked)
+	f.mu.Unlock()
+	if len(asked) == 0 {
+		t.Fatal("the overlap judge was never asked, so the case proves nothing")
+	}
+	for _, payload := range asked {
+		if strings.Contains(payload, "being fixed already") {
+			t.Fatalf("the triggering owner message reached the overlap judge: %s", payload)
+		}
+	}
+}
+
 func TestDispatchChecklistReferenceIsNotScopeEvidence(t *testing.T) {
 	s, f, _ := briefService(t, "Repair fallback card delivery")
 	old := seedOverlapTodo(t, s, f, "Deploy the approved release batch", "Deployment checklist: include #19596 before switching the service", "deploy", "/code/deploy", `{"candidate":1,"proposed_evidence":"#19596","existing_evidence":"#19596"}`)
@@ -126,7 +154,7 @@ func TestSimilarDispatchUsesLauncherBudgetAndLogsFailureReason(t *testing.T) {
 	s.logf = logs.logf
 	existing := seedOverlapTodo(t, s, f, "Fix the landscape crash on login", "", "login", "/code/other-worktree", "")
 	task := PlanTask{Title: "Reproduce the landscape login crash on a rotated phone", Prompt: "Reproduce the landscape login crash on a rotated phone"}
-	if got, matched := s.similarDispatch(ctx, task, nil, []Todo{existing}, true); !matched || got.ID != existing.ID || dispatchSimilarityBudget(true, "") != dispatchSimilarityTimeout || !strings.Contains(directReq, `"effort":"high"`) || strings.Contains(directReq, `"disabled"`) {
+	if got, matched := s.similarDispatch(ctx, task, []Todo{existing}, true); !matched || got.ID != existing.ID || dispatchSimilarityBudget(true, "") != dispatchSimilarityTimeout || !strings.Contains(directReq, `"effort":"high"`) || strings.Contains(directReq, `"disabled"`) {
 		t.Fatalf("direct API matched=%v id=%q budget=%s req=%q", matched, got.ID, dispatchSimilarityBudget(true, ""), directReq)
 	}
 	s.devs = devs
@@ -167,12 +195,12 @@ func TestSimilarDispatchUsesLauncherBudgetAndLogsFailureReason(t *testing.T) {
 			t.Fatalf("run[%d]=%+v, want fg(0..2)<=18s bg(3..4) in (18s,50s] low/optional", i, r)
 		}
 	}
-	if _, matched := s.similarDispatch(ctx, task, nil, []Todo{existing}, true); matched || !strings.Contains(logs.String(), context.DeadlineExceeded.Error()) {
+	if _, matched := s.similarDispatch(ctx, task, []Todo{existing}, true); matched || !strings.Contains(logs.String(), context.DeadlineExceeded.Error()) {
 		t.Fatalf("timeout matched=%v logs=%q", matched, logs.String())
 	}
 	logs.b.Reset()
 	putLaunchers(t, s)
-	if _, matched := s.similarDispatch(ctx, task, nil, []Todo{existing}, false); matched || !strings.Contains(logs.String(), "dispatch reuse: similarity check unavailable:") || len(devs.runs) != 6 {
+	if _, matched := s.similarDispatch(ctx, task, []Todo{existing}, false); matched || !strings.Contains(logs.String(), "dispatch reuse: similarity check unavailable:") || len(devs.runs) != 6 {
 		t.Fatalf("resolve failure matched=%v runs=%d logs=%q", matched, len(devs.runs), logs.String())
 	}
 }

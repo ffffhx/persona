@@ -26,11 +26,11 @@ func dispatchSimilarityBudget(background bool, runLauncher string) time.Duration
 	return dispatchSimilarityTimeout
 }
 
-func (s *Service) similarDispatch(ctx context.Context, task PlanTask, request *BriefRequest, todos []Todo, background bool) (Todo, bool) {
+// similarDispatch asks the overlap judge whether task repeats one of todos. The proposed work is its title, goal and
+// instructions only. The owner message that triggered the dispatch stays out: it often covers several things,
+// including work already running, and its words would both steer the judge and ground its evidence.
+func (s *Service) similarDispatch(ctx context.Context, task PlanTask, todos []Todo, background bool) (Todo, bool) {
 	proposed := clip(task.Title, 160) + "\n" + clip(task.Goal, 400) + "\n" + clip(stripContext(task.Prompt), 1200)
-	if request != nil {
-		proposed += "\n" + clip(request.Text, 400)
-	}
 	now := time.Now()
 	byID := make(map[string]Todo, len(todos))
 	var raw []dispatchmatch.SimilarityCandidate

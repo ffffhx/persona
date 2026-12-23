@@ -1667,6 +1667,9 @@ the original checkout and operation available.
 - Dispatch background notes can include a whole release checklist (#21175). A shared review reference there is not
   evidence of shared functional scope: ground the existing-task quote in its title or goal. A `distinct_from`
   declaration explains separation; its presence alone must not manufacture a duplicate match.
+- The owner message that triggers a dispatch is not the proposed work. Appended to the overlap judge's input, a
+  message that also mentioned running work made an unrelated task its duplicate, with the evidence quoted from the
+  owner's words. The judge sees the proposed title, goal and instructions only.
 
 ## A section needs a way out that its rows can use (#20161)
 
