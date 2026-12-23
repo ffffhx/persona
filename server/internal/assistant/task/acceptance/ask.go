@@ -25,6 +25,17 @@ import (
 // card, so past the window the ask stays card-less (NoCard) instead. The window, not a count of tries, is what keeps
 // that true when ticks come late (a restart in between); with ticks every 10 minutes it is at most six sends (the
 // first and five retries).
+// ExecutionTarget is the reviewer's proposed writable continuation target bound to a grants_execute option.
+type ExecutionTarget struct {
+	Machine   string `json:"machine,omitempty"`
+	Launcher  string `json:"launcher,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
+	Mode      string `json:"mode,omitempty"`
+	Role      string `json:"role,omitempty"`
+	Host      string `json:"host,omitempty"`
+	Model     string `json:"model,omitempty"`
+}
+
 const acceptPostWindow = 45 * time.Minute
 
 // CardKey is the key (feishu.post's uuid) the card of task id's round asked at goes out under: the same for every
@@ -106,18 +117,19 @@ type Ask struct {
 	// where the task came from and where it stood when the decision was asked. RecheckAt: when it went back to its
 	// supervisor for having waited long; RaisedAt: when it came back to the owner because the supervisor let it lie;
 	// Response: the fixed answer the owner gave instead of an option (ownerResponses).
-	WhyOwner          string                 `json:"why_owner,omitempty"`
-	Options           []decisionOption       `json:"options,omitempty"`
-	OptionLeadsFull   []string               `json:"option_leads_full,omitempty"`
-	OptionFollowUps   []*compositeBotMessage `json:"option_follow_ups,omitempty"`
-	VisualEvidence    *VisualEvidence        `json:"visual_evidence,omitempty"`
-	CostOfWaiting     string                 `json:"cost_of_waiting,omitempty"`
-	CostOfWaitingFull string                 `json:"cost_of_waiting_full,omitempty"`
-	From              *askFrom               `json:"from,omitempty"`
-	Stands            string                 `json:"stands,omitempty"`
-	RecheckAt         time.Time              `json:"recheck_at,omitzero"`
-	RaisedAt          time.Time              `json:"raised_at,omitzero"`
-	Response          string                 `json:"response,omitempty"`
+	WhyOwner               string                 `json:"why_owner,omitempty"`
+	Options                []decisionOption       `json:"options,omitempty"`
+	OptionLeadsFull        []string               `json:"option_leads_full,omitempty"`
+	OptionFollowUps        []*compositeBotMessage `json:"option_follow_ups,omitempty"`
+	OptionExecutionTargets []*ExecutionTarget     `json:"option_execution_targets,omitempty"`
+	VisualEvidence         *VisualEvidence        `json:"visual_evidence,omitempty"`
+	CostOfWaiting          string                 `json:"cost_of_waiting,omitempty"`
+	CostOfWaitingFull      string                 `json:"cost_of_waiting_full,omitempty"`
+	From                   *askFrom               `json:"from,omitempty"`
+	Stands                 string                 `json:"stands,omitempty"`
+	RecheckAt              time.Time              `json:"recheck_at,omitzero"`
+	RaisedAt               time.Time              `json:"raised_at,omitzero"`
+	Response               string                 `json:"response,omitempty"`
 	// Chosen: the option the owner chose when it was not the recommended one, or their own words (answerDecisionText).
 	// A recurring check's decision answered where its Agent works keeps even the recommended one (decisionTold): its
 	// card then does not say the Agent was not told.

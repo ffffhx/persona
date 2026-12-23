@@ -24,7 +24,7 @@ func BindWorkspace(grant db.TodoDecisionRow, home, homeReal, launcher, host, tie
 	expanded := granted(*cwd)
 	selection.Existing = granted(selection.Existing)
 	if err := ValidateExecutionGrant(grant, launcher, host, tier, expanded, granted(runDir),
-		machine != "" && sameMachine(machine, grant.SourceMachine), machine != "", permission, capability,
+		machine != "" && sameMachine(machine, GrantTargetMachine(grant)), machine != "", permission, capability,
 		selection.Mode != assistantwire.WorkspaceModeNone, selection.Mode == assistantwire.WorkspaceModeExisting, selection.Existing); err != nil {
 		return err
 	}

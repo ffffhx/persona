@@ -1,0 +1,462 @@
+package integration_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
+	w "github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
+)
+
+type multiMachinePermHub struct {
+	*permTestHub
+	launchersByDevice map[string][]proto.Launcher
+}
+
+func (h *multiMachinePermHub) DeviceCall(ctx context.Context, p assistant.DeviceCall) (json.RawMessage, error) {
+	switch p.Method {
+	case w.DeviceLaunchersList:
+		var in struct {
+			Source string `json:"source"`
+		}
+		_ = json.Unmarshal(p.Params, &in)
+		if in.Source == proto.ExternalLauncherSource {
+			return json.Marshal(map[string]any{"source": proto.ExternalLauncherSource, "launchers": []proto.Launcher{}})
+		}
+		if list, ok := h.launchersByDevice[p.Device]; ok {
+			return json.Marshal(map[string]any{"launchers": slices.Clone(list)})
+		}
+	case w.DeviceSessionStart:
+		raw, err := h.permTestHub.DeviceCall(ctx, p)
+		if err != nil {
+			return raw, err
+		}
+		var req map[string]any
+		_ = json.Unmarshal(p.Params, &req)
+		launcher, _ := req["launcher"].(string)
+		if launcher == "agy" || strings.HasPrefix(launcher, "agy@") {
+			var resp struct {
+				Session proto.Session `json:"session"`
+			}
+			if json.Unmarshal(raw, &resp) == nil && resp.Session.SessionID != "" {
+				resp.Session.Agent = "agy"
+				resp.Session.Launcher = launcher
+				resp.Session.Host = "companion"
+				h.resumeFakeHub.mu.Lock()
+				for i := range h.resumeFakeHub.sessions[p.Device] {
+					if h.resumeFakeHub.sessions[p.Device][i].SessionID == resp.Session.SessionID {
+						h.resumeFakeHub.sessions[p.Device][i] = resp.Session
+					}
+				}
+				h.resumeFakeHub.mu.Unlock()
+				return json.Marshal(resp)
+			}
+		}
+		return raw, nil
+	case w.DeviceSessionItems:
+		return json.Marshal(map[string]any{
+			"items": []proto.Item{{ID: "u1", TS: time.Now().UTC(), Role: "user", Kind: proto.KindText, Text: "Proceed with approved fix"}},
+		})
+	}
+	return h.permTestHub.DeviceCall(ctx, p)
+}
+
+func newReadonlyToWritableJourneyHub() *multiMachinePermHub {
+	base := newPermTestHub(
+		proto.Launcher{Name: "codex", Agent: "codex", Source: "zshrc"},
+		proto.Launcher{Name: "claude", Agent: "claude", Source: "zshrc"},
+	)
+	base.devices = append(base.devices, assistant.Device{
+		ID: "work", Name: "Workstation", Home: "/Users/me", Online: true, Reachable: true, ScratchWorkspace: true, Engine: proto.EngineHerdr,
+	})
+	return &multiMachinePermHub{
+		permTestHub: base,
+		launchersByDevice: map[string][]proto.Launcher{
+			"box": {
+				{Name: "codex", Agent: "codex", Source: "zshrc"},
+				{Name: "claude", Agent: "claude", Source: "zshrc"},
+			},
+			"work": {
+				{Name: "agy", Agent: "agy", Source: proto.HostAgy, BuiltinCompanion: true, Assistant: true},
+				{Name: "agy@ultra", Agent: "agy", Source: proto.AgyProfileSource, ProfileID: "ultra", QuotaScope: "agy-profile:ultra", Assistant: true},
+				{Name: "codex", Agent: "codex", Source: "zshrc"},
+				{Name: "claude", Agent: "claude", Source: "zshrc"},
+			},
+		},
+	}
+}
+
+func newInMemoryPermService(t *testing.T, hub *multiMachinePermHub) (*assistant.Service, *larkGrantStore) {
+	t.Helper()
+	store := newLarkGrantStore()
+	if err := store.PutSetting(t.Context(), "assistant", map[string]any{
+		"machine_id":    "server",
+		"main":          "conv1",
+		"tasks_kernel":  true,
+		"done_delay_ms": 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc := assistant.New(assistant.Options{
+		Hub:   hub,
+		Store: func() assistant.Store { return store },
+		Logf:  safeTestLogf(t),
+	})
+	t.Cleanup(svc.Close)
+	return svc, store
+}
+
+// TestReadonlyCodexToWritableAgyUltraOfferBindingJourney locks the end-to-end journey:
+// read-only Codex audit in scratch dir (+ spawned subagent on the same to-do) ->
+// task_review(needs_user) with explicit execution_target for agy@ultra in a repo worktree ->
+// owner approval -> same-to-do task_scope(work_mode=execute) -> verified writable agy@ultra launch,
+// while rejecting stale/drifted/unsupported targets.
+func TestReadonlyCodexToWritableAgyUltraOfferBindingJourney(t *testing.T) {
+	hub := newReadonlyToWritableJourneyHub()
+	svc, store := newInMemoryPermService(t, hub)
+
+	now := time.Now().UTC()
+	const auditSession = "codex-audit-01"
+	const auditScratch = "/home/me/.persona/scratch/todo_audit"
+	const targetWorktree = "/Users/me/works/persona-hub-rw-fix"
+
+	hub.setSessions("box",
+		proto.Session{
+			SessionID: auditSession, MachineID: "box", Agent: "codex", Launcher: "codex",
+			Cwd: auditScratch, PermissionMode: proto.ModePlan, Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: now,
+		},
+		proto.Session{
+			SessionID: "spawned-helper-02", MachineID: "box", Agent: "codex", Launcher: "codex",
+			Cwd: auditScratch, PermissionMode: proto.ModePlan, Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: now.Add(time.Second),
+		},
+	)
+	if _, err := runToolOn(t, svc, "server", "conv1", "agent_send", map[string]any{
+		"machine": "box", "session_id": auditSession, "text": "Audit permission confirmation flow read-only",
+		"task": map[string]any{"title": "Audit permission flow", "readonly": true, "done_when": []string{"Root cause reported"}},
+	}); err != nil {
+		t.Fatalf("agent_send: %v", err)
+	}
+
+	rawTodos := permHTTP(t, svc, http.MethodGet, "/api/v1/todos", nil, "", http.StatusOK)
+	var list struct {
+		Todos []struct {
+			ID string `json:"id"`
+		} `json:"todos"`
+	}
+	if err := json.Unmarshal(rawTodos, &list); err != nil || len(list.Todos) != 1 {
+		t.Fatalf("todos: %v (%s)", err, rawTodos)
+	}
+	todoID := list.Todos[0].ID
+
+	// Link a later spawned subagent to the same to-do to verify canonical predecessor unification.
+	if _, err := store.LinkTodoAgentWithSource(t.Context(), todoID, "box", "spawned-helper-02", "Helper", auditScratch, "codex", "", "spawned", "", now.Add(2*time.Second)); err != nil {
+		t.Fatalf("LinkTodoAgentWithSource spawned: %v", err)
+	}
+	// Reload service state so in-memory todos reflect the linked spawned subagent.
+	svc.Close()
+	svc = assistant.New(assistant.Options{
+		Hub:   hub,
+		Store: func() assistant.Store { return store },
+		Logf:  safeTestLogf(t),
+	})
+	t.Cleanup(svc.Close)
+
+	// Supervisor raises needs_user decision proposing writable continuation on work / agy@ultra / targetWorktree.
+	reviewArgs, _ := json.Marshal(map[string]any{
+		"todo_id":         todoID,
+		"verdict":         "needs_user",
+		"why_owner":       "irreversible",
+		"prior_decision":  "none",
+		"new_context":     "Audit found root causes; ready to implement in isolated worktree with agy@ultra.",
+		"headline":        "Approve writable continuation on agy@ultra",
+		"recommend":       "Implement fix on agy@ultra",
+		"cost_of_waiting": "Fix stays blocked until approved",
+		"options": []map[string]any{
+			{
+				"label":          "Implement fix on agy@ultra",
+				"leads_to":       "Launch writable agy@ultra in isolated worktree",
+				"grants_execute": true,
+				"execution_target": map[string]any{
+					"machine":   "work",
+					"launcher":  "agy@ultra",
+					"workspace": targetWorktree,
+					"mode":      proto.ModeBypass,
+				},
+			},
+			{
+				"label":    "Keep read-only report",
+				"leads_to": "Stop after audit report",
+			},
+		},
+	})
+	if res := svc.Tool(t.Context(), assistant.ToolCall{
+		MachineID: "server", SessionID: "conv1", Name: "task_review", Arguments: reviewArgs,
+	}); res.IsError {
+		t.Fatalf("task_review failed: %+v", res)
+	}
+
+	// Inspect the offer returned by GET /api/v1/todos/{id}: must be bound to work / agy@ultra / companion / targetWorktree.
+	rawTodo := permHTTP(t, svc, http.MethodGet, "/api/v1/todos/"+todoID, nil, "", http.StatusOK)
+	var todoResp struct {
+		Todo struct {
+			Ask *struct {
+				AskedAt string `json:"asked_at"`
+				Options []struct {
+					Label               string                     `json:"label"`
+					ExecutionPermission *w.TodoExecutionPermission `json:"execution_permission"`
+				} `json:"options"`
+			} `json:"ask"`
+		} `json:"todo"`
+	}
+	if err := json.Unmarshal(rawTodo, &todoResp); err != nil || todoResp.Todo.Ask == nil {
+		t.Fatalf("todo ask: %v (%s)", err, rawTodo)
+	}
+	ask := todoResp.Todo.Ask
+	if len(ask.Options) != 2 || ask.Options[0].ExecutionPermission == nil {
+		t.Fatalf("unexpected ask options: %+v", ask.Options)
+	}
+	offer := ask.Options[0].ExecutionPermission
+	if offer.Reason != "" || offer.Machine != "work" || offer.Launcher != "agy@ultra" ||
+		offer.Agent != "agy" || offer.Host != "companion" || offer.Workspace != targetWorktree ||
+		offer.Mode != proto.ModeBypass || !slices.Equal(offer.AllowedModes, []string{proto.ModeBypass}) || offer.Revision == "" {
+		t.Fatalf("unexpected execution_permission offer: %+v", offer)
+	}
+
+	// Unsupported mode or stale revision must be refused with 409.
+	permHTTP(t, svc, http.MethodPost, "/api/v1/todos/"+todoID+"/accept", map[string]string{
+		"asked_at": ask.AskedAt, "option": "Implement fix on agy@ultra",
+		"execution_mode": proto.ModeDefault, "execution_revision": offer.Revision,
+	}, "", http.StatusConflict)
+	permHTTP(t, svc, http.MethodPost, "/api/v1/todos/"+todoID+"/accept", map[string]string{
+		"asked_at": ask.AskedAt, "option": "Implement fix on agy@ultra",
+		"execution_mode": proto.ModeBypass, "execution_revision": "stale-revision",
+	}, "", http.StatusConflict)
+
+	// Owner approves the offered writable target.
+	permHTTP(t, svc, http.MethodPost, "/api/v1/todos/"+todoID+"/accept", map[string]string{
+		"asked_at": ask.AskedAt, "option": "Implement fix on agy@ultra",
+		"execution_mode": proto.ModeBypass, "execution_revision": offer.Revision,
+	}, "", http.StatusOK)
+
+	decisions, err := store.ListTodoDecisions(t.Context(), todoID, false)
+	if err != nil || len(decisions) != 1 {
+		t.Fatalf("ListTodoDecisions = %+v (%v)", decisions, err)
+	}
+	dec := decisions[0]
+	if !dec.GrantsExecute || dec.Source != db.DecisionCard ||
+		dec.SourceMachine != "box" || dec.SourceSession != auditSession ||
+		dec.ExecutionMachine != "work" || dec.ExecutionLauncher != "agy@ultra" ||
+		dec.ExecutionAgent != "agy" || dec.ExecutionHost != "companion" ||
+		dec.ExecutionWorkspace != targetWorktree || dec.ExecutionMode != proto.ModeBypass {
+		t.Fatalf("recorded grant mismatch: %+v", dec)
+	}
+
+	// Same-to-do scope transition using the owner's decision ID succeeds.
+	if _, err := runToolOn(t, svc, "server", "conv1", "task_scope", map[string]any{
+		"todo_id": todoID, "work_mode": "execute", "decision_id": dec.ID,
+		"change": "Transition from read-only audit to writable implementation on agy@ultra",
+		"why":    "Owner approved writable execution target on card",
+	}); err != nil {
+		t.Fatalf("task_scope(work_mode=execute) failed: %v", err)
+	}
+
+	// Negative tests: drifted machine, drifted workspace, drifted launcher, or mismatched mode MUST be refused.
+	for _, drifted := range []struct {
+		name     string
+		machine  string
+		launcher string
+		cwd      string
+		perm     string
+	}{
+		{"old audit machine", "box", "agy@ultra", targetWorktree, proto.ModeBypass},
+		{"old scratch workspace", "work", "agy@ultra", auditScratch, proto.ModeBypass},
+		{"different launcher", "work", "claude", targetWorktree, proto.ModeBypass},
+		{"different mode", "work", "agy@ultra", targetWorktree, proto.ModeDefault},
+	} {
+		t.Run("reject_drifted_"+drifted.name, func(t *testing.T) {
+			_, err := runToolOn(t, svc, "server", "conv1", "task_plan", map[string]any{
+				"tasks": []map[string]any{{
+					"title": "Drifted continuation", "prompt": "Apply fix", "role": "worker",
+					"machine": drifted.machine, "launcher": drifted.launcher, "cwd": drifted.cwd,
+					"permission": drifted.perm, "readonly": false,
+					"continues": todoID, "continues_why": "Attempt drifted target", "user_requested": true,
+				}},
+			})
+			if err == nil {
+				t.Fatalf("drifted continuation (%s) was accepted", drifted.name)
+			}
+		})
+	}
+	if got := len(hub.startedList()); got != 0 {
+		t.Fatalf("refused continuations started %d agents", got)
+	}
+
+	// Positive launch: matching approved target dispatches verified writable agy@ultra in targetWorktree.
+	planOut, err := runToolOn(t, svc, "server", "conv1", "task_plan", map[string]any{
+		"tasks": []map[string]any{{
+			"title": "Implement Fix A + B", "prompt": "Implement and test Fix A + B in isolated worktree.",
+			"role": "worker", "machine": "work", "launcher": "agy@ultra", "cwd": targetWorktree,
+			"permission": proto.ModeBypass, "readonly": false,
+			"continues": todoID, "continues_why": "Owner approved writable agy@ultra continuation", "user_requested": true,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("approved writable continuation task_plan failed: %v (%s)", err, planOut)
+	}
+	if strings.Contains(planOut, "nothing has started") {
+		t.Fatalf("approved writable continuation waited instead of starting: %s", planOut)
+	}
+	waitWorkspaceCond(t, "verified writable agy@ultra continuation started", func() bool {
+		return len(hub.startedList()) == 1
+	})
+	started := hub.startedList()[0]
+	if started["launcher"] != "agy@ultra" || started["cwd"] != targetWorktree || started["permission_mode"] != proto.ModeBypass {
+		t.Fatalf("unexpected continuation start params: %+v", started)
+	}
+}
+
+// TestExecutionOfferRefusalReasonsAndUnsupportedModes verifies distinct actionable refusal reasons
+// instead of generic "unverified" while keeping strict refusals for unsupported modes and target drift.
+func TestExecutionOfferRefusalReasonsAndUnsupportedModes(t *testing.T) {
+	hub := newReadonlyToWritableJourneyHub()
+	svc, _ := newInMemoryPermService(t, hub)
+
+	now := time.Now().UTC()
+	hub.setSessions("box", proto.Session{
+		SessionID: "audit-neg-01", MachineID: "box", Agent: "codex", Launcher: "codex",
+		Cwd: "/home/me/.persona/scratch/neg", PermissionMode: proto.ModePlan, Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: now,
+	})
+	if _, err := runToolOn(t, svc, "server", "conv1", "agent_send", map[string]any{
+		"machine": "box", "session_id": "audit-neg-01", "text": "Audit",
+		"task": map[string]any{"title": "Negative offer audit", "readonly": true, "done_when": []string{"Done"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rawTodos := permHTTP(t, svc, http.MethodGet, "/api/v1/todos", nil, "", http.StatusOK)
+	var list struct {
+		Todos []struct {
+			ID string `json:"id"`
+		} `json:"todos"`
+	}
+	if err := json.Unmarshal(rawTodos, &list); err != nil || len(list.Todos) != 1 {
+		t.Fatalf("todos: %v (%s)", err, rawTodos)
+	}
+	todoID := list.Todos[0].ID
+
+	// Invalid execution_target inputs must be refused at task_review time.
+	for _, bad := range []struct {
+		name string
+		opt  map[string]any
+		want string
+	}{
+		{
+			"non-grant option",
+			map[string]any{"label": "Keep reading", "leads_to": "Read only", "execution_target": map[string]any{"machine": "work"}},
+			"grants_execute=true",
+		},
+		{
+			"relative workspace",
+			map[string]any{"label": "Fix", "leads_to": "Edit", "grants_execute": true, "execution_target": map[string]any{"workspace": "relative/path"}},
+			"absolute path",
+		},
+		{
+			"plan mode in writable target",
+			map[string]any{"label": "Fix", "leads_to": "Edit", "grants_execute": true, "execution_target": map[string]any{"mode": proto.ModePlan}},
+			"writable permission mode",
+		},
+	} {
+		t.Run("invalid_target_"+bad.name, func(t *testing.T) {
+			args, _ := json.Marshal(map[string]any{
+				"todo_id": todoID, "verdict": "needs_user", "why_owner": "irreversible",
+				"prior_decision": "none", "new_context": "Check invalid target",
+				"headline": "Choose", "recommend": bad.opt["label"], "cost_of_waiting": "Waiting",
+				"options": []map[string]any{bad.opt, {"label": "Other", "leads_to": "Stop"}},
+			})
+			res := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "conv1", Name: "task_review", Arguments: args})
+			if !res.IsError || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, bad.want) {
+				t.Fatalf("expected error containing %q, got %+v", bad.want, res)
+			}
+		})
+	}
+
+	// Verify distinct actionable offer reasons across multiple options on the same decision card:
+	// - option 0: codex with verified bypassPermissions -> verified ("")
+	// - option 1: unpinned native codex -> native_default_unpinned
+	// - option 2: agy@ultra with unsupported default mode -> unsupported
+	// - option 3: offline/unknown machine -> machine_unreachable
+	hub.setReachable("work", true)
+	args, _ := json.Marshal(map[string]any{
+		"todo_id": todoID, "verdict": "needs_user", "why_owner": "irreversible",
+		"prior_decision": "none", "new_context": "Compare candidate targets",
+		"headline": "Pick execution target", "recommend": "Codex bypass", "cost_of_waiting": "Blocked",
+		"options": []map[string]any{
+			{
+				"label": "Codex bypass", "leads_to": "Run codex with full access", "grants_execute": true,
+				"execution_target": map[string]any{"machine": "work", "launcher": "codex", "workspace": "/Users/me/repo", "mode": proto.ModeBypass},
+			},
+			{
+				"label": "Codex unpinned", "leads_to": "Run codex without mode", "grants_execute": true,
+				"execution_target": map[string]any{"machine": "work", "launcher": "codex", "workspace": "/Users/me/repo"},
+			},
+			{
+				"label": "Agy default unsupported", "leads_to": "Try default on companion", "grants_execute": true,
+				"execution_target": map[string]any{"machine": "work", "launcher": "agy@ultra", "workspace": "/Users/me/repo", "mode": proto.ModeDefault},
+			},
+			{
+				"label": "Unknown machine", "leads_to": "Try unreachable host", "grants_execute": true,
+				"execution_target": map[string]any{"machine": "offline-box", "launcher": "agy@ultra", "workspace": "/Users/me/repo", "mode": proto.ModeBypass},
+			},
+		},
+	})
+	if res := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "conv1", Name: "task_review", Arguments: args}); res.IsError {
+		t.Fatalf("task_review: %+v", res)
+	}
+
+	rawTodo := permHTTP(t, svc, http.MethodGet, "/api/v1/todos/"+todoID, nil, "", http.StatusOK)
+	var todoResp struct {
+		Todo struct {
+			Ask *struct {
+				AskedAt string `json:"asked_at"`
+				Options []struct {
+					Label               string                     `json:"label"`
+					ExecutionPermission *w.TodoExecutionPermission `json:"execution_permission"`
+				} `json:"options"`
+			} `json:"ask"`
+		} `json:"todo"`
+	}
+	if err := json.Unmarshal(rawTodo, &todoResp); err != nil || todoResp.Todo.Ask == nil {
+		t.Fatalf("todo ask: %v (%s)", err, rawTodo)
+	}
+	byLabel := map[string]*w.TodoExecutionPermission{}
+	for _, o := range todoResp.Todo.Ask.Options {
+		byLabel[o.Label] = o.ExecutionPermission
+	}
+	if got := byLabel["Codex bypass"]; got == nil || got.Reason != "" || got.Mode != proto.ModeBypass || !slices.Equal(got.AllowedModes, []string{proto.ModeBypass}) {
+		t.Fatalf("Codex bypass offer = %+v, want verified bypassPermissions", got)
+	}
+	if got := byLabel["Codex unpinned"]; got == nil || got.Reason != permconfirm.ReasonNativeUnpinned || len(got.AllowedModes) != 0 {
+		t.Fatalf("Codex unpinned offer = %+v, want reason %q", got, permconfirm.ReasonNativeUnpinned)
+	}
+	if got := byLabel["Agy default unsupported"]; got == nil || got.Reason != "unsupported" || len(got.AllowedModes) != 0 {
+		t.Fatalf("Agy default offer = %+v, want reason unsupported", got)
+	}
+	if got := byLabel["Unknown machine"]; got == nil || got.Reason != permconfirm.ReasonMachineUnreachable || len(got.AllowedModes) != 0 {
+		t.Fatalf("Unknown machine offer = %+v, want reason %q", got, permconfirm.ReasonMachineUnreachable)
+	}
+
+	// If target machine goes offline after the card was created, approving the old revision MUST fail with 409.
+	oldRev := byLabel["Codex bypass"].Revision
+	hub.setReachable("work", false)
+	permHTTP(t, svc, http.MethodPost, "/api/v1/todos/"+todoID+"/accept", map[string]string{
+		"asked_at": todoResp.Todo.Ask.AskedAt, "option": "Codex bypass",
+		"execution_mode": proto.ModeBypass, "execution_revision": oldRev,
+	}, "", http.StatusConflict)
+}

@@ -305,6 +305,21 @@ describe("a decision in the Needs you tray", () => {
     expect(optionButtons()[0].disabled).toBe(true);
   });
 
+  it("renders actionable refusal copy for distinct offer reasons instead of generic unverified", async () => {
+    for (const [reason, key] of [
+      ["native_default_unpinned", "assistant-decisionrow.execution_native_unpinned"],
+      ["machine_unreachable", "assistant-decisionrow.execution_machine_unreachable"],
+      ["workspace_unverified", "assistant-decisionrow.execution_workspace_unverified"],
+      ["target_changed", "assistant-decisionrow.execution_changed"],
+    ] as const) {
+      ask = repairDecision([]);
+      ask.options![0].execution_permission!.reason = reason;
+      await mount();
+      expect(row().textContent).toContain(t(key));
+      expect(optionButtons()[0].disabled).toBe(true);
+    }
+  });
+
   it("does not treat a changed permission as an answered decision", async () => {
     ask = repairDecision(["bypassPermissions"]);
     status = 409;

@@ -182,7 +182,7 @@ func BindGrantFields(
 	readonlyApproved, preservePermission *bool,
 	fixedMachine string,
 ) {
-	*machine, *machinePolicy, *tier = grant.SourceMachine, fixedMachine, grant.ExecutionRole
+	*machine, *machinePolicy, *tier = GrantTargetMachine(grant), fixedMachine, grant.ExecutionRole
 	if *tier == "" {
 		*launcher = grant.ExecutionLauncher
 	}

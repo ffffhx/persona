@@ -197,9 +197,9 @@ func (s *Service) projectTodoAsk(ctx context.Context, loc *time.Location, w awai
 			a.Options, a.Question = decisionformat.NoteFindingDrops(l, a.Options, a.Question)
 		}
 		if w.ask.Answer == nil {
-			a.Options = permconfirm.RefreshAskOptionOffers(ctx, w.todo, a.Options, func() *assistantwire.TodoExecutionPermission {
+			a.Options = permconfirm.RefreshAskOptionOffersForEach(a.Options, func(i int, _ assistantwire.TodoDecisionOption) *assistantwire.TodoExecutionPermission {
 				task, _ := s.todoNow(w.todo)
-				return s.executionOffer(ctx, task)
+				return s.executionOfferForTarget(ctx, task, executionTargetAt(w.ask.OptionExecutionTargets, i))
 			})
 		}
 		a.From, a.Stands, a.Background = w.ask.From, w.ask.Stands, backgroundText(l, loc, &w.ask)

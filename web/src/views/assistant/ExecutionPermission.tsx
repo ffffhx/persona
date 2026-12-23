@@ -35,8 +35,18 @@ export function permissionSourceText(source: string): string {
 /** Why the option can't be chosen and what the owner can do, in the Start card's words (PlanPermissionPreview) where the
  *  cause is the same. A server from before unverified_cause sends none: the generic sentence. */
 function restrictionCopy(offer: TodoExecutionPermission, machine: string): { why: string; next?: string } {
-  if (offer.reason === "unsupported") return { why: t("assistant-decisionrow.execution_unsupported") };
-  if (offer.reason === "readonly") return { why: t("assistant-decisionrow.execution_readonly") };
+  switch (offer.reason) {
+    case "unsupported": return { why: t("assistant-decisionrow.execution_unsupported") };
+    case "readonly": return { why: t("assistant-decisionrow.execution_readonly") };
+    case "native_default_unpinned": return { why: t("assistant-decisionrow.execution_native_unpinned") };
+    case "machine_unreachable": return { why: t("assistant-decisionrow.execution_machine_unreachable") };
+    case "workspace_unverified": return { why: t("assistant-decisionrow.execution_workspace_unverified") };
+    case "target_unresolved": return { why: t("assistant-decisionrow.execution_target_unresolved") };
+    case "host_mismatch": return { why: t("assistant-decisionrow.execution_host_mismatch") };
+    case "target_changed":
+    case "predecessor_changed":
+    case "scope_changed": return { why: t("assistant-decisionrow.execution_changed") };
+  }
   switch (offer.unverified_cause) {
     case "agent_unknown":
       return {

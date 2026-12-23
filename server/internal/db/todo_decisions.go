@@ -56,6 +56,7 @@ type TodoDecisionRow struct {
 	AskID              string    `json:"ask_id,omitempty"`
 	DropsFindings      []string  `json:"drops_findings,omitempty"`
 	GrantsExecute      bool      `json:"grants_execute,omitempty"`
+	ExecutionMachine   string    `json:"execution_machine,omitempty"`
 	ExecutionMode      string    `json:"execution_mode,omitempty"`
 	ExecutionSource    string    `json:"execution_source,omitempty"`
 	ExecutionRole      string    `json:"execution_role_id,omitempty"`
@@ -113,7 +114,7 @@ func listTodoDecisions(ctx context.Context, q rowQuerier, todoID string, all boo
 	rows, err := q.Query(ctx, `SELECT d.id, d.todo_id, d.question, d.choice, d.reason, d.source, d.source_machine,
 			d.source_session, d.source_message, COALESCE(d.ask_id, ''), COALESCE(d.supersedes_id, ''),
 			COALESCE((SELECT n.id FROM todo_decisions n WHERE n.supersedes_id = d.id ORDER BY n.created_at DESC, n.id DESC LIMIT 1), ''),
-			d.created_at, d.grants_execute, d.execution_mode, d.execution_source, d.execution_workspace, d.execution_role_id, d.execution_launcher, d.execution_host, d.execution_agent, d.drops_findings
+			d.created_at, d.grants_execute, d.execution_machine, d.execution_mode, d.execution_source, d.execution_workspace, d.execution_role_id, d.execution_launcher, d.execution_host, d.execution_agent, d.drops_findings
 		FROM todo_decisions d WHERE d.todo_id = $1
 		ORDER BY d.created_at, d.id`, todoID)
 	if err != nil {
@@ -125,7 +126,7 @@ func listTodoDecisions(ctx context.Context, q rowQuerier, todoID string, all boo
 		var r TodoDecisionRow
 		if err := rows.Scan(&r.ID, &r.TodoID, &r.Question, &r.Choice, &r.Reason, &r.Source, &r.SourceMachine,
 			&r.SourceSession, &r.SourceMessage, &r.AskID, &r.SupersedesID, &r.SupersededBy, &r.CreatedAt, &r.GrantsExecute,
-			&r.ExecutionMode, &r.ExecutionSource, &r.ExecutionWorkspace, &r.ExecutionRole, &r.ExecutionLauncher, &r.ExecutionHost, &r.ExecutionAgent, &r.DropsFindings); err != nil {
+			&r.ExecutionMachine, &r.ExecutionMode, &r.ExecutionSource, &r.ExecutionWorkspace, &r.ExecutionRole, &r.ExecutionLauncher, &r.ExecutionHost, &r.ExecutionAgent, &r.DropsFindings); err != nil {
 			return nil, err
 		}
 		if all || r.SupersededBy == "" {
@@ -140,7 +141,7 @@ func listTodoDecisions(ctx context.Context, q rowQuerier, todoID string, all boo
 func (d *DB) TodoDecisionsSince(ctx context.Context, since time.Time) ([]TodoDecisionRow, error) {
 	rows, err := d.pool.Query(ctx, `SELECT d.id, d.todo_id, d.question, d.choice, d.reason, d.source, d.source_machine,
 			d.source_session, d.source_message, COALESCE(d.supersedes_id, ''), d.created_at, d.grants_execute,
-			d.execution_mode, d.execution_source, d.execution_workspace, d.execution_role_id, d.execution_launcher, d.execution_host, d.execution_agent, d.drops_findings
+			d.execution_machine, d.execution_mode, d.execution_source, d.execution_workspace, d.execution_role_id, d.execution_launcher, d.execution_host, d.execution_agent, d.drops_findings
 		FROM todo_decisions d
 		WHERE d.created_at >= $1 AND NOT EXISTS (SELECT 1 FROM todo_decisions n WHERE n.supersedes_id = d.id)
 		ORDER BY d.created_at, d.id`, since)
@@ -153,7 +154,7 @@ func (d *DB) TodoDecisionsSince(ctx context.Context, since time.Time) ([]TodoDec
 		var r TodoDecisionRow
 		if err := rows.Scan(&r.ID, &r.TodoID, &r.Question, &r.Choice, &r.Reason, &r.Source, &r.SourceMachine,
 			&r.SourceSession, &r.SourceMessage, &r.SupersedesID, &r.CreatedAt, &r.GrantsExecute,
-			&r.ExecutionMode, &r.ExecutionSource, &r.ExecutionWorkspace, &r.ExecutionRole, &r.ExecutionLauncher, &r.ExecutionHost, &r.ExecutionAgent, &r.DropsFindings); err != nil {
+			&r.ExecutionMachine, &r.ExecutionMode, &r.ExecutionSource, &r.ExecutionWorkspace, &r.ExecutionRole, &r.ExecutionLauncher, &r.ExecutionHost, &r.ExecutionAgent, &r.DropsFindings); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -257,7 +258,7 @@ func (d *DB) CommitTodoDecisionAnswer(ctx context.Context, row TodoDecisionRow, 
 			}
 			saved = rows[i]
 			if saved.Choice != row.Choice || saved.SupersededBy != "" || saved.GrantsExecute != row.GrantsExecute ||
-				saved.ExecutionMode != row.ExecutionMode || saved.ExecutionSource != row.ExecutionSource || saved.ExecutionWorkspace != row.ExecutionWorkspace || saved.ExecutionRole != row.ExecutionRole ||
+				saved.ExecutionMachine != row.ExecutionMachine || saved.ExecutionMode != row.ExecutionMode || saved.ExecutionSource != row.ExecutionSource || saved.ExecutionWorkspace != row.ExecutionWorkspace || saved.ExecutionRole != row.ExecutionRole ||
 				saved.ExecutionLauncher != row.ExecutionLauncher || saved.ExecutionHost != row.ExecutionHost || saved.ExecutionAgent != row.ExecutionAgent ||
 				saved.Source != row.Source || saved.SourceSession != row.SourceSession || saved.SourceMachine != row.SourceMachine ||
 				saved.SourceMessage != row.SourceMessage || saved.Reason != row.Reason {
@@ -332,8 +333,8 @@ func insertDecisionRow(ctx context.Context, tx pgx.Tx, r TodoDecisionRow, ignore
 		}
 	}
 	query := `INSERT INTO todo_decisions (id, todo_id, question, choice, reason, source, source_machine,
-			source_session, source_message, ask_id, supersedes_id, created_at, grants_execute, execution_mode, execution_source, execution_workspace, execution_role_id, execution_launcher, execution_host, execution_agent, drops_findings)
-		SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $12, NULLIF($10, ''), $11, $13, $14, $15, $16, $17, $18, $19, $20, $21
+			source_session, source_message, ask_id, supersedes_id, created_at, grants_execute, execution_machine, execution_mode, execution_source, execution_workspace, execution_role_id, execution_launcher, execution_host, execution_agent, drops_findings)
+		SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $12, NULLIF($10, ''), $11, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22
 		WHERE $9 = '' OR NOT EXISTS (
 			SELECT 1 FROM todo_decisions
 			WHERE todo_id = $2 AND source_message = $9 AND source_message <> ''
@@ -344,7 +345,7 @@ func insertDecisionRow(ctx context.Context, tx pgx.Tx, r TodoDecisionRow, ignore
 	}
 	tag, err := tx.Exec(ctx, query, r.ID, r.TodoID, r.Question, r.Choice, r.Reason, r.Source,
 		r.SourceMachine, r.SourceSession, r.SourceMessage, r.SupersedesID, r.CreatedAt, r.AskID, r.GrantsExecute,
-		r.ExecutionMode, r.ExecutionSource, r.ExecutionWorkspace, r.ExecutionRole, r.ExecutionLauncher, r.ExecutionHost, r.ExecutionAgent, r.DropsFindings)
+		r.ExecutionMachine, r.ExecutionMode, r.ExecutionSource, r.ExecutionWorkspace, r.ExecutionRole, r.ExecutionLauncher, r.ExecutionHost, r.ExecutionAgent, r.DropsFindings)
 	return tag.RowsAffected() != 0, err
 }
 

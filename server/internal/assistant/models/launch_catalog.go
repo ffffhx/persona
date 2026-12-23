@@ -651,7 +651,7 @@ func companionRuns(list []proto.LauncherEnvelope, name string, managed bool) boo
 		})
 	}
 	return slices.ContainsFunc(list, func(l proto.LauncherEnvelope) bool {
-		return l.Name == name && l.Agent == "agy" && compat.Source(l.Source) == proto.HostAgy
+		return l.Name == name && l.Agent == "agy" && (compat.Source(l.Source) == proto.HostAgy || l.Source == proto.AgyProfileSource)
 	})
 }
 

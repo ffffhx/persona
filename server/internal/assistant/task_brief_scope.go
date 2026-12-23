@@ -216,11 +216,21 @@ func (s *Service) applyScope(ctx context.Context, t Todo, c scopeChange) (TaskBr
 			return TaskBrief{}, errors.New("decision_id requires work_mode=execute")
 		}
 		pred, ok := s.todoPredecessor(ctx, t)
-		grant, valid := s.continuationDecision(ctx, t, pred, c.DecisionID, scopeAt)
-		if !ok || !pred.executionNeedsApproval() || !valid {
+		var grant db.TodoDecisionRow
+		reason := ""
+		switch {
+		case !ok:
+			reason = permconfirm.ScopeReasonPredecessorMissing
+		case !pred.executionNeedsApproval():
+			reason = permconfirm.ScopeReasonPredecessorNotReadonly
+		default:
+			grant, reason = s.diagnoseContinuationDecision(ctx, t, pred, c.DecisionID, scopeAt)
+		}
+		if reason != "" {
 			return TaskBrief{}, handoffBlockerError{
-				code: "permission_escalation",
-				msg:  permconfirm.EscalationMessage(ctx, s.todoDB(), t.ID, c.DecisionID, pred.executionNeedsApproval(), pred.agent.LinkedAt, scopeAt),
+				code:   "permission_escalation",
+				reason: reason,
+				msg:    fmt.Sprintf("permission_escalation (%s): %s", reason, permconfirm.EscalationMessage(ctx, s.todoDB(), t.ID, c.DecisionID, pred.executionNeedsApproval(), pred.agent.LinkedAt, scopeAt)),
 			}
 		}
 		if c.executionSummary != nil {

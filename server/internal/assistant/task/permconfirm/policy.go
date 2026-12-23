@@ -90,6 +90,8 @@ func SupportsConfirmedMode(machineEngine string, launch assistantwire.ResolvedLa
 	}
 	host := cmp.Or(launch.Host, machineEngine)
 	isExternal := externalLauncher(launch, fit)
+	agyProfileCompanion := fit.Source == proto.AgyProfileSource &&
+		(launch.Host == "" || launch.Host == proto.HostAgy || launch.Host == "companion")
 	listed := fit.PermissionModes.Has(mode)
 	// A pi or kiro runtime advertises its own modes. Neither a shell wrapper nor a runtime host alone
 	// proves that the launcher passes them. Generic auto can degrade to Allow all, and non-assistant
@@ -100,12 +102,12 @@ func SupportsConfirmedMode(machineEngine string, launch assistantwire.ResolvedLa
 			(!fit.AutoAccept || mode == proto.ModeBypass)
 	}
 	// A wrapper (#38042), or a runtime engine's provider, takes only what its own list proves.
-	if (isExternal || proto.RuntimeEngine(host)) && fit.PermissionModes != 0 && !listed {
+	if (isExternal || (!agyProfileCompanion && proto.RuntimeEngine(host))) && fit.PermissionModes != 0 && !listed {
 		return false
 	}
 	terminalHost := host == "" || host == proto.EngineHerdrBoth || proto.IsEngineHost(host) && !proto.RuntimeEngine(host)
 	terminal := (models.IsTerminalLauncherSource(fit.Source, fit.Agent) || isExternal) && terminalHost
-	agyHost := fit.Agent == "agy" && (host == proto.HostAgy || host == "companion")
+	agyHost := fit.Agent == "agy" && (host == proto.HostAgy || host == "companion" || agyProfileCompanion)
 	// The Orca bridge passes the mode its launcher lists, and Claude Code's four, which it lists none of by protocol
 	// (orcahost bridge_start.go, bridge_controls.go orcaPermissionModes).
 	orca := fit.Source == proto.EngineOrca && (listed || fit.Agent == "claude" && fit.PermissionModes == 0)
@@ -208,27 +210,7 @@ func AgentManagedPermission(ctx context.Context, modelSvc *models.Component, def
 
 // BuildExecutionOffer derives the owner decision card execution permission offer from preview.
 func BuildExecutionOffer(preview assistantwire.TaskPermissionPreview, sessionID string, linkedAt time.Time, scope string) *assistantwire.TodoExecutionPermission {
-	offer := &assistantwire.TodoExecutionPermission{
-		Mode: cmp.Or(preview.Effective, preview.Requested, proto.ModeDefault), Source: preview.Source,
-		RoleLabel: preview.RoleLabel, RoleHandle: preview.RoleHandle, Machine: preview.Machine, Launcher: preview.Launcher,
-		Agent: preview.Agent, Host: preview.Host, Workspace: preview.Workspace, Reason: preview.Reason,
-		AllowedModes: preview.AllowedModes, UnverifiedCause: offerCause(unverifiedCause(preview)),
-	}
-	switch {
-	case preview.Source == "native":
-		// A new writable grant always needs a verifiable explicit mode.
-		offer.Reason, offer.AllowedModes = "unverified", []string{}
-		offer.UnverifiedCause = cmp.Or(offerCause(preview.UnverifiedCause), assistantwire.OfferUnverifiedCauseAgentSettings)
-	case offer.Mode == proto.ModePlan || offer.Reason == "readonly":
-		offer.Reason, offer.AllowedModes, offer.UnverifiedCause = "readonly", []string{}, ""
-	case offer.Reason == "unsupported" && slices.Contains(offer.AllowedModes, proto.ModeDefault):
-		// A narrower alternative requires its own explicit selection.
-		offer.AllowedModes = []string{proto.ModeDefault}
-	case offer.Reason != "":
-		offer.AllowedModes = []string{}
-	}
-	offer.Revision = Revision([]any{preview.Revision, sessionID, linkedAt, scope})
-	return offer
+	return BuildExecutionOfferWithTarget(preview, "", "", sessionID, linkedAt, scope, nil)
 }
 
 // RefreshAskOptionOffers re-evaluates pending decision option permission offers against live settings. A list that works
@@ -242,17 +224,9 @@ func RefreshAskOptionOffers(ctx context.Context, todo string, options []assistan
 		// None may be a failed read, and "device" is a launch that could not be checked: the new answer tries again.
 		return offer, offer != nil && offer.Source != "device"
 	})
-	cloned := slices.Clone(options)
-	for i, o := range cloned {
-		if o.ExecutionPermission != nil {
-			if offer == nil || offer.Workspace != o.ExecutionPermission.Workspace {
-				cloned[i].ExecutionPermission = &assistantwire.TodoExecutionPermission{Mode: proto.ModeDefault, Source: "device", Reason: "unverified", UnverifiedCause: assistantwire.OfferUnverifiedCauseCardOutdated, AllowedModes: []string{}}
-			} else {
-				cloned[i].ExecutionPermission = offer
-			}
-		}
-	}
-	return cloned
+	return RefreshAskOptionOffersForEach(options, func(int, assistantwire.TodoDecisionOption) *assistantwire.TodoExecutionPermission {
+		return offer
+	})
 }
 
 // CheckExecutionMode validates the owner-selected execution mode and offer revision against current settings.
@@ -272,7 +246,8 @@ func CheckExecutionMode(ctx context.Context, ownerCard, byDefault bool, check, o
 	}
 	revision := ExecutionRevision(ctx)
 	current := currentOffer()
-	if current == nil || revision == "" || revision != current.Revision || offer.Workspace != current.Workspace ||
+	if current == nil || revision == "" || revision != current.Revision ||
+		offer.Workspace != current.Workspace || (offer.Machine != "" && current.Machine != "" && offer.Machine != current.Machine) ||
 		!slices.Contains(current.AllowedModes, mode) {
 		return ctx, ErrExecutionPermissionChanged
 	}
@@ -304,7 +279,9 @@ func ValidateExecutionStart(readonly bool, permission, machineID, machineEngine,
 		machineID != taskMachine || launch.Capability == "readonly" || launch.LegacyMode != permission {
 		return ErrExecutionPermissionChanged
 	}
+	targetMachine := GrantTargetMachine(grant)
 	if !grantOK || grant.ID != execDecisionID || grant.ExecutionMode != permission || grant.ExecutionRole != launch.Preset ||
+		(targetMachine != "" && machineID != targetMachine) ||
 		grant.ExecutionLauncher != cmp.Or(launch.LegacyLauncher, launch.Runtime) || grant.ExecutionAgent != fit.Agent ||
 		grant.ExecutionHost != cmp.Or(launch.Host, machineEngine) {
 		return ErrExecutionPermissionChanged
@@ -820,15 +797,8 @@ func FindContinuationDecisionCard(decisions []db.TodoDecisionRow, todoID, decisi
 
 // FindContinuationDecision matches an execute-granting decision card recorded after linkedAt and before scopeAt.
 func FindContinuationDecision(decisions []db.TodoDecisionRow, todoID, decisionID, machineID, sessionID, askDecisionPrefix string, linkedAt, scopeAt time.Time) (db.TodoDecisionRow, bool) {
-	decision, ok := FindContinuationDecisionCard(decisions, todoID, decisionID, linkedAt, scopeAt)
-	if !ok || !decision.GrantsExecute || decision.SourceMachine != machineID || decision.SourceSession != sessionID {
-		return db.TodoDecisionRow{}, false
-	}
-	if stamp, ok := strings.CutPrefix(decision.SourceMessage, askDecisionPrefix); ok {
-		asked, err := time.Parse(time.RFC3339Nano, stamp)
-		return decision, err == nil && asked.After(linkedAt) && !asked.After(decision.CreatedAt)
-	}
-	return db.TodoDecisionRow{}, false
+	row, reason := DiagnoseContinuationDecision(decisions, todoID, decisionID, machineID, sessionID, askDecisionPrefix, linkedAt, scopeAt)
+	return row, reason == ""
 }
 
 // ContinuationPermissionAllowed reports whether a provider-switch continuation stays within
@@ -843,7 +813,7 @@ func ContinuationPermissionAllowed(source, target string, predPlanReadonly, targ
 		return true
 	}
 	if !targetReadonly && grantOK && target == cmp.Or(grant.ExecutionMode, proto.ModeDefault) &&
-		(grant.ExecutionMode == "" || targetMachine == grant.SourceMachine) {
+		(grant.ExecutionMode == "" || targetMachine == GrantTargetMachine(grant)) {
 		return true
 	}
 	return false
