@@ -351,3 +351,63 @@ func TestNonOwnerPlanWaitsDoNotPush(t *testing.T) {
 		}
 	})
 }
+
+func TestCanonicalPredecessorUnificationMultiSession(t *testing.T) {
+	ctx := t.Context()
+	pts := &profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}
+	e, todo, _ := setupHandoffFixture(t, pts, "codex", "codex", "plan", proto.Session{
+		SessionID: "agent01", Status: proto.StatusIdle, State: proto.StateIdle,
+	})
+	store := &memOwnerDropStore{profileTaskStore: pts}
+	e.s.setStore(func() Store { return store })
+	// Attach a newer active spawned subagent on the same to-do. Before Fix B, lastAgent
+	// selected primary "agent01" while todoPredecessor selected spawned "sub02", making
+	// executionOffer return nil and breaking decision provenance / task_scope alignment.
+	spawnedAt := time.Now().UTC().Add(time.Second)
+	e.s.todos.mu.Lock()
+	cur := e.s.todos.todos[todo.ID]
+	cur.Agents = append(cur.Agents, TodoAgent{
+		MachineID: "box",
+		SessionID: "sub02",
+		Cwd:       "/code/app",
+		Agent:     "codex",
+		Source:    sourceSpawned,
+		LinkedAt:  spawnedAt,
+	})
+	e.s.todos.mu.Unlock()
+
+	live := todoNow(e.s, todo.ID)
+	pred, ok := e.s.todoPredecessor(ctx, live)
+	if !ok {
+		t.Fatal("todoPredecessor returned false")
+	}
+	last := lastAgent(live)
+	if pred.agent.SessionID != "agent01" || last.SessionID != "agent01" {
+		t.Fatalf("predecessor divergence: todoPredecessor=%q lastAgent=%q, want both agent01", pred.agent.SessionID, last.SessionID)
+	}
+	offer := e.s.executionOffer(ctx, live)
+	if offer == nil || offer.Reason != "" || offer.Machine != "box" || offer.Workspace != "/code/app" {
+		t.Fatalf("executionOffer on multi-session todo = %+v, want verified offer", offer)
+	}
+
+	// Verify distinct scope refusal sub-reasons while preserving code=permission_escalation.
+	staleAt := live.Agents[0].LinkedAt.Add(-time.Minute)
+	staleDec := db.TodoDecisionRow{
+		ID: "dec_stale_sub", TodoID: todo.ID, Source: db.DecisionCard, Question: "Proceed?", Choice: "Yes",
+		SourceMachine: "box", SourceSession: "agent01",
+		SourceMessage: askDecisionPrefix + staleAt.Add(-time.Second).Format(time.RFC3339Nano),
+		GrantsExecute: true, CreatedAt: staleAt,
+	}
+	if inserted, err := store.InsertTodoDecision(ctx, staleDec); err != nil || !inserted {
+		t.Fatalf("insert stale decision: %v %v", inserted, err)
+	}
+	scopeArgs, _ := json.Marshal(map[string]any{
+		"todo_id": todo.ID, "work_mode": "execute", "decision_id": staleDec.ID,
+		"change": "Switch to execute", "why": "Test stale reason",
+	})
+	_, err := e.s.toolTaskScope(ctx, "server", "m1", scopeArgs)
+	var blocked handoffBlockerError
+	if !errors.As(err, &blocked) || blocked.code != "permission_escalation" || blocked.reason != permconfirm.ScopeReasonDecisionStale {
+		t.Fatalf("stale scope decision err = %+v (%v), want code=permission_escalation reason=%s", blocked, err, permconfirm.ScopeReasonDecisionStale)
+	}
+}

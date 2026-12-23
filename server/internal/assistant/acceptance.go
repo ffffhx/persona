@@ -79,18 +79,19 @@ type acceptAsk struct {
 	// where the task came from and where it stood when the decision was asked. RecheckAt: when it went back to its
 	// supervisor for having waited long; RaisedAt: when one never taken by default was last raised to the owner again;
 	// Response: the fixed answer the owner gave instead of an option (ownerResponses).
-	WhyOwner          string                 `json:"why_owner,omitempty"`
-	Options           []DecisionOption       `json:"options,omitempty"`
-	OptionLeadsFull   []string               `json:"option_leads_full,omitempty"`
-	OptionFollowUps   []*compositeBotMessage `json:"option_follow_ups,omitempty"`
-	VisualEvidence    *visualEvidence        `json:"visual_evidence,omitempty"`
-	CostOfWaiting     string                 `json:"cost_of_waiting,omitempty"`
-	CostOfWaitingFull string                 `json:"cost_of_waiting_full,omitempty"`
-	From              *askFrom               `json:"from,omitempty"`
-	Stands            string                 `json:"stands,omitempty"`
-	RecheckAt         time.Time              `json:"recheck_at,omitzero"`
-	RaisedAt          time.Time              `json:"raised_at,omitzero"`
-	Response          string                 `json:"response,omitempty"`
+	WhyOwner               string                 `json:"why_owner,omitempty"`
+	Options                []DecisionOption       `json:"options,omitempty"`
+	OptionLeadsFull        []string               `json:"option_leads_full,omitempty"`
+	OptionFollowUps        []*compositeBotMessage `json:"option_follow_ups,omitempty"`
+	OptionExecutionTargets []*executionTarget     `json:"option_execution_targets,omitempty"`
+	VisualEvidence         *visualEvidence        `json:"visual_evidence,omitempty"`
+	CostOfWaiting          string                 `json:"cost_of_waiting,omitempty"`
+	CostOfWaitingFull      string                 `json:"cost_of_waiting_full,omitempty"`
+	From                   *askFrom               `json:"from,omitempty"`
+	Stands                 string                 `json:"stands,omitempty"`
+	RecheckAt              time.Time              `json:"recheck_at,omitzero"`
+	RaisedAt               time.Time              `json:"raised_at,omitzero"`
+	Response               string                 `json:"response,omitempty"`
 	// Chosen: the option the owner chose when it was not the recommended one, or their own words (answerDecisionText).
 	// A recurring check's decision answered where its Agent works keeps even the recommended one (decisionTold): its
 	// card then does not say the Agent was not told.

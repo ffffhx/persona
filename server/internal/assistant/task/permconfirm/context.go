@@ -65,7 +65,7 @@ func ApplyDecisionProvenance(ctx context.Context, row *db.TodoDecisionRow) {
 	if !row.GrantsExecute || mode == "" || offer == nil {
 		return
 	}
-	row.ExecutionMode, row.ExecutionSource, row.ExecutionWorkspace = mode, offer.Source, offer.Workspace
+	row.ExecutionMachine, row.ExecutionMode, row.ExecutionSource, row.ExecutionWorkspace = offer.Machine, mode, offer.Source, offer.Workspace
 	row.ExecutionRole = offer.RoleHandle
 	row.ExecutionLauncher, row.ExecutionHost, row.ExecutionAgent = offer.Launcher, offer.Host, offer.Agent
 	if mode != offer.Mode || offer.Reason == "unsupported" {

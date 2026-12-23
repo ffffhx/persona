@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -212,10 +213,20 @@ func (s *Service) applyScope(ctx context.Context, t Todo, c scopeChange) (TaskBr
 			return TaskBrief{}, errors.New("decision_id requires work_mode=execute")
 		}
 		pred, ok := s.todoPredecessor(ctx, t)
-		if _, valid := s.continuationDecision(ctx, t, pred, c.DecisionID, scopeAt); !ok || !pred.executionNeedsApproval() || !valid {
+		reason := ""
+		switch {
+		case !ok:
+			reason = permconfirm.ScopeReasonPredecessorMissing
+		case !pred.executionNeedsApproval():
+			reason = permconfirm.ScopeReasonPredecessorNotReadonly
+		default:
+			_, reason = s.diagnoseContinuationDecision(ctx, t, pred, c.DecisionID, scopeAt)
+		}
+		if reason != "" {
 			return TaskBrief{}, handoffBlockerError{
-				code: "permission_escalation",
-				msg:  "permission_escalation: decision_id must name a current owner card decision granting execution after this to-do's read-only predecessor started",
+				code:   "permission_escalation",
+				reason: reason,
+				msg:    fmt.Sprintf("permission_escalation (%s): decision_id must name a current owner card decision granting execution after this to-do's read-only predecessor started", reason),
 			}
 		}
 		contract.WorkMode = c.WorkMode
