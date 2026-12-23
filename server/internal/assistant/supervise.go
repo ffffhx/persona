@@ -206,6 +206,10 @@ type TaskReview struct {
 	ParkEndedAt time.Time `json:"park_ended_at,omitzero"`
 	// ParkRestoredAt records the last unrelated turn that returned this review to waiting.
 	ParkRestoredAt time.Time `json:"park_restored_at,omitzero"`
+	// WaitReplacedAt is set on an automatic outside-wait park (todo_wait) once a later review replaced it and its
+	// wait was taken off the to-do, or the same wait was saved again on purpose: the words on the to-do afterwards
+	// are a new wait, not the replaced one (supersededUndispatchedWait).
+	WaitReplacedAt time.Time `json:"wait_replaced_at,omitzero"`
 	// Evidence is absent on legacy parks. A new park records its external wait, inspected source receipt and
 	// recording conversation here, in the existing Reviews JSON; it needs no new state store.
 	Evidence *ParkEvidence `json:"evidence,omitempty"`

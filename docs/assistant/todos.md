@@ -353,7 +353,10 @@ link it rather than naming a gate or an id; a prerequisite the reader cannot see
 own outside wait (`waiting_kind` `external`, which `todo_create`, `todo_update`, `task_create`, `task_update` and `PATCH
 /api/v1/todos/{id}` save) puts an open task that nothing else places (an Agent at work, an ask, a park, a prerequisite,
 a queued start, Someday) in `waiting`, with wait `kind` `external` and the saved `waiting_on` text as its `reason`, so
-clients say "Waiting · the deploy" (#27352). A wait on the owner (`owner_decision`, `owner_action`) changes no phase:
+clients say "Waiting · the deploy" (#27352). The manager parks such a to-do with no Agent on that wait for its
+supervisor to recheck. When a later review replaces that park (the supervisor asks the owner instead, say), the saved
+wait is taken off the to-do once the review's own wait ends, so an answered to-do does not read as waiting on it again;
+a wait saved afterwards, the same words included, is a new one. A wait on the owner (`owner_decision`, `owner_action`) changes no phase:
 the owner's decisions reach them as asks. An idle task also carries `idle: {reason, since?}` when the manager knows why it is idle (#24266): `not_started`, `queued`, `start_failed` (a failed start past its 48 hours, which todos-redesign 6.3 keeps open in To do), `finished` (a finished turn nobody closed), `stopped` (its Agents stopped; nobody is working on it) or `computer_offline`; `since` comes from stored facts only and is absent when none says. A client that does not know the field shows the phase alone. A child
 appears on its own row with its own status. Completion (`done_at` set with no
 `start_error`) is terminal even when the owner has yet to open the delivery.
