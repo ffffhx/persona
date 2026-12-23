@@ -1504,7 +1504,8 @@ continue to answer the question waiting at submission.
 The round and receipt identify which request can be restored. An already deferred round keeps its original time on retry,
 and a newer request is visible immediately. The to-do and any independent Agent questions and delivery approvals keep
 their own state. The manager projects the active deferral in owner reads and refreshes the view when it expires.
-In Web To-dos and Tasks, the detail says when the request returns and offers **Show now**. The confirmation offers
+In Web To-dos and Tasks, the detail says when the request returns and offers **Show now**; the Tasks page's rows
+(Workspace tree and List view) carry the same line. The confirmation offers
 **Undo**. Someday remains the owner's separate action for a whole to-do.
 
 ### Decisions raised outside a supervisor
