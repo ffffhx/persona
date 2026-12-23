@@ -37,7 +37,7 @@ const SecondOpinionPanel = lazy(() => import("./SecondOpinionPanel"));
 
 export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, onCollapse, dock = false, aside = false }: { todo: Todo; rowKey?: string; hideTitle?: boolean; onOpenChat?: () => void; onCollapse?: () => void; /** Over the composer (#23243). */ dock?: boolean; /** Offer the Needs you actions, including Later and Don't handle (#24222, as on iOS). */ aside?: boolean }) {
   const listedAsk = openAsk(todo);
-  const detail = useTodoDetail(listedAsk ? undefined : todo.id, todo.manager);
+  const detail = useTodoDetail(listedAsk ? undefined : todo.id, todo.manager, todo.card_version);
   const merged = todoWithDetail(todo, detail);
   // Narrow Core TaskSummary rows omit ask/supervision/decision_* on list reads. When a background refresh
   // revalidates detail (`detail.loading === true` with cached `detail.data`), retain the cached detail for
