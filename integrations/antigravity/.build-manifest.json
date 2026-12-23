@@ -29,6 +29,16 @@
       "out": "lib/dead-conversations.js",
       "outSha256": "eee6ecd5cbc8f386070e00d25582b4c24c2383fab58a27473a25d90e61ef34e2"
     },
+    "src/delegation-harness-policy.js": {
+      "srcSha256": "0a3aba778eaaa7bc073a2288f2a036ec41188d4b123de86a0f4293fc6d32cacd",
+      "out": "lib/delegation-harness-policy.js",
+      "outSha256": "b97a09130630422eec78070b5d2c73426f60e6529e000153036790867e5f97f7"
+    },
+    "src/delegation-harness.js": {
+      "srcSha256": "32f98286e554bdc34141511e027f4cdfcb1711f850773a2e47da88567f341cb0",
+      "out": "lib/delegation-harness.js",
+      "outSha256": "7855ff5609396887d6772553887456534e0fc874308e344981aa38a93a8c6466"
+    },
     "src/desktop-errors.ts": {
       "srcSha256": "80d00470ef2bb331326e298ab52557816295ac78f20fa924421288c54b3285e0",
       "out": "lib/desktop-errors.js",

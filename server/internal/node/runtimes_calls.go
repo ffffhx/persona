@@ -1254,6 +1254,9 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		if enforceRO && h.agent() != agyAgent {
 			modeParams["enforce_readonly"] = true
 		}
+		if h.agent() == agyAgent && st.RuntimeAssistant {
+			n.applyRuntimeDelegationHarness(modeParams, st.IsMain && !isInbox && !useGuestPolicy && !n.isVisitorSession(p.SessionID))
+		}
 		if h.agent() == agyAgent && st.IsMain && st.RuntimeAssistant && !isInbox && !useGuestPolicy && !n.isVisitorSession(p.SessionID) {
 			if err := n.applyRuntimeWriteProfile(ctx, h, p.SessionID, "", st, modeParams); err != nil {
 				return nil, err, true

@@ -58,8 +58,10 @@ type SendRequest struct {
 	MemoryRules      string
 	Profile          string
 	BuiltinTools     []string // sent when not nil: an empty list allows none
-	RestartWorker    bool
-	Writes           *WriteBoundary
+	RestartWorker     bool
+	Writes            *WriteBoundary
+	IsMain            *bool
+	DelegationHarness any
 
 	Guest       *GuestIsolation
 	Origin      *string

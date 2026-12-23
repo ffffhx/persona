@@ -8,7 +8,8 @@ import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 import { registerActiveVersion, selfPackage } from '../runtime-sdk/index.js'
-import { mediaGuardPath, nodeProgram } from './lib/compat.js'
+import { delegationHarnessPath, mediaGuardPath, nodeProgram } from './lib/compat.js'
+import { installDelegationHarness } from './lib/delegation-harness.js'
 import { installMediaGuard } from './lib/media-guard.js'
 import { createAgyRuntime } from './lib/runtime.js'
 import { defaultAgyBin, probeRemoteAgent, remoteAcpArgs, remoteInstanceOptions, remoteProject } from './lib/remote-agent.js'
@@ -25,6 +26,7 @@ export async function runCompanion({
   probeRemoteAgentFn = probeRemoteAgent,
   registerActiveVersionFn = registerActiveVersion,
   installMediaGuardFn = installMediaGuard,
+  installDelegationHarnessFn = installDelegationHarness,
   createRuntimeFn,
   log: logOverride,
   exit = (code) => process.exit(code),
@@ -231,6 +233,11 @@ export async function runCompanion({
     const agyDir = values['agy-dir'] || env.ANTIGRAVITY_CLI_CONFIG_DIR || join(homedir(), '.gemini', 'antigravity-cli')
     const dir = installMediaGuardFn({ agyDir, script: mediaGuardPath(), log })
     if (dir) log(`media guard: ${dir}`)
+  }
+  if (!remoteAgent && !argv.includes('--no-delegation-harness')) {
+    const agyDir = values['agy-dir'] || env.ANTIGRAVITY_CLI_CONFIG_DIR || join(homedir(), '.gemini', 'antigravity-cli')
+    const dir = installDelegationHarnessFn({ agyDir, script: delegationHarnessPath(), log })
+    if (dir) log(`delegation harness: ${dir}`)
   }
   if (!stopping) {
     alive = setKeepAlive()

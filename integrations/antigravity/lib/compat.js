@@ -29,6 +29,7 @@ export function daemonBinary(home, options) {
 }
 const SOURCE_MCP_PROXY = fileURLToPath(new URL('../mcp-proxy.mjs', import.meta.url))
 const SOURCE_MEDIA_GUARD = fileURLToPath(new URL('../media-guard.mjs', import.meta.url))
+const SOURCE_DELEGATION_HARNESS = fileURLToPath(new URL('../delegation-harness.mjs', import.meta.url))
 const SOURCE_PACKAGE = selfPackage(import.meta.url, 'persona-antigravity-runtime', 2)
 function stableCurrentPath(source) {
   if (!SOURCE_PACKAGE.store) return source
@@ -42,6 +43,9 @@ function mcpProxyPath() {
 export function mediaGuardPath() {
   // The active-version lease keeps this running generation present; choosing current once here could go stale later.
   return SOURCE_MEDIA_GUARD
+}
+export function delegationHarnessPath() {
+  return SOURCE_DELEGATION_HARNESS
 }
 export function mcpServers(bin, pid, assistant, a2aToken, guest = false, verify = false) {
   const env = []

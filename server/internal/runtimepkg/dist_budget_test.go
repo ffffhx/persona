@@ -879,7 +879,8 @@ func TestDistBudget(t *testing.T) {
 	// Exact measured ceiling, zero extra slack.
 	// The Antigravity shutdown receipt and completed-prompt guard in #45678 add 229 B to that archive on main at
 	// c20b376f52 (497,786 B -> 498,015 B, exact measured size, zero extra slack).
-	const budget = 498_015
+	// Fork: Main Assistant Delegation Harness (Layers 1 & 2) + L1 timing telemetry spool.
+	const budget = 504_022
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

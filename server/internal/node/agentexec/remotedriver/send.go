@@ -25,6 +25,7 @@ type sendWire struct {
 	CompactOnly       bool                      `json:"compact_only,omitempty"`
 	Compaction        string                    `json:"compaction_generation,omitempty"`
 	Context           string                    `json:"context,omitempty"`
+	DelegationHarness any                       `json:"delegation_harness,omitempty"`
 	Effort            string                    `json:"effort,omitempty"`
 	EnforceReadonly   bool                      `json:"enforce_readonly,omitempty"`
 	Env               map[string]string         `json:"env,omitzero"`
@@ -34,6 +35,7 @@ type sendWire struct {
 	GuestToken        string                    `json:"guest_token,omitempty"`
 	Images            []proto.Image             `json:"images,omitempty"`
 	InboxPolicy       *agentexec.InboxPolicy    `json:"inbox_policy,omitempty"`
+	IsMain            *bool                     `json:"is_main,omitempty"`
 	Lang              string                    `json:"lang,omitempty"`
 	MemoryDir         *string                   `json:"memory_dir,omitempty"`
 	MemoryRules       string                    `json:"memory_instructions,omitempty"`
@@ -72,6 +74,7 @@ func newSendWire(b agentexec.Binding, r agentexec.SendRequest) sendWire {
 		Assistant: r.Assistant, AssistantSession: r.AssistantSession, Env: r.Env, Context: r.Context, Lang: r.Lang,
 		Supervision: r.Supervision, Opening: r.Opening, MemoryDir: r.MemoryDir, MemoryRules: r.MemoryRules,
 		Profile: r.Profile, BuiltinTools: r.BuiltinTools, RestartWorker: r.RestartWorker,
+		IsMain: r.IsMain, DelegationHarness: r.DelegationHarness,
 		Origin: r.Origin, OriginToken: r.OriginToken, InboxPolicy: r.InboxPolicy,
 	}
 	if id := string(r.ClientMsgID); id != "" || r.EmptyID {

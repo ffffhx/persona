@@ -540,6 +540,9 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		turn.Profile, turn.BuiltinTools = string(assistantwire.SessionProfileRouter), []string{}
 	}
 	turn.RestartWorker = restartCache
+	if isAgy {
+		n.applySendDelegationHarness(&turn, main)
+	}
 	if main && isAgy {
 		turn.Writes = agentexec.NewWriteBoundary(writeProfile.ForRuntime(h.supportsWriteProfiles()))
 	}
@@ -573,6 +576,9 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		runtimeextras.CopyStartMemory(startParams, turn)
 		if turn.Opening != nil {
 			startParams["opening"] = turn.Opening
+		}
+		if isAgy {
+			n.applyRuntimeDelegationHarness(startParams, main)
 		}
 		if main && isAgy {
 			writeboundary.ApplyRuntimeProfile(startParams, writeProfile, h.supportsWriteProfiles())
