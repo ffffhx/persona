@@ -40,7 +40,8 @@ export function taskWait(todo: Todo, now: number, merges: readonly PRFacts[] = [
       kind: wait.kind, target: wait.waiting_on, reason: wait.reason, wake: wait.wake_condition,
       wakeAt: timeMs(wait.wake_at) || undefined, since: timeMs(wait.since) || undefined, sinceRequest: true,
       until, overdue: (until !== undefined && until <= now) || contactDue, canRemind: contactDue,
-      contact: wait.contact, contactExpected: wait.kind === "person_reply" || wait.kind === "merge_review",
+      // A wait on the owner has nobody to contact, so a missing contact says nothing.
+      contact: wait.contact, contactExpected: wait.party !== "owner" && (wait.kind === "person_reply" || wait.kind === "merge_review"),
       sources: source ? [source] : [],
       handoff: wait.handoff_todo_id ? { todo_id: wait.handoff_todo_id, title: wait.waiting_on ?? "", check: wait.wake_condition ?? "" } : undefined,
     };

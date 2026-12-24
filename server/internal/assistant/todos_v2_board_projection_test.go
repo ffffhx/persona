@@ -704,7 +704,7 @@ func TestTodoProjectionGateAndBlockersGolden(t *testing.T) {
 	}
 	views, waits := projection.ViewsAndWaits(facts, now)
 	wantGate := &assistantwire.TodoWait{Kind: assistantwire.TodoWaitKindPrMerge, WaitingOn: "PR #42", URL: url,
-		PrBlockers: []assistantwire.TodoWaitPRBlocker{assistantwire.TodoWaitPRBlockerChecksFailing}}
+		PrBlockers: []assistantwire.TodoWaitPRBlocker{assistantwire.TodoWaitPRBlockerChecksFailing}, Party: assistantwire.TodoWaitPartyEvent}
 	if views[0].Reason != assistantwire.TodoReasonPrOpen || !reflect.DeepEqual(waits[0], wantGate) {
 		t.Fatalf("gate did not lead the idle row: %+v, %+v", views[0], waits[0])
 	}

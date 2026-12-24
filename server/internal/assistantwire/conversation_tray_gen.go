@@ -30,7 +30,8 @@ type ConversationTrayEntries struct {
 	Running *ConversationTrayEntry `json:"running,omitempty"`
 	// To verify: finished tasks waiting for the owner's optional check (user_check). n counts its rows.
 	Verify *ConversationTrayEntry `json:"verify,omitempty"`
-	// Parked: explicit holds and ready review or merge waits. n counts each group once.
+	// Parked: explicit holds and ready review or merge waits. n counts each group once, without the rows marked
+	// uncounted.
 	Parked *ConversationTrayEntry `json:"parked,omitempty"`
 	// Persona reviewing: tasks waiting for their supervisor's review with nothing of them running or asking. n counts
 	// its rows the To-dos page counts open.
@@ -59,8 +60,9 @@ type ConversationTrayRow struct {
 	Key ConversationTrayRowKey `json:"key"`
 	// The top-level row this row folds under (a task's part_of ancestor the tray lists); absent for a top-level row.
 	Root ConversationTrayRowKey `json:"root,omitempty"`
-	// Listed but not counted: a task nobody started, or one the To-dos page does not count open. Absent when the row
-	// counts.
+	// Listed but not counted: a task nobody started, one the To-dos page does not count open, or in Parked a to-do the
+	// assistant rechecks by itself at a set time (wait party assistant) and an idle step that waits with it. Absent when
+	// the row counts.
 	Uncounted bool `json:"uncounted,omitempty"`
 	// Finished only: nobody has opened it since it finished, so it is drawn as new. Absent when it was opened.
 	Fresh bool `json:"fresh,omitempty"`

@@ -54,6 +54,17 @@ afterEach(async () => {
 });
 
 describe("task wait information", () => {
+  // A wait on the owner reads as theirs: the kind alone would say "Waiting on X to reply", as if someone else were
+  // asked, and a missing contact says nothing when the person waited for is the reader.
+  it("says a wait on the owner is waiting for them", async () => {
+    await render({
+      id: "wait-owner", title: "Plan the trip", created_at: "2026-11-01T00:00:00Z", updated_at: "2026-11-17T11:00:00Z",
+      wait: { kind: "person_reply", party: "owner", waiting_on: "Trip preference", reason: "Which hotel do you prefer?", since: "2026-11-17T11:00:00Z" },
+    } as Todo);
+    expect(text("[data-wait-target]")).toBe("Waiting on you: Which hotel do you prefer?");
+    expect(host.querySelector("[data-wait-contact-missing]")).toBeNull();
+  });
+
   it("shows the computer wait with a manual retry and a reversible close", async () => {
     const reason = "Waiting for the computer to come online. The task will start automatically.";
     const todo = makeTodo(undefined, { supervision: undefined, start_waiting: true, wait: { kind: "external_event", reason } });

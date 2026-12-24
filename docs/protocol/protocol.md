@@ -2786,7 +2786,8 @@ with its `shelved` rows), To verify, Parked, Persona reviewing and Finished.
   drawn (0 draws none), `rows` the rows in order (at most 200; `more` counts the rest), each
   `{key, root?, uncounted?, fresh?}`. `key` is `task:<to-do id>`, `agent:<machine>/<session>`, `plan:<plan id>`,
   `message:<feed item id>` or `card:<interaction id>`; `root` the top-level row the row folds under; `uncounted` a row
-  listed but not counted; `fresh` a Finished row nobody has opened since it finished. An entry the manager does not
+  listed but not counted (in Parked: a to-do the assistant rechecks by itself at a set time, wait `party`
+  `assistant`, and an idle step that waits with it); `fresh` a Finished row nobody has opened since it finished. An entry the manager does not
   sort is absent, which is unknown, never empty.
 - **Scope.** The main conversation's tray has every task and the Agents opened by hand; another conversation's has the
   tasks it handed out and the reviews it supervises, and no Agent rows (`docs/assistant/unified-entry.md`).

@@ -41,6 +41,7 @@
   "copy_draft": "Copy draft",
   "open_channel": "Open {channel}",
   "summary_person_reply": "Waiting on {target} to reply",
+  "summary_owner": "{name}: {target}",
   "summary_merge_review": "Waiting on {target} for review",
   "summary_pr_merge": "Waiting for {target} to merge",
   "summary_external_event": "Waiting on {target}",
