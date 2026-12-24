@@ -581,8 +581,19 @@ function QuestionPager({ page, total, answered, goTo }: {
   return (
     <>
       <span role="group" aria-label={t("chat-interactions.question_navigation")} className="flex shrink-0 items-center">
-        <button type="button" aria-label={t("chat-interactions.previous_question")} disabled={page === 0} onClick={() => goTo(page - 1)} className={arrow}>
-          <Icon name="chevronLeft" size={15} stroke={2.2} />
+        {/* The way back says so in words, as iOS and Android do: a bare chevron was not read as "go back and change an
+            answer". Words only, in the counter's type, so the pager and the answered count still share a row on a phone.
+            On the first question it keeps its place, dimmed, so the counter and the next arrow sit where they do on
+            the others. */}
+        <button
+          type="button"
+          data-question-previous
+          aria-label={t("chat-interactions.previous_question")}
+          disabled={page === 0}
+          onClick={() => goTo(page - 1)}
+          className="button-press flex min-h-7 shrink-0 items-center justify-center rounded-control px-1.5 text-label leading-snug font-medium whitespace-nowrap text-ink-2 enabled:hover:bg-hover enabled:hover:text-ink disabled:opacity-35 [@media(pointer:coarse)]:min-h-11"
+        >
+          {t("chat-interactions.previous_question_short")}
         </button>
         <button
           type="button"
