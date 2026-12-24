@@ -192,6 +192,32 @@ describe("By to-do's rows (#6458)", () => {
     expect(keys).toEqual(["todo:sub_urgent", "todo:goal_a", "todo:none"]);
     expect(row("todo:goal_a").querySelector("[data-goal-progress]")?.getAttribute("data-goal-progress")).toBe("0/2");
   });
+
+  it("marks a high-priority to-do's row and keeps the board's order", () => {
+    const todos: Todo[] = [
+      { id: "high_one", title: "Ship release", priority: "high", created_at: at, updated_at: at, agents: [link("a")] },
+      { id: "plain_one", title: "Tidy notes", created_at: at, updated_at: at, agents: [link("b")] },
+      { id: "low_one", title: "Rename a folder", priority: "low", created_at: at, updated_at: at, agents: [link("c")] },
+    ];
+    const sessions: Session[] = [s("a", "working", "/code/persona"), s("b", "working", "/code/persona"), s("c", "working", "/code/persona")];
+    const node = (id: string) => ({ todo_id: todoID(id), section: "in_progress" as const, item_type: "task" as const, folded_count: 0, needs_you_count: 0, active_count: 1 });
+    const board: TodoBoardProjection = {
+      status_groups: [],
+      direction_groups: [],
+      // The hub leads the section with the high-priority to-do; the client draws that order as it comes.
+      sidebar_tree: [node("high_one"), node("plain_one"), node("low_one")],
+      counts: { can_wait: 0, todo: 0, cancelled: 0, needs_you: 0, in_progress: 3, pending_review: 0, waiting: 0, someday: 0, done: 0, open_total: 3 },
+    };
+    const tree = consumeBoardSidebarTree(sessions, machines, todos, board, { spaces: [], sessions: [] }, Date.now(), { keepEmpty: true });
+    show(<TodoTreeView tree={tree} activeKey="" {...stable} />);
+    const keys = [...host.querySelectorAll("[data-tree-branch]")].map((el) => el.getAttribute("data-tree-branch"));
+    expect(keys.slice(0, 3)).toEqual(["todo:high_one", "todo:plain_one", "todo:low_one"]);
+    const mark = row("todo:high_one").querySelector("[data-high-priority]");
+    expect(mark?.textContent).toBe("高优");
+    expect(mark?.getAttribute("aria-label")).toBe("高优先级");
+    expect(row("todo:plain_one").querySelector("[data-high-priority]")).toBeNull();
+    expect(row("todo:low_one").querySelector("[data-high-priority]")).toBeNull();
+  });
 });
 
 describe("Section", () => {

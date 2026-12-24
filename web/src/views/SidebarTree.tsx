@@ -292,6 +292,7 @@ export const TreeTodoRows = memo(function TreeTodoRows({ td, top, alignDirection
       title={title}
       end={<>
         {single && <TaskAgentLink s={single} task={td.name} go={p.go} />}
+        {td.highPriority && <span data-high-priority title={t("sidebar.high_priority_label")} aria-label={t("sidebar.high_priority_label")} className="shrink-0 text-submeta font-semibold whitespace-nowrap text-orange">{t("sidebar.high_priority")}</span>}
         {td.goalProgress && <GroupCount n={`${td.goalProgress.done}/${td.goalProgress.total}`} label={`${td.goalProgress.done}/${td.goalProgress.total}`} dataGoalProgress={`${td.goalProgress.done}/${td.goalProgress.total}`} />}
         {count > 1 && <span className="min-w-0 shrink-[100] truncate text-submeta text-ink-3 @max-[264px]:hidden">{t("sidebar.agent_count", { count })}</span>}
         {state}

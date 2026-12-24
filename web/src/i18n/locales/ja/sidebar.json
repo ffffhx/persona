@@ -51,6 +51,8 @@
   "directions": "方向",
   "direction_badge": "方向",
   "task_agents": "{name}のエージェント",
+  "high_priority": "優先",
+  "high_priority_label": "優先度：高",
   "open_task_agent": "{name}のエージェントのチャットを開く",
   "task_agent_number": "エージェント {n}",
   "launching": "起動中",

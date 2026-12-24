@@ -48,6 +48,9 @@ export interface TreeTodo {
   taskState?: DirectionTaskState;
   /** Under todos_v2 (#14831): compact done/total subtask progress when non-urgent `part_of` subtasks fold under this goal. */
   goalProgress?: { done: number; total: number };
+  /** The to-do's priority is high: its row carries the High mark. The hub's board already leads each section with
+   *  these, so the client only draws the mark and never re-sorts. */
+  highPriority?: boolean;
   agents: TreeAgent[];
   sessions: Session[];
   folded: boolean;

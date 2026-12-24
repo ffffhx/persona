@@ -52,6 +52,8 @@
   "directions": "Directions",
   "direction_badge": "Direction",
   "task_agents": "Agents of {name}",
+  "high_priority": "High",
+  "high_priority_label": "High priority",
   "open_task_agent": "Open Agent chat for {name}",
   "task_agent_number": "Agent {n}",
   "launching": "Starting",
