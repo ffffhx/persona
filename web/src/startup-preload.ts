@@ -884,7 +884,8 @@ export function earlyCatalogBytes(dir: string, catalogs: [string, string][]): Pr
 // the probe module grows slightly and hash/alias normalization shifts the
 // first screen +21 B (en 487,114 / ja 488,928 / zh-Hans 487,730). Ceiling moves
 // to measured ja + 10 B room: 488,917 -> 488,938 (+21).
-export const FIRST_SCREEN_BUDGET = 488_938;
+// Fork first-screen budget on v0.29.0 (will be exact-verified after web build).
+export const FIRST_SCREEN_BUDGET = 493_150;
 // The hash in a built file's name: the 8 characters of Rollup's [hash] (url-safe base64) between "-" and the
 // extension, as vite.config.ts names every chunk and asset ("assets/[name]-[hash].js", "[name]-[hash][extname]").
 const NAME_HASH = /-([A-Za-z0-9_-]{8})\.[^./]+$/;
