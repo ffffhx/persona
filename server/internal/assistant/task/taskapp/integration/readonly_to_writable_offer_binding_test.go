@@ -227,14 +227,14 @@ func TestReadonlyCodexToWritableAgyUltraOfferBindingJourney(t *testing.T) {
 	offer := ask.Options[0].ExecutionPermission
 	if offer.Reason != "" || offer.Machine != "work" || offer.Launcher != "agy@ultra" ||
 		offer.Agent != "agy" || offer.Host != "companion" || offer.Workspace != targetWorktree ||
-		offer.Mode != proto.ModeBypass || !slices.Equal(offer.AllowedModes, []string{proto.ModeBypass}) || offer.Revision == "" {
+		offer.Mode != proto.ModeBypass || !slices.Equal(offer.AllowedModes, []string{proto.ModeDefault, "acceptEdits", proto.ModeBypass}) || offer.Revision == "" {
 		t.Fatalf("unexpected execution_permission offer: %+v", offer)
 	}
 
 	// Unsupported mode or stale revision must be refused with 409.
 	permHTTP(t, svc, http.MethodPost, "/api/v1/todos/"+todoID+"/accept", map[string]string{
 		"asked_at": ask.AskedAt, "option": "Implement fix on agy@ultra",
-		"execution_mode": proto.ModeDefault, "execution_revision": offer.Revision,
+		"execution_mode": "auto", "execution_revision": offer.Revision,
 	}, "", http.StatusConflict)
 	permHTTP(t, svc, http.MethodPost, "/api/v1/todos/"+todoID+"/accept", map[string]string{
 		"asked_at": ask.AskedAt, "option": "Implement fix on agy@ultra",
@@ -408,8 +408,8 @@ func TestExecutionOfferRefusalReasonsAndUnsupportedModes(t *testing.T) {
 				"execution_target": map[string]any{"machine": "work", "launcher": "codex", "workspace": "/Users/me/repo"},
 			},
 			{
-				"label": "Agy default unsupported", "leads_to": "Try default on companion", "grants_execute": true,
-				"execution_target": map[string]any{"machine": "work", "launcher": "agy@ultra", "workspace": "/Users/me/repo", "mode": proto.ModeDefault},
+				"label": "Agy auto unsupported", "leads_to": "Try auto on companion", "grants_execute": true,
+				"execution_target": map[string]any{"machine": "work", "launcher": "agy@ultra", "workspace": "/Users/me/repo", "mode": "auto"},
 			},
 			{
 				"label": "Unknown machine", "leads_to": "Try unreachable host", "grants_execute": true,
@@ -446,8 +446,8 @@ func TestExecutionOfferRefusalReasonsAndUnsupportedModes(t *testing.T) {
 	if got := byLabel["Codex unpinned"]; got == nil || got.Reason != permconfirm.ReasonNativeUnpinned || len(got.AllowedModes) != 0 {
 		t.Fatalf("Codex unpinned offer = %+v, want reason %q", got, permconfirm.ReasonNativeUnpinned)
 	}
-	if got := byLabel["Agy default unsupported"]; got == nil || got.Reason != "unsupported" || len(got.AllowedModes) != 0 {
-		t.Fatalf("Agy default offer = %+v, want reason unsupported", got)
+	if got := byLabel["Agy auto unsupported"]; got == nil || got.Reason != "unsupported" || !slices.Equal(got.AllowedModes, []string{proto.ModeDefault}) {
+		t.Fatalf("Agy auto offer = %+v, want reason unsupported with narrowed default fallback", got)
 	}
 	if got := byLabel["Unknown machine"]; got == nil || got.Reason != permconfirm.ReasonMachineUnreachable || len(got.AllowedModes) != 0 {
 		t.Fatalf("Unknown machine offer = %+v, want reason %q", got, permconfirm.ReasonMachineUnreachable)

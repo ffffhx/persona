@@ -1562,7 +1562,7 @@ export interface DockAgent {
  * only when that todo was made by hand, so a task the todo list has not caught up with stays out too. A child session
  * folded under one of them is no entry of its own: its parent's entry carries its state (#5120).
  */
-function parseTimestampMS(raw: string | undefined): number {
+function parseTimestampMS(raw: string | null | undefined): number {
   if (!raw) return 0;
   const ms = Date.parse(raw);
   return Number.isFinite(ms) && ms > 0 ? ms : 0;

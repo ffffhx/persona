@@ -46,7 +46,7 @@ func TestSupportsConfirmedMode(t *testing.T) {
 		// Managed Antigravity profiles (e.g. agy@ultra, source agy-profile) run on the companion runtime.
 		{"agy", "", proto.AgyProfileSource, false, proto.ModeBypass, true},
 		{"agy", "companion", proto.AgyProfileSource, false, proto.ModeBypass, true},
-		{"agy", "companion", proto.AgyProfileSource, false, proto.ModeDefault, false},
+		{"agy", "companion", proto.AgyProfileSource, false, proto.ModeDefault, true},
 		{"agy", "companion", proto.AgyProfileSource, false, "auto", false},
 		{"agy", proto.EngineHerdr, proto.AgyProfileSource, false, proto.ModeBypass, false},
 	} {
