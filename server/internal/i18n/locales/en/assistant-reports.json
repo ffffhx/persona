@@ -44,6 +44,7 @@
   "conclusion_repair_decision_open": "Separate repair decision stays open: {task}",
   "accept_pass": "Pass",
   "accept_open": "Take a look",
+  "accept_agent_reply": "Agent's full reply: {line}",
   "accept_reply_hint": "Reply to this: “pass” marks it verified; anything else goes into the todo's decisions and back to its agent",
   "accepted": "Checked: marked verified",
   "accepted_by_supervisor": "The supervisor checked the evidence: marked verified",

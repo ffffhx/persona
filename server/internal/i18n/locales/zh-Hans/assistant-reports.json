@@ -44,6 +44,7 @@
   "conclusion_repair_decision_open": "独立的修复决策仍待拍板：{task}",
   "accept_pass": "通过",
   "accept_open": "去看看",
+  "accept_agent_reply": "Agent 的完整回复：{line}",
   "accept_reply_hint": "回复这条：「通过」标为已验证；写别的会记进待办的决策，交给原来的 Agent 改",
   "accepted": "已验收，标为已验证",
   "accepted_by_supervisor": "督办已核对证据，标为已验证",

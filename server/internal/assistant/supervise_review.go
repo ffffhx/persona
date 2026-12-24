@@ -399,6 +399,10 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		}
 		a.UserCheck = true // the supervisor rechecks delivery; the owner still owns Pass.
 	}
+	if a.Verdict == reviewAccepted && (a.UserCheck || t.Audience == db.AudienceHuman) {
+		// The owner reads this result: its card opens the Agent's final reply even when the review attached no link.
+		a.Links = s.withAgentReplyLink(ctx, t, a.Link, a.Links)
+	}
 	if a.OwnerCancelDecisionID != "" {
 		if a.Verdict != reviewCancelled || a.Note == "" {
 			return "", errors.New("owner_cancel_decision_id requires cancelled and a note explaining the owner's choice")

@@ -44,6 +44,7 @@
   "conclusion_repair_decision_open": "別の修正判断が未回答のまま残っています：{task}",
   "accept_pass": "OK",
   "accept_open": "見てみる",
+  "accept_agent_reply": "Agent の返信全文：{line}",
   "accept_reply_hint": "これに返信：「OK」で検証済みに。それ以外は ToDo の決定事項に記録し、元の Agent に修正を頼みます",
   "accepted": "確認済み：検証済みにしました",
   "accepted_by_supervisor": "監督役が証拠を確認し、検証済みにしました",
