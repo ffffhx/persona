@@ -119,7 +119,7 @@ func (s *Service) Tools(ctx context.Context) []proto.Tool {
 	if ownerReplyApprovalOn(cfg) {
 		tools = append(tools, toolsNamed([]string{ownerActionPrepareTool})...)
 	}
-	tools = append(tools, toolsNamed([]string{"todo_split", "todo_merge", "todo_external_run", "todo_evidence_add", "bgjob_register", "bgjob_update", "bgjob_status", "bgjob_ack", "kb_graph", "kb_relations"})...)
+	tools = append(tools, toolsNamed([]string{"todo_split", "todo_merge", "todo_external_run", "todo_evidence_add", "bgjob_register", "bgjob_update", "bgjob_status", "bgjob_ack", "kb_graph", "kb_relations", "inbox_draft_withdraw"})...)
 	tools = append(tools, toolsNamed(toolfold.TaskKernelToolNames)...)
 	if s.urgentcall().On(ctx) {
 		tools = append(tools, toolsNamed([]string{"urgent_call"})...)
@@ -389,6 +389,8 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		return s.toolSavePlace(ctx, args)
 	case "inbox_draft":
 		return s.toolInboxDraft(ctx, machine, self, args)
+	case "inbox_draft_withdraw":
+		return s.toolInboxDraftWithdraw(ctx, machine, self, args)
 	case "inbox_suggest":
 		return s.toolInboxSuggest(ctx, self, args)
 	case "inbox_folders":

@@ -505,6 +505,10 @@ func (s *Service) toolInboxDraft(ctx context.Context, machine, self string, args
 		Mentions       []assistantwire.MessageMention `json:"mentions"`
 		Image          stringOrSlice                  `json:"image"`
 		Images         []string                       `json:"images"`
+		File           stringOrSlice                  `json:"file"`
+		Files          []string                       `json:"files"`
+		ReplaceDraftID string                         `json:"replace_draft_id"`
+		ReplaceReason  string                         `json:"replace_reason"`
 		Tool           string                         `json:"tool"`
 		ToolArgs       json.RawMessage                `json:"tool_args"`
 	}
@@ -514,9 +518,12 @@ func (s *Service) toolInboxDraft(ctx context.Context, machine, self string, args
 	var rawImages []string
 	rawImages = append(rawImages, a.Image...)
 	rawImages = append(rawImages, a.Images...)
+	var rawFiles []string
+	rawFiles = append(rawFiles, a.File...)
+	rawFiles = append(rawFiles, a.Files...)
 	text := strings.TrimSpace(a.Text)
 	isStandalone := strings.TrimSpace(a.ChatID) != "" || strings.TrimSpace(a.Tool) != ""
-	if text == "" && (!isStandalone || len(rawImages) == 0) {
+	if text == "" && (!isStandalone || (len(rawImages) == 0 && len(rawFiles) == 0)) {
 		return "", errors.New("text is required")
 	}
 	// The user sends it with one tap: a blank left to fill in (a bracketed "by what time") would go out as it is.
@@ -529,21 +536,27 @@ func (s *Service) toolInboxDraft(ctx context.Context, machine, self string, args
 			chatLabel = strings.TrimSpace(a.ChatName)
 		}
 		return s.toolOutgoingDraft(ctx, machine, self, outgoingDraftIn{
-			Text:     text,
-			Note:     clip(strings.TrimSpace(a.Note), 600),
-			ChatID:   strings.TrimSpace(a.ChatID),
-			Chat:     chatLabel,
-			Source:   strings.TrimSpace(a.Source),
-			ReplyTo:  strings.TrimSpace(a.ReplyTo),
-			Mentions: a.Mentions,
-			Images:   rawImages,
-			Tool:     strings.TrimSpace(a.Tool),
-			ToolArgs: a.ToolArgs,
-			Changes:  a.Changes,
+			Text:           text,
+			Note:           clip(strings.TrimSpace(a.Note), 600),
+			ChatID:         strings.TrimSpace(a.ChatID),
+			Chat:           chatLabel,
+			Source:         strings.TrimSpace(a.Source),
+			ReplyTo:        strings.TrimSpace(a.ReplyTo),
+			Mentions:       a.Mentions,
+			Images:         rawImages,
+			Files:          rawFiles,
+			ReplaceDraftID: strings.TrimSpace(a.ReplaceDraftID),
+			ReplaceReason:  strings.TrimSpace(a.ReplaceReason),
+			Tool:           strings.TrimSpace(a.Tool),
+			ToolArgs:       a.ToolArgs,
+			Changes:        a.Changes,
 		})
 	}
-	if len(rawImages) > 0 {
-		return "", errors.New("image/images only apply to standalone outgoing drafts (provide chat_id or tool)")
+	if len(rawImages) > 0 || len(rawFiles) > 0 {
+		return "", errors.New("image/images and file/files only apply to standalone outgoing drafts (provide chat_id or tool)")
+	}
+	if strings.TrimSpace(a.ReplaceDraftID) != "" {
+		return "", errors.New("replace_draft_id only applies to standalone outgoing drafts (provide chat_id or tool)")
 	}
 	itemID, refused, err := s.inboxDraft(ctx, self, text, clip(strings.TrimSpace(a.Note), 600), a.Changes, a.ProcessingTurn)
 	if err != nil { // not kept: the event is back where the turn found it, so the draft can be handed in again
@@ -561,8 +574,10 @@ func (s *Service) toolInboxDraft(ctx context.Context, machine, self string, args
 
 type outgoingDraftIn struct {
 	Text, Note, ChatID, Chat, Source, ReplyTo, Tool string
+	ReplaceDraftID, ReplaceReason                   string
 	Mentions                                        []assistantwire.MessageMention
 	Images                                          []string
+	Files                                           []string
 	ToolArgs                                        json.RawMessage
 	Changes                                         []DocChange
 }
@@ -615,10 +630,20 @@ func (s *Service) toolOutgoingDraft(ctx context.Context, machine, self string, i
 		toolArgs = trimmed
 	}
 	rawImages := append([]string(nil), in.Images...)
+	rawFiles := append([]string(nil), in.Files...)
 	if toolArgsObj != nil {
+		cleanedArgs := false
 		if rawImg, ok := toolArgsObj["image"].(string); ok && strings.TrimSpace(rawImg) != "" {
 			rawImages = append(rawImages, strings.TrimSpace(rawImg))
 			delete(toolArgsObj, "image")
+			cleanedArgs = true
+		}
+		if rawFile, ok := toolArgsObj["file"].(string); ok && strings.TrimSpace(rawFile) != "" {
+			rawFiles = append(rawFiles, strings.TrimSpace(rawFile))
+			delete(toolArgsObj, "file")
+			cleanedArgs = true
+		}
+		if cleanedArgs {
 			if len(toolArgsObj) == 0 {
 				toolArgs = nil
 			} else if cleaned, err := json.Marshal(toolArgsObj); err == nil {
@@ -626,11 +651,32 @@ func (s *Service) toolOutgoingDraft(ctx context.Context, machine, self string, i
 			}
 		}
 	}
+	conv := s.resolveDraftConversation(ctx, self)
+	if conv == "" {
+		return "", errors.New("no conversation available for outgoing draft")
+	}
+	// Pre-check replace_draft_id before staging large media so an invalid/sent target fails fast.
+	replaceID := strings.TrimSpace(in.ReplaceDraftID)
+	if replaceID != "" {
+		s.inbox.cardSends.acquire(replaceID)
+		_, _, alreadyWithdrawn, err := s.validateReplaceableDraftLocked(ctx, conv, replaceID)
+		s.inbox.cardSends.release(replaceID)
+		if err != nil {
+			return "", err
+		}
+		if alreadyWithdrawn {
+			return "", fmt.Errorf("draft %s was already withdrawn and cannot be replaced", replaceID)
+		}
+	}
 	stagedImages, err := s.stageDraftImages(ctx, machine, rawImages)
 	if err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(in.Text) == "" && len(stagedImages) == 0 {
+	stagedFiles, err := s.stageDraftFiles(ctx, machine, rawFiles)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(in.Text) == "" && len(stagedImages) == 0 && len(stagedFiles) == 0 {
 		return "", errors.New("text is required")
 	}
 	var mentions []assistantwire.MessageMention
@@ -652,16 +698,13 @@ func (s *Service) toolOutgoingDraft(ctx context.Context, machine, self string, i
 	if chat == "" {
 		chat = in.ChatID
 	}
-	conv := strings.TrimSpace(self)
-	if conv == "" {
-		conv = strings.TrimSpace(s.settings(ctx).Main)
-	}
-	if conv == "" {
-		return "", errors.New("no conversation available for outgoing draft")
-	}
 	primaryImage := ""
 	if len(stagedImages) > 0 {
 		primaryImage = stagedImages[0].Path
+	}
+	primaryFile := ""
+	if len(stagedFiles) > 0 {
+		primaryFile = stagedFiles[0].Path
 	}
 	card := MessageCard{
 		Source:   source,
@@ -671,17 +714,59 @@ func (s *Service) toolOutgoingDraft(ctx context.Context, machine, self string, i
 		Mentions: mentions,
 		Image:    primaryImage,
 		Images:   stagedImages,
+		File:     primaryFile,
+		Files:    stagedFiles,
 		Tool:     toolName,
 		ToolArgs: toolArgs,
 		Note:     in.Note,
 		Draft:    in.Text,
 	}
+	if replaceID != "" {
+		// Hold the old draft's cardSends lock across re-validation, new draft append, and old draft withdrawal
+		// so a concurrent owner Send on replaceID cannot race with replacement.
+		s.inbox.cardSends.acquire(replaceID)
+		defer s.inbox.cardSends.release(replaceID)
+		_, _, alreadyWithdrawn, verr := s.validateReplaceableDraftLocked(ctx, conv, replaceID)
+		if verr != nil {
+			return "", verr
+		}
+		if alreadyWithdrawn {
+			return "", fmt.Errorf("draft %s was already withdrawn and cannot be replaced", replaceID)
+		}
+		item, err := s.appendFeed(ctx, conv, feedMessage, "", card)
+		if err != nil {
+			return "", err
+		}
+		if _, _, werr := s.withdrawOutgoingDraftLocked(ctx, conv, replaceID, in.ReplaceReason, item.ID); werr != nil {
+			return "", fmt.Errorf("created replacement draft %s, but failed to withdraw %s: %w", item.ID, replaceID, werr)
+		}
+		return formatOutgoingDraftReply(item.ID, len(stagedImages), len(stagedFiles), replaceID), nil
+	}
 	item, err := s.appendFeed(ctx, conv, feedMessage, "", card)
 	if err != nil {
 		return "", err
 	}
-	if len(stagedImages) > 0 {
-		return fmt.Sprintf("The outgoing draft (%s) with %d staged image(s) is waiting in Needs you; nothing has been sent. The user can preview the image(s), edit, send, or discard it from the Needs you tray above the composer.", item.ID, len(stagedImages)), nil
+	return formatOutgoingDraftReply(item.ID, len(stagedImages), len(stagedFiles), ""), nil
+}
+
+func formatOutgoingDraftReply(id string, imageCount, fileCount int, replacedID string) string {
+	var parts []string
+	if imageCount > 0 {
+		parts = append(parts, fmt.Sprintf("%d staged image(s)", imageCount))
 	}
-	return fmt.Sprintf("The outgoing draft (%s) is waiting in Needs you; nothing has been sent. The user can review, edit, send, or discard it from the Needs you tray above the composer.", item.ID), nil
+	if fileCount > 0 {
+		parts = append(parts, fmt.Sprintf("%d staged file(s)", fileCount))
+	}
+	attachDesc := ""
+	if len(parts) > 0 {
+		attachDesc = " with " + strings.Join(parts, " and ")
+	}
+	replaceDesc := ""
+	if replacedID != "" {
+		replaceDesc = fmt.Sprintf(" (replaced %s)", replacedID)
+	}
+	if len(parts) > 0 {
+		return fmt.Sprintf("The outgoing draft (%s)%s%s is waiting in Needs you; nothing has been sent. The user can preview the attachment(s), edit, send, or discard it from the Needs you tray above the composer.", id, attachDesc, replaceDesc)
+	}
+	return fmt.Sprintf("The outgoing draft (%s)%s is waiting in Needs you; nothing has been sent. The user can review, edit, send, or discard it from the Needs you tray above the composer.", id, replaceDesc)
 }

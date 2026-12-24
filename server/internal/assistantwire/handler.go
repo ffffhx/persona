@@ -371,7 +371,8 @@ func (m *MessageMention) UnmarshalJSON(data []byte) error {
 
 // MessageImage is one staged image attached to an outgoing message draft.
 // Path is the Hub-local absolute path (outside secret directories such as ~/.persona so connectors like larkx_send can
-// read it); SourcePath keeps the original path passed to inbox_draft (e.g. on a remote node).
+// read it); SourcePath keeps the original path passed to inbox_draft (e.g. on a remote node); SHA256 records the
+// immutable content digest verified before preview and send.
 type MessageImage struct {
 	ID         string `json:"id,omitempty"`
 	Path       string `json:"path,omitempty"`
@@ -381,6 +382,24 @@ type MessageImage struct {
 	Size       int64  `json:"size,omitempty"`
 	Width      int    `json:"width,omitempty"`
 	Height     int    `json:"height,omitempty"`
+	SHA256     string `json:"sha256,omitempty"`
+}
+
+// DraftFileID identifies one staged file or video attachment on an outgoing message draft.
+type DraftFileID string
+
+// MessageFile is one staged file or video (.mp4/.webm/.mov or ordinary file up to 30 MiB) attached to an outgoing
+// message draft. Path is the Hub-local absolute path inside DraftMediaDir; SHA256 records the immutable content digest
+// verified before preview and connector send.
+type MessageFile struct {
+	ID         DraftFileID `json:"id,omitempty"`
+	Path       string      `json:"path,omitempty"`
+	SourcePath string      `json:"source_path,omitempty"`
+	Name       string      `json:"name,omitempty"`
+	Mime       string      `json:"mime,omitempty"`
+	Size       int64       `json:"size,omitempty"`
+	SHA256     string      `json:"sha256,omitempty"`
+	Kind       string      `json:"kind,omitempty"` // "video" | "file"
 }
 
 // MessageCard is a pending message draft in a conversation's Needs you tray: either a reply drafted by the inbox's AI
@@ -396,6 +415,8 @@ type MessageCard struct {
 	Mentions []MessageMention `json:"mentions,omitempty"`  // @-mentions to include when sending
 	Image    string           `json:"image,omitempty"`     // Hub-local path of primary staged image (mirror of Images[0].Path)
 	Images   []MessageImage   `json:"images,omitempty"`    // staged images attached to this outgoing draft
+	File     string           `json:"file,omitempty"`      // Hub-local path of primary staged file (mirror of Files[0].Path)
+	Files    []MessageFile    `json:"files,omitempty"`     // staged files & videos attached to this outgoing draft
 	Tool     string           `json:"tool,omitempty"`      // connector action tool (e.g. "larkx_send", "lark_send")
 	ToolArgs json.RawMessage  `json:"tool_args,omitempty"` // optional extra connector tool arguments
 	Note     string           `json:"note,omitempty"`      // optional context note from the assistant
@@ -416,6 +437,10 @@ type MessageCard struct {
 	DismissedAt        *time.Time `json:"dismissed_at,omitempty"`
 	DismissalID        string     `json:"dismissal_id,omitempty"`
 	DismissalUpdatedAt *time.Time `json:"dismissal_updated_at,omitempty"`
+	// Withdrawal audit trail for assistant-withdrawn or superseded standalone outgoing drafts.
+	WithdrawnAt     *time.Time `json:"withdrawn_at,omitempty"`
+	WithdrawnReason string     `json:"withdrawn_reason,omitempty"`
+	SupersededBy    string     `json:"superseded_by,omitempty"`
 	// Card is the draft's class and secondary actions while it waits (#24104, proto.ReplyDraftCard); absent on a card
 	// made before.
 	Card *proto.PendingCard `json:"card,omitempty"`

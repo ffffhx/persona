@@ -72,7 +72,27 @@ function foldedRow(item: NeedsYouItem, calmVerify = false): { title: string; lin
       : imageCount > 1
         ? t("assistant-task-actions.draft_images_badge", { count: imageCount })
         : "";
-    return { title, line: [mentions, imageBadge, field(it, "draft") || field(it, "text")].filter(Boolean).join(" · "), kicker: stateName("needs_you") };
+    const rawFiles = Array.isArray(it.body?.files) ? it.body.files : field(it, "file")?.trim() ? [{ name: field(it, "file")!.trim() }] : [];
+    let videoCount = 0;
+    let fileCount = 0;
+    for (const f of rawFiles) {
+      const o = f && typeof f === "object" ? (f as { kind?: unknown; mime?: unknown; name?: unknown; path?: unknown }) : undefined;
+      const name = typeof o?.name === "string" ? o.name : typeof o?.path === "string" ? o.path : "";
+      const isVid = o?.kind === "video" || (typeof o?.mime === "string" && o.mime.startsWith("video/")) || /\.(mp4|m4v|webm|mov)$/i.test(name);
+      if (isVid) videoCount++;
+      else fileCount++;
+    }
+    const videoBadge = videoCount === 1
+      ? t("assistant-task-actions.draft_video_badge")
+      : videoCount > 1
+        ? t("assistant-task-actions.draft_videos_badge", { count: videoCount })
+        : "";
+    const fileBadge = fileCount === 1
+      ? t("assistant-task-actions.draft_file_badge")
+      : fileCount > 1
+        ? t("assistant-task-actions.draft_files_badge", { count: fileCount })
+        : "";
+    return { title, line: [mentions, imageBadge, videoBadge, fileBadge, field(it, "draft") || field(it, "text")].filter(Boolean).join(" · "), kicker: stateName("needs_you") };
   }
   if (item.kind === "agent") return item.asks.length ? { title: waitingSessionTitle(item.session), line: cardLine(item.asks[0]), kicker: interactionKicker(item.asks[0]) } : undefined;
   if (item.asks.length) return { title: item.todo.title, line: cardLine(item.asks[0]), kicker: interactionKicker(item.asks[0]) };
