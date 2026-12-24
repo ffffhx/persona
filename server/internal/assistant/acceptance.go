@@ -92,6 +92,10 @@ type acceptAsk struct {
 	RecheckAt         time.Time              `json:"recheck_at,omitzero"`
 	RaisedAt          time.Time              `json:"raised_at,omitzero"`
 	Response          string                 `json:"response,omitempty"`
+	// AgentReport*: the task's latest blocked or question report when the decision was raised (latestAgentReport).
+	AgentReportKind string    `json:"agent_report_kind,omitempty"`
+	AgentReportLine string    `json:"agent_report_line,omitempty"`
+	AgentReportAt   time.Time `json:"agent_report_at,omitzero"`
 	// Chosen: the option the owner chose when it was not the recommended one, or their own words (answerDecisionText).
 	// A recurring check's decision answered where its Agent works keeps even the recommended one (decisionTold): its
 	// card then does not say the Agent was not told.

@@ -190,6 +190,78 @@ func TestDecisionBackgroundDoesNotGuess(t *testing.T) {
 	}
 }
 
+// An owner's decision names its task's latest blocked or question report in one line when no earlier review came after
+// it: the agent's own line and where the full report is, never the report's detail.
+func TestDecisionBackgroundNamesAgentReport(t *testing.T) {
+	said := time.Date(2026, 12, 24, 10, 30, 0, 0, time.UTC)
+	asked := said.Add(5 * time.Minute)
+	task := func(kind string, reviews ...time.Time) Todo {
+		v := &Supervision{Progress: &TaskProgress{Kind: kind, Text: "Needs the owner to ask the vendor for the key", Detail: "LONG DETAIL", At: said}}
+		for _, at := range reviews {
+			v.Reviews = append(v.Reviews, TaskReview{At: at})
+		}
+		return Todo{Supervision: v}
+	}
+	const origin = "Started by the assistant on 2026-12-24, in the main conversation"
+	const line = " · Agent's latest report (blocked, 12-24 10:30): Needs the owner to ask the vendor for the key (full report in the task's details, under Latest report)"
+	for _, tc := range []struct {
+		name string
+		todo Todo
+		want string
+	}{
+		{"blocked before this card's own review", task(upReportBlocked, said.Add(-time.Hour), asked), origin + line},
+		{"an earlier review came after it", task(upReportBlocked, said.Add(time.Minute), asked), origin},
+		{"a progress report", task(upReportProgress), origin},
+		{"no report", Todo{Supervision: &Supervision{}}, origin},
+		{"not supervised", Todo{}, origin},
+	} {
+		a := acceptAsk{From: &askFrom{Main: true, At: said, ByAssistant: true}}
+		a.AgentReportKind, a.AgentReportLine, a.AgentReportAt = latestAgentReport(tc.todo, asked)
+		got := backgroundText(en(), time.UTC, &a)
+		if got != tc.want {
+			t.Errorf("%s: background %q, want %q", tc.name, got, tc.want)
+		}
+		if strings.Contains(got, "LONG DETAIL") {
+			t.Errorf("%s: the card carries the report's detail: %q", tc.name, got)
+		}
+	}
+	paraphrased := task(upReportQuestion)
+	paraphrased.Supervision.Progress.Line = "Asks which vendor account to use"
+	if kind, got, _ := latestAgentReport(paraphrased, asked); kind != upReportQuestion || got != "Asks which vendor account to use" {
+		t.Errorf("report %q %q, want the question's paraphrased line", kind, got)
+	}
+}
+
+// An owner's question about a task says the same line under its body; a question with no task, or whose task has no
+// such report, keeps its body as it was.
+func TestQuestionBodyNamesAgentReport(t *testing.T) {
+	s, _, todo := newSupervisedService(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	if got := s.withAgentReport(ctx, todo.ID, "Body", now); got != "Body" {
+		t.Fatalf("body without a report %q", got)
+	}
+	if !s.noteProgress(ctx, todo.ID, TaskProgress{Kind: upReportBlocked, Text: "Needs the owner to ask the vendor for the key", Detail: "LONG DETAIL", At: now}) {
+		t.Fatal("the report was not kept")
+	}
+	got := s.withAgentReport(ctx, todo.ID, "Body", now.Add(time.Second))
+	if !strings.HasPrefix(got, "Body\n\n") || !strings.Contains(got, "Needs the owner to ask the vendor for the key") || strings.Contains(got, "LONG DETAIL") {
+		t.Fatalf("body with a blocked report %q", got)
+	}
+	if got := s.withAgentReport(ctx, "", "Body", now); got != "Body" {
+		t.Errorf("body of a question with no task %q", got)
+	}
+	if got := s.withAgentReport(ctx, "todo_missing", "Body", now); got != "Body" {
+		t.Errorf("body of a question about an unknown task %q", got)
+	}
+	if !s.noteProgress(ctx, todo.ID, TaskProgress{Kind: upReportProgress, Text: "Working on it", At: now}) {
+		t.Fatal("the report was not kept")
+	}
+	if got := s.withAgentReport(ctx, todo.ID, "Body", now.Add(time.Second)); got != "Body" {
+		t.Errorf("body after a progress report %q", got)
+	}
+}
+
 // A task with a brief (#3822) comes from what its brief froze at dispatch: the owner's message and its time, or who started the work when it was not them; what was routed to the task later does not change that.
 func TestDecisionBackgroundReadsTheBrief(t *testing.T) {
 	asked := time.Date(2026, 11, 5, 8, 0, 0, 0, time.UTC)

@@ -319,6 +319,9 @@
     <string name="agents_tasks_kernel_recap_count_format">%1$d %2$s</string>
 
     <string name="agents_tasks_kernel_results_title">Deliverables</string>
+    <string name="agents_tasks_kernel_report_title">Latest report</string>
+    <string name="agents_tasks_kernel_report_kind_blocked">Blocked</string>
+    <string name="agents_tasks_kernel_report_kind_question">Asking</string>
     <string name="agents_tasks_kernel_result_kind_change">Code change</string>
     <string name="agents_tasks_kernel_result_kind_deploy">Deployment</string>
     <string name="agents_tasks_kernel_result_kind_report">Report</string>

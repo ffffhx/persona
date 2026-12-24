@@ -314,7 +314,36 @@ func decisionOriginShort(l i18n.Lang, loc *time.Location, a *acceptAsk) string {
 // backgroundText is a decision's one line of background: where its task came from, when, and where it stands. "" for
 // an ask that has none (not a decision, or one from before #3804).
 func backgroundText(l i18n.Lang, loc *time.Location, a *acceptAsk) string {
-	return permconfirm.DecisionBackgroundText(l, loc, a.OutsideID, string(outsideKind(a)), a.OutsideSource, a.OutsideBackground, a.Stands, a.From, briefByLeader, briefByRoutine, briefByHub)
+	line := permconfirm.DecisionBackgroundText(l, loc, a.OutsideID, string(outsideKind(a)), a.OutsideSource, a.OutsideBackground, a.Stands, a.From, briefByLeader, briefByRoutine, briefByHub)
+	return permconfirm.WithAgentReportLine(line, permconfirm.AgentReportLine(l, loc, a.AgentReportKind, a.AgentReportLine, a.AgentReportAt, clip), " · ")
+}
+
+// latestAgentReport is task t's latest agent report when an owner's card asked at askedAt names it
+// (permconfirm.AgentReportDue: blocked or a question, with no earlier review after it): its kind, the one line the
+// card quotes and when it was said. The card never carries the report's detail, which no one has checked.
+func latestAgentReport(t Todo, askedAt time.Time) (kind, line string, at time.Time) {
+	v := t.Supervision
+	if v == nil || v.Progress == nil {
+		return "", "", time.Time{}
+	}
+	reviews := make([]time.Time, 0, len(v.Reviews))
+	for _, r := range v.Reviews {
+		reviews = append(reviews, r.At)
+	}
+	if p := v.Progress; permconfirm.AgentReportDue(p.Kind, p.At, reviews, askedAt) {
+		return p.Kind, oneLine(cmp.Or(p.Line, p.Text)), p.At
+	}
+	return "", "", time.Time{}
+}
+
+// withAgentReport appends to an owner's question body the line about task todoID's latest blocked or question report.
+func (s *Service) withAgentReport(ctx context.Context, todoID, body string, askedAt time.Time) string {
+	t, ok := s.todoNow(todoID)
+	if todoID == "" || !ok {
+		return body
+	}
+	kind, line, at := latestAgentReport(t, askedAt)
+	return permconfirm.WithAgentReportLine(body, permconfirm.AgentReportLine(s.lang(ctx), s.location(ctx), kind, line, at, clip), "\n\n")
 }
 
 // decisionLines are what a decision adds to its push and its card below the verdict and the recommendation: the

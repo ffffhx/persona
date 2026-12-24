@@ -2163,6 +2163,9 @@ func (s *Service) toolAskUser(ctx context.Context, machine, sessionID string, ar
 	if err := askvalidation.Populate(ctx, &ix, a, da, deadline, s.lang(ctx), s.location(ctx), s.bindExplicitAskTodo); err != nil {
 		return "", err
 	}
+	if a.DecisionScope != "internal" && len(ix.Questions) > 0 { // the owner's card names what its task's agent last said blocks it
+		ix.Questions[0].Body = s.withAgentReport(ctx, string(ix.TodoID), ix.Questions[0].Body, now)
+	}
 	sessionRow, hasSessionRow := s.session(ctx, machine, sessionID)
 	if hasSessionRow {
 		ix.Cwd = sessionRow.Cwd

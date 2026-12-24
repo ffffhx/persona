@@ -146,6 +146,8 @@
   "decision_from_routine": "定期タスクが {date} に{where}で開始",
   "decision_from_hub": "Persona が {date} に{where}で開始",
   "decision_stands": "現状：{stands}",
+  "decision_agent_report_blocked": "Agent の最新報告（ブロック中、{time}）：{line}（原文はタスク詳細の「最新の報告」）",
+  "decision_agent_report_question": "Agent の最新報告（質問、{time}）：{line}（原文はタスク詳細の「最新の報告」）",
   "decision_option": "{n}. {label}：{leads_to}",
   "execution_permission_changed": "実行権限または作業場所が変わりました。内容を確認してからもう一度承認してください。",
   "decision_executes": "ワークスペースへの書き込みを許可して作業を続けます。ツールの承認には「リクエストごとに確認」を使います。",

@@ -121,8 +121,9 @@ func (v *Supervision) assigned() bool {
 }
 
 // TaskProgress is a supervised task's agent's latest report: its kind, the step it is on of how many (0: not said),
-// what it said in a line, and when. Line and Detail are for the apps only (#3181): no prompt, supervision message,
-// briefing, card or push reads them.
+// what it said in a line, and when. Line and Detail are for the apps (#3181): no prompt, supervision message or
+// briefing reads them. One exception: an owner's decision or question card quotes the one line (Line, else Text),
+// never Detail, of a blocked or question report no earlier review came after (latestAgentReport, decision.go).
 type TaskProgress struct {
 	// Evidence retains explicit report artifacts for wait-progress comparison, never report timestamps.
 	Evidence []string `json:"evidence,omitempty"`
