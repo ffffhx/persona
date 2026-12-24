@@ -39,3 +39,21 @@ func TestWebBasePrefersTheHubsOwn(t *testing.T) {
 		}
 	}
 }
+
+// A card carries only an http(s) address with a host and no whitespace in it; anything else is refused as it is, not
+// trimmed or repaired.
+func TestCardLink(t *testing.T) {
+	for _, web := range []string{"https://hub.example.com/todos/t1", "http://127.0.0.1:18660/s/mac/s1?at=item-9", "https://hub.example.com"} {
+		if u, ok := CardLink(web); !ok || u == nil || u.String() != web {
+			t.Errorf("CardLink(%q) = %v, %v; want the address parsed", web, u, ok)
+		}
+	}
+	for _, web := range []string{
+		"", " https://hub.example.com", "https://hub.example.com/a b", "https://hub.example.com/a\nb", "https://hub.example.com\t",
+		"persona://open/todos/t1", "ftp://hub.example.com/file", "/todos/t1", "hub.example.com/todos/t1", "https://", "https:///todos/t1", "http://[::1",
+	} {
+		if u, ok := CardLink(web); ok || u != nil {
+			t.Errorf("CardLink(%q) = %v, %v; want it refused", web, u, ok)
+		}
+	}
+}

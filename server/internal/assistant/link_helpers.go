@@ -30,11 +30,8 @@ func (s *Service) openLink(ctx context.Context, machine, session string) (label,
 	if session != "" {
 		web = sessionLink(web, machine, session, s.isAssistantConversation(ctx, machine, session))
 	}
-	if web == "" || strings.ContainsAny(web, " \t\r\n") {
-		return "", ""
-	}
-	u, err := url.Parse(web)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+	u, ok := outboundtext.CardLink(web)
+	if !ok {
 		return "", ""
 	}
 	return s.linkNamer(ctx)(u), web
@@ -44,11 +41,8 @@ func (s *Service) openLink(ctx context.Context, machine, session string) (label,
 // it opens and opened in Feishu's sidebar on the desktop; nil for an empty or non-http(s) one, so a card never
 // carries a dead empty link (#4073).
 func (s *Service) openLinkButton(ctx context.Context, web string) botcard.Button {
-	if web == "" || strings.ContainsAny(web, " \t\r\n") {
-		return nil
-	}
-	u, err := url.Parse(web)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+	u, ok := outboundtext.CardLink(web)
+	if !ok {
 		return nil
 	}
 	return botcard.PageBtn(s.linkNamer(ctx)(u), web)
@@ -57,10 +51,7 @@ func (s *Service) openLinkButton(ctx context.Context, web string) botcard.Button
 // safeLinkButton is a labeled open_url button for web, nil when web is empty, contains whitespace, or is not http(s)
 // with a non-empty hostname: card links are documented for http(s) only, so a dirty address never becomes a dead button.
 func safeLinkButton(label, web string) botcard.Button {
-	if web == "" || strings.ContainsAny(web, " \t\r\n") {
-		return nil
-	}
-	if u, err := url.Parse(web); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+	if _, ok := outboundtext.CardLink(web); !ok {
 		return nil
 	}
 	return botcard.LinkBtn(label, web)

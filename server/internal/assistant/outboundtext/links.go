@@ -19,6 +19,20 @@ func WebBase(hub, own string) string {
 	return strings.TrimRight(strings.TrimSpace(own), "/")
 }
 
+// CardLink parses web as a link a card may carry: an http(s) address with a host and no whitespace in it. Card links
+// are documented for http(s) only, so an empty or dirty address is refused (false) instead of becoming a dead
+// button.
+func CardLink(web string) (*url.URL, bool) {
+	if web == "" || strings.ContainsAny(web, " \t\r\n") {
+		return nil, false
+	}
+	u, err := url.Parse(web)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return nil, false
+	}
+	return u, true
+}
+
 // SameWebURL reports whether a and b refer to the same http(s) target after lowercasing scheme and
 // host and ignoring a trailing slash on the path.
 func SameWebURL(a, b string) bool {
