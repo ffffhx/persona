@@ -137,7 +137,8 @@ jobs:
   # VERIFICATION ONLY, never part of a pull request. The hosted managers shards hit go test's 10-minute limit before
   # they reach decision_test.go, so this job runs the three owner-card tests by name, in the tag group that holds them,
   # against the same Postgres fixture. It adds a job and an input; the jobs above and below are unchanged. A test that
-  # is missing, skipped or not reported as passed fails the job, so a filter that matches nothing cannot pass.
+  # is missing, skipped or not reported as passed fails the job, so a filter that matches nothing cannot pass. It also
+  # runs the report selection's regression tests in assistant/cardreport the same way.
   targeted:
     name: Server targeted owner-card tests
     if: inputs.targeted
@@ -151,15 +152,10 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache: false
-      - name: Run the three tests and require each to pass
+      - name: Run the named tests and require each to pass
         shell: bash
         run: |
           set -euo pipefail
-          tests=(TestDecisionBackgroundNamesAgentReport TestQuestionBodyNamesAgentReport TestAcceptedCardLinksAgentReply)
-          for t in "${tests[@]}"; do
-            grep -q "^func ${t}(t \*testing.T) {" server/internal/assistant/decision_test.go ||
-              { echo "::error::$t is not declared in decision_test.go"; exit 1; }
-          done
           fixture=$(mktemp -d "$RUNNER_TEMP/persona-ci-db.XXXXXX")
           container=persona-ci-db-targeted
           trap 'docker rm -fv "$container" >/dev/null 2>&1 || true' EXIT
@@ -170,26 +166,41 @@ jobs:
           python3 scripts/ci/postgres.py "$container" "$fixture/database.json"
           GOFLAGS=$(sh scripts/test/go_trimpath.sh --test)
           export GOFLAGS
-          pattern="^($(IFS='|'; echo "${tests[*]}"))\$"
-          log="$RUNNER_TEMP/targeted.log"
-          status=0
-          (cd server && python3 ../scripts/test/server_test_env.py --database-file "$fixture/database.json" -- \
-            go test -count=1 -timeout=30m -v \
-            -tags=assistant_shard,assistant_todo,assistant_schedule,assistant_tools_prompts \
-            -run "$pattern" ./internal/assistant) > "$log" 2>&1 || status=$?
-          grep -E '^(=== RUN|--- |PASS|FAIL|ok|panic:|testing: warning)' "$log" || true
           failed=0
-          for t in "${tests[@]}"; do
-            if grep -Eq "^[[:blank:]]*--- SKIP: ${t}[[:blank:]/]" "$log"; then
-              echo "::error::$t was skipped"; failed=1
+          # run_named <package> <test file> <build tags or ''> <test>...: every named test must be declared in the file,
+          # run and report a pass. A missing declaration, a skip, a missing result or a failing run fails the job.
+          run_named() {
+            local package=$1 source=$2 tags=$3
+            shift 3
+            local t pattern log status=0
+            for t in "$@"; do
+              grep -q "^func ${t}(t \*testing.T) {" "$source" || { echo "::error::$t is not declared in $source"; failed=1; }
+            done
+            pattern="^($(IFS='|'; echo "$*"))\$"
+            log=$(mktemp "$RUNNER_TEMP/targeted.XXXXXX")
+            (cd server && python3 ../scripts/test/server_test_env.py --database-file "$fixture/database.json" -- \
+              go test -count=1 -timeout=30m -v ${tags:+-tags="$tags"} -run "$pattern" "$package") > "$log" 2>&1 || status=$?
+            grep -E '^(=== RUN|--- |PASS|FAIL|ok|panic:|testing: warning)' "$log" || true
+            for t in "$@"; do
+              if grep -Eq "^[[:blank:]]*--- SKIP: ${t}[[:blank:]/]" "$log"; then
+                echo "::error::$t was skipped"; failed=1
+              fi
+              if ! grep -Eq "^[[:blank:]]*--- PASS: ${t} " "$log"; then
+                echo "::error::$t did not report a pass"; failed=1
+              fi
+            done
+            if [ "$status" -ne 0 ]; then
+              echo "::error::go test $package exited $status"; tail -n 80 "$log"; failed=1
             fi
-            if ! grep -Eq "^[[:blank:]]*--- PASS: ${t} " "$log"; then
-              echo "::error::$t did not report a pass"; failed=1
-            fi
-          done
-          if [ "$status" -ne 0 ]; then
-            echo "::error::go test exited $status"; tail -n 80 "$log"; exit 1
-          fi
+          }
+          # The wiring in the assistant root package, in the tag group that holds decision_test.go.
+          run_named ./internal/assistant server/internal/assistant/decision_test.go \
+            assistant_shard,assistant_todo,assistant_schedule,assistant_tools_prompts \
+            TestDecisionBackgroundNamesAgentReport TestQuestionBodyNamesAgentReport TestAcceptedCardLinksAgentFinalReport
+          # The report selection and its regression cases.
+          run_named ./internal/assistant/cardreport server/internal/assistant/cardreport/report_link_test.go '' \
+            TestLatestFinalReport TestLatestFinalReportReadsABoundedNumberOfSessions TestFinalReportLine \
+            TestLinksReport TestWithReportLink TestReplyFirstLine
           [ "$failed" -eq 0 ]
 
   # CI's routine dispatch passes tests: false (ci.yml's server_tests): the server's compile checks still run every time
