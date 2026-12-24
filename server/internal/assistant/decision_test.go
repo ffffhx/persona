@@ -1086,28 +1086,46 @@ func TestUndeliveredDecisionBypassesSupervisionBatchAndCooldown(t *testing.T) {
 	}
 }
 
-// An accepted result the owner reads links the Agent's final reply itself (the message, not only its conversation),
-// labelled with its first line and never carrying its text; the supervisor's own links are not pushed off a full card.
-func TestAcceptedCardLinksAgentReply(t *testing.T) {
+// An accepted result the owner reads links the message that holds the task's latest complete work report, not the
+// closing remark after it, labelled with one line and never carrying its text. A report the supervisor linked stands
+// alone, its own links are not pushed off a full card, and nothing is linked when no report can be placed.
+func TestAcceptedCardLinksAgentFinalReport(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	ctx := context.Background()
 	f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
 		return FeishuStatus{Ready: true, Enabled: true, Owner: "ou_me", PublicURL: "https://hub.example.com"}, nil
 	})
+	cur := todoNow(s, todo.ID)
+	if len(cur.Agents) == 0 || cur.Agents[0].LinkedAt.IsZero() {
+		t.Fatalf("agents %+v, want the task's agent with its link time", cur.Agents)
+	}
+	linked := cur.Agents[0].LinkedAt
+	const report = "## Vendor comparison\n\nFULL REPORT BODY\n\n### Persona work report\n- Status: done\n- Merged: n/a\n- Deployed: n/a\n- Did: compared three vendors\n---"
+	ask := proto.Item{ID: "item-1", Seq: 1, TS: linked.Add(time.Minute), Role: "user", Kind: proto.KindText, Text: "Compare the three vendors"}
+	closing := proto.Item{ID: "item-10", Seq: 3, TS: linked.Add(3 * time.Minute), Role: "assistant", Kind: proto.KindText, Text: "Submitted."}
+	whole := proto.Item{ID: "item-9", Seq: 2, TS: linked.Add(2 * time.Minute), Role: "assistant", Kind: proto.KindText, Text: report}
 	f.answerNode(DeviceSessionItems, func(string, json.RawMessage) (any, error) {
-		return map[string]any{"items": []proto.Item{
-			{ID: "item-1", Seq: 1, Role: "user", Kind: proto.KindText, Text: "Compare the three vendors"},
-			{ID: "item-9", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "## Vendor comparison\n\nFULL REPORT BODY"},
-		}}, nil
+		return map[string]any{"items": []proto.Item{ask, whole, closing}}, nil
 	})
-	links := s.withAgentReplyLink(ctx, todoNow(s, todo.ID), "", nil)
+	links := s.withAgentReportLink(ctx, cur, "", nil)
 	if len(links) != 1 || !strings.Contains(links[0].URL, "/s/") || !strings.HasSuffix(links[0].URL, "?at=item-9") ||
-		!strings.Contains(links[0].Label, "Vendor comparison") || strings.Contains(links[0].Label, "FULL REPORT BODY") {
-		t.Fatalf("links %+v, want the reply's own message labelled with its first line", links)
+		links[0].Kind != proto.TodoCardLinkKindReport || !strings.Contains(links[0].Label, "Vendor comparison") ||
+		strings.Contains(links[0].Label, "FULL REPORT BODY") {
+		t.Fatalf("links %+v, want the report's own message labelled with one line of it", links)
+	}
+	linkedReport := []visualLink{{Label: "Report", URL: "https://example.com/report", Kind: proto.TodoCardLinkKindReport}}
+	if got := s.withAgentReportLink(ctx, cur, "", linkedReport); len(got) != 1 || got[0] != linkedReport[0] {
+		t.Errorf("with a report the supervisor linked: %+v, want it alone", got)
 	}
 	own := []visualLink{{Label: "A", URL: "https://example.com/a"}, {Label: "B", URL: "https://example.com/b"},
 		{Label: "C", URL: "https://example.com/c"}, {Label: "D", URL: "https://example.com/d"}}
-	if got := s.withAgentReplyLink(ctx, todoNow(s, todo.ID), "", own); len(got) != 4 || got[3] != own[3] {
+	if got := s.withAgentReportLink(ctx, cur, "", own); len(got) != 4 || got[3] != own[3] {
 		t.Errorf("a full card %+v, want the supervisor's four links", got)
+	}
+	f.answerNode(DeviceSessionItems, func(string, json.RawMessage) (any, error) {
+		return map[string]any{"items": []proto.Item{ask, closing}}, nil
+	})
+	if got := s.withAgentReportLink(ctx, cur, "", nil); len(got) != 0 {
+		t.Errorf("with only a closing remark: %+v, want no link", got)
 	}
 }

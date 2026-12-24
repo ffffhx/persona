@@ -4,10 +4,10 @@ import (
 	"context"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/cardreport"
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
-	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/deeplink"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -119,20 +119,39 @@ func todoLink(web, id string) string {
 	return deeplink.Web(web, deeplink.Todo(id))
 }
 
-// withAgentReplyLink adds, to an accepted review's card links, the way to the final reply of task t's latest Agent:
-// that message in its conversation (deeplink.At), labelled with its first line. The owner reads the result there; the
-// card never carries the reply's text. links comes back as it was when the hub has no web address, the Agent wrote no
-// reply the node can read, or the supervisor's links fill the card (cardreport.WithReplyLink).
-func (s *Service) withAgentReplyLink(ctx context.Context, t Todo, legacy string, links []visualLink) []visualLink {
-	ag, web := lastAgent(t), s.webBase(ctx)
-	if ag.SessionID == "" || web == "" {
+// withAgentReportLink adds, to an accepted review's card links, the way to task t's latest final work report: that
+// message in its Agent's conversation (deeplink.At), labelled with one line of it; the card never carries its text.
+// cardreport.LatestFinalReport names the message from the newest turns of the sessions t records as its own (not the
+// ones an Agent spawned, a reviewer's, nor dismissed ones) and names none when it cannot be sure. links comes back as
+// it was then, when the hub has no web address, and when the supervisor already linked a report (cardreport.LinksReport).
+func (s *Service) withAgentReportLink(ctx context.Context, t Todo, legacy string, links []visualLink) []visualLink {
+	web := s.webBase(ctx)
+	if web == "" || cardreport.LinksReport(t.ID, legacy, links) {
 		return links
 	}
-	items, _ := s.lastTurnItems(ctx, ag.MachineID, ag.SessionID)
-	reply := turnread.ReplyItem(items)
-	if reply.ID == "" {
+	var bound []cardreport.Binding
+	for _, a := range t.Agents {
+		if a.Source == sourceSpawned || a.Source == sourceReview || a.DismissedAt != nil {
+			continue
+		}
+		b := cardreport.Binding{Machine: a.MachineID, Session: a.SessionID, LinkedAt: a.LinkedAt}
+		if a.ReleasedAt != nil {
+			b.ReleasedAt = *a.ReleasedAt
+		} else if other, ok := s.todoOfSession(ctx, a.MachineID, a.SessionID); ok && other.ID != t.ID {
+			b.Disputed = true
+		}
+		bound = append(bound, b)
+	}
+	report, ok := cardreport.LatestFinalReport(bound, func(b cardreport.Binding) (page cardreport.Page, ok bool) {
+		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		params := map[string]any{"session_id": b.Session, "turns": cardreport.ReportReadTurns, "lazy_images": true}
+		ok = s.call(cctx, b.Machine, DeviceSessionItems, params, &page) == nil
+		return page, ok
+	})
+	if !ok {
 		return links
 	}
-	label := i18n.T(s.botLang(ctx), "assistant-reports.accept_agent_reply", i18n.Args{"line": cardreport.ReplyFirstLine(reply.Text)})
-	return cardreport.WithReplyLink(legacy, links, label, deeplink.At(sessionLink(web, ag.MachineID, ag.SessionID, false), reply.ID))
+	label := i18n.T(s.botLang(ctx), "assistant-reports.accept_agent_report", i18n.Args{"line": report.Line})
+	return cardreport.WithReportLink(legacy, links, label, deeplink.At(sessionLink(web, report.Machine, report.Session, false), report.ItemID))
 }

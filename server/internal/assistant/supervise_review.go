@@ -418,8 +418,8 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	}
 	a.UserCheck = a.UserCheck || a.Verdict == reviewAccepted && a.Outcome != outcomeCannot && autonomy.BoolSetting(s.settings(ctx).OrchestrationPolicy, "tasks.require_owner_acceptance", s.settings(ctx).RequireOwnerAcceptance) // #38708
 	if a.Verdict == reviewAccepted && (a.UserCheck || t.Audience == db.AudienceHuman) {
-		// The owner reads this result: its card opens the Agent's final reply even when the review attached no link.
-		a.Links = s.withAgentReplyLink(ctx, t, a.Link, a.Links)
+		// The owner reads this result: its card opens the Agent's final work report when the review linked none.
+		a.Links = s.withAgentReportLink(ctx, t, a.Link, a.Links)
 	}
 	if a.OwnerCancelDecisionID != "" {
 		if a.Verdict != reviewCancelled || a.Note == "" {
