@@ -1,9 +1,11 @@
 package taskapp
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,22 +39,68 @@ func CheckReadonlyReuse(id, continuesWhy string, askedMode *string, capability s
 	return true, nil
 }
 
-// OwnerReadonlyApproval returns the time of an effective owner decision made after the read-only dispatch.
-// Product policy treats that recorded owner engagement as approval for the supervisor's explicit writable
-// continuation. Scoped execution decisions are usable only through the matching scope and target check,
-// and an explicit non-grant choice on an execution-offer decision card (ExecutionOfferDenied) clears any
-// earlier unscoped engagement so same-machine fallback requires a fresh owner approval.
-func OwnerReadonlyApproval(rows []db.TodoDecisionRow, readonlyAt time.Time) (time.Time, bool) {
+type decisionCardBatchKey struct {
+	machine string
+	session string
+	cardID  string
+}
+
+type readonlyDecisionBatch struct {
+	orderAt    time.Time
+	denied     bool
+	approvedAt time.Time
+}
+
+func decisionCardBatchKeyOf(row db.TodoDecisionRow) (decisionCardBatchKey, bool) {
+	if row.Source != db.DecisionCard {
+		return decisionCardBatchKey{}, false
+	}
+	cardID := cmp.Or(strings.TrimSpace(row.AskID), strings.TrimSpace(row.SourceMessage))
+	if cardID == "" {
+		return decisionCardBatchKey{}, false
+	}
+	return decisionCardBatchKey{
+		machine: strings.TrimSpace(row.SourceMachine),
+		session: strings.TrimSpace(row.SourceSession),
+		cardID:  cardID,
+	}, true
+}
+
+// ownerReadonlyDecisionState evaluates effective owner decisions after readonlyAt, aggregating
+// multi-question answers from the same card submission (same DecisionCard interaction/ask round)
+// into one batch so an ordinary answer on the same card cannot clear an explicit execution-offer
+// denial regardless of question order.
+func ownerReadonlyDecisionState(rows []db.TodoDecisionRow, readonlyAt time.Time) (time.Time, bool) {
 	if readonlyAt.IsZero() {
 		return time.Time{}, false
 	}
-	var approvedAt time.Time
+	batches := make([]readonlyDecisionBatch, 0, len(rows))
+	var byCard map[decisionCardBatchKey]int
 	for _, row := range rows {
 		if row.SupersededBy != "" || !row.CreatedAt.UTC().After(readonlyAt) {
 			continue
 		}
+		var b *readonlyDecisionBatch
+		if key, grouped := decisionCardBatchKeyOf(row); grouped {
+			if byCard == nil {
+				byCard = make(map[decisionCardBatchKey]int)
+			}
+			if idx, ok := byCard[key]; ok {
+				b = &batches[idx]
+				if row.CreatedAt.After(b.orderAt) {
+					b.orderAt = row.CreatedAt
+				}
+			} else {
+				byCard[key] = len(batches)
+				batches = append(batches, readonlyDecisionBatch{orderAt: row.CreatedAt})
+				b = &batches[len(batches)-1]
+			}
+		} else {
+			batches = append(batches, readonlyDecisionBatch{orderAt: row.CreatedAt})
+			b = &batches[len(batches)-1]
+		}
 		if row.ExecutionOfferDenied {
-			approvedAt = time.Time{}
+			b.denied = true
 			continue
 		}
 		if row.ExecutionMode != "" || row.GrantsExecute {
@@ -60,10 +108,42 @@ func OwnerReadonlyApproval(rows []db.TodoDecisionRow, readonlyAt time.Time) (tim
 		}
 		switch row.Source {
 		case db.DecisionManual, db.DecisionCard, db.DecisionThread:
-			if approvedAt.IsZero() || row.CreatedAt.After(approvedAt) {
-				approvedAt = row.CreatedAt
+			if b.approvedAt.IsZero() || row.CreatedAt.After(b.approvedAt) {
+				b.approvedAt = row.CreatedAt
 			}
 		}
+	}
+	slices.SortStableFunc(batches, func(a, b readonlyDecisionBatch) int {
+		return a.orderAt.Compare(b.orderAt)
+	})
+	var approvedAt time.Time
+	declined := false
+	for _, b := range batches {
+		if b.denied {
+			approvedAt = time.Time{}
+			declined = true
+			continue
+		}
+		if !b.approvedAt.IsZero() {
+			if approvedAt.IsZero() || b.approvedAt.After(approvedAt) {
+				approvedAt = b.approvedAt
+			}
+			declined = false
+		}
+	}
+	return approvedAt, declined
+}
+
+// OwnerReadonlyApproval returns the time of an effective owner decision made after the read-only dispatch.
+// Product policy treats that recorded owner engagement as approval for the supervisor's explicit writable
+// continuation. Scoped execution decisions are usable only through the matching scope and target check,
+// and an explicit non-grant choice on an execution-offer decision card (ExecutionOfferDenied) clears any
+// earlier unscoped engagement (including ordinary answers submitted on the same multi-question card) so
+// same-machine fallback requires a fresh owner approval.
+func OwnerReadonlyApproval(rows []db.TodoDecisionRow, readonlyAt time.Time) (time.Time, bool) {
+	approvedAt, declined := ownerReadonlyDecisionState(rows, readonlyAt)
+	if declined {
+		return time.Time{}, false
 	}
 	return approvedAt, !approvedAt.IsZero()
 }
@@ -71,26 +151,7 @@ func OwnerReadonlyApproval(rows []db.TodoDecisionRow, readonlyAt time.Time) (tim
 // OwnerReadonlyDeclined reports whether the owner's latest effective decision after readonlyAt
 // explicitly declined an execution-offer decision card without a subsequent owner approval.
 func OwnerReadonlyDeclined(rows []db.TodoDecisionRow, readonlyAt time.Time) bool {
-	if readonlyAt.IsZero() {
-		return false
-	}
-	declined := false
-	for _, row := range rows {
-		if row.SupersededBy != "" || !row.CreatedAt.UTC().After(readonlyAt) {
-			continue
-		}
-		if row.ExecutionOfferDenied {
-			declined = true
-			continue
-		}
-		if row.ExecutionMode != "" || row.GrantsExecute {
-			continue
-		}
-		switch row.Source {
-		case db.DecisionManual, db.DecisionCard, db.DecisionThread:
-			declined = false
-		}
-	}
+	_, declined := ownerReadonlyDecisionState(rows, readonlyAt)
 	return declined
 }
 
