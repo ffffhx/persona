@@ -117,22 +117,35 @@ func (b Binding) held(at time.Time) bool {
 	return !at.IsZero() && !at.Before(b.LinkedAt) && (b.ReleasedAt.IsZero() || !at.After(b.ReleasedAt))
 }
 
+// heldInOrder reports whether the task held b's session at each of the moments, given in the order their items were
+// written: none without a time, and none earlier than the one before it.
+func (b Binding) heldInOrder(moments ...time.Time) bool {
+	for i, at := range moments {
+		if !b.held(at) || i > 0 && at.Before(moments[i-1]) {
+			return false
+		}
+	}
+	return true
+}
+
 // handIns reads the full reports handed in for task todoID from a page of b's session, oldest item first. replies
 // names each report message by its place in items, with the receipt it answers. A hand-in names a message only when
 // all of it is one turn of the task's hold on the session: the Agent's call, the hub's receipt for it, the Agent's
 // last message after that receipt, and the end the runtime wrote (a turn_duration item), with nothing that ends or
-// begins a turn in between.
+// begins a turn in between. Each of the four has a time, in that order, inside the hold (heldInOrder).
 //
 // unplaced holds the times of every hand-in that names no message: a call the hub gave no receipt for (it failed, or
 // the hub is older than the field), a call still waiting for its answer when its turn ended or another prompt, wake
 // or notice began one (an answer that arrives after that belongs to no turn and is not read), a receipt with no
-// message after it, a call or receipt from outside the hold, and a turn that was stopped, is still going, or has no
-// end the runtime wrote.
+// message after it, a call, receipt, message or turn end from outside the hold or with no time, and a turn that was
+// stopped, is still going, or has no end the runtime wrote. The message such a hand-in would have named counts with
+// its own time, so an older report is never taken for the task's latest in its place.
 func (b Binding) handIns(todoID string, items []proto.Item) (replies map[int]string, unplaced []time.Time) {
 	replies = map[int]string{}
 	calls := map[string]reportCall{} // the turn's reports the hub has not answered, by their tool use
 	var (
 		receipt string    // the newest receipt in the turn being read
+		called  time.Time // when the Agent made the call it answers
 		since   time.Time // when the hub gave it
 		reply   = -1      // the Agent's last message after it
 	)
@@ -145,6 +158,9 @@ func (b Binding) handIns(todoID string, items []proto.Item) (replies map[int]str
 		clear(calls)
 		if receipt != "" {
 			unplaced = append(unplaced, since)
+			if reply >= 0 {
+				unplaced = append(unplaced, items[reply].TS)
+			}
 		}
 		receipt, reply = "", -1
 	}
@@ -169,7 +185,7 @@ func (b Binding) handIns(todoID string, items []proto.Item) (replies map[int]str
 				if receipt != "" {
 					unplaced = append(unplaced, since) // an earlier receipt of the turn has no message of its own
 				}
-				receipt, since, reply = r, it.TS, -1
+				receipt, called, since, reply = r, c.at, it.TS, -1
 			case r != "" || c.declared:
 				unplaced = append(unplaced, c.at, it.TS)
 			}
@@ -178,10 +194,10 @@ func (b Binding) handIns(todoID string, items []proto.Item) (replies map[int]str
 				reply = i
 			}
 		case it.Kind == turnEndKind:
-			if receipt != "" && reply >= 0 {
+			if receipt != "" && reply >= 0 && b.heldInOrder(called, since, items[reply].TS, it.TS) {
 				replies[reply], receipt, reply = receipt, "", -1
 			}
-			leave()
+			leave() // an end with no time, or one written after the task let the session go, ends no hand-in
 		case it.Kind == proto.KindNotice && it.Text == transcript.InterruptedNotice,
 			it.Wake || it.Injected != nil || it.Task != nil || it.Role == "user" && it.ToolUseID == "":
 			leave() // the turn was stopped, or another one began

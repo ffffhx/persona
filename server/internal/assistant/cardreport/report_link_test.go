@@ -345,9 +345,10 @@ func (s *script) report(id string, input map[string]any, answer string, failed b
 	s.answer(id, chunks(answer), failed)
 }
 
-// end is the line the runtime writes when a turn is over.
+// end is the line the runtime writes when a turn is over. It names the line before it as its parent: the transcript
+// reader takes a turn end without one for no end at all.
 func (s *script) end() {
-	s.line(map[string]any{"type": "system", "subtype": "turn_duration", "durationMs": 1000})
+	s.line(map[string]any{"type": "system", "subtype": "turn_duration", "durationMs": 1000, "parentUuid": "line-" + strconv.Itoa(len(s.lines))})
 }
 
 // page is what a node answers session.items with for the transcript: the transcript reader's page of the newest
@@ -666,19 +667,71 @@ func TestLatestFinalReportDoesNotGuessAHandIn(t *testing.T) {
 	}
 }
 
-// The Agent's call, the hub's receipt and the report are one hand-in only inside the task's hold on the session: a
-// task that took the session after the receipt, or let it go before the report, has no report there.
+// The Agent's call, the hub's receipt, the report and the end of its turn are one hand-in only when each has a time
+// inside the task's hold on the session: a task that took the session after the receipt, or let it go before the
+// report or before the runtime ended the turn, has no report there, and neither has a turn whose end carries no time.
+// With an older report in the session the card links nothing rather than that one. A report known by its block needs
+// no turn end, as before.
 func TestLatestFinalReportKeepsAHandInWithinTheHold(t *testing.T) {
+	latest := func(page Page, own Binding) (FinalReport, bool) {
+		return LatestFinalReport(context.Background(), handInTodo, "", []Binding{own}, func(context.Context, Binding) (Page, bool) { return page, true })
+	}
+	// The first turn: the call is written at minute 2, the receipt at 3, the report at 4 and the turn's end at 5.
 	page := handedIn(t).page()
-	between := at(3).Add(30 * time.Second) // the receipt is written at minute 3, the report at minute 4
 	for name, own := range map[string]Binding{
-		"linked after the receipt":   {Machine: "mac", Session: "s1", LinkedAt: between},
-		"released before the report": {Machine: "mac", Session: "s1", LinkedAt: at(0), ReleasedAt: between},
+		"linked after the receipt":                 {Machine: "mac", Session: "s1", LinkedAt: at(3).Add(30 * time.Second)},
+		"released before the report":               {Machine: "mac", Session: "s1", LinkedAt: at(0), ReleasedAt: at(3).Add(30 * time.Second)},
+		"released before the runtime ended a turn": {Machine: "mac", Session: "s1", LinkedAt: at(0), ReleasedAt: at(4).Add(30 * time.Second)},
 	} {
-		read := func(context.Context, Binding) (Page, bool) { return page, true }
-		if got, ok := LatestFinalReport(context.Background(), handInTodo, "", []Binding{own}, read); ok {
+		if got, ok := latest(page, own); ok {
 			t.Errorf("%s: report %+v, want none", name, got)
 		}
+	}
+
+	// A newer hand-in after the one the first turn placed: call at minute 12, receipt at 13, report at 14, end at 15.
+	const second = "## Picnic checklist: second pass\n\nThe paperwork group now lists the park permit."
+	s := handedIn(t)
+	s.prompt("Add the park permit.")
+	s.report("toolu_3", fullDone, WithReceipt(handInAnswer, handInTodo, nextReceipt), false)
+	s.say(second)
+	s.end()
+	whole := s.page()
+	if got, ok := latest(whole, handInOwn[0]); !ok || got.ItemID != itemOf(whole, second) || !got.At.Equal(at(14)) {
+		t.Fatalf("report %+v (ok %v), want the newer report written at minute 14", got, ok)
+	}
+	untimed := Page{Items: slices.Clone(whole.Items), HasMore: whole.HasMore}
+	ends := 0
+	for i := range untimed.Items {
+		if it := &untimed.Items[i]; it.Kind == turnEndKind && it.TS.Equal(at(15)) {
+			it.TS = time.Time{}
+			ends++
+		}
+	}
+	if ends != 1 {
+		t.Fatalf("%d turn ends at minute 15 in %+v, want the newer turn's", ends, whole.Items)
+	}
+	for name, tc := range map[string]struct {
+		page Page
+		own  Binding
+	}{
+		"the newer report released before the runtime ended its turn": {whole, Binding{Machine: "mac", Session: "s1", LinkedAt: at(0), ReleasedAt: at(14).Add(30 * time.Second)}},
+		"the newer turn's end without a time":                         {untimed, handInOwn[0]},
+	} {
+		if got, ok := latest(tc.page, tc.own); ok {
+			t.Errorf("%s: report %+v, want none, not the older report either", name, got)
+		}
+	}
+
+	// The block names its message by itself: the same release, between the report and its turn's end, keeps the link.
+	marked := &script{t: t}
+	marked.prompt("Tidy the picnic checklist and report back.")
+	marked.report("toolu_1", plainDone, handInAnswer, false)
+	marked.say(handInBody + "\n\n" + workReport)
+	marked.end()
+	block := marked.page()
+	released := Binding{Machine: "mac", Session: "s1", LinkedAt: at(0), ReleasedAt: at(4).Add(30 * time.Second)}
+	if got, ok := latest(block, released); !ok || got.ItemID != itemOf(block, handInBody+"\n\n"+workReport) || got.Receipt != "" {
+		t.Errorf("report %+v (ok %v), want the message that carries the block", got, ok)
 	}
 }
 

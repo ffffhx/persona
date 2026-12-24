@@ -78,8 +78,10 @@ func (w *handInTranscript) answer(id, text string) {
 	w.message("user", []map[string]any{{"type": "tool_result", "tool_use_id": id, "content": []map[string]any{{"type": "text", "text": text}}}})
 }
 
+// end is the line the runtime writes when a turn is over, naming the line before it as its parent (the transcript
+// reader takes a turn end without one for no end at all).
 func (w *handInTranscript) end() {
-	w.line(map[string]any{"type": "system", "subtype": "turn_duration", "durationMs": 1000})
+	w.line(map[string]any{"type": "system", "subtype": "turn_duration", "durationMs": 1000, "parentUuid": "line-" + strconv.Itoa(len(w.lines))})
 }
 
 // serve has the hub answer session.items with the transcript so far, and gives the id its reader gave the Agent's
