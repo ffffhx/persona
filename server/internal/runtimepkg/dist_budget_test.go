@@ -803,7 +803,11 @@ func TestDistBudget(t *testing.T) {
 	// verified OAuth credential stamps with monotonic flight supersession (`integrations/antigravity/lib/runtime.js`)
 	// adds 737 B packed (554,718 B -> 555,455 B, exact measured size).
 	// The Antigravity MCP receipt watcher fallback brings the measured packed size to 555,591 B on Linux (Go 1.27.1).
-	const budget = 555_591
+	// Main Assistant Delegation Harness (Layers 1 & 2: PreToolUse hard block on local shell/write tools, per-turn
+	// step/duration circuit breaker with SKILL.md/MCP exemptions, multi-profile plugin install, and main-session
+	// registry in `integrations/antigravity/{delegation-harness.mjs,{src,lib}/delegation-harness{,-policy}.js,companion.mjs,lib/{compat,runtime}.js}`)
+	// adds 6,007 B packed (555,591 B -> 561,598 B, exact measured size).
+	const budget = 561_598
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

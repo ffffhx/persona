@@ -467,6 +467,9 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	if restartCache {
 		turn["restart_worker"] = true
 	}
+	if isAgy {
+		n.applyRuntimeDelegationHarness(turn, main)
+	}
 	if main && isAgy {
 		writeboundary.ApplyRuntimeProfile(turn, writeProfile, h.supportsWriteProfiles())
 	}
@@ -508,6 +511,9 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	}
 	if startedNew {
 		startParams := map[string]any{"cwd": cwd, "assistant": true}
+		if isAgy {
+			n.applyRuntimeDelegationHarness(startParams, main)
+		}
 		if main && isAgy {
 			writeboundary.ApplyRuntimeProfile(startParams, writeProfile, h.supportsWriteProfiles())
 		}
