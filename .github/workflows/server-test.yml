@@ -1,4 +1,7 @@
 name: Server CI
+# VERIFICATION ONLY (this branch is never merged): a targeted run says so in the run list, so it is not read as a Server
+# CI result. Every other run keeps the default name (an empty run-name is the default).
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.targeted == true && 'VERIFICATION ONLY, not a Server CI result - targeted owner-card tests' || '' }}
 on:
   workflow_call:
     inputs:
@@ -12,9 +15,10 @@ on:
         description: 'Run the test shards; false runs only the build shard and the core-only install from packages'
         type: boolean
         default: true
-      # VERIFICATION ONLY, never part of a pull request: see the targeted job below.
+      # VERIFICATION ONLY, never part of a pull request: see the targeted job below. Only a direct dispatch has this
+      # input; a caller (workflow_call) cannot set it.
       targeted:
-        description: 'Verification only: also run the three owner-card tests of the assistant root package by name'
+        description: 'Verification only: run ONLY the targeted job (the named owner-card tests), no shard; refused unless dispatched in a fork, on verify/owner-cards-agent-report, with tests left on'
         type: boolean
         default: false
 permissions:
@@ -27,7 +31,8 @@ concurrency:
 jobs:
   server:
     name: Server ${{ matrix.shard }}
-    if: inputs.tests
+    # VERIFICATION ONLY: a targeted dispatch runs none of the shards. Without it this is `inputs.tests`, as before.
+    if: ${{ inputs.tests && !(github.event_name == 'workflow_dispatch' && inputs.targeted == true) }}
     runs-on: ubuntu-latest
     # managers and core-managers were cancelled at 20 minutes in every run, so how long they take was never measured;
     # 60, as the compile-only job (#28119).
@@ -135,16 +140,30 @@ jobs:
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
   # VERIFICATION ONLY, never part of a pull request. The hosted managers shards hit go test's 10-minute limit before
-  # they reach decision_test.go, so this job runs the three owner-card tests by name, in the tag group that holds them,
-  # against the same Postgres fixture. It adds a job and an input; the jobs above and below are unchanged. A test that
-  # is missing, skipped or not reported as passed fails the job, so a filter that matches nothing cannot pass. It also
-  # runs the report selection's regression tests in assistant/cardreport the same way.
+  # they reach decision_test.go, so this job runs the owner-card tests named below, and nothing else, against the same
+  # Postgres fixture: `go test -run` with an anchored list per package, so no other test of those packages runs. A named
+  # test that is not declared in its file, is skipped or does not report a pass fails the job, as does a failing run,
+  # so a filter that matches nothing cannot pass.
+  #
+  # It runs only when all of these hold; then no shard job runs (their `if` above and below):
+  #   - a direct workflow_dispatch with `targeted` on (a caller cannot set it);
+  #   - in a fork (github.event.repository.fork), on the branch verify/owner-cards-agent-report;
+  #   - `tests` left on, so the run is in the test group and never in the compile-only (-build) group.
+  # A targeted dispatch that misses one of them runs `targeted-refused` instead, which fails: it neither falls back to
+  # the shards nor ends green. The job restores and saves no cache and uploads nothing, so it leaves no result a
+  # release or a merge reads. Its own concurrency group never cancels; the workflow's group above is unchanged (the
+  # concurrency test pins it), so a second Server CI dispatch on this same branch still replaces the first.
   targeted:
-    name: Server targeted owner-card tests
-    if: inputs.targeted
+    name: Server targeted owner-card tests (verification only)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.targeted == true && inputs.tests && github.event.repository.fork == true && github.ref_type == 'branch' && github.ref_name == 'verify/owner-cards-agent-report' }}
+    concurrency:
+      group: verify-targeted-server-${{ github.repository }}-${{ github.ref_name }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
+      - name: Say what this run is
+        run: echo 'VERIFICATION ONLY - the named owner-card tests; not a Server CI result, no shard ran.' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -255,13 +274,32 @@ jobs:
             TestBoardRowsAndBriefAskKeepLongDecisionSummaryCompactSingleLine
           [ "$failed" -eq 0 ]
 
+  # VERIFICATION ONLY. A targeted dispatch outside the conditions of the targeted job: fail in seconds and say why,
+  # instead of running the shards (more runner time than was asked for) or ending green with nothing run.
+  targeted-refused:
+    name: Server targeted run refused (verification only)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.targeted == true && !(inputs.tests && github.event.repository.fork == true && github.ref_type == 'branch' && github.ref_name == 'verify/owner-cards-agent-report') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Refuse
+        env:
+          IS_FORK: ${{ github.event.repository.fork }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          TESTS: ${{ inputs.tests }}
+        run: |
+          echo "::error::targeted runs only in a fork (fork=$IS_FORK), on the branch verify/owner-cards-agent-report ($REF_TYPE $REF_NAME), with tests on (tests=$TESTS). Nothing was run."
+          exit 1
+
   # CI's routine dispatch passes tests: false (ci.yml's server_tests): the server's compile checks still run every time
   # (the build shard: Windows build and vet, the build-tags programs, a build without each module, the core-only hub
   # smoke and the sample extensions) with the core-only install from packages, and no test shard. The test shards run
   # on a direct dispatch of this workflow (tests defaults to true) or with ci.yml's server_tests.
   build:
     name: Server ${{ matrix.shard }} (no tests)
-    if: ${{ !inputs.tests }}
+    # VERIFICATION ONLY: a targeted dispatch runs no compile-only shard either. Without it this is `!inputs.tests`.
+    if: ${{ !inputs.tests && !(github.event_name == 'workflow_dispatch' && inputs.targeted == true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:

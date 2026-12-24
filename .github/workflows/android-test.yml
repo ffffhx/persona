@@ -1,4 +1,7 @@
 name: Android CI
+# VERIFICATION ONLY (this branch is never merged): a targeted run says so in the run list, so it is not read as an
+# Android CI result. Every other run keeps the default name (an empty run-name is the default).
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.targeted == true && 'VERIFICATION ONLY, not an Android CI result - targeted latest-report tests' || '' }}
 on:
   workflow_call:
     inputs:
@@ -17,9 +20,10 @@ on:
         required: false
         type: string
         default: ''
-      # VERIFICATION ONLY, never part of a pull request: see the targeted job below.
+      # VERIFICATION ONLY, never part of a pull request: see the targeted job below. Only a direct dispatch has this
+      # input; a caller (workflow_call) cannot set it.
       targeted:
-        description: 'Verification only: also run the two latest-report tests of the task detail formatter by name'
+        description: 'Verification only: run ONLY the targeted job (one formatter test class, two tests required), no lane and no result; refused unless dispatched in a fork, on verify/owner-cards-agent-report, with commit left empty'
         type: boolean
         default: false
 permissions:
@@ -30,18 +34,32 @@ concurrency:
   cancel-in-progress: true
 jobs:
   # VERIFICATION ONLY, never part of a pull request. The hosted lint-build-test-0 lane was cancelled at its time limit
-  # before it reported the agents module's unit tests, so this job runs that one test class and requires the two
-  # latest-report tests in its result file. It adds a job and an input; the jobs below are unchanged. Gradle fails a
-  # filter that matches no test, and a test that is missing, skipped or failed in the result file fails the job.
+  # before it reported the agents module's unit tests, so this job runs that module's one formatter test class and
+  # requires the two latest-report tests in its result file. Gradle selects by class: every test of the class runs and
+  # any of them failing fails the job; of the two named tests each must be declared, present in the result file, and
+  # neither failed nor skipped. Gradle fails a filter that matches no test.
+  #
+  # It runs only when all of these hold; then neither lane nor the result job runs (their `if` below):
+  #   - a direct workflow_dispatch with `targeted` on (a caller cannot set it);
+  #   - in a fork (github.event.repository.fork), on the branch verify/owner-cards-agent-report;
+  #   - `commit` left empty, so it tests the branch tip and no other commit.
+  # A targeted dispatch that misses one of them runs `targeted-refused` instead, which fails: it neither falls back to
+  # the lanes nor ends green. The job writes no cache, binds no lane receipt and publishes no exact-source result, so
+  # it leaves nothing a release reads. Its own concurrency group never cancels; the workflow's group above is unchanged
+  # (the concurrency test pins it), so a second Android CI dispatch on this same branch still replaces the first.
   targeted:
-    name: Android targeted latest-report tests
-    if: inputs.targeted
+    name: Android targeted latest-report tests (verification only)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.targeted == true && inputs.commit == '' && github.event.repository.fork == true && github.ref_type == 'branch' && github.ref_name == 'verify/owner-cards-agent-report' }}
+    concurrency:
+      group: verify-targeted-android-${{ github.repository }}-${{ github.ref_name }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
+      - name: Say what this run is
+        run: echo 'VERIFICATION ONLY - one formatter test class; not an Android CI result, no lane ran, no exact-source result.' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false
       - uses: actions/setup-java@v4
         with:
@@ -95,8 +113,28 @@ jobs:
           sys.exit(bad)
           PY
 
+  # VERIFICATION ONLY. A targeted dispatch outside the conditions of the targeted job: fail in seconds and say why,
+  # instead of running the lanes (more runner time than was asked for) or ending green with nothing run.
+  targeted-refused:
+    name: Android targeted run refused (verification only)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.targeted == true && !(inputs.commit == '' && github.event.repository.fork == true && github.ref_type == 'branch' && github.ref_name == 'verify/owner-cards-agent-report') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Refuse
+        env:
+          IS_FORK: ${{ github.event.repository.fork }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          echo "::error::targeted runs only in a fork (fork=$IS_FORK), on the branch verify/owner-cards-agent-report ($REF_TYPE $REF_NAME), with commit left empty (commit=$COMMIT). Nothing was run."
+          exit 1
+
   android:
     name: Android ${{ matrix.lane }}
+    # VERIFICATION ONLY: a targeted dispatch runs neither lane. Without it this job has no condition, as before.
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.targeted == true) }}
     runs-on: ubuntu-latest
     # Hosted lint, tests and evidence need more than 45 minutes; a lane that loses its runner has no receipt,
     # so the independent result job records that lane as unavailable instead of inferring a pass or a test failure.
@@ -214,7 +252,8 @@ jobs:
   result:
     name: Android exact-source result
     needs: android
-    if: always()
+    # VERIFICATION ONLY: a targeted dispatch publishes no exact-source result. Without it this is `always()`, as before.
+    if: ${{ always() && !(github.event_name == 'workflow_dispatch' && inputs.targeted == true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
