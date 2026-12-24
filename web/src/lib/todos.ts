@@ -1458,22 +1458,63 @@ export interface DockAgent {
  * only when that todo was made by hand, so a task the todo list has not caught up with stays out too. A child session
  * folded under one of them is no entry of its own: its parent's entry carries its state (#5120).
  */
+function parseTimestampMS(raw: string | undefined): number {
+  if (!raw) return 0;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) && ms > 0 ? ms : 0;
+}
+
+function suppressedByCancelledTask(s: Session, key: string, cancelledAgents: ReadonlyMap<string, number>): boolean {
+  const fromTodos = cancelledAgents.has(key);
+  let cancelMS = cancelledAgents.get(key) ?? 0;
+  const done = s.completed_todo;
+  const fromCompleted = Boolean(done?.cancelled);
+  if (!fromTodos && !fromCompleted) return false;
+  const closedMS = parseTimestampMS(done?.closed_at);
+  if (fromCompleted) {
+    if (!fromTodos || closedMS > cancelMS) cancelMS = closedMS;
+  } else if (done && !done.cancelled && closedMS > cancelMS) {
+    return false;
+  }
+  if (cancelMS <= 0) return true;
+  const stateSince = parseTimestampMS(s.state_since);
+  if (stateSince <= cancelMS) return true;
+  const updatedAt = parseTimestampMS(s.updated_at);
+  return updatedAt > 0 && updatedAt <= cancelMS;
+}
+
 export function dockAgents(sessions: Session[], todos: Todo[], conversation: string, main: string | undefined): DockAgent[] {
   if (!main || conversation !== main) return [];
   sessions = foldRows(sessions);
   const taskAgents = new Set<string>();
+  const cancelledTaskAgents = new Map<string, number>();
   const manual = new Set<string>();
   for (const t of todos) {
     if (!t.origin) manual.add(t.id);
     else if (!t.done_at) for (const a of t.agents ?? []) if (!a.released_at) taskAgents.add(`${a.machine_id}/${a.session_id}`);
+    if (isCancelled(t) || (Boolean(t.done_at) && reviewState(t) === "cancelled")) {
+      const cancelMS = parseTimestampMS(t.cancelled_at) || parseTimestampMS(t.done_at);
+      for (const a of t.agents ?? []) {
+        if (!a.released_at && !a.dismissed_at) {
+          const k = `${a.machine_id}/${a.session_id}`;
+          const prev = cancelledTaskAgents.get(k);
+          if (prev === undefined || cancelMS > prev) cancelledTaskAgents.set(k, cancelMS);
+        }
+      }
+    }
   }
   const out: DockAgent[] = [];
   for (const s of sessions) {
     if (s.assistant) continue;
     const state = activityOf(s);
     if (state !== "needs_you" && state !== "working") continue;
-    if (taskAgents.has(`${s.machine_id}/${s.session_id}`)) continue;
-    if (s.todo && !manual.has(s.todo.id)) continue;
+    const key = `${s.machine_id}/${s.session_id}`;
+    if (taskAgents.has(key)) continue;
+    if (s.todo) {
+      if (!manual.has(s.todo.id)) continue;
+    } else if (suppressedByCancelledTask(s, key, cancelledTaskAgents)) {
+      continue;
+    }
     out.push({ session: s, state });
   }
   return out.sort(

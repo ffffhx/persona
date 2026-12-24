@@ -59,6 +59,17 @@ describe("a conversation's tray", () => {
     expect(got.running).toBe(1);
   });
 
+  it("preserves the hub's authoritative Progress count when a running row is outside the client's bounded session page", () => {
+    const active = task("active");
+    const own = entries({ running: [active], runningRoots: new Map([["active", "active"]]) });
+    const got = withTrayRunning(
+      own,
+      tray({ n: 2, rows: [{ key: "task:active" }, { key: "agent:mac/unpaged-manual-worker" }] as ConversationTrayEntry["rows"] }),
+    );
+    expect(got.entries.running.map((item) => item.key)).toEqual(["task:active"]);
+    expect(got.running).toBe(2);
+  });
+
   const done = (id: string, fresh: boolean): FinishedItem => {
     const todo: Todo = { id, title: id, origin: "main", created_at: at, updated_at: at, done_at: at };
     return { kind: "task", key: `task:${id}`, card: { id: `task:${id}`, todo_id: id, state: "accepted", at, updated_at: at }, todo, status: "done", fresh, at: Date.parse(at) };

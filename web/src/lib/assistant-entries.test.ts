@@ -1006,3 +1006,67 @@ describe("expired ask_user todo stays in its asking conversation's Needs you (#1
     expect(got.parked).toEqual([]);
   });
 });
+
+describe("cancelled task with lingering working agent", () => {
+  const now = "2026-12-24T12:00:00Z";
+  const yesterday = "2026-12-23T16:00:00Z";
+  const beforeCancel = "2026-12-23T15:00:00Z";
+  const afterCancel = "2026-12-24T11:55:00Z";
+
+  const activeTodo: Todo = {
+    id: "todo_active",
+    title: "Active work",
+    origin: "main",
+    created_at: now,
+    updated_at: now,
+    agents: [{ machine_id: "mac", session_id: "w-active", linked_at: now }],
+  };
+  const cancelledTodo: Todo = {
+    id: "todo_cancelled",
+    title: "Cancelled work",
+    origin: "main",
+    created_at: beforeCancel,
+    updated_at: yesterday,
+    done_at: yesterday,
+    cancelled_at: yesterday,
+    done_by: "cancelled",
+    agents: [{ machine_id: "mac", session_id: "w-zombie", linked_at: beforeCancel }],
+  };
+
+  it("keeps In progress to the 1 active task and excludes the cancelled task's hanging agent", () => {
+    const sessions: Session[] = [
+      { machine_id: "mac", session_id: "w-active", title: "Active", cwd: "/tmp/a", state: "working", status: "working", updated_at: now, state_since: now, todo: { id: "todo_active", title: "Active work" } },
+      { machine_id: "mac", session_id: "w-zombie", title: "Zombie", cwd: "/tmp/b", state: "working", status: "working", background_working: true, updated_at: yesterday, state_since: beforeCancel, completed_todo: { id: "todo_cancelled", title: "Cancelled work", cancelled: true, closed_at: yesterday } },
+    ];
+    const got = assistantEntries({
+      conversation: "main",
+      main: "main",
+      todos: [activeTodo, cancelledTodo],
+      sessions,
+      interactions: [],
+      plans: {},
+      feed: [],
+      now: Date.parse(now),
+    });
+    expect(got.running.map((item) => item.key)).toEqual(["task:todo_active"]);
+    expect(got.needsYou).toEqual([]);
+  });
+
+  it("keeps a fresh manual turn started after cancellation visible in In progress", () => {
+    const sessions: Session[] = [
+      { machine_id: "mac", session_id: "w-active", title: "Active", cwd: "/tmp/a", state: "working", status: "working", updated_at: now, state_since: now, todo: { id: "todo_active", title: "Active work" } },
+      { machine_id: "mac", session_id: "w-zombie", title: "Manual follow-up", cwd: "/tmp/b", state: "working", status: "working", updated_at: afterCancel, state_since: afterCancel, completed_todo: { id: "todo_cancelled", title: "Cancelled work", cancelled: true, closed_at: yesterday } },
+    ];
+    const got = assistantEntries({
+      conversation: "main",
+      main: "main",
+      todos: [activeTodo, cancelledTodo],
+      sessions,
+      interactions: [],
+      plans: {},
+      feed: [],
+      now: Date.parse(now),
+    });
+    expect(got.running.map((item) => item.key)).toEqual(["task:todo_active", "agent:mac/w-zombie"]);
+  });
+});

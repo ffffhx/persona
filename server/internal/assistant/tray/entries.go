@@ -354,14 +354,65 @@ type dockRow struct {
 	state   string
 }
 
+// cancelledForDock says a to-do was cancelled (including legacy supervision-only closed cancellations), so its
+// lingering unreleased Agents must never be surfaced as standalone manual dock Agents.
+func cancelledForDock(t *todo) bool {
+	return cancelled(t) || (!t.DoneAt.IsZero() && reviewState(t) == reviewCancelled)
+}
+
+// cancelledAtMS returns when a cancelled to-do ended (CancelledAt when set, else DoneAt), in Unix ms (0 when unknown).
+func cancelledAtMS(t *todo) int64 {
+	if at := ms(t.CancelledAt); at > 0 {
+		return at
+	}
+	return ms(t.DoneAt)
+}
+
+// suppressedByCancelledTask reports whether a session without an active Todo is lingering work from a cancelled task
+// rather than a fresh manual turn started strictly after cancellation. Requiring both StateSince > cancelAt and
+// (when present) UpdatedAt > cancelAt preserves genuine post-cancellation manual turns (even on sessions whose
+// CompletedTodo still carries Cancelled: true) while filtering both pre-cancel stuck turns and Hub-restart StateSince
+// resets whose session UpdatedAt predates cancellation.
+func (b *book) suppressedByCancelledTask(s *proto.Session, key agentKey, cancelledAgents map[agentKey]int64) bool {
+	cancelMS, fromTodos := cancelledAgents[key]
+	done := s.CompletedTodo()
+	fromCompleted := done != nil && done.Cancelled
+	if !fromTodos && !fromCompleted {
+		return false
+	}
+	if fromCompleted {
+		if closedMS := ms(done.ClosedAt); !fromTodos || closedMS > cancelMS {
+			cancelMS = closedMS
+		}
+	} else if done != nil && !done.Cancelled && ms(done.ClosedAt) > cancelMS {
+		return false
+	}
+	if cancelMS <= 0 {
+		return true
+	}
+	if b.trackUpdatedAt {
+		if b.updatedAtSensitive == nil {
+			b.updatedAtSensitive = map[agentKey]bool{}
+		}
+		b.updatedAtSensitive[key] = true
+	}
+	stateSince := ms(s.StateSince)
+	if stateSince <= cancelMS {
+		return true
+	}
+	updatedAt := ms(s.UpdatedAt)
+	return updatedAt > 0 && updatedAt <= cancelMS
+}
+
 // dockAgents are the Agents going on that no task stands for, in the main conversation only: asking first, then the
 // newest in its state (lib/todos.ts dockAgents).
-func (b *book) dockAgents(sessions []*proto.Session, todos []*todo, manual map[string]bool, taskAgents map[agentKey]bool, conversation, main string) []dockRow {
+func (b *book) dockAgents(sessions []*proto.Session, todos []*todo, manual map[string]bool, taskAgents map[agentKey]bool, cancelledAgents map[agentKey]int64, conversation, main string) []dockRow {
 	if main == "" || conversation != main {
 		return nil
 	}
-	if manual == nil || taskAgents == nil {
+	if manual == nil || taskAgents == nil || cancelledAgents == nil {
 		taskAgents = map[agentKey]bool{}
+		cancelledAgents = map[agentKey]int64{}
 		manual = map[string]bool{}
 		for _, t := range todos {
 			if t.Origin == "" {
@@ -373,6 +424,17 @@ func (b *book) dockAgents(sessions []*proto.Session, todos []*todo, manual map[s
 					}
 				}
 			}
+			if cancelledForDock(t) {
+				at := cancelledAtMS(t)
+				for _, a := range t.Agents {
+					if a.ReleasedAt.IsZero() && a.DismissedAt.IsZero() {
+						k := agentKey{string(a.MachineID), string(a.SessionID)}
+						if prev, ok := cancelledAgents[k]; !ok || at > prev {
+							cancelledAgents[k] = at
+						}
+					}
+				}
+			}
 		}
 	}
 	var out []dockRow
@@ -381,10 +443,15 @@ func (b *book) dockAgents(sessions []*proto.Session, todos []*todo, manual map[s
 		if s.Assistant || (shown.state != stateNeedsYou && shown.state != stateWorking) {
 			continue
 		}
-		if taskAgents[agentKey{s.MachineID, s.SessionID}] {
+		key := agentKey{s.MachineID, s.SessionID}
+		if taskAgents[key] {
 			continue
 		}
-		if s.Todo != nil && !manual[s.Todo.ID] {
+		if s.Todo != nil {
+			if !manual[s.Todo.ID] {
+				continue
+			}
+		} else if b.suppressedByCancelledTask(s, key, cancelledAgents) {
 			continue
 		}
 		out = append(out, dockRow{session: s, state: shown.state})
@@ -749,10 +816,11 @@ func (b *book) splitAnalysis(in *assistantwire.TrayInput, loc *time.Location, an
 	var agentsAsking, agentsRunning []*row
 	var manualIDs map[string]bool
 	var taskAgents map[agentKey]bool
+	var cancelledAgents map[agentKey]int64
 	if indexed {
-		manualIDs, taskAgents = analysis.manualIDs, analysis.taskAgents
+		manualIDs, taskAgents, cancelledAgents = analysis.manualIDs, analysis.taskAgents, analysis.cancelledAgents
 	}
-	for _, dock := range b.dockAgents(b.list, todos, manualIDs, taskAgents, conversation, main) {
+	for _, dock := range b.dockAgents(b.list, todos, manualIDs, taskAgents, cancelledAgents, conversation, main) {
 		s := dock.session
 		ak := agentKey{s.MachineID, s.SessionID}
 		if folded[ak] || s.SessionID == backgroundSupervisor {

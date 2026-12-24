@@ -250,8 +250,9 @@ func TestRuntimeSummaryListRowOfAnUnfinishedTurn(t *testing.T) {
 }
 
 func TestRuntimeSummaryKeepsCompletedTodoOwnershipSeparate(t *testing.T) {
+	closedAt := time.Date(2026, 12, 23, 16, 0, 0, 0, time.UTC)
 	session := proto.Session{MachineID: "box", SessionID: "history"}
-	session.SetCompletedTodo(&proto.TodoRef{ID: "done", Title: strings.Repeat("x", 400)})
+	session.SetCompletedTodo(&proto.TodoRef{ID: "done", Title: strings.Repeat("x", 400), Cancelled: true, ClosedAt: closedAt})
 	raw, err := json.Marshal(RuntimeSummary(session))
 	if err != nil {
 		t.Fatal(err)
@@ -260,7 +261,8 @@ func TestRuntimeSummaryKeepsCompletedTodoOwnershipSeparate(t *testing.T) {
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Todo != nil || got.CompletedTodo() == nil || got.CompletedTodo().ID != "done" || len(got.CompletedTodo().Title) > 256 {
+	if got.Todo != nil || got.CompletedTodo() == nil || got.CompletedTodo().ID != "done" ||
+		!got.CompletedTodo().Cancelled || !got.CompletedTodo().ClosedAt.Equal(closedAt) || len(got.CompletedTodo().Title) > 256 {
 		t.Fatalf("compact ownership: %+v", got)
 	}
 }

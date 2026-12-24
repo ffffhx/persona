@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // The shared cases (spec/fixtures/entries/README.md): the web, Android and Apple replay cases.json; the web and this
@@ -162,5 +163,132 @@ func TestLocaleCompareIsTheWebsOrder(t *testing.T) {
 				t.Errorf("localeCompare(%q, %q) = %d, want %d", ordered[i], ordered[j], got, sign(int64(i-j)))
 			}
 		}
+	}
+}
+
+// TestCancelledTaskLingeringWorkingAgentExcludedFromProgress guards against cancelled tasks' lingering working Agents
+// leaking into dockAgents and inflating the Progress badge count, while keeping fresh manual turns started strictly
+// after cancellation visible.
+func TestCancelledTaskLingeringWorkingAgentExcludedFromProgress(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	yesterday := now.Add(-20 * time.Hour)
+	beforeCancel := yesterday.Add(-time.Hour)
+	afterCancel := now.Add(-5 * time.Minute)
+
+	agedCancelled := proto.Session{
+		MachineID: "mac", SessionID: "w-aged-cancelled", Title: "Old cancelled worker",
+		State: stateWorking, Status: "working", BackgroundWorking: true, UpdatedAt: beforeCancel, StateSince: beforeCancel,
+	}
+	agedCancelled.SetCompletedTodo(&proto.TodoRef{ID: "t-pruned", Title: "Pruned cancelled task", Cancelled: true, ClosedAt: yesterday})
+
+	// Hub restarted after cancellation, resetting volatile StateSince to afterCancel while session UpdatedAt stayed pre-cancel.
+	restartedZombie := proto.Session{
+		MachineID: "mac", SessionID: "w-restarted-zombie", Title: "Hub-restarted zombie",
+		State: stateWorking, Status: "working", BackgroundWorking: true, UpdatedAt: beforeCancel, StateSince: afterCancel,
+	}
+	restartedZombie.SetCompletedTodo(&proto.TodoRef{ID: "t-cancelled", Title: "Cancelled task", Cancelled: true, ClosedAt: yesterday})
+
+	reboundManual := proto.Session{
+		MachineID: "mac", SessionID: "w-rebound", Title: "Rebound worker",
+		State: stateWorking, Status: "working", UpdatedAt: now, StateSince: now,
+		Todo: &proto.TodoRef{ID: "t-manual", Title: "Manual follow-up"},
+	}
+
+	// Owner later sent a fresh manual turn directly to a session whose prior task was cancelled (todo still in list).
+	freshManualInList := proto.Session{
+		MachineID: "mac", SessionID: "w-fresh-manual", Title: "Fresh manual turn on cancelled session",
+		State: stateWorking, Status: "working", UpdatedAt: afterCancel, StateSince: afterCancel,
+	}
+	freshManualInList.SetCompletedTodo(&proto.TodoRef{ID: "t-cancelled-manual", Title: "Cancelled task", Cancelled: true, ClosedAt: yesterday})
+
+	// Owner later sent a fresh manual turn directly to a pruned cancelled-task session (only CompletedTodo present).
+	freshManualPruned := proto.Session{
+		MachineID: "mac", SessionID: "w-fresh-pruned", Title: "Fresh manual turn on pruned cancelled session",
+		State: stateWorking, Status: "working", UpdatedAt: afterCancel, StateSince: afterCancel,
+	}
+	freshManualPruned.SetCompletedTodo(&proto.TodoRef{ID: "t-pruned-old", Title: "Old cancelled task", Cancelled: true, ClosedAt: yesterday})
+
+	baseInput := assistantwire.TrayInput{
+		Conversation: "main-chat",
+		Main:         "main-chat",
+		Now:          now,
+		Todos: []assistantwire.TrayTodo{
+			{
+				ID: "t-active", Title: "Active task", Origin: "main-chat", CreatedAt: now.Add(-time.Hour), UpdatedAt: now,
+				Agents: []assistantwire.TrayAgent{{MachineID: "mac", SessionID: "w-active"}},
+			},
+			{
+				ID: "t-cancelled", Title: "Cancelled task", Origin: "main-chat",
+				CreatedAt: beforeCancel, UpdatedAt: yesterday, DoneAt: yesterday, CancelledAt: yesterday, DoneBy: "cancelled",
+				Agents: []assistantwire.TrayAgent{
+					{MachineID: "mac", SessionID: "w-zombie"},
+					{MachineID: "mac", SessionID: "w-restarted-zombie"},
+				},
+			},
+			{
+				ID: "t-legacy-cancelled", Title: "Legacy review-cancelled task", Origin: "main-chat",
+				CreatedAt: beforeCancel, UpdatedAt: yesterday, DoneAt: yesterday,
+				Supervision: &assistantwire.TraySupervision{Supervisor: "main-chat", State: reviewCancelled},
+				Agents:      []assistantwire.TrayAgent{{MachineID: "mac", SessionID: "w-legacy-zombie"}},
+			},
+		},
+		Sessions: []proto.Session{
+			{MachineID: "mac", SessionID: "w-active", Title: "Active worker", State: stateWorking, Status: "working", UpdatedAt: now, StateSince: now, Todo: &proto.TodoRef{ID: "t-active", Title: "Active task"}},
+			{MachineID: "mac", SessionID: "w-zombie", Title: "Zombie worker", State: stateWorking, Status: "working", BackgroundWorking: true, UpdatedAt: now, StateSince: beforeCancel},
+			{MachineID: "mac", SessionID: "w-legacy-zombie", Title: "Legacy zombie", State: stateWorking, Status: "working", UpdatedAt: yesterday, StateSince: beforeCancel},
+			agedCancelled,
+			restartedZombie,
+		},
+	}
+
+	got := Sort(baseInput, time.UTC)
+	if got.Running == nil {
+		t.Fatal("expected running entry")
+	}
+	if got.Running.N != 1 || len(got.Running.Rows) != 1 || got.Running.Rows[0].Key != "task:t-active" {
+		t.Fatalf("cancelled task lingering agents inflated Progress: n=%d rows=%+v", got.Running.N, got.Running.Rows)
+	}
+
+	// Fresh post-cancellation manual turns (both in-list and pruned), standalone hand-opened agents, and agents
+	// actively rebound to an open manual todo must all stay visible and counted.
+	withManual := baseInput
+	withManual.Todos = append(slices.Clone(baseInput.Todos),
+		assistantwire.TrayTodo{ID: "t-manual", Title: "Manual follow-up", CreatedAt: now, UpdatedAt: now},
+		assistantwire.TrayTodo{
+			ID: "t-cancelled-rebound", Title: "Old cancelled", Origin: "main-chat",
+			CreatedAt: beforeCancel, UpdatedAt: yesterday, DoneAt: yesterday, CancelledAt: yesterday, DoneBy: "cancelled",
+			Agents: []assistantwire.TrayAgent{{MachineID: "mac", SessionID: "w-rebound"}},
+		},
+		assistantwire.TrayTodo{
+			ID: "t-cancelled-manual", Title: "Cancelled task", Origin: "main-chat",
+			CreatedAt: beforeCancel, UpdatedAt: yesterday, DoneAt: yesterday, CancelledAt: yesterday, DoneBy: "cancelled",
+			Agents: []assistantwire.TrayAgent{{MachineID: "mac", SessionID: "w-fresh-manual"}},
+		},
+	)
+	withManual.Sessions = append(slices.Clone(baseInput.Sessions),
+		proto.Session{MachineID: "mac", SessionID: "w-standalone", Title: "Manual agent", State: stateWorking, Status: "working", UpdatedAt: now, StateSince: now},
+		reboundManual,
+		freshManualInList,
+		freshManualPruned,
+	)
+	gotManual := Sort(withManual, time.UTC)
+	if gotManual.Running == nil || gotManual.Running.N != 5 {
+		t.Fatalf("expected active + standalone + rebound + 2 fresh manual turns = 5, got n=%d rows=%+v", gotManual.Running.N, gotManual.Running.Rows)
+	}
+	var countedKeys []assistantwire.ConversationTrayRowKey
+	for _, r := range gotManual.Running.Rows {
+		if !r.Uncounted {
+			countedKeys = append(countedKeys, r.Key)
+		}
+	}
+	wantCounted := []assistantwire.ConversationTrayRowKey{
+		"task:t-active",
+		"agent:mac/w-rebound",
+		"agent:mac/w-standalone",
+		"agent:mac/w-fresh-manual",
+		"agent:mac/w-fresh-pruned",
+	}
+	if !slices.Equal(countedKeys, wantCounted) {
+		t.Fatalf("counted rows = %v, want %v (all rows=%+v)", countedKeys, wantCounted, gotManual.Running.Rows)
 	}
 }
