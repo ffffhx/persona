@@ -1462,18 +1462,29 @@ export function dockAgents(sessions: Session[], todos: Todo[], conversation: str
   if (!main || conversation !== main) return [];
   sessions = foldRows(sessions);
   const taskAgents = new Set<string>();
+  const cancelledTaskAgents = new Set<string>();
   const manual = new Set<string>();
   for (const t of todos) {
     if (!t.origin) manual.add(t.id);
     else if (!t.done_at) for (const a of t.agents ?? []) if (!a.released_at) taskAgents.add(`${a.machine_id}/${a.session_id}`);
+    if (isCancelled(t) || (Boolean(t.done_at) && reviewState(t) === "cancelled")) {
+      for (const a of t.agents ?? []) {
+        if (!a.released_at && !a.dismissed_at) cancelledTaskAgents.add(`${a.machine_id}/${a.session_id}`);
+      }
+    }
   }
   const out: DockAgent[] = [];
   for (const s of sessions) {
     if (s.assistant) continue;
     const state = activityOf(s);
     if (state !== "needs_you" && state !== "working") continue;
-    if (taskAgents.has(`${s.machine_id}/${s.session_id}`)) continue;
-    if (s.todo && !manual.has(s.todo.id)) continue;
+    const key = `${s.machine_id}/${s.session_id}`;
+    if (taskAgents.has(key)) continue;
+    if (s.todo) {
+      if (!manual.has(s.todo.id)) continue;
+    } else if (cancelledTaskAgents.has(key) || s.completed_todo?.cancelled) {
+      continue;
+    }
     out.push({ session: s, state });
   }
   return out.sort(

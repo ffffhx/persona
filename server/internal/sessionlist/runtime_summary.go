@@ -151,7 +151,7 @@ func RuntimeSummary(s proto.Session) runtimeRowSummary {
 		out.Todo = &proto.TodoRef{ID: s.Todo.ID, Title: proto.BoundedListText(s.Todo.Title, 256)}
 	}
 	if done := s.CompletedTodo(); done != nil {
-		out.SetCompletedTodo(&proto.TodoRef{ID: done.ID, Title: proto.BoundedListText(done.Title, 256)})
+		out.SetCompletedTodo(&proto.TodoRef{ID: done.ID, Title: proto.BoundedListText(done.Title, 256), Cancelled: done.Cancelled})
 	}
 	if s.Plan != nil {
 		cp := *s.Plan

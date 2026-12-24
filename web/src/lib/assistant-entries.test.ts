@@ -1006,3 +1006,46 @@ describe("expired ask_user todo stays in its asking conversation's Needs you (#1
     expect(got.parked).toEqual([]);
   });
 });
+
+describe("cancelled task with lingering working agent", () => {
+  const now = "2026-12-24T12:00:00Z";
+  const yesterday = "2026-12-23T16:00:00Z";
+
+  it("keeps In progress to the 1 active task and excludes the cancelled task's hanging agent", () => {
+    const activeTodo: Todo = {
+      id: "todo_active",
+      title: "Active work",
+      origin: "main",
+      created_at: now,
+      updated_at: now,
+      agents: [{ machine_id: "mac", session_id: "w-active", linked_at: now }],
+    };
+    const cancelledTodo: Todo = {
+      id: "todo_cancelled",
+      title: "Cancelled work",
+      origin: "main",
+      created_at: yesterday,
+      updated_at: yesterday,
+      done_at: yesterday,
+      cancelled_at: yesterday,
+      done_by: "cancelled",
+      agents: [{ machine_id: "mac", session_id: "w-zombie", linked_at: yesterday }],
+    };
+    const sessions: Session[] = [
+      { machine_id: "mac", session_id: "w-active", title: "Active", cwd: "/tmp/a", state: "working", status: "working", updated_at: now, state_since: now, todo: { id: "todo_active", title: "Active work" } },
+      { machine_id: "mac", session_id: "w-zombie", title: "Zombie", cwd: "/tmp/b", state: "working", status: "working", background_working: true, updated_at: yesterday, state_since: yesterday, completed_todo: { id: "todo_cancelled", title: "Cancelled work", cancelled: true } },
+    ];
+    const got = assistantEntries({
+      conversation: "main",
+      main: "main",
+      todos: [activeTodo, cancelledTodo],
+      sessions,
+      interactions: [],
+      plans: {},
+      feed: [],
+      now: Date.parse(now),
+    });
+    expect(got.running.map((item) => item.key)).toEqual(["task:todo_active"]);
+    expect(got.needsYou).toEqual([]);
+  });
+});

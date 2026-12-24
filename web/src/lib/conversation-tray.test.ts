@@ -59,6 +59,23 @@ describe("a conversation's tray", () => {
     expect(got.running).toBe(1);
   });
 
+  it("never lets the Progress badge exceed drawn groups when hub rows include an unrendered lingering agent", () => {
+    const active = task("active");
+    const own = entries({ running: [active], runningRoots: new Map([["active", "active"]]) });
+    const got = withTrayRunning(
+      own,
+      tray({ n: 2, rows: [{ key: "task:active" }, { key: "agent:mac/zombie-from-cancelled" }] as ConversationTrayEntry["rows"] }),
+    );
+    expect(got.entries.running.map((item) => item.key)).toEqual(["task:active"]);
+    expect(got.running).toBe(1);
+    // Overflow beyond the 200-row wire cap (`more`) still preserves the hub's total count.
+    const capped = withTrayRunning(
+      own,
+      tray({ n: 5, more: 4, rows: [{ key: "task:active" }] as ConversationTrayEntry["rows"] }),
+    );
+    expect(capped.running).toBe(5);
+  });
+
   const done = (id: string, fresh: boolean): FinishedItem => {
     const todo: Todo = { id, title: id, origin: "main", created_at: at, updated_at: at, done_at: at };
     return { kind: "task", key: `task:${id}`, card: { id: `task:${id}`, todo_id: id, state: "accepted", at, updated_at: at }, todo, status: "done", fresh, at: Date.parse(at) };

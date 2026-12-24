@@ -395,6 +395,24 @@ func TestRoundStampTimeBoundariesAndUpdatedAtSensitivity(t *testing.T) {
 		}
 	})
 
+	t.Run("completed_todo_cancelled_invalidates_stamp", func(t *testing.T) {
+		todos := []assistantwire.TrayTodo{{ID: "t1", Title: "Open", Origin: "main-chat", CreatedAt: baseNow, UpdatedAt: baseNow}}
+		sess := proto.Session{
+			MachineID: "mac", SessionID: "s-worker", State: stateWorking, Status: "working",
+			UpdatedAt: baseNow, StateSince: baseNow,
+		}
+		sessions := []*proto.Session{&sess}
+		stamp, buf := makeStamp(todos, sessions, time.UTC, baseNow)
+		in := assistantwire.TrayInput{Main: "main-chat", SideFold: true, Now: baseNow, Todos: todos}
+		if ok, _ := stamp.Matches(buf, in, sessions, time.UTC); !ok {
+			t.Fatal("expected initial stamp match")
+		}
+		sess.SetCompletedTodo(&proto.TodoRef{ID: "t-old", Title: "Cancelled", Cancelled: true})
+		if ok, _ := stamp.Matches(buf, in, sessions, time.UTC); ok {
+			t.Fatal("CompletedTodo.Cancelled change must invalidate stamp")
+		}
+	})
+
 	t.Run("rollback_and_uncacheable_inputs", func(t *testing.T) {
 		todos := []assistantwire.TrayTodo{{ID: "t1", Title: "Open", Origin: "main-chat", CreatedAt: baseNow, UpdatedAt: baseNow}}
 		stamp, _ := makeStamp(todos, nil, time.UTC, baseNow)

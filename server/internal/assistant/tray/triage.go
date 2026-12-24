@@ -501,19 +501,20 @@ func bestByRoot(todos []*todo, u unionFind, qualifies func(*todo) bool) map[wire
 
 // Analysis is the conversation-independent triage and structural index of one to-do list. It is immutable once built.
 type Analysis struct {
-	superseded     map[wireids.TodoID]bool
-	at, expires    int64 // Unix milliseconds; 0 expires means no deadline
-	base           *assistantwire.TrayTodo
-	count          int
-	ptrs           []*todo
-	byID           map[wireids.TodoID]*todo
-	candidates     []*todo                    // non-inert to-dos at/after at (open, failed start, undelivered report, or within 24h Finished window)
-	byConv         map[string][]*todo         // candidates indexed by Origin and Supervision.Supervisor in list order
-	activeSubtasks map[wireids.TodoID][]*todo // direct open non-cancelled non-od subtasks by PartOf
-	openChildren   map[wireids.TodoID][]*todo // direct non-closed children by trimmed PartOf
-	waitingSteps   []*todo                    // to-dos matching the list-wide part of visibleWaitingParent
-	manualIDs      map[string]bool            // to-do ids with Origin == ""
-	taskAgents     map[agentKey]bool          // unreleased Agents on open to-dos with Origin != ""
+	superseded      map[wireids.TodoID]bool
+	at, expires     int64 // Unix milliseconds; 0 expires means no deadline
+	base            *assistantwire.TrayTodo
+	count           int
+	ptrs            []*todo
+	byID            map[wireids.TodoID]*todo
+	candidates      []*todo                    // non-inert to-dos at/after at (open, failed start, undelivered report, or within 24h Finished window)
+	byConv          map[string][]*todo         // candidates indexed by Origin and Supervision.Supervisor in list order
+	activeSubtasks  map[wireids.TodoID][]*todo // direct open non-cancelled non-od subtasks by PartOf
+	openChildren    map[wireids.TodoID][]*todo // direct non-closed children by trimmed PartOf
+	waitingSteps    []*todo                    // to-dos matching the list-wide part of visibleWaitingParent
+	manualIDs       map[string]bool            // to-do ids with Origin == ""
+	taskAgents      map[agentKey]bool          // unreleased Agents on open to-dos with Origin != ""
+	cancelledAgents map[agentKey]bool          // unreleased, undismissed Agents on cancelled to-dos
 }
 
 // matches reports whether this analysis's prebuilt indexes belong to todos.
@@ -561,15 +562,16 @@ func (a *Analysis) ValidAt(now time.Time) bool {
 // Analyze works out the list-wide facts and indexes every conversation's tray shares.
 func Analyze(todos []assistantwire.TrayTodo, now time.Time) *Analysis {
 	a := &Analysis{
-		at:             ms(now),
-		count:          len(todos),
-		ptrs:           make([]*todo, len(todos)),
-		byID:           make(map[wireids.TodoID]*todo, len(todos)),
-		byConv:         map[string][]*todo{},
-		activeSubtasks: map[wireids.TodoID][]*todo{},
-		openChildren:   map[wireids.TodoID][]*todo{},
-		manualIDs:      map[string]bool{},
-		taskAgents:     map[agentKey]bool{},
+		at:              ms(now),
+		count:           len(todos),
+		ptrs:            make([]*todo, len(todos)),
+		byID:            make(map[wireids.TodoID]*todo, len(todos)),
+		byConv:          map[string][]*todo{},
+		activeSubtasks:  map[wireids.TodoID][]*todo{},
+		openChildren:    map[wireids.TodoID][]*todo{},
+		manualIDs:       map[string]bool{},
+		taskAgents:      map[agentKey]bool{},
+		cancelledAgents: map[agentKey]bool{},
 	}
 	if len(todos) > 0 {
 		a.base = &todos[0]
@@ -600,6 +602,13 @@ func Analyze(todos []assistantwire.TrayTodo, now time.Time) *Analysis {
 			for _, ag := range t.Agents {
 				if ag.ReleasedAt.IsZero() {
 					a.taskAgents[agentKey{string(ag.MachineID), string(ag.SessionID)}] = true
+				}
+			}
+		}
+		if cancelledForDock(t) {
+			for _, ag := range t.Agents {
+				if ag.ReleasedAt.IsZero() && ag.DismissedAt.IsZero() {
+					a.cancelledAgents[agentKey{string(ag.MachineID), string(ag.SessionID)}] = true
 				}
 			}
 		}

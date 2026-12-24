@@ -253,6 +253,13 @@ func roundDigest(dst []byte, in assistantwire.TrayInput, sessions []*proto.Sessi
 		} else {
 			buf = append(buf, 0)
 		}
+		if done := s.CompletedTodo(); done != nil {
+			buf = append(buf, 1)
+			buf = appendString(buf, done.ID)
+			buf = appendBool(buf, done.Cancelled)
+		} else {
+			buf = append(buf, 0)
+		}
 		if w := s.Work; w != nil {
 			buf = append(buf, 1)
 			buf = appendString(buf, string(w.Phase))

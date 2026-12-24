@@ -27,13 +27,15 @@ export function withTrayRunning(entries: AssistantEntries, tray: ConversationTra
   const owners = new Set<string>([...entries.needsYou, ...entries.verify].map((item) => item.key));
   const listed = new Set<string>([...(hub.rows ?? []), ...(hub.shelved ?? [])].map((row) => row.key));
   const roots = new Map<string, string>();
-  const pick = (rows: readonly ConversationTrayRow[] = []) => rows.flatMap((row) => {
+  const drawnGroups = new Set<string>();
+  const pick = (rows: readonly ConversationTrayRow[] = [], trackCounted = false) => rows.flatMap((row) => {
     const item = owners.has(row.key) ? undefined : items.get(row.key);
     if (!item) return [];
     if (item.kind === "task") roots.set(item.todo.id, row.root?.startsWith("task:") ? row.root.slice("task:".length) : item.todo.id);
+    if (trackCounted && !row.uncounted) drawnGroups.add(row.root ?? row.key);
     return [item];
   });
-  const running = pick(hub.rows);
+  const running = pick(hub.rows, true);
   const shelved = pick(hub.shelved);
   for (const item of entries.running) {
     if (listed.has(item.key)) continue;
@@ -41,13 +43,14 @@ export function withTrayRunning(entries: AssistantEntries, tray: ConversationTra
     if (item.kind === "task") roots.set(item.todo.id, entries.runningRoots.get(item.todo.id) ?? item.todo.id);
   }
   const taken = new Set([...running, ...shelved].map((item) => item.key));
+  const runningCount = hub.rows === undefined ? hub.n : Math.min(hub.n, drawnGroups.size + (hub.more ?? 0));
   return {
     entries: {
       ...entries, running, shelved, runningRoots: roots,
       parked: entries.parked.filter((item) => !taken.has(item.key)),
       review: entries.review.filter((item) => !taken.has(item.key)),
     },
-    running: hub.n,
+    running: runningCount,
   };
 }
 

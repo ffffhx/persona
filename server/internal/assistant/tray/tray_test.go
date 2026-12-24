@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // The shared cases (spec/fixtures/entries/README.md): the web, Android and Apple replay cases.json; the web and this
@@ -162,5 +163,90 @@ func TestLocaleCompareIsTheWebsOrder(t *testing.T) {
 				t.Errorf("localeCompare(%q, %q) = %d, want %d", ordered[i], ordered[j], got, sign(int64(i-j)))
 			}
 		}
+	}
+}
+
+// TestCancelledTaskLingeringWorkingAgentExcludedFromProgress guards against cancelled tasks' lingering working Agents
+// leaking into dockAgents and inflating the Progress badge count above the displayed active tasks.
+func TestCancelledTaskLingeringWorkingAgentExcludedFromProgress(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	yesterday := now.Add(-20 * time.Hour)
+
+	agedCancelled := proto.Session{
+		MachineID: "mac", SessionID: "w-aged-cancelled", Title: "Old cancelled worker",
+		State: stateWorking, Status: "working", BackgroundWorking: true, UpdatedAt: yesterday, StateSince: yesterday,
+	}
+	agedCancelled.SetCompletedTodo(&proto.TodoRef{ID: "t-pruned", Title: "Pruned cancelled task", Cancelled: true})
+
+	reboundManual := proto.Session{
+		MachineID: "mac", SessionID: "w-rebound", Title: "Rebound worker",
+		State: stateWorking, Status: "working", UpdatedAt: now, StateSince: now,
+		Todo: &proto.TodoRef{ID: "t-manual", Title: "Manual follow-up"},
+	}
+
+	baseInput := assistantwire.TrayInput{
+		Conversation: "main-chat",
+		Main:         "main-chat",
+		Now:          now,
+		Todos: []assistantwire.TrayTodo{
+			{
+				ID: "t-active", Title: "Active task", Origin: "main-chat", CreatedAt: now.Add(-time.Hour), UpdatedAt: now,
+				Agents: []assistantwire.TrayAgent{{MachineID: "mac", SessionID: "w-active"}},
+			},
+			{
+				ID: "t-cancelled", Title: "Cancelled task", Origin: "main-chat",
+				CreatedAt: yesterday, UpdatedAt: yesterday, DoneAt: yesterday, CancelledAt: yesterday, DoneBy: "cancelled",
+				Agents: []assistantwire.TrayAgent{{MachineID: "mac", SessionID: "w-zombie"}},
+			},
+			{
+				ID: "t-legacy-cancelled", Title: "Legacy review-cancelled task", Origin: "main-chat",
+				CreatedAt: yesterday, UpdatedAt: yesterday, DoneAt: yesterday,
+				Supervision: &assistantwire.TraySupervision{Supervisor: "main-chat", State: reviewCancelled},
+				Agents:      []assistantwire.TrayAgent{{MachineID: "mac", SessionID: "w-legacy-zombie"}},
+			},
+		},
+		Sessions: []proto.Session{
+			{MachineID: "mac", SessionID: "w-active", Title: "Active worker", State: stateWorking, Status: "working", UpdatedAt: now, StateSince: now, Todo: &proto.TodoRef{ID: "t-active", Title: "Active task"}},
+			{MachineID: "mac", SessionID: "w-zombie", Title: "Zombie worker", State: stateWorking, Status: "working", BackgroundWorking: true, UpdatedAt: yesterday, StateSince: yesterday},
+			{MachineID: "mac", SessionID: "w-legacy-zombie", Title: "Legacy zombie", State: stateWorking, Status: "working", UpdatedAt: yesterday, StateSince: yesterday},
+			agedCancelled,
+		},
+	}
+
+	got := Sort(baseInput, time.UTC)
+	if got.Running == nil {
+		t.Fatal("expected running entry")
+	}
+	if got.Running.N != 1 || len(got.Running.Rows) != 1 || got.Running.Rows[0].Key != "task:t-active" {
+		t.Fatalf("cancelled task lingering agents inflated Progress: n=%d rows=%+v", got.Running.N, got.Running.Rows)
+	}
+
+	// Standalone hand-opened working agent and an agent actively bound to a manual open todo still count.
+	withManual := baseInput
+	withManual.Todos = append(slices.Clone(baseInput.Todos),
+		assistantwire.TrayTodo{ID: "t-manual", Title: "Manual follow-up", CreatedAt: now, UpdatedAt: now},
+		assistantwire.TrayTodo{
+			ID: "t-cancelled-rebound", Title: "Old cancelled", Origin: "main-chat",
+			CreatedAt: yesterday, UpdatedAt: yesterday, DoneAt: yesterday, CancelledAt: yesterday, DoneBy: "cancelled",
+			Agents: []assistantwire.TrayAgent{{MachineID: "mac", SessionID: "w-rebound"}},
+		},
+	)
+	withManual.Sessions = append(slices.Clone(baseInput.Sessions),
+		proto.Session{MachineID: "mac", SessionID: "w-standalone", Title: "Manual agent", State: stateWorking, Status: "working", UpdatedAt: now, StateSince: now},
+		reboundManual,
+	)
+	gotManual := Sort(withManual, time.UTC)
+	if gotManual.Running == nil || gotManual.Running.N != 3 {
+		t.Fatalf("expected active task + standalone + rebound manual = 3, got n=%d rows=%+v", gotManual.Running.N, gotManual.Running.Rows)
+	}
+	var countedKeys []assistantwire.ConversationTrayRowKey
+	for _, r := range gotManual.Running.Rows {
+		if !r.Uncounted {
+			countedKeys = append(countedKeys, r.Key)
+		}
+	}
+	wantCounted := []assistantwire.ConversationTrayRowKey{"task:t-active", "agent:mac/w-rebound", "agent:mac/w-standalone"}
+	if !slices.Equal(countedKeys, wantCounted) {
+		t.Fatalf("counted rows = %v, want %v (all rows=%+v)", countedKeys, wantCounted, gotManual.Running.Rows)
 	}
 }

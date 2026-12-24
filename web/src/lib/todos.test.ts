@@ -915,6 +915,23 @@ describe("主对话任务坞里的手动 Agent (dockAgents)", () => {
     expect(dockAgents(s, todos, "main", "main").map((x) => x.session.session_id)).toEqual(["c", "d"]);
   });
 
+  it("已取消任务底下的残留 working/needs_you Agent 不算手动 Agent（含仅带 completed_todo.cancelled 的会话）", () => {
+    const s = [
+      mockSession("mac-1", "zombie", "working", { background_working: true }),
+      mockSession("mac-1", "legacy-zombie", "working"),
+      mockSession("mac-1", "pruned-zombie", "working", { completed_todo: { id: "t-old", title: "Old", cancelled: true } }),
+      mockSession("mac-1", "manual", "working"),
+      mockSession("mac-1", "rebound", "working", { todo: { id: "t-hand", title: "手动任务" } }),
+    ];
+    const todos = [
+      task("t-cancel", [["mac-1", "zombie"]], { done_at: "2026-11-04T09:00:00Z", cancelled_at: "2026-11-04T09:00:00Z", done_by: "cancelled" }),
+      task("t-legacy", [["mac-1", "legacy-zombie"]], { done_at: "2026-11-04T09:00:00Z", supervision: { supervisor: "main", state: "cancelled" } }),
+      task("t-rebound-old", [["mac-1", "rebound"]], { done_at: "2026-11-04T09:00:00Z", cancelled_at: "2026-11-04T09:00:00Z", done_by: "cancelled" }),
+      task("t-hand", [], { origin: undefined }),
+    ];
+    expect(dockAgents(s, todos, "main", "main").map((x) => x.session.session_id)).toEqual(["manual", "rebound"]);
+  });
+
   it("hub 标了待办的：手动建的待办照样算手动的，任务（含列表还没刷新到的）不算", () => {
     const s = [
       mockSession("mac-1", "m", "working", { todo: { id: "hand", title: "手动" } }),
