@@ -5,7 +5,9 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardreport"
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
+	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/deeplink"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -115,4 +117,22 @@ func sessionPath(machine, session string, assistant bool) string {
 // todoLink is a todo's page in the web app at web (/todos/<id>), "" when web is.
 func todoLink(web, id string) string {
 	return deeplink.Web(web, deeplink.Todo(id))
+}
+
+// withAgentReplyLink adds, to an accepted review's card links, the way to the final reply of task t's latest Agent:
+// that message in its conversation (deeplink.At), labelled with its first line. The owner reads the result there; the
+// card never carries the reply's text. links comes back as it was when the hub has no web address, the Agent wrote no
+// reply the node can read, or the supervisor's links fill the card (cardreport.WithReplyLink).
+func (s *Service) withAgentReplyLink(ctx context.Context, t Todo, legacy string, links []visualLink) []visualLink {
+	ag, web := lastAgent(t), s.webBase(ctx)
+	if ag.SessionID == "" || web == "" {
+		return links
+	}
+	items, _ := s.lastTurnItems(ctx, ag.MachineID, ag.SessionID)
+	reply := turnread.ReplyItem(items)
+	if reply.ID == "" {
+		return links
+	}
+	label := i18n.T(s.botLang(ctx), "assistant-reports.accept_agent_reply", i18n.Args{"line": cardreport.ReplyFirstLine(reply.Text)})
+	return cardreport.WithReplyLink(legacy, links, label, deeplink.At(sessionLink(web, ag.MachineID, ag.SessionID, false), reply.ID))
 }

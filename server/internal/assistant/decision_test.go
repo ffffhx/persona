@@ -1085,3 +1085,29 @@ func TestUndeliveredDecisionBypassesSupervisionBatchAndCooldown(t *testing.T) {
 		t.Fatalf("the recipient's digest still waits: %v", got)
 	}
 }
+
+// An accepted result the owner reads links the Agent's final reply itself (the message, not only its conversation),
+// labelled with its first line and never carrying its text; the supervisor's own links are not pushed off a full card.
+func TestAcceptedCardLinksAgentReply(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
+	ctx := context.Background()
+	f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
+		return FeishuStatus{Ready: true, Enabled: true, Owner: "ou_me", PublicURL: "https://hub.example.com"}, nil
+	})
+	f.answerNode(DeviceSessionItems, func(string, json.RawMessage) (any, error) {
+		return map[string]any{"items": []proto.Item{
+			{ID: "item-1", Seq: 1, Role: "user", Kind: proto.KindText, Text: "Compare the three vendors"},
+			{ID: "item-9", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "## Vendor comparison\n\nFULL REPORT BODY"},
+		}}, nil
+	})
+	links := s.withAgentReplyLink(ctx, todoNow(s, todo.ID), "", nil)
+	if len(links) != 1 || !strings.Contains(links[0].URL, "/s/") || !strings.HasSuffix(links[0].URL, "?at=item-9") ||
+		!strings.Contains(links[0].Label, "Vendor comparison") || strings.Contains(links[0].Label, "FULL REPORT BODY") {
+		t.Fatalf("links %+v, want the reply's own message labelled with its first line", links)
+	}
+	own := []visualLink{{Label: "A", URL: "https://example.com/a"}, {Label: "B", URL: "https://example.com/b"},
+		{Label: "C", URL: "https://example.com/c"}, {Label: "D", URL: "https://example.com/d"}}
+	if got := s.withAgentReplyLink(ctx, todoNow(s, todo.ID), "", own); len(got) != 4 || got[3] != own[3] {
+		t.Errorf("a full card %+v, want the supervisor's four links", got)
+	}
+}
