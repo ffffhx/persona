@@ -314,10 +314,35 @@ func (s *script) say(text string) {
 	s.message("assistant", []map[string]any{{"type": "text", "text": text}})
 }
 
-// report is a report_to_supervisor call with the hub's answer; failed marks the answer as an error.
+// reportToolName is the hub's report tool as Claude Code names it in a session.
+const reportToolName = "mcp__persona__report_to_supervisor"
+
+// call is the Agent's call of the tool name.
+func (s *script) call(id, name string, input map[string]any) {
+	s.message("assistant", []map[string]any{{"type": "tool_use", "id": id, "name": name, "input": input}})
+}
+
+// answer is what came back for call id, as the runtime writes a tool's result: content is its array of text blocks,
+// or one plain string. failed marks it as an error.
+func (s *script) answer(id string, content any, failed bool) {
+	s.message("user", []map[string]any{{"type": "tool_result", "tool_use_id": id, "content": content, "is_error": failed}})
+}
+
+// chunks is text as a real session writes a tool's successful result: an array of text blocks, here the first line
+// and what follows it.
+func chunks(text string) []map[string]any {
+	first, rest, more := strings.Cut(text, "\n")
+	blocks := []map[string]any{{"type": "text", "text": first}}
+	if more {
+		blocks = append(blocks, map[string]any{"type": "text", "text": rest})
+	}
+	return blocks
+}
+
+// report is a report_to_supervisor call with the hub's answer, in text blocks; failed marks the answer as an error.
 func (s *script) report(id string, input map[string]any, answer string, failed bool) {
-	s.message("assistant", []map[string]any{{"type": "tool_use", "id": id, "name": "mcp__persona__report_to_supervisor", "input": input}})
-	s.message("user", []map[string]any{{"type": "tool_result", "tool_use_id": id, "content": answer, "is_error": failed}})
+	s.call(id, reportToolName, input)
+	s.answer(id, chunks(answer), failed)
 }
 
 // end is the line the runtime writes when a turn is over.
@@ -516,6 +541,72 @@ func TestLatestFinalReportDoesNotGuessAHandIn(t *testing.T) {
 			s.say("Understood.")
 			s.end()
 		}},
+		{"a newer hand-in still unanswered when its turn ended, the receipt arriving in the next turn", "", func(s *script) {
+			s.prompt("Add the park permit.")
+			s.call("toolu_3", reportToolName, fullDone)
+			s.end()
+			s.answer("toolu_3", chunks(receipt), false)
+			s.say(confirmation)
+			s.end()
+		}},
+		{"a newer hand-in still unanswered when another prompt came, the receipt arriving after it", "", func(s *script) {
+			s.prompt("Add the park permit.")
+			s.call("toolu_3", reportToolName, fullDone)
+			s.prompt("Is the permit listed?")
+			s.answer("toolu_3", chunks(receipt), false)
+			s.say(confirmation)
+			s.end()
+		}},
+		{"the only hand-in, unanswered when its turn ended, the receipt arriving in the next turn", "", func(s *script) {
+			s.lines = nil
+			s.prompt("Tidy the picnic checklist and report back.")
+			s.call("toolu_1", reportToolName, fullDone)
+			s.end()
+			s.answer("toolu_1", chunks(WithReceipt(handInAnswer, handInTodo, firstReceipt)), false)
+			s.say(confirmation)
+			s.end()
+		}},
+		{"the only hand-in, unanswered when another prompt came, the receipt arriving after it", "", func(s *script) {
+			s.lines = nil
+			s.prompt("Tidy the picnic checklist and report back.")
+			s.call("toolu_1", reportToolName, fullDone)
+			s.prompt("Is the checklist handed in?")
+			s.answer("toolu_1", chunks(WithReceipt(handInAnswer, handInTodo, firstReceipt)), false)
+			s.say(confirmation)
+			s.end()
+		}},
+		{"a late receipt that the hub expects, too", firstReceipt, func(s *script) {
+			s.lines = nil
+			s.prompt("Tidy the picnic checklist and report back.")
+			s.call("toolu_1", reportToolName, fullDone)
+			s.prompt("Is the checklist handed in?")
+			s.answer("toolu_1", chunks(WithReceipt(handInAnswer, handInTodo, firstReceipt)), false)
+			s.say(confirmation)
+			s.end()
+		}},
+		{"the only hand-in, made through another server's tool of the same name", "", func(s *script) {
+			s.lines = nil
+			s.prompt("Tidy the picnic checklist and report back.")
+			s.call("toolu_1", "mcp__notes__report_to_supervisor", fullDone)
+			s.answer("toolu_1", chunks(WithReceipt(handInAnswer, handInTodo, firstReceipt)), false)
+			s.say(handInBody)
+			s.end()
+		}},
+		{"the only hand-in, made through a tool whose name only ends like the report tool's", "", func(s *script) {
+			s.lines = nil
+			s.prompt("Tidy the picnic checklist and report back.")
+			s.call("toolu_1", "mcp__persona__draft_report_to_supervisor", fullDone)
+			s.answer("toolu_1", chunks(WithReceipt(handInAnswer, handInTodo, firstReceipt)), false)
+			s.say(handInBody)
+			s.end()
+		}},
+		{"a receipt that is not of the hub's shape", "", func(s *script) {
+			s.lines = nil
+			s.prompt("Tidy the picnic checklist and report back.")
+			s.report("toolu_1", fullDone, WithReceipt(handInAnswer, handInTodo, "see the reply below"), false)
+			s.say(handInBody)
+			s.end()
+		}},
 		{"a hand-in the hub accepted that the transcript does not show yet", nextReceipt, func(*script) {}},
 		{"a receipt the Agent wrote itself, on a report without the field", "", func(s *script) {
 			s.lines = nil
@@ -546,6 +637,93 @@ func TestLatestFinalReportDoesNotGuessAHandIn(t *testing.T) {
 		if got, ok := latestOn(page, ""); ok {
 			t.Errorf("%s: report %+v, want none", name, got)
 		}
+	}
+
+	// A wake begins a turn as a prompt does, and the user's stop ends one: a hand-in still unanswered then names
+	// nothing, wherever its receipt arrives afterwards.
+	for name, turn := range map[string]func(*proto.Item){
+		"a wake":          func(it *proto.Item) { it.Role, it.Kind, it.Wake = "", proto.KindNotice, true },
+		"the user's stop": func(it *proto.Item) { it.Role, it.Kind, it.Text = "", proto.KindNotice, transcript.InterruptedNotice },
+	} {
+		const boundary = "Is the checklist handed in?"
+		s := &script{t: t}
+		s.prompt("Tidy the picnic checklist and report back.")
+		s.call("toolu_1", reportToolName, fullDone)
+		s.prompt(boundary)
+		s.answer("toolu_1", chunks(WithReceipt(handInAnswer, handInTodo, firstReceipt)), false)
+		s.say(confirmation)
+		s.end()
+		page, turned := s.page(), false
+		for i := range page.Items {
+			if it := &page.Items[i]; it.Role == "user" && it.Kind == proto.KindText && strings.TrimSpace(it.Text) == boundary {
+				turn(it)
+				turned = true
+			}
+		}
+		if got, ok := latestOn(page, ""); ok || !turned {
+			t.Errorf("%s (written %v): report %+v, want none", name, turned, got)
+		}
+	}
+}
+
+// The Agent's call, the hub's receipt and the report are one hand-in only inside the task's hold on the session: a
+// task that took the session after the receipt, or let it go before the report, has no report there.
+func TestLatestFinalReportKeepsAHandInWithinTheHold(t *testing.T) {
+	page := handedIn(t).page()
+	between := at(3).Add(30 * time.Second) // the receipt is written at minute 3, the report at minute 4
+	for name, own := range map[string]Binding{
+		"linked after the receipt":   {Machine: "mac", Session: "s1", LinkedAt: between},
+		"released before the report": {Machine: "mac", Session: "s1", LinkedAt: at(0), ReleasedAt: between},
+	} {
+		read := func(context.Context, Binding) (Page, bool) { return page, true }
+		if got, ok := LatestFinalReport(context.Background(), handInTodo, "", []Binding{own}, read); ok {
+			t.Errorf("%s: report %+v, want none", name, got)
+		}
+	}
+}
+
+// The hub's receipt is read from a tool's result as a runtime writes it: an array of text blocks, one or several (a
+// real session's successful result), or a plain string. A report made through the folded Persona tool call counts as
+// one made directly.
+func TestLatestFinalReportReadsTheReceiptAsRuntimesWriteIt(t *testing.T) {
+	answer := WithReceipt(handInAnswer, handInTodo, firstReceipt)
+	folded := map[string]any{"name": reportTool, "arguments": fullDone}
+	for _, tc := range []struct {
+		name, tool string
+		input      map[string]any
+		content    any
+	}{
+		{"one text block", reportToolName, fullDone, []map[string]any{{"type": "text", "text": answer}}},
+		{"several text blocks", reportToolName, fullDone, chunks(answer)},
+		{"a plain string", reportToolName, fullDone, answer},
+		{"a folded call", "mcp__persona__persona_tool_call", folded, chunks(answer)},
+	} {
+		s := &script{t: t}
+		s.prompt("Tidy the picnic checklist and report back.")
+		s.call("toolu_1", tc.tool, tc.input)
+		s.answer("toolu_1", tc.content, false)
+		s.say(handInBody)
+		s.end()
+		page := s.page()
+		if got, ok := latestOn(page, firstReceipt); !ok || got.ItemID == "" || got.ItemID != itemOf(page, handInBody) || got.Receipt != firstReceipt {
+			t.Errorf("%s: report %+v (ok %v), want the message %q after the receipt", tc.name, got, ok, itemOf(page, handInBody))
+		}
+	}
+}
+
+// A tool of another server that shares the report tool's name hands nothing in, whatever its result says: the task's
+// report stays the one the hub gave its receipt for.
+func TestLatestFinalReportIgnoresAnotherServersTool(t *testing.T) {
+	const second = "## Picnic checklist: second pass\n\nThe paperwork group now lists the park permit."
+	s := handedIn(t)
+	s.prompt("Add the park permit.")
+	s.call("toolu_3", "mcp__notes__report_to_supervisor", fullDone)
+	s.answer("toolu_3", chunks(WithReceipt(handInAnswer, handInTodo, nextReceipt)), false)
+	s.say(second)
+	s.end()
+	page := s.page()
+	if got, ok := latestOn(page, ""); !ok || got.ItemID != itemOf(page, handInBody) || got.Receipt != firstReceipt {
+		t.Errorf("report %+v (ok %v), want the report handed in to the hub, %q", got, ok, itemOf(page, handInBody))
 	}
 }
 

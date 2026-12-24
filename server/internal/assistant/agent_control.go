@@ -1045,9 +1045,6 @@ func (s *Service) agentTool(ctx context.Context, machine, session, name string, 
 
 type queuedReportDeliveryKey struct{}
 
-// fullReportKey carries the receipt of a full report being handed in (cardreport.Receipt) to the progress it becomes.
-type fullReportKey struct{}
-
 // A feed write can commit before the manager stores its receipt. Use the
 func (s *Service) appendReportFeed(ctx context.Context, conversation, todo string, body reportBody) error {
 	if key, _ := ctx.Value(queuedReportDeliveryKey{}).(string); key != "" {
@@ -1179,15 +1176,11 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		ctx = context.WithValue(ctx, queuedReportDeliveryKey{}, receiptKey)
 	}
 	if a.Kind == upReportDone && a.FullReport {
-		// The Agent says the reply that ends this turn is its full report. The answer carries the hub's receipt for this
-		// task, which the runtime writes into the transcript beside the call: the acceptance card finds the reply by it.
-		receipt := cardreport.Receipt(t.ID, s.canonical(machine), session, string(a.ReportID), now)
-		ctx = context.WithValue(ctx, fullReportKey{}, receipt)
-		defer func() {
-			if reportErr == nil {
-				answer = cardreport.WithReceipt(answer, t.ID, receipt)
-			}
-		}()
+		// The Agent says the reply that ends this turn is its full report: the answer of a report the hub takes carries
+		// its receipt for the task, by which the acceptance card finds that reply (cardreport.HandIn).
+		var receipted func(answer *string, err *error)
+		ctx, receipted = cardreport.HandIn(ctx, t.ID, s.canonical(machine), session, string(a.ReportID), now)
+		defer receipted(&answer, &reportErr)
 	}
 	if readonlyStop {
 		return s.reportNowSignal(ctx, t, machine, session, upReportBlocked, text, text, nil, 0, 0, now, true)
@@ -1552,8 +1545,7 @@ func (s *Service) reportNowSignal(ctx context.Context, t Todo, machine, session,
 	}
 	// Publish the worker and report time before the wake can reach a supervisor
 	// that immediately checks whether this turn is settled enough to park.
-	report, _ := ctx.Value(fullReportKey{}).(string)
-	progress := TaskProgress{Evidence: append([]string(nil), evidence...), Kind: effectiveKind, Step: step, Steps: steps, Text: clip(oneLine(text), 200), At: now.UTC(), machine: s.canonical(machine), session: session, report: report}
+	progress := TaskProgress{Evidence: append([]string(nil), evidence...), Kind: effectiveKind, Step: step, Steps: steps, Text: clip(oneLine(text), 200), At: now.UTC(), machine: s.canonical(machine), session: session, report: cardreport.HandedIn(ctx)}
 	if text != progress.Text {
 		progress.Detail = text
 	}

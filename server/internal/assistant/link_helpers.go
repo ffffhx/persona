@@ -118,41 +118,29 @@ func todoLink(web, id string) string {
 	return deeplink.Web(web, deeplink.Todo(id))
 }
 
-// withAgentReportLink adds, to an accepted review's card links, the way to task t's latest final work report: that
-// message in its Agent's conversation (deeplink.At), labelled with one line of it; the card never carries its text.
-// cardreport.LatestFinalReport names the message from the newest turns of the sessions t records as its own (not the
-// ones an Agent spawned, a reviewer's, nor dismissed ones) and names none when it cannot be sure. links comes back as it
-// was then, when the hub has no web address, and, before any session is read, when the supervisor's links hold a report or fill the card.
+// withAgentReportLink adds, to an accepted review's card links, the way to task t's latest final work report
+// (cardreport.WithAgentReport), found in the sessions t records as its own: not the ones an Agent spawned, a
+// reviewer's, nor dismissed ones.
 func (s *Service) withAgentReportLink(ctx context.Context, t Todo, legacy string, links []visualLink) []visualLink {
-	web := s.webBase(ctx)
-	if web == "" || cardreport.LinksReport(t.ID, legacy, links) || cardreport.CardFull(legacy, links) {
-		return links
+	a := cardreport.Acceptance{TodoID: t.ID, Legacy: legacy, Links: links, Lang: s.botLang(ctx)}
+	a.Holder = func(ctx context.Context, machine, session string) string {
+		if other, ok := s.todoOfSession(ctx, machine, session); ok {
+			return other.ID
+		}
+		return ""
 	}
-	var bound []cardreport.Binding
-	for _, a := range t.Agents {
-		if a.Source == sourceSpawned || a.Source == sourceReview || a.DismissedAt != nil {
+	if v := t.Supervision; v != nil && v.Progress != nil {
+		a.Expect = v.Progress.report // the full report the hub holds as the task's latest, when its latest report handed one in
+	}
+	for _, ag := range t.Agents {
+		if ag.Source == sourceSpawned || ag.Source == sourceReview || ag.DismissedAt != nil {
 			continue
 		}
-		b := cardreport.Binding{Machine: a.MachineID, Session: a.SessionID, LinkedAt: a.LinkedAt}
-		if a.ReleasedAt != nil {
-			b.ReleasedAt = *a.ReleasedAt
-		} else if other, ok := s.todoOfSession(ctx, a.MachineID, a.SessionID); ok && other.ID != t.ID {
-			b.Disputed = true
+		b := cardreport.Binding{Machine: ag.MachineID, Session: ag.SessionID, LinkedAt: ag.LinkedAt}
+		if ag.ReleasedAt != nil {
+			b.ReleasedAt = *ag.ReleasedAt
 		}
-		bound = append(bound, b)
+		a.Bindings = append(a.Bindings, b)
 	}
-	expect := "" // the full report the hub holds as the task's latest, when its latest report handed one in
-	if v := t.Supervision; v != nil && v.Progress != nil {
-		expect = v.Progress.report
-	}
-	report, ok := cardreport.LatestFinalReport(ctx, t.ID, expect, bound, func(ctx context.Context, b cardreport.Binding) (page cardreport.Page, ok bool) {
-		params := map[string]any{"session_id": b.Session, "turns": cardreport.ReportReadTurns, "lazy_images": true}
-		ok = s.call(ctx, b.Machine, DeviceSessionItems, params, &page) == nil
-		return page, ok
-	})
-	if !ok {
-		return links
-	}
-	label := i18n.T(s.botLang(ctx), "assistant-reports.accept_agent_report", i18n.Args{"line": report.Line})
-	return cardreport.WithReportLink(legacy, links, label, deeplink.At(sessionLink(web, report.Machine, report.Session, false), report.ItemID))
+	return cardreport.WithAgentReport(ctx, s, a)
 }

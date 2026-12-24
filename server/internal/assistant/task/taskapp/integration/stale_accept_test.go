@@ -318,17 +318,25 @@ func runAgentToolOn(t *testing.T, s *assistant.Service, machine, session, name s
 func setupSupervisedStaleEnv(t *testing.T, initialJudge string) (*assistant.Service, *staleAcceptHub, string, string) {
 	t.Helper()
 	hub := newStaleAcceptHub(t, initialJudge)
+	s, todoID, sid := adoptSupervisedStaleTask(t, hub, hub)
+	return s, hub, todoID, sid
+}
+
+// adoptSupervisedStaleTask starts a service on hub, a hub that answers as base does except where a test overrides it,
+// and has the main conversation take base's worker session as a supervised task. It returns the task and the session.
+func adoptSupervisedStaleTask(t *testing.T, hub assistant.Hub, base *staleAcceptHub) (*assistant.Service, string, string) {
+	t.Helper()
 	st := newStaleAcceptStore()
 	_ = st.PutSetting(t.Context(), "assistant", map[string]any{
 		"machine_id":    "server",
 		"main":          "main0001",
 		"done_delay_ms": 1,
 	})
-	hub.setSessions("server", proto.Session{
+	base.setSessions("server", proto.Session{
 		SessionID: "main0001", MachineID: "server", Assistant: true,
 		Status: proto.StatusIdle, State: proto.StateIdle, Cwd: "/home/u/.persona/assistant",
 	})
-	hub.setSessions("box", proto.Session{
+	base.setSessions("box", proto.Session{
 		SessionID: "wrk00001", MachineID: "box", Agent: "claude",
 		Status: proto.StatusIdle, State: proto.StateIdle, Cwd: "/code/app", UpdatedAt: time.Now(),
 	})
@@ -350,7 +358,7 @@ func setupSupervisedStaleEnv(t *testing.T, initialJudge string) (*assistant.Serv
 	if err := json.Unmarshal(body, &list); err != nil || len(list.Todos) != 1 {
 		t.Fatalf("expected 1 todo, got %d (%s)", len(list.Todos), body)
 	}
-	return s, hub, list.Todos[0].ID, "wrk00001"
+	return s, list.Todos[0].ID, "wrk00001"
 }
 
 func acceptChecks() []map[string]any {

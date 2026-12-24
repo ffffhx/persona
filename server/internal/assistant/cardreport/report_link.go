@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/visualevidence"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // ReportReadTurns is how many of a session's newest turns one read asks for (the node's cap for a page of turns),
@@ -55,6 +56,7 @@ type FinalReport struct {
 const (
 	reportTool  = "report_to_supervisor"
 	receiptLead = "Full report receipt: "
+	receiptLen  = 12 // hex digits
 	turnEndKind = "turn_duration"
 )
 
@@ -65,7 +67,7 @@ func Receipt(todoID, machine, session, reportID string, at time.Time) string {
 		reportID = at.UTC().Format(time.RFC3339Nano)
 	}
 	sum := sha256.Sum256([]byte(strings.Join([]string{todoID, machine, session, reportID}, "\x00")))
-	return hex.EncodeToString(sum[:6])
+	return hex.EncodeToString(sum[:receiptLen/2])
 }
 
 // WithReceipt puts receipt, for task todoID, on the first line of the hub's answer to the report, where a page that
@@ -74,40 +76,73 @@ func WithReceipt(answer, todoID, receipt string) string {
 	return receiptLead + todoID + " " + receipt + "\n" + answer
 }
 
-// receiptIn is the receipt for task todoID in the hub's answer to a report, "" when the answer has none.
+// receiptIn is the receipt for task todoID in the hub's answer to a report, "" when the answer has none of the hub's
+// shape (Receipt).
 func receiptIn(answer, todoID string) string {
 	for line := range strings.Lines(answer) {
-		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), receiptLead+todoID+" "); ok && rest != "" {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), receiptLead+todoID+" ")
+		if ok && len(rest) == receiptLen && strings.Trim(rest, "0123456789abcdef") == "" {
 			return rest
 		}
 	}
 	return ""
 }
 
-// declaresFullReport reports whether it is an Agent's call that hands in a full report.
-func declaresFullReport(it proto.Item) bool {
+// reportCall is a report to the supervisor the hub has not answered yet in the turn being read: when the Agent made
+// it, and whether it hands in a full report.
+type reportCall struct {
+	at       time.Time
+	declared bool
+}
+
+// reportCallOf reads it as an Agent's report made through Persona's own tool, called directly or folded. A tool of
+// another server is none, whatever its name ends with.
+func reportCallOf(it proto.Item) (reportCall, bool) {
+	if it.Role != "assistant" || it.Kind != proto.KindToolUse || it.ToolUseID == "" {
+		return reportCall{}, false
+	}
+	name, raw := transcript.PersonaToolCall(it)
+	if name != reportTool {
+		return reportCall{}, false
+	}
 	var input struct {
 		Kind       string `json:"kind"`
 		FullReport bool   `json:"full_report"`
 	}
-	return it.Role == "assistant" && it.Kind == proto.KindToolUse && it.ToolUseID != "" && strings.HasSuffix(it.ToolName, reportTool) &&
-		json.Unmarshal(it.ToolInput, &input) == nil && input.Kind == "done" && input.FullReport
+	return reportCall{at: it.TS, declared: json.Unmarshal(raw, &input) == nil && input.Kind == "done" && input.FullReport}, true
 }
 
-// handIns reads the full reports handed in for task todoID from a page, oldest item first. replies names each report
-// message by its place in items, with the receipt it answers: the Agent's last message after the hub's receipt, in a
-// turn the runtime ended (a turn_duration item) before anything else began. unplaced holds the time of every hand-in
-// that names no message: a call the hub gave no receipt for (it failed, or the hub is older than the field), a receipt
-// with no message after it, and a turn that was stopped, is still going, or has no end the runtime wrote.
-func handIns(todoID string, items []proto.Item) (replies map[int]string, unplaced []time.Time) {
+// held reports whether the task held b's session at the moment at; a moment with no time is not one it held.
+func (b Binding) held(at time.Time) bool {
+	return !at.IsZero() && !at.Before(b.LinkedAt) && (b.ReleasedAt.IsZero() || !at.After(b.ReleasedAt))
+}
+
+// handIns reads the full reports handed in for task todoID from a page of b's session, oldest item first. replies
+// names each report message by its place in items, with the receipt it answers. A hand-in names a message only when
+// all of it is one turn of the task's hold on the session: the Agent's call, the hub's receipt for it, the Agent's
+// last message after that receipt, and the end the runtime wrote (a turn_duration item), with nothing that ends or
+// begins a turn in between.
+//
+// unplaced holds the times of every hand-in that names no message: a call the hub gave no receipt for (it failed, or
+// the hub is older than the field), a call still waiting for its answer when its turn ended or another prompt, wake
+// or notice began one (an answer that arrives after that belongs to no turn and is not read), a receipt with no
+// message after it, a call or receipt from outside the hold, and a turn that was stopped, is still going, or has no
+// end the runtime wrote.
+func (b Binding) handIns(todoID string, items []proto.Item) (replies map[int]string, unplaced []time.Time) {
 	replies = map[int]string{}
-	calls := map[string]time.Time{} // hand-ins the hub has not answered with a receipt, by their tool use
+	calls := map[string]reportCall{} // the turn's reports the hub has not answered, by their tool use
 	var (
 		receipt string    // the newest receipt in the turn being read
 		since   time.Time // when the hub gave it
 		reply   = -1      // the Agent's last message after it
 	)
-	leave := func() { // the turn is over, or not known to be, without a message to name
+	leave := func() { // the turn is over, or not known to be: what it handed in names no message
+		for _, c := range calls {
+			if c.declared {
+				unplaced = append(unplaced, c.at)
+			}
+		}
+		clear(calls)
 		if receipt != "" {
 			unplaced = append(unplaced, since)
 		}
@@ -116,17 +151,27 @@ func handIns(todoID string, items []proto.Item) (replies map[int]string, unplace
 	for i, it := range items {
 		switch {
 		case it.Kind == proto.KindToolUse:
-			if declaresFullReport(it) {
-				calls[it.ToolUseID] = it.TS
+			if c, ok := reportCallOf(it); ok {
+				calls[it.ToolUseID] = c
 			}
 		case it.Kind == proto.KindToolResult:
-			if _, declared := calls[it.ToolUseID]; !declared || it.IsError || it.Role != "user" {
-				continue
+			c, waiting := calls[it.ToolUseID]
+			if !waiting {
+				continue // another tool's answer, or one that came after its turn was over
 			}
-			if r := receiptIn(it.Text, todoID); r != "" {
-				delete(calls, it.ToolUseID)
-				leave() // an earlier receipt of the turn has no message of its own
-				receipt, since = r, it.TS
+			delete(calls, it.ToolUseID)
+			r := ""
+			if !it.IsError && it.Role == "user" {
+				r = receiptIn(it.Text, todoID)
+			}
+			switch {
+			case r != "" && c.declared && b.held(c.at) && b.held(it.TS):
+				if receipt != "" {
+					unplaced = append(unplaced, since) // an earlier receipt of the turn has no message of its own
+				}
+				receipt, since, reply = r, it.TS, -1
+			case r != "" || c.declared:
+				unplaced = append(unplaced, c.at, it.TS)
 			}
 		case it.Kind == proto.KindText && it.Role == "assistant":
 			if receipt != "" && strings.TrimSpace(it.Text) != "" {
@@ -135,17 +180,14 @@ func handIns(todoID string, items []proto.Item) (replies map[int]string, unplace
 		case it.Kind == turnEndKind:
 			if receipt != "" && reply >= 0 {
 				replies[reply], receipt, reply = receipt, "", -1
-			} else {
-				leave()
 			}
-		case it.Wake || it.Injected != nil || it.Task != nil || it.Role == "user" && it.ToolUseID == "":
-			leave() // another turn began
+			leave()
+		case it.Kind == proto.KindNotice && it.Text == transcript.InterruptedNotice,
+			it.Wake || it.Injected != nil || it.Task != nil || it.Role == "user" && it.ToolUseID == "":
+			leave() // the turn was stopped, or another one began
 		}
 	}
 	leave()
-	for _, at := range calls {
-		unplaced = append(unplaced, at)
-	}
 	return replies, unplaced
 }
 
@@ -227,9 +269,9 @@ func LatestFinalReport(ctx context.Context, todoID, expect string, bindings []Bi
 // block. A message that may be a report but cannot be verified, a hand-in that names no message, and the older turns
 // the page left out are recorded in doubt with the latest time each can have.
 func (b Binding) newestReport(todoID string, page Page, doubt *reportDoubt) (FinalReport, bool) {
-	replies, unplaced := handIns(todoID, page.Items)
+	replies, unplaced := b.handIns(todoID, page.Items)
 	for _, at := range unplaced {
-		if at.IsZero() || !at.Before(b.LinkedAt) && (b.ReleasedAt.IsZero() || !at.After(b.ReleasedAt)) {
+		if at.IsZero() || b.held(at) {
 			doubt.until(at)
 		}
 	}
