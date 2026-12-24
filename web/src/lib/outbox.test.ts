@@ -269,7 +269,7 @@ describe("sending from another page", () => {
     vi.stubGlobal("fetch", fetcher);
     expect(await sendToSession("m", "s", { text }, { launcher: "claude" })).toBe(false);
     const failed = outbox()["m/s"][0];
-    expect(failed).toMatchObject({ state: "failed", error: "电脑上的输入框中还有未发送的内容", clearable: "old" });
+    expect(failed).toMatchObject({ state: "failed", error: "这个 Agent 在电脑终端里的输入行还有未发送的内容", clearable: "old" });
     expect(await retryOutbox("m", "s", failed.id, failed.clearable)).toBe(true);
     const again = JSON.parse(fetcher.mock.calls[1][1].body);
     expect(again.launcher).toBe("claude");

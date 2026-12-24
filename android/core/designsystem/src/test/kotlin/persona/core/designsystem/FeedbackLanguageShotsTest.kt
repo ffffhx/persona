@@ -55,14 +55,14 @@ class FeedbackLanguageShotsTest {
     private class Words(val draft: String, val openTerminal: String, val sending: String, val needsYou: String)
 
     @Config(sdk = [35], qualifiers = "zh-w400dp-h900dp-xhdpi")
-    @Test fun simplifiedChinese() = shots("zh", Words("电脑上有草稿，请先到终端处理；手机输入已保留", "打开终端", "发送中", "需要你"))
+    @Test fun simplifiedChinese() = shots("zh", Words("这个 Agent 在电脑终端里的输入行有未发送的内容，请先到终端处理；手机输入已保留", "打开终端", "发送中", "需要你"))
 
     @Config(sdk = [35], qualifiers = "en-w400dp-h900dp-xhdpi")
-    @Test fun english() = shots("en", Words("There's a draft on the computer. Deal with it in the terminal first; what you typed on the phone is kept.",
+    @Test fun english() = shots("en", Words("This Agent's input line in the terminal on the computer has unsent text. Deal with it there first; what you typed on the phone is kept.",
         "Open terminal", "Sending", "Needs you"))
 
     @Config(sdk = [35], qualifiers = "ja-w400dp-h900dp-xhdpi")
-    @Test fun japanese() = shots("ja", Words("コンピューターに下書きがあります。先にターミナルで対応してください。スマートフォンの入力は保持されています",
+    @Test fun japanese() = shots("ja", Words("この Agent のコンピューター上のターミナルの入力行に未送信の内容があります。先にターミナルで対応してください。スマートフォンの入力は保持されています",
         "ターミナルを開く", "送信中", "要対応"))
 
     private fun shots(language: String, words: Words) {
