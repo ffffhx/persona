@@ -7,15 +7,21 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardreport"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // Decisions the owner can answer (#3804, decision.go). All names, ids and texts are placeholders.
@@ -1119,13 +1125,128 @@ func TestAcceptedCardLinksAgentFinalReport(t *testing.T) {
 	}
 	own := []visualLink{{Label: "A", URL: "https://example.com/a"}, {Label: "B", URL: "https://example.com/b"},
 		{Label: "C", URL: "https://example.com/c"}, {Label: "D", URL: "https://example.com/d"}}
-	if got := s.withAgentReportLink(ctx, cur, "", own); len(got) != 4 || got[3] != own[3] {
-		t.Errorf("a full card %+v, want the supervisor's four links", got)
+	reads := 0
+	f.answerNode(DeviceSessionItems, func(string, json.RawMessage) (any, error) {
+		reads++
+		return map[string]any{"items": []proto.Item{ask, whole, closing}}, nil
+	})
+	if got := s.withAgentReportLink(ctx, cur, "", own); len(got) != 4 || got[3] != own[3] || reads != 0 {
+		t.Errorf("a full card %+v after %d session reads, want the supervisor's four links and no read", got, reads)
+	}
+	if got := s.withAgentReportLink(ctx, cur, "", linkedReport); len(got) != 1 || reads != 0 {
+		t.Errorf("with a linked report %+v after %d session reads, want no read", got, reads)
 	}
 	f.answerNode(DeviceSessionItems, func(string, json.RawMessage) (any, error) {
 		return map[string]any{"items": []proto.Item{ask, closing}}, nil
 	})
 	if got := s.withAgentReportLink(ctx, cur, "", nil); len(got) != 0 {
 		t.Errorf("with only a closing remark: %+v, want no link", got)
+	}
+}
+
+// A task's real hand-in, with made-up content, from the Agent's transcript as a node reads it to the card: the Agent
+// reports done to its supervisor and then writes its report as ordinary text, and a later turn reports done again and
+// answers with a short confirmation. The transcript reader adds no report heading, no message carries a work report
+// block, and a done report names no message, so nothing says which message is the report: the card links neither one
+// and keeps what the supervisor attached. With the block the Agent writes when it is asked for one, the same
+// sequence links the report, not the confirmation after it.
+func TestAcceptedCardReadsAHandInWithoutAReportBlock(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
+	ctx := context.Background()
+	f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
+		return FeishuStatus{Ready: true, Enabled: true, Owner: "ou_me", PublicURL: "https://hub.example.com"}, nil
+	})
+	cur := todoNow(s, todo.ID)
+	if len(cur.Agents) == 0 || cur.Agents[0].LinkedAt.IsZero() {
+		t.Fatalf("agents %+v, want the task's agent with its link time", cur.Agents)
+	}
+	linked := cur.Agents[0].LinkedAt
+	const body = "## Picnic checklist: what changed\n\n1. Food, gear and paperwork are now three groups.\n2. The duplicate sunscreen entry is gone.\n\nChecked by reading the list top to bottom twice."
+	const block = "\n\n### Persona work report\n- Status: done\n- Merged: n/a\n- Deployed: n/a\n- Did: regrouped the checklist\n---"
+	const confirmation = "已交。" // i18n-ignore: the confirmation the real task's Agent answered with
+	written := 0
+	line := func(role string, content any) string {
+		written++
+		raw, err := json.Marshal(map[string]any{
+			"type": role, "uuid": "line-" + strconv.Itoa(written),
+			"timestamp": linked.Add(time.Duration(written) * time.Minute).UTC().Format(time.RFC3339),
+			"message":   map[string]any{"role": role, "content": content},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	say := func(text string) string {
+		return line("assistant", []map[string]any{{"type": "text", "text": text}})
+	}
+	reportDone := func(id, text string) []string {
+		input := map[string]any{"kind": "done", "text": text}
+		return []string{
+			line("assistant", []map[string]any{{"type": "tool_use", "id": id, "name": "mcp__persona__report_to_supervisor", "input": input}}),
+			line("user", []map[string]any{{"type": "tool_result", "tool_use_id": id, "content": "Reported to your supervisor."}}),
+		}
+	}
+	// read is the page of newest turns a node answers session.items with, and the id it gave the report's message.
+	read := func(report string) (page []proto.Item, reportID string) {
+		lines := []string{line("user", "Tidy the picnic checklist and report back.")}
+		lines = append(lines, reportDone("toolu_1", "Checklist tidied: three groups, one duplicate removed.")...)
+		lines = append(lines, say(report), line("user", "Is the checklist handed in?"))
+		lines = append(lines, reportDone("toolu_2", "Handed in.")...)
+		lines = append(lines, say(confirmation))
+		path := filepath.Join(t.TempDir(), "session.jsonl")
+		if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		file := transcript.NewFile(path)
+		if _, err := file.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		page, _, _ = file.PageTurns(0, cardreport.ReportReadTurns, 2000)
+		reports, confirmed := 0, false
+		for _, it := range page {
+			var input struct{ Kind string }
+			switch {
+			case it.Kind == proto.KindToolUse && strings.HasSuffix(it.ToolName, "report_to_supervisor"):
+				if json.Unmarshal(it.ToolInput, &input) == nil && input.Kind == "done" {
+					reports++
+				}
+			case it.Role == "assistant" && it.Kind == proto.KindText && strings.TrimSpace(it.Text) == report:
+				reportID = it.ID
+			case it.Role == "assistant" && it.Kind == proto.KindText && strings.TrimSpace(it.Text) == confirmation:
+				confirmed = true
+			}
+		}
+		if reports != 2 || reportID == "" || !confirmed {
+			t.Fatalf("read %d done reports, the report as %q, the confirmation %v: want both turns as they were written", reports, reportID, confirmed)
+		}
+		return page, reportID
+	}
+	plain, _ := read(body)
+	for _, it := range plain {
+		if strings.Contains(it.Text, "Persona work report") {
+			t.Fatalf("the transcript reader wrote a report heading into %q", it.Text)
+		}
+	}
+	f.answerNode(DeviceSessionItems, func(string, json.RawMessage) (any, error) {
+		return map[string]any{"items": plain}, nil
+	})
+	if got := s.withAgentReportLink(ctx, cur, "", nil); len(got) != 0 {
+		t.Errorf("an ordinary report and a later confirmation: %+v, want no link, since nothing names the report", got)
+	}
+	own := []visualLink{{Label: "Pull request", URL: "https://example.com/pr/1"}}
+	if got := s.withAgentReportLink(ctx, cur, own[0].URL, own); len(got) != 1 || got[0] != own[0] {
+		t.Errorf("with the supervisor's link: %+v, want it as it was", got)
+	}
+	marked, reportID := read(body + block)
+	f.answerNode(DeviceSessionItems, func(string, json.RawMessage) (any, error) {
+		return map[string]any{"items": marked}, nil
+	})
+	links := s.withAgentReportLink(ctx, cur, "", nil)
+	if len(links) != 1 || links[0].Kind != proto.TodoCardLinkKindReport || !strings.Contains(links[0].Label, "Picnic checklist: what changed") {
+		t.Fatalf("with the report block: %+v, want the report's message", links)
+	}
+	if at, err := url.Parse(links[0].URL); err != nil || at.Query().Get("at") != reportID {
+		t.Errorf("link %q, want it to open message %q, not the confirmation after it", links[0].URL, reportID)
 	}
 }

@@ -1,6 +1,7 @@
 package cardreport
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"time"
@@ -10,12 +11,15 @@ import (
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
-// ReportReadTurns is how many of a session's newest turns one read asks for (the node's cap for a page of turns), and
-// ReportMaxReads how many of a task's sessions LatestFinalReport reads. The search is bounded, and what it leaves
-// unread counts against its answer instead of being taken for empty.
+// ReportReadTurns is how many of a session's newest turns one read asks for (the node's cap for a page of turns),
+// ReportMaxReads how many of a task's sessions LatestFinalReport reads, and ReportReadBudget how long all of those
+// reads may take together: an acceptance waits for the search, so a node that does not answer costs it this once, not
+// once per session. The search is bounded, and what it leaves unread counts against its answer instead of being taken
+// for empty.
 const (
-	ReportReadTurns = 10
-	ReportMaxReads  = 3
+	ReportReadTurns  = 10
+	ReportMaxReads   = 3
+	ReportReadBudget = 10 * time.Second
 )
 
 // Binding is one Agent session as a task records it: when the task linked it and, once it has, when it let it go
@@ -59,12 +63,22 @@ func (d *reportDoubt) until(at time.Time) {
 // LatestFinalReport is the newest complete work report (textfmt.FinalWorkReport) among the messages a task's sessions
 // wrote while the task held them, or false when that message cannot be named for certain. It never guesses from a
 // reply's length or position: a closing remark after the report, later turns that only confirm, and a later session
-// that only hands the result over are not reports and are passed over. read answers the newest ReportReadTurns turns
-// of one session (false when the node cannot be asked), for at most ReportMaxReads sessions, newest link first.
-// Anything that may hold a newer report but could not be checked withholds the answer: a session not read, older turns
-// a page left out, a message clipped for the page, a report heading that does not parse, a message with no timestamp
-// to place it in the task's hold on the session, and a session the hub counts as another task's.
-func LatestFinalReport(bindings []Binding, read func(Binding) (Page, bool)) (FinalReport, bool) {
+// that only hands the result over are not reports and are passed over.
+//
+// The report's own heading and fields are the only thing that names a message as the report. A report_to_supervisor
+// call says that the turn handed the work in, not which of the Agent's messages holds the report: an Agent that
+// reports done and then writes its report as ordinary text, and in a later turn reports done again and answers with a
+// short confirmation, leaves two turns that look the same to the hub. Neither message is linked then (the card keeps
+// what the supervisor attached), since choosing one by its length, its wording or its place would be a guess.
+//
+// read answers the newest ReportReadTurns turns of one session (false when the node cannot be asked), for at most
+// ReportMaxReads sessions, newest link first, all within ReportReadBudget. Anything that may hold a newer report but
+// could not be checked withholds the answer: a session not read (the budget ran out, too), older turns a page left
+// out, a message clipped for the page, a report heading that does not parse, a message with no timestamp to place it
+// in the task's hold on the session, and a session the hub counts as another task's.
+func LatestFinalReport(ctx context.Context, bindings []Binding, read func(context.Context, Binding) (Page, bool)) (FinalReport, bool) {
+	ctx, cancel := context.WithTimeout(ctx, ReportReadBudget)
+	defer cancel()
 	bound := slices.Clone(bindings)
 	slices.SortStableFunc(bound, func(a, b Binding) int { return b.LinkedAt.Compare(a.LinkedAt) })
 	var (
@@ -77,12 +91,12 @@ func LatestFinalReport(bindings []Binding, read func(Binding) (Page, bool)) (Fin
 		switch {
 		case found && !b.ReleasedAt.IsZero() && b.ReleasedAt.Before(best.At):
 			continue // the task let it go before the newest report found: nothing it owns there is newer
-		case b.LinkedAt.IsZero() || b.Disputed || reads >= ReportMaxReads:
+		case b.LinkedAt.IsZero() || b.Disputed || reads >= ReportMaxReads || ctx.Err() != nil:
 			doubt.until(b.ReleasedAt)
 			continue
 		}
 		reads++
-		page, ok := read(b)
+		page, ok := read(ctx, b)
 		if !ok {
 			doubt.until(b.ReleasedAt)
 			continue
@@ -187,23 +201,24 @@ func LinksReport(todoID, legacy string, links []Link) bool {
 // legacy one counted once, already fill the card (MaxLinks): what the supervisor attached is never pushed off the card.
 func WithReportLink(legacy string, links []Link, label, reportURL string) []Link {
 	reportURL, legacy = strings.TrimSpace(reportURL), strings.TrimSpace(legacy)
-	if reportURL == "" || legacy == reportURL {
+	if reportURL == "" || legacy == reportURL || CardFull(legacy, links) {
 		return links
 	}
-	count, legacyListed := len(links), legacy == ""
 	for _, lk := range links {
-		switch strings.TrimSpace(lk.URL) {
-		case reportURL:
+		if strings.TrimSpace(lk.URL) == reportURL {
 			return links
-		case legacy:
-			legacyListed = true
 		}
 	}
-	if !legacyListed {
+	return append(append([]Link(nil), links...), Link{Label: clipLabel(label), URL: reportURL, Kind: proto.TodoCardLinkKindReport})
+}
+
+// CardFull reports whether the supervisor's own links, the legacy one counted once, already fill the card (MaxLinks).
+// No report link can join them, so a caller asks before it reads any session for one.
+func CardFull(legacy string, links []Link) bool {
+	legacy = strings.TrimSpace(legacy)
+	count := len(links)
+	if legacy != "" && !slices.ContainsFunc(links, func(lk Link) bool { return strings.TrimSpace(lk.URL) == legacy }) {
 		count++
 	}
-	if count >= MaxLinks {
-		return links
-	}
-	return append(append([]Link(nil), links...), Link{Label: clipLabel(label), URL: reportURL, Kind: proto.TodoCardLinkKindReport})
+	return count >= MaxLinks
 }

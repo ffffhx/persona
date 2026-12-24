@@ -1,12 +1,19 @@
 package cardreport
 
 import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 var reportT0 = time.Date(2026, 3, 4, 9, 0, 0, 0, time.UTC)
@@ -105,7 +112,7 @@ func TestLatestFinalReport(t *testing.T) {
 		{"the report block alone, in Chinese", []Binding{own}, in(say("r1", 5, strings.Replace(workReport, textfmt.WorkReportEnglish, textfmt.WorkReportChinese, 1)), say("c1", 6, "已交")), "s1/r1"},
 		{"a user message that pastes a report", []Binding{own}, in(ask("u1", 1, full), say("c1", 4, "Noted.")), ""},
 	} {
-		got, ok := LatestFinalReport(tc.bound, func(b Binding) (Page, bool) {
+		got, ok := LatestFinalReport(context.Background(), tc.bound, func(_ context.Context, b Binding) (Page, bool) {
 			p, ok := tc.pages[b.Session]
 			return p, ok
 		})
@@ -131,11 +138,11 @@ func TestLatestFinalReportReadsABoundedNumberOfSessions(t *testing.T) {
 		bound = append(bound, Binding{Machine: "mac", Session: name, LinkedAt: at(i * 10)})
 	}
 	var asked []string
-	read := func(b Binding) (Page, bool) {
+	read := func(_ context.Context, b Binding) (Page, bool) {
 		asked = append(asked, b.Session)
 		return Page{Items: []proto.Item{say("r-"+b.Session, 100, full)}}, true
 	}
-	if got, ok := LatestFinalReport(bound, read); ok {
+	if got, ok := LatestFinalReport(context.Background(), bound, read); ok {
 		t.Errorf("report %+v with a held session unread, want none", got)
 	}
 	if strings.Join(asked, ",") != "s4,s3,s2" {
@@ -143,8 +150,34 @@ func TestLatestFinalReportReadsABoundedNumberOfSessions(t *testing.T) {
 	}
 	// The same, with the oldest session let go before the report was written: it cannot hold a newer one.
 	asked, bound[0].ReleasedAt = nil, at(5)
-	if got, ok := LatestFinalReport(bound, read); !ok || got.Session != "s4" || len(asked) != ReportMaxReads {
+	if got, ok := LatestFinalReport(context.Background(), bound, read); !ok || got.Session != "s4" || len(asked) != ReportMaxReads {
 		t.Errorf("report %+v (ok %v) after reading %v, want the newest session's", got, ok, asked)
+	}
+}
+
+// All the reads of one search share one deadline (ReportReadBudget): once it is spent no further session is asked, and
+// the sessions left unread withhold the link like any other unread one. An acceptance therefore waits for a node that
+// does not answer once, not once per session.
+func TestLatestFinalReportStopsReadingWhenItsTimeIsSpent(t *testing.T) {
+	full := "Vendor B is the best fit.\n\n" + workReport
+	bound := []Binding{{Machine: "mac", Session: "s1", LinkedAt: at(0)}, {Machine: "mac", Session: "s2", LinkedAt: at(10)}}
+	ctx, spend := context.WithCancel(context.Background())
+	defer spend()
+	var asked []string
+	read := func(ctx context.Context, b Binding) (Page, bool) {
+		asked = append(asked, b.Session)
+		if _, bounded := ctx.Deadline(); !bounded {
+			t.Errorf("the read of %s has no deadline", b.Session)
+		}
+		spend() // the node took all the time there was
+		return Page{Items: []proto.Item{say("r-"+b.Session, 100, full)}}, true
+	}
+	if got, ok := LatestFinalReport(ctx, bound, read); ok || strings.Join(asked, ",") != "s2" {
+		t.Errorf("report %+v (ok %v) after reading %v, want none after the one read the time allowed", got, ok, asked)
+	}
+	asked = nil
+	if got, ok := LatestFinalReport(ctx, bound, read); ok || len(asked) != 0 {
+		t.Errorf("report %+v (ok %v) after reading %v, want no read with no time left", got, ok, asked)
 	}
 }
 
@@ -156,7 +189,7 @@ func TestFinalReportLine(t *testing.T) {
 		{workReport, "compared three vendors"},
 		{bare, "Persona work report"},
 	} {
-		got, ok := LatestFinalReport([]Binding{{Machine: "mac", Session: "s1", LinkedAt: at(0)}}, func(Binding) (Page, bool) {
+		got, ok := LatestFinalReport(context.Background(), []Binding{{Machine: "mac", Session: "s1", LinkedAt: at(0)}}, func(context.Context, Binding) (Page, bool) {
 			return Page{Items: []proto.Item{say("r1", 5, tc.text)}}, true
 		})
 		if !ok || got.Line != tc.want {
@@ -227,5 +260,128 @@ func TestWithReportLink(t *testing.T) {
 		if got := WithReportLink(tc.legacy, tc.links, "report", tc.url); len(got) != tc.want {
 			t.Errorf("%s: %d links, want %d: %+v", tc.name, len(got), tc.want, got)
 		}
+	}
+}
+
+// A card is full when the supervisor's links, the legacy one counted once, number MaxLinks: a caller learns it without
+// reading any session.
+func TestCardFull(t *testing.T) {
+	link := func(n string) Link { return Link{Label: "L" + n, URL: "https://example.com/" + n} }
+	for _, tc := range []struct {
+		name   string
+		legacy string
+		links  []Link
+		want   bool
+	}{
+		{"nothing attached", "", nil, false},
+		{"three links", "", []Link{link("a"), link("b"), link("c")}, false},
+		{"four links", "", []Link{link("a"), link("b"), link("c"), link("d")}, true},
+		{"three links and a separate legacy link", "https://example.com/pr", []Link{link("a"), link("b"), link("c")}, true},
+		{"three links whose first is the legacy link", " https://example.com/a ", []Link{link("a"), link("b"), link("c")}, false},
+	} {
+		if got := CardFull(tc.legacy, tc.links); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// handIn is the transcript a real task's Agent left behind, with made-up content, as Claude Code writes it: the Agent
+// reports done to its supervisor and then writes report as its reply; a later turn reports done again and answers
+// with a short confirmation. minutes are counted from the moment the task took the session.
+func handIn(t *testing.T, report string) []string {
+	t.Helper()
+	written := 0
+	line := func(role string, content any) string {
+		written++
+		message := map[string]any{"role": role, "content": content}
+		raw, err := json.Marshal(map[string]any{"type": role, "uuid": "line-" + strconv.Itoa(written), "timestamp": at(written).Format(time.RFC3339), "message": message})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	say := func(text string) string {
+		return line("assistant", []map[string]any{{"type": "text", "text": text}})
+	}
+	reportDone := func(id, text string) []string {
+		input := map[string]any{"kind": "done", "text": text}
+		return []string{
+			line("assistant", []map[string]any{{"type": "tool_use", "id": id, "name": "mcp__persona__report_to_supervisor", "input": input}}),
+			line("user", []map[string]any{{"type": "tool_result", "tool_use_id": id, "content": "Reported to your supervisor."}}),
+		}
+	}
+	lines := []string{line("user", "Tidy the picnic checklist and report back.")}
+	lines = append(lines, reportDone("toolu_1", "Checklist tidied: three groups, one duplicate removed.")...)
+	lines = append(lines, say(report), line("user", "Is the checklist handed in?"))
+	lines = append(lines, reportDone("toolu_2", "Handed in.")...)
+	return append(lines, say("已交。")) // i18n-ignore: the confirmation the real task's Agent answered with
+}
+
+// nodePage is what a node answers session.items with for a transcript: the transcript reader's page of the newest
+// turns, sent as JSON and read as the hub reads it. (What else a node does to a page, tool titles and timing notes,
+// leaves the messages' text alone and is not repeated here.)
+func nodePage(t *testing.T, lines []string) Page {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file := transcript.NewFile(path)
+	if _, err := file.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	items, more, _ := file.PageTurns(0, ReportReadTurns, 2000)
+	wire, err := json.Marshal(map[string]any{"items": items, "has_more": more})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var page Page
+	if err := json.Unmarshal(wire, &page); err != nil {
+		t.Fatal(err)
+	}
+	return page
+}
+
+// A real hand-in carries no work report block unless the Agent was asked for one, and the transcript reader adds
+// none. Its done reports say which turns handed the work in, and each of those turns ends with a reply: the report in
+// one, a confirmation in the other. Nothing in the transcript says which reply is the report, so neither is linked.
+// With the block, the same sequence names the report and not the confirmation after it.
+func TestLatestFinalReportOnARealHandIn(t *testing.T) {
+	const body = "## Picnic checklist: what changed\n\n1. Food, gear and paperwork are now three groups.\n2. The duplicate sunscreen entry is gone.\n\nChecked by reading the list top to bottom twice."
+	own := []Binding{{Machine: "mac", Session: "s1", LinkedAt: at(0)}}
+	// read answers page for the task's session after checking that it holds the sequence as it was written.
+	read := func(report string) (func(context.Context, Binding) (Page, bool), string) {
+		page := nodePage(t, handIn(t, report))
+		reports, replies, reportID := 0, 0, ""
+		for _, it := range page.Items {
+			var input struct{ Kind string }
+			switch {
+			case it.Kind == proto.KindToolUse && strings.HasSuffix(it.ToolName, "report_to_supervisor"):
+				if json.Unmarshal(it.ToolInput, &input) == nil && input.Kind == "done" {
+					reports++
+				}
+			case it.Role == "assistant" && it.Kind == proto.KindText:
+				replies++
+				if strings.TrimSpace(it.Text) == report {
+					reportID = it.ID
+				}
+			}
+		}
+		if reports != 2 || replies != 2 || reportID == "" || page.HasMore {
+			t.Fatalf("read %d done reports and %d replies, the report as %q (more %v): want both turns as they were written", reports, replies, reportID, page.HasMore)
+		}
+		return func(context.Context, Binding) (Page, bool) { return page, true }, reportID
+	}
+	plain, _ := read(body)
+	if page, _ := plain(context.Background(), own[0]); slices.ContainsFunc(page.Items, func(it proto.Item) bool { return hasReportHeading(it.Text) }) {
+		t.Fatal("the transcript reader wrote a report heading into a message")
+	}
+	if got, ok := LatestFinalReport(context.Background(), own, plain); ok {
+		t.Errorf("report %+v for an ordinary report and a later confirmation, want none: nothing names the report", got)
+	}
+	marked, reportID := read(body + "\n\n" + workReport)
+	got, ok := LatestFinalReport(context.Background(), own, marked)
+	if !ok || got.ItemID != reportID || got.Line != "Picnic checklist: what changed" {
+		t.Errorf("report %+v (ok %v), want message %q that carries the block", got, ok, reportID)
 	}
 }

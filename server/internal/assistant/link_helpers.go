@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/cardreport"
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
@@ -122,11 +121,11 @@ func todoLink(web, id string) string {
 // withAgentReportLink adds, to an accepted review's card links, the way to task t's latest final work report: that
 // message in its Agent's conversation (deeplink.At), labelled with one line of it; the card never carries its text.
 // cardreport.LatestFinalReport names the message from the newest turns of the sessions t records as its own (not the
-// ones an Agent spawned, a reviewer's, nor dismissed ones) and names none when it cannot be sure. links comes back as
-// it was then, when the hub has no web address, and when the supervisor already linked a report (cardreport.LinksReport).
+// ones an Agent spawned, a reviewer's, nor dismissed ones) and names none when it cannot be sure. links comes back as it
+// was then, when the hub has no web address, and, before any session is read, when the supervisor's links hold a report or fill the card.
 func (s *Service) withAgentReportLink(ctx context.Context, t Todo, legacy string, links []visualLink) []visualLink {
 	web := s.webBase(ctx)
-	if web == "" || cardreport.LinksReport(t.ID, legacy, links) {
+	if web == "" || cardreport.LinksReport(t.ID, legacy, links) || cardreport.CardFull(legacy, links) {
 		return links
 	}
 	var bound []cardreport.Binding
@@ -142,11 +141,9 @@ func (s *Service) withAgentReportLink(ctx context.Context, t Todo, legacy string
 		}
 		bound = append(bound, b)
 	}
-	report, ok := cardreport.LatestFinalReport(bound, func(b cardreport.Binding) (page cardreport.Page, ok bool) {
-		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		defer cancel()
+	report, ok := cardreport.LatestFinalReport(ctx, bound, func(ctx context.Context, b cardreport.Binding) (page cardreport.Page, ok bool) {
 		params := map[string]any{"session_id": b.Session, "turns": cardreport.ReportReadTurns, "lazy_images": true}
-		ok = s.call(cctx, b.Machine, DeviceSessionItems, params, &page) == nil
+		ok = s.call(ctx, b.Machine, DeviceSessionItems, params, &page) == nil
 		return page, ok
 	})
 	if !ok {
