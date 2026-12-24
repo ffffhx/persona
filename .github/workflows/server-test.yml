@@ -228,6 +228,31 @@ jobs:
           # The one check of a card link the root's three link helpers now share.
           run_named ./internal/assistant/outboundtext server/internal/assistant/outboundtext/links_test.go '' \
             TestCardLink TestSameWebURLAndFeishuDocLink TestWebBasePrefersTheHubsOwn
+          # The decision card's value-only text, which the refactor moved out of the root package.
+          run_named ./internal/assistant/decisionformat server/internal/assistant/decisionformat/card_text_test.go '' \
+            TestHeadlineAndDetail TestVerdictLine TestFitDecisionVerdict TestFitRecommend TestFitMeta TestDetailsSections
+          # The real decision card through the refactored builder: first-screen budgets, folded sections, every consumer.
+          run_named ./internal/assistant server/internal/assistant/decision_card_m2_test.go \
+            assistant_shard,assistant_todo,assistant_schedule,assistant_tools_prompts \
+            TestDecisionCardM2WorstCaseFirstScreenAndCollapsible TestDecisionSchemaHeadlineAndEvidenceDetailSplit \
+            TestNonDecisionConclusionCardsUnchanged TestDecisionCardEndedStateHidesButtonsKeepsCollapsible \
+            TestDecisionTightOptionAndCostBudgets TestDecisionM2InvestigationFindingsLongNextClosure \
+            TestDecisionM2FullQuestionPreservesEvidenceAndNoDuplicate TestDecisionM2PriorDecisionReplyLongSingleSentence \
+            TestDecisionM2CollapsibleMarkdownIntegrity TestDecisionM2ThreeOptionAutoTakeDeadlineVisibleOutsideCollapsible \
+            TestDecisionM2ConsumerConsistency TestDecisionCardDirectTodoLinkAndNoDeadOverflow \
+            TestDecisionCardDecoupledBudgetRealisticChineseAndMixedOptions TestDecisionCardExtremeWorstCaseGracefulDegradation \
+            TestFitDecisionOptionsWaterFillAndEdgeCases
+          # The origin sentences, now a shared matrix rendered through the root's backgroundText.
+          run_named ./internal/assistant server/internal/assistant/decision_refresh_test.go \
+            assistant_shard,assistant_todo,assistant_schedule,assistant_tools_prompts \
+            TestDecisionRefreshBackgroundNamesOrigins
+          # The delivery-state sentences, now a shared matrix through the root's verdictText, and the cards that say a verdict.
+          run_named ./internal/assistant server/internal/assistant/conclusion_test.go \
+            assistant_shard,assistant_tools_prompts,assistant_supervise,assistant_approvals_asks \
+            TestConclusionVerificationCopyFollowsDeliveryState TestSupervisedCannotBeDoneIsOneConclusionCard \
+            TestDeployedWorkKeepsPleaseVerifyWithTheVerdictOnTop TestDecisionCarriesTheRecommendationAndOKTakesIt \
+            TestBriefingSaysTheSameVerdictAsTheCard TestAskConclusionPreservesLongDecisionTextAndCompactSummary \
+            TestBoardRowsAndBriefAskKeepLongDecisionSummaryCompactSingleLine
           [ "$failed" -eq 0 ]
 
   # CI's routine dispatch passes tests: false (ci.yml's server_tests): the server's compile checks still run every time
