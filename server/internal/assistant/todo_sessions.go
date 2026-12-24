@@ -863,6 +863,11 @@ func (s *Service) loadedTodoReport() *TodoReport {
 			}
 			link := todoLinkOf(t, key, now.Sub(*t.DoneAt) <= quietKeep)
 			link.Task, link.Cancelled = t.Origin != "", t.Cancelled()
+			if t.CancelledAt != nil {
+				link.ClosedAt = t.CancelledAt.UTC().Round(0)
+			} else if t.DoneAt != nil {
+				link.ClosedAt = t.DoneAt.UTC().Round(0)
+			}
 			b.Closed(link, *t.DoneAt)
 		}
 	}
