@@ -222,6 +222,12 @@ jobs:
           run_named ./internal/assistant/task/taskapp/integration \
             server/internal/assistant/task/taskapp/integration/stale_accept_test.go '' \
             TestStaleAcceptRefusedWhileAgentWorksAgain TestStaleAcceptRefusedDuringReworkAndAllowedAfterNotDoneOrJudgeError
+          # What an owner's card names of the task's latest agent report, decided in permconfirm.
+          run_named ./internal/assistant/task/permconfirm server/internal/assistant/task/permconfirm/agent_report_test.go '' \
+            TestAgentReportDue TestAgentReportLine TestWithAgentReportLine TestLatestAgentReportOnAnOwnersCard
+          # The one check of a card link the root's three link helpers now share.
+          run_named ./internal/assistant/outboundtext server/internal/assistant/outboundtext/links_test.go '' \
+            TestCardLink TestSameWebURLAndFeishuDocLink TestWebBasePrefersTheHubsOwn
           [ "$failed" -eq 0 ]
 
   # CI's routine dispatch passes tests: false (ci.yml's server_tests): the server's compile checks still run every time
