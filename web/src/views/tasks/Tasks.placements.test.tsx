@@ -87,6 +87,7 @@ import {
   TASKS_BOARD_FIND,
   TASKS_BOARD_TOOLBAR_REGION,
   TASKS_OPEN_DETAIL,
+  TASKS_ROW_DECISION_RESUME,
 } from "./tasks-board-toolbar-placements";
 import {
   projectTasksDetailToolbar,
@@ -167,6 +168,7 @@ describe("Tasks board & detail toolbar projections", () => {
     expect(projectTasksBoardToolbar(undefined, "regular")).toMatchObject({
       showBoardFind: true,
       showOpenDetail: true,
+      showRowDecisionResume: false,
     });
 
     const snap = makeSnapshot([
@@ -190,6 +192,32 @@ describe("Tasks board & detail toolbar projections", () => {
       showBoardFind: true,
       showOpenDetail: false,
     });
+  });
+
+  it("keeps core/tasks.row-decision-resume hidden until an override pins it", () => {
+    const region = uIPlacementRegionID(TASKS_BOARD_TOOLBAR_REGION);
+    // a hub that does not list the entry yet, then the catalog's hidden default: both stay off, and the rest is as it was
+    expect(projectTasksBoardToolbar(makeSnapshot(), "regular")).toMatchObject({
+      showBoardFind: true, showOpenDetail: true, showRowDecisionResume: false,
+    });
+    const listed: UIPlacementBucket = {
+      ...defaultBoardBucket, entries: [...(defaultBoardBucket.entries ?? []), webEntry(TASKS_ROW_DECISION_RESUME, "hidden")],
+    };
+    const snapshot = (overrides: UIPlacementBucket[] = []): PublicPlacements => ({
+      layout: { owner, revision: uIPlacementRevision("rev-1"), baseline: [listed, defaultDetailBucket], overrides },
+      recommendation: { digest: "digest-1", baseline: [listed, defaultDetailBucket] },
+    });
+    expect(projectTasksBoardToolbar(snapshot(), "regular").showRowDecisionResume).toBe(false);
+    expect(projectTasksBoardToolbar(snapshot(), "compact").showRowDecisionResume).toBe(false);
+
+    const pinned = snapshot([{
+      scope: uIPlacementScope("web:regular"), region_id: region,
+      entries: [{ id: uIPlacementID(TASKS_ROW_DECISION_RESUME), visibility: "pinned" }],
+    }]);
+    expect(projectTasksBoardToolbar(pinned, "regular")).toMatchObject({
+      showBoardFind: true, showOpenDetail: true, showRowDecisionResume: true,
+    });
+    expect(projectTasksBoardToolbar(pinned, "compact").showRowDecisionResume).toBe(false);
   });
 
   const released = [

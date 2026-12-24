@@ -8,10 +8,12 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import type { TasksPageSlotProps } from "../../core/module-host";
 import { getCachedTaskDetail, taskCompositeKey, taskIdleCue, type TaskSummary } from "../../features/tasks";
+import { DecisionLaterNotice, postponedDecision, usePostponedDecisions, useTaskRowDecisionLater } from "../../features/tasks/DecisionLater";
 import { t } from "../../i18n";
 import { credentialOwner, errorText, subscribeCredentialOwner } from "../../lib/api";
 import { sameManager } from "../../lib/manager-choice";
 import { useStore } from "../../lib/store";
+import type { Todo } from "../../lib/todos";
 import { useUILab } from "../../lib/ui-lab-preferences";
 import { navigate } from "../../lib/router";
 import { parseTodoBoardSectionKey, type TodoBoardProjection } from "../../lib/todo-board-wire";
@@ -167,6 +169,12 @@ function groupingIcon(g: WorkspaceGrouping): "target" | "list" | "folder" {
   }
 }
 
+/** A tree row's postponed decision: when it shows again, and Show now through the row's own manager. */
+function TaskRowDecisionLater({ todo, manager, onSaved }: { todo: Todo; manager?: string; onSaved?: () => void }) {
+  const row = useTaskRowDecisionLater({ todo, manager, onSaved });
+  return row.later ? <DecisionLaterNotice compact later={row.later} busy={row.busy} onResume={row.resume} /> : null;
+}
+
 export function TaskWorkspaceBoard({
   selectedId,
   manager,
@@ -219,6 +227,7 @@ export function TaskWorkspaceBoard({
   const [foldedProjects, setFoldedProjects] = useState<Record<string, boolean>>({});
   const [foldedStatuses, setFoldedStatuses] = useState<Record<string, boolean>>({});
   const rolesOn = useStore((s) => s.assistant?.collaboration_roles === true);
+  const postponed = usePostponedDecisions();
   const [collapsedParents, setCollapsedParents] = useState<Record<string, boolean>>({});
   const [revealedSelectionKey, setRevealedSelectionKey] = useState<string | null>(null);
   const [pastDirectionsOpen, setPastDirectionsOpen] = useState(false);
@@ -1151,6 +1160,7 @@ export function TaskWorkspaceBoard({
           ? { text: task.idleCue, tone: "muted" as const }
           : null;
     const hasLine2 = Boolean(line2Cue || showParentHint || showDirectionTag || showCollapsedNeedsYou);
+    const postponedTodo = postponedDecision(postponed, task.id, task.manager || manager);
 
     return (
       <div
@@ -1262,6 +1272,13 @@ export function TaskWorkspaceBoard({
           {rolesOn && task.rolePipeline && (
             <div className="pl-4" onClick={(e) => e.stopPropagation()}>
               <RolePipelineMiniRail todo={{ id: task.id, manager: task.manager, role_pipeline: task.rolePipeline }} />
+            </div>
+          )}
+
+          {/* a decision put aside with Later: when it shows again, and Show now, above the row's own hit area */}
+          {postponedTodo && (
+            <div className="pointer-events-auto mt-1 cursor-default pl-4" role="group" aria-label={task.title} onClick={(e) => e.stopPropagation()}>
+              <TaskRowDecisionLater todo={postponedTodo} manager={task.manager || manager} onSaved={handleRefresh} />
             </div>
           )}
         </div>

@@ -745,6 +745,8 @@
   "item_tasks_refresh_desc": "Reload the latest task details and timeline.",
   "item_tasks_role_pipeline": "Run as Role Pipeline",
   "item_tasks_role_pipeline_desc": "Upgrade an open task to a collaboration-role stage pipeline.",
+  "item_tasks_row_decision_resume": "Show Now on Task Rows",
+  "item_tasks_row_decision_resume_desc": "Offer Show now on a task list row whose decision you put aside with Later.",
   "item_tasks_split": "Split task",
   "item_tasks_split_desc": "Break a task into smaller tasks.",
   "item_tasks_subtask": "Add subtask",

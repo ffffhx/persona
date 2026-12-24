@@ -705,7 +705,8 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
   ],
   "tasks.board-toolbar-and-modes": [
     {
-      ...items("core/tasks.board-toolbar", "core/tasks.board-find", "core/tasks.open-detail"),
+      ...items("core/tasks.board-toolbar", "core/tasks.board-find", "core/tasks.open-detail",
+        "core/tasks.row-decision-resume"),
       pendingEntries: [
         managed("module/task-workspace/board-mode", "settings-labs.task_workspace_module_title",
           { category: "integrations", integrationSub: "builtin_module:task-workspace" }, "source_manager"),

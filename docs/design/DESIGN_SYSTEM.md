@@ -3815,7 +3815,11 @@ For people following delegated work, the detail shows the recent progress entrie
 scoped to that conversation, and the main chat opens the full list. The list header retains its Needs you shortcut.
 
 **Later** puts the current request aside for two hours. Use the shared toast with an eight-second Undo action and a
-quiet line in the detail with the local return time and **Show now**. The labels distinguish a timed owner action,
+quiet line in the detail with the local return time and **Show now**. The Tasks page repeats that line on the
+task's row, in the Workspace tree and in the List view, so a request put aside can be seen and brought back without
+opening the task. In the List view the row's **Show now** is the optional placement `core/tasks.row-decision-resume`
+([Core UI governance](../architecture/core-ui-governance.md)): hidden by default in every Web scope and shown once
+the owner pins it in Interface layout; the return time shows either way. The labels distinguish a timed owner action,
 a task waiting on someone or something else, and a quiet task with no recent progress. The Web draws the same store
 receipt in To-dos and Tasks, with English, Simplified Chinese and Japanese copy.
 

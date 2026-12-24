@@ -2,7 +2,7 @@
 // Fetches only `/api/v1/tasks` (never `board`) and renders a clean flat list alongside
 // an independent `(manager, id)` cold-read `TaskDetailView`.
 
-import { Suspense, lazy, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { Suspense, lazy, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { useTasksSlotSurface } from "../../core/tasks-slot-surface";
 import { formatDate, t } from "../../i18n";
 import { credentialOwner, errorText, subscribeCredentialOwner } from "../../lib/api";
@@ -12,6 +12,7 @@ import { multiManager, useRoster } from "../../lib/managers";
 import { navigate } from "../../lib/router";
 import { composing } from "../../lib/send-history";
 import { useStore } from "../../lib/store";
+import type { Todo } from "../../lib/todos";
 import { usePublicUIPlacements } from "../../lib/ui-placements-client";
 import { ONE_PANE, useMedia } from "../../lib/viewport";
 import { Button, cx, IconButton, Loading, PageLoading, Spinner, toast } from "../../ui/atoms";
@@ -46,13 +47,14 @@ import {
   type TaskCreateRetry,
   type TaskSummary,
 } from "../../features/tasks";
+import { decisionLaterLine, postponedDecision, usePostponedDecisions, useTaskRowDecisionLater } from "../../features/tasks/DecisionLater";
 import { TaskDetailView } from "./TaskDetailView";
 import { TasksRailToggle } from "./TasksRailToggle";
 import { useTasksRailCollapsed, useTasksSplitWidth } from "./tasks-split-layout";
 import { clearShownTaskAgents, useTaskPaneLayout } from "./tasks-session-layout";
 import { prefetchTaskDetail, taskRowHover, TaskRowHoverHost } from "./TaskRowHover";
 import { TasksViewSwitcher, type TasksViewMode } from "./TasksViewSwitcher";
-import { projectTasksBoardToolbar, TASKS_BOARD_FIND } from "./tasks-board-toolbar-placements";
+import { projectTasksBoardToolbar, TASKS_BOARD_FIND, TASKS_ROW_DECISION_RESUME } from "./tasks-board-toolbar-placements";
 import "./tasks-core.css";
 
 export interface TasksBasicPageProps {
@@ -90,10 +92,29 @@ function waitSummary(task: TaskSummary): string {
   return taskWaitWords(task.wait);
 }
 
+/** A list row's postponed decision: when it shows again. Show now is the optional `core/tasks.row-decision-resume`
+ *  entry, so the page draws it under its placement and this line only hands it the row's own write. */
+function TaskRowPostponedLine({ todo, manager, onSaved, showNow }: {
+  todo: Todo;
+  manager?: string;
+  onSaved: () => void;
+  showNow: (resume: () => void, busy: boolean) => ReactNode;
+}) {
+  const row = useTaskRowDecisionLater({ todo, manager, onSaved });
+  if (!row.later) return null;
+  return (
+    <div data-testid="decision-later-notice" className="flex min-w-0 flex-wrap items-center gap-x-2 rounded-control bg-inset px-2">
+      <p className="min-w-0 flex-1 py-1 text-submeta text-ink-2">{decisionLaterLine(row.later)}</p>
+      {row.resume && showNow(row.resume, row.busy)}
+    </div>
+  );
+}
+
 export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSidebar }: TasksBasicPageProps) {
   const { TasksPageSlot, useHasTasksSlot, useTasksSlot } = useTasksSlotSurface();
   const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
   const rolesOn = useStore((s) => s.assistant?.collaboration_roles === true);
+  const postponed = usePostponedDecisions();
   const roster = useRoster();
   const chosenManager = useChosenManager();
   const shownManager = useShownManager();
@@ -833,6 +854,7 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
                         const cachedDetail = getCachedTaskDetail(task.manager, task.id);
                         const agentCount = cachedDetail?.detail.task.agents.length ?? 0;
                         const managerLabel = showManagerOnRows && task.manager ? managerNameOf(task.manager) : "";
+                        const postponedTodo = postponedDecision(postponed, task.id, task.manager);
 
                         return (
                           <li key={key} className="tasks-core-list-item">
@@ -899,6 +921,23 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
                                 <Suspense fallback={null}>
                                   <RolePipelineMiniRail todo={task} />
                                 </Suspense>
+                              </div>
+                            )}
+                            {/* a decision put aside with Later: when it shows again, beside the row's own button */}
+                            {postponedTodo && (
+                              <div className="px-3 pb-2" role="group" aria-label={task.title}>
+                                <TaskRowPostponedLine
+                                  todo={postponedTodo}
+                                  manager={task.manager}
+                                  onSaved={refreshList}
+                                  showNow={(resume, busy) => boardPlacement.showRowDecisionResume && (
+                                    // renders projected core/tasks.row-decision-resume: optional, off until the owner pins it
+                                    <Button data-ui-placement={TASKS_ROW_DECISION_RESUME} tone="quiet" size="sm" busy={busy}
+                                      className="pointer-coarse:min-h-11" onClick={resume}>
+                                      {t("assistant-task-actions.later_resume")}
+                                    </Button>
+                                  )}
+                                />
                               </div>
                             )}
                           </li>

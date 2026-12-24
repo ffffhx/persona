@@ -2,12 +2,19 @@ import { useRef, useState } from "react";
 import { formatDate, t } from "../../i18n";
 import { api, credentialOwner, enc, errorText } from "../../lib/api";
 import { defaultManager, stampedHeaders, sameManager } from "../../lib/manager-choice";
+import { useRoster } from "../../lib/managers";
 import { getState, hubHas, putTodo, refreshTodos, useStore } from "../../lib/store";
-import { laterRound, type TodoDecisionLater } from "../../lib/todos";
+import { activeDecisionLater, laterRound, type Todo, type TodoDecisionLater } from "../../lib/todos";
 import { Button, toast } from "../../ui/atoms";
+import { resolveTargetTasksCapability } from "./target-capability";
 
 function resumeTime(later: TodoDecisionLater) {
   return formatDate(later.later_until, { dateStyle: "medium", timeStyle: "short" });
+}
+
+/** The quiet line of a decision put aside with Later: when it shows again. */
+export function decisionLaterLine(later: TodoDecisionLater): string {
+  return t("assistant-task-actions.later_until", { time: resumeTime(later) });
 }
 
 /** Acknowledged writes and the toast share one owner, manager and round, even after the caller unmounts. */
@@ -79,15 +86,43 @@ export function useDecisionLater({
   return { canDefer: supported && Boolean(id && round), busy, defer: () => void write(), resume: (receipt: TodoDecisionLater) => void write(receipt) };
 }
 
-export function DecisionLaterNotice({ later, busy, onResume }: { later: TodoDecisionLater; busy: boolean; onResume?: () => void }) {
+/** `compact` is a list row's line: the row's smaller type, and the full touch height only on a touch screen. */
+export function DecisionLaterNotice({ later, busy, onResume, compact = false }: { later: TodoDecisionLater; busy: boolean; onResume?: () => void; compact?: boolean }) {
   return (
-    <div data-testid="decision-later-notice" className="flex min-w-0 flex-wrap items-center gap-x-3 rounded-control bg-inset px-3 py-1">
-      <p className="min-w-0 flex-1 text-meta text-ink-2">
-        {t("assistant-task-actions.later_until", { time: resumeTime(later) })}
+    <div data-testid="decision-later-notice" className={compact
+      ? "flex min-w-0 flex-wrap items-center gap-x-2 rounded-control bg-inset pl-2"
+      : "flex min-w-0 flex-wrap items-center gap-x-3 rounded-control bg-inset px-3 py-1"}>
+      <p className={compact ? "min-w-0 flex-1 py-1 text-submeta text-ink-2" : "min-w-0 flex-1 text-meta text-ink-2"}>
+        {decisionLaterLine(later)}
       </p>
-      {onResume && <Button tone="quiet" busy={busy} className="min-h-11" onClick={onResume}>
+      {onResume && <Button tone="quiet" size={compact ? "sm" : undefined} busy={busy}
+        className={compact ? "pointer-coarse:min-h-11" : "min-h-11"} onClick={onResume}>
         {t("assistant-task-actions.later_resume")}
       </Button>}
     </div>
   );
+}
+
+/** The to-dos whose current decision the owner put aside with Later, by the hub's receipt (activeDecisionLater):
+ *  a Tasks list row carries no decision round itself, so its page reads them once for all its rows. */
+export function usePostponedDecisions(): readonly Todo[] {
+  return useStore((s) => s.todos.filter((todo) => activeDecisionLater(todo)));
+}
+
+/** A row's to-do among the postponed ones: the same id on the same manager. */
+export function postponedDecision(postponed: readonly Todo[], id: string, manager: string | undefined): Todo | undefined {
+  return postponed.find((todo) => todo.id === id && sameManager(todo.manager, manager));
+}
+
+/** A Tasks row's postponed decision: when it shows again, and Show now through the row's own manager. The gate is the
+ *  detail's: that manager takes Core Task writes and offers the Later routes; without them there is no `resume` and
+ *  the line stays. */
+export function useTaskRowDecisionLater({ todo, manager, onSaved }: { todo: Todo; manager?: string; onSaved?: () => void }) {
+  const roster = useRoster();
+  const target = manager?.trim() || roster?.default;
+  const canWrite = resolveTargetTasksCapability({ roster, linkManager: target }).canWrite &&
+    roster?.managers.some((m) => m.id === target && m.online && m.tasks_decision_later_v1 === true) === true;
+  const later = activeDecisionLater(todo);
+  const deferral = useDecisionLater({ id: todo.id, manager: target, round: laterRound(todo), core: { canWrite }, onSaved });
+  return { later, busy: deferral.busy, resume: later && deferral.canDefer ? () => deferral.resume(later) : undefined };
 }
