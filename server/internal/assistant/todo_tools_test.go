@@ -74,6 +74,66 @@ func TestUndispatchedExternalWaitRegistration(t *testing.T) {
 	})
 }
 
+// A to-do with no Agent registered an outside wait and was parked on it. Its supervisor then asked the owner instead,
+// and the owner answered the card: that review replaced the wait, so the answered to-do is not parked on it again (it
+// used to be, on the very next look, and read as waiting for what the owner had just decided).
+func TestAnsweredDecisionDoesNotRestoreSupersededUndispatchedWait(t *testing.T) {
+	todoStores(t, func(t *testing.T, e *todoEnv, _ *db.DB) {
+		ctx := context.Background()
+		setSettings(t, e.s, func(v *Settings) { v.Main = "conv1" })
+		res, err := e.tool("todo_create", map[string]any{"title": "Verify release", "waiting_kind": "external", "waiting_on": "release verification"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := idIn(t, res)
+		first := todoNow(e.s, id).Supervision.parking()
+		if first == nil || first.By != todoWaitReviewBy {
+			t.Fatalf("the outside wait was not parked: %+v", todoNow(e.s, id).Supervision)
+		}
+		reviewTask(t, e.s, id, map[string]any{"verdict": "needs_user", "reason": "Ship without the verification?", "recommend": "Ship now"})
+		if cur := todoNow(e.s, id); cur.Supervision.State != reviewNeedsUser {
+			t.Fatalf("not waiting for the owner: %+v", cur.Supervision)
+		}
+		// While the owner has not answered, the wait stays as it is: nothing is parked over the open decision.
+		if cur := e.s.reconcileUndispatchedWait(ctx, todoNow(e.s, id), time.Now()); cur.Supervision.State != reviewNeedsUser || cur.WaitingOn == "" {
+			t.Fatalf("the open decision was disturbed: %+v", cur)
+		}
+		if rec := answerAsk(e.s, id, map[string]string{}); rec.Code != http.StatusOK {
+			t.Fatalf("answer: %d %s", rec.Code, rec.Body)
+		}
+		if cur := todoNow(e.s, id); cur.Supervision.State == reviewNeedsUser {
+			t.Fatalf("the answer did not end the owner wait: %+v", cur.Supervision)
+		}
+		// The watch's next look (superviseSweep) and any later edit of the to-do pass here.
+		cur := e.s.reconcileUndispatchedWait(ctx, todoNow(e.s, id), time.Now())
+		if p := cur.Supervision.parking(); p != nil {
+			t.Fatalf("the answered to-do was parked again on the wait its review replaced: %+v", p)
+		}
+		if cur.WaitingKind != "" || cur.WaitingOn != "" {
+			t.Fatalf("the replaced wait is still on the to-do: %q %q", cur.WaitingKind, cur.WaitingOn)
+		}
+		reviews := todoNow(e.s, id).Supervision.Reviews
+		if n := len(reviews); n < 2 || reviews[n-1].Verdict != reviewNeedsUser {
+			t.Fatalf("a review was appended after the answered decision: %+v", reviews)
+		}
+		// Another look changes nothing more.
+		if again := e.s.reconcileUndispatchedWait(ctx, todoNow(e.s, id), time.Now()); again.Supervision.parking() != nil || len(again.Supervision.Reviews) != len(reviews) {
+			t.Fatalf("a second look parked it: %+v", again.Supervision)
+		}
+		// A wait registered on purpose afterwards is a new one, the same words included: it is parked as any wait is.
+		if _, err := e.tool("todo_update", map[string]any{"id": id, "waiting_kind": "external", "waiting_on": "release verification"}); err != nil {
+			t.Fatal(err)
+		}
+		next := todoNow(e.s, id)
+		if p := next.Supervision.parking(); p == nil || p.By != todoWaitReviewBy || p.Reason != "release verification" || !p.At.After(first.At) || next.WaitingOn != "release verification" {
+			t.Fatalf("a wait registered after the answer was not parked: %+v %q", next.Supervision, next.WaitingOn)
+		}
+		if again := e.s.reconcileUndispatchedWait(ctx, todoNow(e.s, id), time.Now()); again.Supervision.parking() == nil || again.WaitingOn == "" {
+			t.Fatalf("the new wait was taken for the replaced one: %+v", again.Supervision)
+		}
+	})
+}
+
 func TestUndispatchedWaitDependencyAndScopedSnapshot(t *testing.T) {
 	s, f := newTodoReadyService(t, &memStore{})
 	ctx := context.Background()

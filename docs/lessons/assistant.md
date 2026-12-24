@@ -2025,3 +2025,13 @@ A real sign-in attempt through ego lite ran into four walls in a row:
   inherit the caller's environment. The value has to go in on the script's stdin (`docs/extensions/secret-providers.md`,
   "The hand-off to one Agent run"). `secret_env` also refuses values under 16 bytes, so an account name goes in the prompt
   (#30248, #30256).
+
+## A wait stored on the row comes back whenever the ledger state empties (2026-12-23)
+
+- **A reconciler that derives a park from a row field re-derives it on every pass.** A to-do with no Agent keeps its
+  outside wait in `waiting_kind` / `waiting_on`, and `reconcileUndispatchedWait` parks it from those fields whenever the
+  ledger state is empty. A supervisor's later review (it asked the owner instead) replaced the park but not the fields,
+  so the owner's answer emptied the state and the next look parked the to-do on the old wait again.
+- **End the source, not only the projection.** The replaced wait is now cleared from the row, and the replaced park is
+  marked (`wait_replaced_at`) so the same words saved afterwards read as a new wait. When a second store holds what a
+  ledger entry was derived from, every writer that supersedes the entry has to say what happens to that source.

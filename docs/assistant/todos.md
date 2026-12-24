@@ -363,6 +363,11 @@ Core `pending_review` is reserved for an explicit owner verification request
 (`supervision.state = user_check`). A finished external run with no active
 execution or owner request leaves its open task `idle`.
 
+The manager parks a to-do with its own outside wait and no Agent on that wait, for its supervisor to recheck. When a
+later review replaces that park (the supervisor asks the owner instead, say), the saved wait is taken off the to-do
+once the review's own wait ends, so an answered to-do does not read as waiting on it again; a wait saved afterwards,
+the same words included, is a new one.
+
 Use the optional `filter` to select which tasks can appear on a page.
 
 - `active` includes all nonterminal tasks.
