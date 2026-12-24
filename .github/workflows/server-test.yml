@@ -196,8 +196,7 @@ jobs:
           # The wiring in the assistant root package, in the tag group that holds decision_test.go.
           run_named ./internal/assistant server/internal/assistant/decision_test.go \
             assistant_shard,assistant_todo,assistant_schedule,assistant_tools_prompts \
-            TestDecisionBackgroundNamesAgentReport TestQuestionBodyNamesAgentReport TestAcceptedCardLinksAgentFinalReport \
-            TestAcceptedCardReadsAHandInWithoutAReportBlock TestAcceptedCardLinksAFullReportHandedIn
+            TestDecisionBackgroundNamesAgentReport TestQuestionBodyNamesAgentReport
           # The report tool's description and schema in the language goldens, which were edited by hand.
           run_named ./internal/assistant server/internal/assistant/mcp_language_test.go \
             assistant_shard,assistant_todo,assistant_schedule,assistant_tools_prompts \
@@ -210,7 +209,19 @@ jobs:
             TestLatestFinalReport TestLatestFinalReportReadsABoundedNumberOfSessions TestFinalReportLine \
             TestLatestFinalReportStopsReadingWhenItsTimeIsSpent TestLatestFinalReportOnAHandInWithoutAReceipt \
             TestLatestFinalReportNamesAFullReportHandedIn TestLatestFinalReportDoesNotGuessAHandIn TestReceipt TestCardFull \
-            TestLinksReport TestWithReportLink TestReplyFirstLine
+            TestLinksReport TestWithReportLink TestReplyFirstLine TestLatestFinalReportKeepsAHandInWithinTheHold \
+            TestLatestFinalReportReadsTheReceiptAsRuntimesWriteIt TestLatestFinalReportIgnoresAnotherServersTool
+          # The acceptance card's link from the task to the card, and the hub's side of a hand-in.
+          run_named ./internal/assistant/cardreport server/internal/assistant/cardreport/accept_report_test.go '' \
+            TestWithAgentReport TestWithAgentReportOnAHandInWithoutAReceipt TestWithAgentReportFollowsAHandIn
+          # The same from the review tool itself: the owner's check asked only at the review of a task not marked for the owner.
+          run_named ./internal/assistant/task/taskapp/integration \
+            server/internal/assistant/task/taskapp/integration/accept_report_link_test.go '' \
+            TestAcceptanceWithOwnersCheckLinksTheReportHandedIn
+          # The fixture that test shares, which this change split.
+          run_named ./internal/assistant/task/taskapp/integration \
+            server/internal/assistant/task/taskapp/integration/stale_accept_test.go '' \
+            TestStaleAcceptRefusedWhileAgentWorksAgain TestStaleAcceptRefusedDuringReworkAndAllowedAfterNotDoneOrJudgeError
           [ "$failed" -eq 0 ]
 
   # CI's routine dispatch passes tests: false (ci.yml's server_tests): the server's compile checks still run every time
