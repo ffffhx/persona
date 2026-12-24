@@ -821,7 +821,7 @@ func (s *Service) loadedTodoReport() *TodoReport {
 		}
 	}
 	for key, t := range completed {
-		link := TodoLink{MachineID: key[0], SessionID: key[1], TodoID: t.ID, Title: t.Title, Cancelled: t.Cancelled()}
+		link := fleetinventory.CompletedTodoLink(key[0], key[1], t.ID, t.Title, t.Cancelled(), t.CancelledAt, t.DoneAt)
 		if supervisedTask(t) && t.DoneAt != nil && now.Sub(*t.DoneAt) <= quietKeep {
 			link.Supervised = true
 			link.LinkedAt = linkedAtOf(t, key[0], key[1])

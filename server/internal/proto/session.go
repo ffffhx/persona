@@ -903,10 +903,11 @@ const (
 
 // TodoRef names a session's associated todo; Session.Todo is active, CompletedTodo() is display-only history.
 type TodoRef struct {
-	ID         string `json:"id"`
-	Title      string `json:"title"`
-	Cancelled  bool   `json:"cancelled,omitempty"`
-	Supervised bool   `json:"supervised,omitempty"`
+	ID         string    `json:"id"`
+	Title      string    `json:"title"`
+	Cancelled  bool      `json:"cancelled,omitempty"`
+	Supervised bool      `json:"supervised,omitempty"`
+	ClosedAt   time.Time `json:"closed_at,omitzero"`
 }
 
 // SourceRuntime is the source_kind of a session an agent runtime lists (docs/integrations/runtimes.md): source_instance_id names

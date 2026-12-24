@@ -395,6 +395,33 @@ func TestRoundStampTimeBoundariesAndUpdatedAtSensitivity(t *testing.T) {
 		}
 	})
 
+	t.Run("completed_todo_cancelled_invalidates_stamp", func(t *testing.T) {
+		cancelAt := baseNow.Add(-time.Hour)
+		todos := []assistantwire.TrayTodo{{ID: "t1", Title: "Open", Origin: "main-chat", CreatedAt: baseNow, UpdatedAt: baseNow}}
+		sess := proto.Session{
+			MachineID: "mac", SessionID: "s-worker", State: stateWorking, Status: "working",
+			UpdatedAt: cancelAt.Add(-time.Minute), StateSince: baseNow,
+		}
+		sess.SetCompletedTodo(&proto.TodoRef{ID: "t-old", Title: "Cancelled", Cancelled: true, ClosedAt: cancelAt})
+		sessions := []*proto.Session{&sess}
+		stamp, buf := makeStamp(todos, sessions, time.UTC, baseNow)
+		in := assistantwire.TrayInput{Main: "main-chat", SideFold: true, Now: baseNow, Todos: todos}
+		if ok, _ := stamp.Matches(buf, in, sessions, time.UTC); !ok {
+			t.Fatal("expected initial stamp match")
+		}
+		// Advancing UpdatedAt on a cancelled-task session past ClosedAt must invalidate the round stamp.
+		sess.UpdatedAt = baseNow
+		if ok, _ := stamp.Matches(buf, in, sessions, time.UTC); ok {
+			t.Fatal("UpdatedAt advance on cancelled-task session must invalidate stamp")
+		}
+		// Changing CompletedTodo.ClosedAt must also invalidate the round stamp.
+		stamp, buf = makeStamp(todos, sessions, time.UTC, baseNow)
+		sess.SetCompletedTodo(&proto.TodoRef{ID: "t-old", Title: "Cancelled", Cancelled: true, ClosedAt: baseNow.Add(-10 * time.Minute)})
+		if ok, _ := stamp.Matches(buf, in, sessions, time.UTC); ok {
+			t.Fatal("CompletedTodo.ClosedAt change must invalidate stamp")
+		}
+	})
+
 	t.Run("rollback_and_uncacheable_inputs", func(t *testing.T) {
 		todos := []assistantwire.TrayTodo{{ID: "t1", Title: "Open", Origin: "main-chat", CreatedAt: baseNow, UpdatedAt: baseNow}}
 		stamp, _ := makeStamp(todos, nil, time.UTC, baseNow)

@@ -1,9 +1,27 @@
 package fleetinventory
 
 import (
+	"time"
+
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+// CompletedTodoLink builds the completed-todo ownership link for a session whose task has ended,
+// recording CancelledAt when present or DoneAt otherwise so downstream tray projections can tell
+// lingering cancelled-task work apart from fresh post-cancellation manual turns.
+func CompletedTodoLink(machine, session, todoID, title string, cancelled bool, cancelledAt, doneAt *time.Time) assistantwire.TodoLink {
+	var closedAt time.Time
+	if cancelledAt != nil {
+		closedAt = cancelledAt.UTC().Round(0)
+	} else if doneAt != nil {
+		closedAt = doneAt.UTC().Round(0)
+	}
+	return assistantwire.TodoLink{
+		MachineID: machine, SessionID: session, TodoID: todoID, Title: title,
+		Cancelled: cancelled, ClosedAt: closedAt,
+	}
+}
 
 // DecorateTodoLinks applies the fleet report's agent-session todo ownership and quiet mark to one machine's rows.
 // It lives here rather than in the convwork adapter because its map keys are fleet session pairs, not domain output.
@@ -16,7 +34,7 @@ func DecorateTodoLinks(machine string, sessions []proto.Session, links, complete
 		if l, ok := links[key]; ok {
 			sessions[i].Todo = &proto.TodoRef{ID: l.TodoID, Title: l.Title}
 		} else if l, ok := completed[key]; ok {
-			sessions[i].SetCompletedTodo(&proto.TodoRef{ID: l.TodoID, Title: l.Title, Cancelled: l.Cancelled})
+			sessions[i].SetCompletedTodo(&proto.TodoRef{ID: l.TodoID, Title: l.Title, Cancelled: l.Cancelled, ClosedAt: l.ClosedAt})
 		}
 		sessions[i].Quiet = quiet[key]
 	}
