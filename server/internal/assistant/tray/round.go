@@ -257,6 +257,7 @@ func roundDigest(dst []byte, in assistantwire.TrayInput, sessions []*proto.Sessi
 			buf = append(buf, 1)
 			buf = appendString(buf, done.ID)
 			buf = appendBool(buf, done.Cancelled)
+			buf = binary.LittleEndian.AppendUint64(buf, uint64(ms(done.ClosedAt)))
 		} else {
 			buf = append(buf, 0)
 		}

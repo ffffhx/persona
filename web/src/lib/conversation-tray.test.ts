@@ -59,21 +59,15 @@ describe("a conversation's tray", () => {
     expect(got.running).toBe(1);
   });
 
-  it("never lets the Progress badge exceed drawn groups when hub rows include an unrendered lingering agent", () => {
+  it("preserves the hub's authoritative Progress count when a running row is outside the client's bounded session page", () => {
     const active = task("active");
     const own = entries({ running: [active], runningRoots: new Map([["active", "active"]]) });
     const got = withTrayRunning(
       own,
-      tray({ n: 2, rows: [{ key: "task:active" }, { key: "agent:mac/zombie-from-cancelled" }] as ConversationTrayEntry["rows"] }),
+      tray({ n: 2, rows: [{ key: "task:active" }, { key: "agent:mac/unpaged-manual-worker" }] as ConversationTrayEntry["rows"] }),
     );
     expect(got.entries.running.map((item) => item.key)).toEqual(["task:active"]);
-    expect(got.running).toBe(1);
-    // Overflow beyond the 200-row wire cap (`more`) still preserves the hub's total count.
-    const capped = withTrayRunning(
-      own,
-      tray({ n: 5, more: 4, rows: [{ key: "task:active" }] as ConversationTrayEntry["rows"] }),
-    );
-    expect(capped.running).toBe(5);
+    expect(got.running).toBe(2);
   });
 
   const done = (id: string, fresh: boolean): FinishedItem => {

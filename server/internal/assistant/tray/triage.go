@@ -514,7 +514,7 @@ type Analysis struct {
 	waitingSteps    []*todo                    // to-dos matching the list-wide part of visibleWaitingParent
 	manualIDs       map[string]bool            // to-do ids with Origin == ""
 	taskAgents      map[agentKey]bool          // unreleased Agents on open to-dos with Origin != ""
-	cancelledAgents map[agentKey]bool          // unreleased, undismissed Agents on cancelled to-dos
+	cancelledAgents map[agentKey]int64         // unreleased, undismissed Agents on cancelled to-dos -> latest cancel time (ms; 0 unknown)
 }
 
 // matches reports whether this analysis's prebuilt indexes belong to todos.
@@ -571,7 +571,7 @@ func Analyze(todos []assistantwire.TrayTodo, now time.Time) *Analysis {
 		openChildren:    map[wireids.TodoID][]*todo{},
 		manualIDs:       map[string]bool{},
 		taskAgents:      map[agentKey]bool{},
-		cancelledAgents: map[agentKey]bool{},
+		cancelledAgents: map[agentKey]int64{},
 	}
 	if len(todos) > 0 {
 		a.base = &todos[0]
@@ -606,9 +606,13 @@ func Analyze(todos []assistantwire.TrayTodo, now time.Time) *Analysis {
 			}
 		}
 		if cancelledForDock(t) {
+			at := cancelledAtMS(t)
 			for _, ag := range t.Agents {
 				if ag.ReleasedAt.IsZero() && ag.DismissedAt.IsZero() {
-					a.cancelledAgents[agentKey{string(ag.MachineID), string(ag.SessionID)}] = true
+					k := agentKey{string(ag.MachineID), string(ag.SessionID)}
+					if prev, ok := a.cancelledAgents[k]; !ok || at > prev {
+						a.cancelledAgents[k] = at
+					}
 				}
 			}
 		}

@@ -16,7 +16,7 @@ func DecorateTodoLinks(machine string, sessions []proto.Session, links, complete
 		if l, ok := links[key]; ok {
 			sessions[i].Todo = &proto.TodoRef{ID: l.TodoID, Title: l.Title}
 		} else if l, ok := completed[key]; ok {
-			sessions[i].SetCompletedTodo(&proto.TodoRef{ID: l.TodoID, Title: l.Title, Cancelled: l.Cancelled})
+			sessions[i].SetCompletedTodo(&proto.TodoRef{ID: l.TodoID, Title: l.Title, Cancelled: l.Cancelled, ClosedAt: l.ClosedAt})
 		}
 		sessions[i].Quiet = quiet[key]
 	}

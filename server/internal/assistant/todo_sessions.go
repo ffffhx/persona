@@ -821,7 +821,13 @@ func (s *Service) loadedTodoReport() *TodoReport {
 		}
 	}
 	for key, t := range completed {
-		link := TodoLink{MachineID: key[0], SessionID: key[1], TodoID: t.ID, Title: t.Title, Cancelled: t.Cancelled()}
+		var closedAt time.Time
+		if t.CancelledAt != nil {
+			closedAt = t.CancelledAt.UTC().Round(0)
+		} else if t.DoneAt != nil {
+			closedAt = t.DoneAt.UTC().Round(0)
+		}
+		link := TodoLink{MachineID: key[0], SessionID: key[1], TodoID: t.ID, Title: t.Title, Cancelled: t.Cancelled(), ClosedAt: closedAt}
 		if supervisedTask(t) && t.DoneAt != nil && now.Sub(*t.DoneAt) <= quietKeep {
 			link.Supervised = true
 			link.LinkedAt = linkedAtOf(t, key[0], key[1])
