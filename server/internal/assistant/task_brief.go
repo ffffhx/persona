@@ -404,10 +404,15 @@ func (e BriefEvent) updatesEstimate() bool {
 // scopeRevision is the last change to authorized work. Older scope entries remain
 // authoritative even when their only evidence is a prose change.
 func (b TaskBrief) scopeRevision() time.Time {
+	return b.scopeRevisionBefore(len(b.Log))
+}
+
+// scopeRevisionBefore returns the brief's scope revision immediately preceding log entry index.
+func (b TaskBrief) scopeRevisionBefore(index int) time.Time {
 	at := b.CreatedAt
-	for _, e := range b.Log {
-		if e.Kind == briefEventScope {
-			at = e.At
+	for i := 0; i < index && i < len(b.Log); i++ {
+		if b.Log[i].Kind == briefEventScope {
+			at = b.Log[i].At
 		}
 	}
 	return at

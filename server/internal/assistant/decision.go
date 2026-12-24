@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/cardburst"
 	"github.com/nwverse/persona/server/internal/assistant/decisionformat"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
@@ -108,12 +109,75 @@ func decisionTerminal(t Todo, label string, asked time.Time) *SessionRef {
 	return match
 }
 
+// executionTarget is the reviewer's proposed writable continuation target bound to a grants_execute option.
+// It binds machine, launcher, workspace, mode, role, and host; model is a non-binding launch preference
+// and is intentionally excluded from execution permission binding.
+type executionTarget struct {
+	Machine   string `json:"machine,omitempty"`
+	Launcher  string `json:"launcher,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
+	Mode      string `json:"mode,omitempty"`
+	Role      string `json:"role,omitempty"`
+	Host      string `json:"host,omitempty"`
+}
+
+func normalizeExecutionTarget(in *executionTarget, grantsExecute bool) (*executionTarget, error) {
+	if in == nil {
+		return nil, nil
+	}
+	norm := &executionTarget{
+		Machine:   strings.TrimSpace(in.Machine),
+		Launcher:  strings.TrimSpace(in.Launcher),
+		Workspace: strings.TrimSpace(in.Workspace),
+		Mode:      strings.TrimSpace(in.Mode),
+		Role:      strings.TrimSpace(in.Role),
+		Host:      strings.TrimSpace(in.Host),
+	}
+	if err := permconfirm.ValidateExecutionTargetInput(
+		grantsExecute, norm.Machine, norm.Launcher, norm.Workspace, norm.Mode, norm.Role, norm.Host, models.CheckStartHostName,
+	); err != nil {
+		return nil, err
+	}
+	if *norm == (executionTarget{}) {
+		return nil, nil
+	}
+	return norm, nil
+}
+
+func cloneExecutionTargets(in []*executionTarget) []*executionTarget {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]*executionTarget, len(in))
+	hasAny := false
+	for i, target := range in {
+		if target == nil {
+			continue
+		}
+		cp := *target
+		out[i] = &cp
+		hasAny = true
+	}
+	if !hasAny {
+		return nil
+	}
+	return out
+}
+
+func executionTargetAt(targets []*executionTarget, index int) *executionTarget {
+	if index < 0 || index >= len(targets) {
+		return nil
+	}
+	return targets[index]
+}
+
 // reviewDecision is what a needs_user review says of its decision, as checked (readDecisionSpec).
 type reviewDecision struct {
 	WhyOwner, Headline, Reason, EvidenceDetail, Recommend, CostOfWaiting, CostOfWaitingFull string
 	Options                                                                                 []DecisionOption
 	OptionLeadsFull                                                                         []string
 	OptionFollowUps                                                                         []*compositeBotMessage
+	OptionExecutionTargets                                                                  []*executionTarget
 	VisualEvidence                                                                          *visualEvidence
 }
 
@@ -123,6 +187,7 @@ type decisionSpec struct {
 	BriefMissing                                                         []string
 	Options                                                              []DecisionOption
 	OptionFollowUps                                                      []*compositeBotMessage
+	OptionExecutionTargets                                               []*executionTarget
 	VisualEvidence                                                       *visualEvidence
 }
 
@@ -184,7 +249,41 @@ func readDecisionSpec(in decisionSpec, modelLed bool) (reviewDecision, error) {
 	if err != nil {
 		return reviewDecision{}, err
 	}
-	d.Options, d.OptionLeadsFull, d.OptionFollowUps = opts, leadsFull, followUps
+	var execTargets []*executionTarget
+	if len(in.OptionExecutionTargets) > 0 {
+		anyTarget := false
+		execTargets = make([]*executionTarget, 0, len(opts))
+		for idx, rawOpt := range in.Options {
+			var rawTarget *executionTarget
+			if idx < len(in.OptionExecutionTargets) {
+				rawTarget = in.OptionExecutionTargets[idx]
+			}
+			validTarget, tErr := normalizeExecutionTarget(rawTarget, rawOpt.GrantsExecute)
+			if tErr != nil {
+				return reviewDecision{}, fmt.Errorf("needs_user is refused: options[%d]: %w", idx, tErr)
+			}
+			label := clipWordSafe(oneLine(rawOpt.Label), 120)
+			leadsFullRaw := clipWordSafe(oneLine(rawOpt.LeadsTo), decisionOptionFullMaxRunes)
+			leadsShort, _ := splitDecisionText(leadsFullRaw, decisionOptionLeadsToMaxRunes)
+			if modelLed && label != "" && leadsShort == "" {
+				leadsShort = label
+			}
+			var hasFollowUp bool
+			if idx < len(in.OptionFollowUps) && in.OptionFollowUps[idx] != nil {
+				hasFollowUp = true
+			}
+			if label != "" || leadsShort != "" || hasFollowUp {
+				execTargets = append(execTargets, validTarget)
+				if validTarget != nil {
+					anyTarget = true
+				}
+			}
+		}
+		if !anyTarget {
+			execTargets = nil
+		}
+	}
+	d.Options, d.OptionLeadsFull, d.OptionFollowUps, d.OptionExecutionTargets = opts, leadsFull, followUps, execTargets
 	if in.VisualEvidence != nil {
 		validVisual, err := validateVisualEvidence(in.VisualEvidence)
 		if err != nil {
@@ -206,6 +305,9 @@ func readDecisionSpec(in decisionSpec, modelLed bool) (reviewDecision, error) {
 		}
 		if len(d.OptionFollowUps) == n {
 			d.OptionFollowUps = slices.Insert(slices.Delete(slices.Clone(d.OptionFollowUps), moveToFront, moveToFront+1), 0, d.OptionFollowUps[moveToFront])
+		}
+		if len(d.OptionExecutionTargets) == n {
+			d.OptionExecutionTargets = slices.Insert(slices.Delete(slices.Clone(d.OptionExecutionTargets), moveToFront, moveToFront+1), 0, d.OptionExecutionTargets[moveToFront])
 		}
 	}
 	return d, nil
@@ -468,8 +570,20 @@ func (s *Service) chooseOption(ctx context.Context, id, asked, label string) (ac
 
 type ownerDecisionCardKey struct{}
 
+func askOffersExecute(ask acceptAsk) bool {
+	return decideAsk(&ask) && ask.Check == "" && ask.OutsideID == "" &&
+		slices.ContainsFunc(ask.Options, func(o DecisionOption) bool { return o.GrantsExecute })
+}
+
 func ownerDecisionProvenance(ctx context.Context, todo Todo, ask acceptAsk, option DecisionOption, row db.TodoDecisionRow) db.TodoDecisionRow {
-	if ctx.Value(ownerDecisionCardKey{}) != true || ask.ByDefault {
+	if ask.ByDefault {
+		return row
+	}
+	offersExecute := askOffersExecute(ask)
+	if ctx.Value(ownerDecisionCardKey{}) != true {
+		if offersExecute {
+			row.ExecutionOfferDenied = true
+		}
 		return row
 	}
 	agent := lastAgent(todo)
@@ -479,6 +593,9 @@ func ownerDecisionProvenance(ctx context.Context, todo Todo, ask acceptAsk, opti
 	row.SourceMessage = projection.DecisionAskID(ask.AskedAt)
 	row.GrantsExecute = option.GrantsExecute && decideAsk(&ask) && ask.Check == "" && ask.OutsideID == "" &&
 		ask.MachineID == agent.MachineID && ask.SessionID == agent.SessionID
+	if offersExecute && !row.GrantsExecute {
+		row.ExecutionOfferDenied = true
+	}
 	permconfirm.ApplyDecisionProvenance(ctx, &row)
 	return row
 }

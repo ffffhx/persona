@@ -11,6 +11,7 @@ import (
 type executionModeKey struct{}
 type executionRevisionKey struct{}
 type verifiedExecutionKey struct{}
+type verifiedScopeRevisionKey struct{}
 
 // ErrExecutionPermissionChanged reports that a previously offered or confirmed
 // execution permission no longer matches the current target, settings, or scope.
@@ -40,9 +41,20 @@ func WithExecution(ctx context.Context, mode, revision string) context.Context {
 	return context.WithValue(ctx, executionRevisionKey{}, revision)
 }
 
+// VerifiedScopeRevision returns the brief scope revision validated alongside the current offer.
+func VerifiedScopeRevision(ctx context.Context) string {
+	rev, _ := ctx.Value(verifiedScopeRevisionKey{}).(string)
+	return rev
+}
+
 // WithVerifiedOffer attaches the freshly verified execution permission offer to ctx.
 func WithVerifiedOffer(ctx context.Context, offer *assistantwire.TodoExecutionPermission) context.Context {
 	return context.WithValue(ctx, verifiedExecutionKey{}, offer)
+}
+
+// WithVerifiedScopeRevision attaches the brief scope revision active when the offer was verified.
+func WithVerifiedScopeRevision(ctx context.Context, scopeRevision string) context.Context {
+	return context.WithValue(ctx, verifiedScopeRevisionKey{}, scopeRevision)
 }
 
 // ParseRouteExecution validates optional execution_mode/execution_revision route inputs.
@@ -59,15 +71,18 @@ func ParseRouteExecution(ctx context.Context, mode, revision string, invalid boo
 }
 
 // ApplyDecisionProvenance records the verified execution grant on row when applicable.
+// Execution grants bind machine, mode, source, workspace, role, launcher, host, agent,
+// and brief scope revision; model remains a non-binding launch preference.
 func ApplyDecisionProvenance(ctx context.Context, row *db.TodoDecisionRow) {
 	offer := VerifiedOffer(ctx)
 	mode := ExecutionMode(ctx)
 	if !row.GrantsExecute || mode == "" || offer == nil {
 		return
 	}
-	row.ExecutionMode, row.ExecutionSource, row.ExecutionWorkspace = mode, offer.Source, offer.Workspace
+	row.ExecutionMachine, row.ExecutionMode, row.ExecutionSource, row.ExecutionWorkspace = offer.Machine, mode, offer.Source, offer.Workspace
 	row.ExecutionRole = offer.RoleHandle
 	row.ExecutionLauncher, row.ExecutionHost, row.ExecutionAgent = offer.Launcher, offer.Host, offer.Agent
+	row.ExecutionScopeRevision = VerifiedScopeRevision(ctx)
 	if mode != offer.Mode || offer.Reason == "unsupported" {
 		row.ExecutionSource = "once"
 	}

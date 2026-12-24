@@ -96,6 +96,66 @@ func TestReadonlyOwnerApprovedContinuation(t *testing.T) {
 	}
 }
 
+func TestReadonlyExplicitKeepReadonlyCardBlocksSameMachineTakeover(t *testing.T) {
+	ctx := context.Background()
+	st := newReadonlyDecisionStore()
+	e := newThreadEnv(t, st)
+	todo, err := e.s.createTaskTodo(ctx, "Inspect the failure", "Find the cause", "m1", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.linkTodoAgent(ctx, todo.ID, "box", "agent01", todo.Title, "/code/app", "codex"); err != nil {
+		t.Fatal(err)
+	}
+	dispatchedAt := time.Now().UTC().Add(-2 * time.Minute)
+	e.s.restage(ctx, todo.ID, func(stage *todoStage) {
+		stage.Readonly, stage.ReadonlyAt = true, dispatchedAt
+	})
+	if _, _, err := e.s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool {
+		v.Supervisor, v.State = "m1", reviewPending
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Even with an earlier ordinary owner decision, an explicit "Keep read-only" choice on a
+	// subsequent execution-offer decision card must block same-machine writable takeover.
+	st.rows = append(st.rows, db.TodoDecisionRow{
+		ID: "dec_earlier", TodoID: todo.ID, Question: "Which branch?", Choice: "main",
+		Source: db.DecisionManual, CreatedAt: dispatchedAt.Add(10 * time.Second),
+	})
+	// Raise an execution-offer decision card via task_review(needs_user).
+	review := ryokanDecision()
+	review["todo_id"] = todo.ID
+	review["reason"] = "Should we grant writable continuation?"
+	review["recommend"] = "Keep read-only"
+	review["options"] = []map[string]any{
+		{"label": "Keep read-only", "leads_to": "Continue read-only inspection"},
+		{"label": "Implement fix", "leads_to": "Edit code on box", "grants_execute": true},
+	}
+	raw, _ := json.Marshal(review)
+	if _, err := e.s.runTool(ctx, "server", "m1", "task_review", raw); err != nil {
+		t.Fatalf("task_review: %v", err)
+	}
+	// Owner explicitly chooses "Keep read-only" on the decision card.
+	ask, ok := e.s.askCopy(todo.ID)
+	if !ok {
+		t.Fatal("expected open decision ask")
+	}
+	row := db.TodoDecisionRow{
+		ID: "dec_keep_ro", TodoID: todo.ID, Question: ask.Reason, Choice: "Keep read-only",
+		Source: db.DecisionManual, CreatedAt: dispatchedAt.Add(time.Minute),
+	}
+	row = ownerDecisionProvenance(context.WithValue(ctx, ownerDecisionCardKey{}, true), todoNow(e.s, todo.ID), ask, ask.Options[0], row)
+	st.rows = append(st.rows, row)
+
+	mode := "bypassPermissions"
+	task := PlanTask{Machine: "box", Continues: todo.ID, ContinuesWhy: "Implement the diagnosed fix", Permission: mode, CallerPermission: &mode}
+	err = e.s.takeOver(ctx, "m1", &task, false)
+	if err == nil || task.ReadonlyOwnerApproved {
+		t.Fatalf("same-machine takeover succeeded after explicit Keep read-only choice: err=%v approved=%v", err, task.ReadonlyOwnerApproved)
+	}
+}
+
 func TestUnstartedWritablePlanDoesNotClearReadonlyGate(t *testing.T) {
 	ctx := context.Background()
 	e := newThreadEnv(t, nil)

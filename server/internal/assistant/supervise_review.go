@@ -87,6 +87,7 @@ func (s *Service) canReviewLedger(ctx context.Context, self string, t Todo, v *S
 type taskReviewOption struct {
 	DecisionOption
 	FollowUpMessage *compositeBotMessage `json:"follow_up_message,omitempty"`
+	ExecutionTarget *executionTarget     `json:"execution_target,omitempty"`
 }
 
 type taskReviewArgs struct {
@@ -244,22 +245,25 @@ func readTaskReviewArgs(ctx context.Context, args json.RawMessage, modelLed bool
 	if a.Verdict == reviewNeedsUser || a.Verdict == reviewRework && (a.WhyOwner != "" || len(a.Options) > 0) {
 		options := make([]DecisionOption, len(a.Options))
 		followUps := make([]*compositeBotMessage, len(a.Options))
+		execTargets := make([]*executionTarget, len(a.Options))
 		for i, opt := range a.Options {
 			options[i] = opt.DecisionOption
 			followUps[i] = opt.FollowUpMessage
+			execTargets[i] = opt.ExecutionTarget
 		}
 		policy := decisionbrief.ForReview(ctx, a.Verdict == reviewNeedsUser)
 		d, err := readDecisionSpec(decisionSpec{
-			WhyOwner:        a.WhyOwner,
-			Headline:        a.Headline,
-			Reason:          a.Reason,
-			EvidenceDetail:  a.EvidenceDetail,
-			Recommend:       a.Recommend,
-			BriefMissing:    policy.Review(a.PriorDecision, a.NewContext, a.Recommend, a.Headline, a.Reason, options),
-			CostOfWaiting:   a.CostOfWaiting,
-			Options:         options,
-			OptionFollowUps: followUps,
-			VisualEvidence:  a.VisualEvidence,
+			WhyOwner:               a.WhyOwner,
+			Headline:               a.Headline,
+			Reason:                 a.Reason,
+			EvidenceDetail:         a.EvidenceDetail,
+			Recommend:              a.Recommend,
+			BriefMissing:           policy.Review(a.PriorDecision, a.NewContext, a.Recommend, a.Headline, a.Reason, options),
+			CostOfWaiting:          a.CostOfWaiting,
+			Options:                options,
+			OptionFollowUps:        followUps,
+			OptionExecutionTargets: execTargets,
+			VisualEvidence:         a.VisualEvidence,
 		}, modelLed)
 		if err != nil {
 			return taskReviewCall{}, policy.Required(err)

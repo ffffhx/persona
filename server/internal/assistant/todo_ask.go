@@ -228,9 +228,9 @@ func (s *Service) todoAsksInZone(ctx context.Context, loc *time.Location, ids ma
 			a.ForBriefing = w.ask.ForBriefing
 			a.WhyOwner, a.Options, a.CostOfWaiting = w.ask.WhyOwner, fullDecisionOptions(&w.ask), fullCostOfWaiting(&w.ask)
 			if w.ask.Answer == nil {
-				a.Options = permconfirm.RefreshAskOptionOffers(a.Options, func() *assistantwire.TodoExecutionPermission {
+				a.Options = permconfirm.RefreshAskOptionOffersForEach(a.Options, func(i int, _ assistantwire.TodoDecisionOption) *assistantwire.TodoExecutionPermission {
 					task, _ := s.todoNow(w.todo)
-					return s.executionOffer(ctx, task)
+					return s.executionOfferForTarget(ctx, task, executionTargetAt(w.ask.OptionExecutionTargets, i))
 				})
 			}
 			a.From, a.Stands, a.Background = w.ask.From, w.ask.Stands, backgroundText(l, loc, &w.ask)

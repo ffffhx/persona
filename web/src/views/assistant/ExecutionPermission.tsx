@@ -32,9 +32,19 @@ export function permissionSourceText(source: string): string {
 }
 
 function restrictionText(reason?: string): string {
-  if (reason === "unsupported") return t("assistant-decisionrow.execution_unsupported");
-  if (reason === "readonly") return t("assistant-decisionrow.execution_readonly");
-  return t("assistant-decisionrow.execution_unverified");
+  switch (reason) {
+    case "unsupported": return t("assistant-decisionrow.execution_unsupported");
+    case "readonly": return t("assistant-decisionrow.execution_readonly");
+    case "native_default_unpinned": return t("assistant-decisionrow.execution_native_unpinned");
+    case "machine_unreachable": return t("assistant-decisionrow.execution_machine_unreachable");
+    case "workspace_unverified": return t("assistant-decisionrow.execution_workspace_unverified");
+    case "target_unresolved": return t("assistant-decisionrow.execution_target_unresolved");
+    case "host_mismatch": return t("assistant-decisionrow.execution_host_mismatch");
+    case "target_changed":
+    case "predecessor_changed":
+    case "scope_changed": return t("assistant-decisionrow.execution_changed");
+    default: return t("assistant-decisionrow.execution_unverified");
+  }
 }
 
 export function primaryExecutionOption(options: TodoDecisionOption[], recommended?: TodoDecisionOption) {
