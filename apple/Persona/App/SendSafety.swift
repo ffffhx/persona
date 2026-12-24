@@ -630,9 +630,9 @@ private nonisolated struct SavedDraft: Codable, Sendable {
 }
 
 extension View {
-    /// The alert for a send the computer refused because of a draft in its input box.
+    /// The alert for a send the computer refused because of text in the input line of the Agent's terminal.
     func sendRefusalAlert(_ model: AppModel) -> some View {
-        alert(String(localized: "There's Text in the Computer's Input Box"), isPresented: Binding(
+        alert(String(localized: "There's Text in This Agent's Terminal Input Line"), isPresented: Binding(
             get: { model.sendRefusal != nil },
             set: { if !$0 { model.sendRefusal = nil } }
         ), presenting: model.sendRefusal) { r in

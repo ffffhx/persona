@@ -9,7 +9,7 @@
   "updating": "这台电脑正在更新 Persona，请稍后再试。",
   "unreachable": "和这台电脑的连接断了。请重新连接，确认刚才的操作是否已生效，然后再试。",
   "failed": "请求没有完成，可查看详情里的诊断信息。",
-  "input_draft": "终端里有草稿，请先处理再发送。",
+  "input_draft": "这个 Agent 在电脑终端里的输入行有还没发出去的内容，请先在电脑上处理再发送。",
   "dialog_open": "终端正在等待选择，请先到终端处理。",
   "dialog_open_agent": "Agent {agent} 被终端中打开的「{dialog}」选择框阻塞。这条消息没有送达。请在「需要你」或该 Agent 的终端中选择，再重试。",
   "dialog_open_agent_effort_picker": "Agent {agent} 被终端中打开的 Claude Code「{dialog}」选择框挡住了。这条消息没有送达。按 Esc 关掉它不会改动任何设置：在该 Agent 的终端里关掉它，或允许发送时先关掉再发，然后重试。",

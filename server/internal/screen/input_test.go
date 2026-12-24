@@ -38,6 +38,28 @@ func TestCheckClaudeFixtures(t *testing.T) {
 	}
 }
 
+// A paste Claude folded shows as its placeholder: a draft the clear keys are not offered for, and said to be folded,
+// so a refusal does not quote the placeholder as if it were what someone typed.
+func TestClaudeInputFoldedPaste(t *testing.T) {
+	rule := strings.Repeat("─", 40)
+	screen := func(row string) string {
+		return strings.Join([]string{"● done", "", rule, "❯ " + row, rule, "  ? for shortcuts"}, "\n")
+	}
+	in := ClaudeInput(screen("[Pasted text #8 +13 lines]"))
+	if !in.Box || !in.Draft || !in.Folded || in.Clearable != "" || in.Text != "[Pasted text #8 +13 lines]" {
+		t.Fatalf("a folded paste: %+v", in)
+	}
+	if in := ClaudeInput(screen("look at [Image #2] first")); !in.Draft || !in.Folded {
+		t.Fatalf("a folded image beside words: %+v", in)
+	}
+	if in := ClaudeInput(screen("fix the flaky test")); in.Folded {
+		t.Fatalf("typed words called folded: %+v", in)
+	}
+	if in := ClaudeInput(screen("")); in.Draft || in.Folded {
+		t.Fatalf("an empty box: %+v", in)
+	}
+}
+
 // Without colors any text is a draft (a grey suggestion and typed words read the same), but for the exact
 // new-session tip row, which is how Claude draws it under NO_COLOR.
 func TestAboveInputBox(t *testing.T) {

@@ -68,7 +68,9 @@ func (n *Node) steerRuntime(ctx context.Context, h *runtimeConn, id string, assi
 }
 
 // steerPane runs under the send's input lock. Escape may put the old
-// prompt back into Claude's input box, so check it again before sending.
+// prompt back into Claude's input box (a turn it had not answered yet is
+// taken back, withdrawn.go), so check it again before sending: the check
+// empties the box of exactly those words, and refuses any other text.
 func (n *Node) steerPane(ctx context.Context, id, pane, kind string) error {
 	a, live := n.agent(id)
 	if !live || a.AgentStatus != proto.StatusWorking || n.steerBlocked(id) || n.pluginCompactionLive(id, time.Now()) != nil {
@@ -90,7 +92,11 @@ func (n *Node) steerPane(ctx context.Context, id, pane, kind string) error {
 	if err != nil {
 		return err
 	}
-	return n.checkPaneFor(ctx, pane, kind, sendOpts{readBox: true})
+	after := sendOpts{readBox: true}
+	if kind == "claude" {
+		after.session = id
+	}
+	return n.checkPaneFor(ctx, pane, kind, after)
 }
 
 func (n *Node) steerOutside(ctx context.Context, id string) error {

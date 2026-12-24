@@ -103,7 +103,7 @@
     <string name="designsystem_feedback_certificate_changed">ハブの証明書が変わりました。もう一度スキャンしてください</string>
     <string name="designsystem_feedback_incompatible">ハブのバージョンまたはセキュリティ設定に互換性がありません。ハブを更新してから再接続してください</string>
     <string name="designsystem_feedback_local_permission">ローカルネットワークへのアクセスを許可してから再接続してください</string>
-    <string name="designsystem_feedback_input_draft">コンピューターに下書きがあります。先にターミナルで対応してください。スマートフォンの入力は保持されています</string>
+    <string name="designsystem_feedback_input_draft">この Agent のコンピューター上のターミナルの入力行に未送信の内容があります。先にターミナルで対応してください。スマートフォンの入力は保持されています</string>
     <string name="designsystem_feedback_dialog_open">コンピューターにダイアログが表示されています。先に対応するか、ターミナルを開いてください</string>
     <string name="designsystem_feedback_stale_session">セッションが変わりました。更新して対象のセッションを確認してください</string>
     <string name="designsystem_feedback_invalid">操作内容が要件を満たしていません。入力を確認してください</string>

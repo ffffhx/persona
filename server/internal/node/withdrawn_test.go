@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -408,5 +410,288 @@ func TestWithdrawnWords(t *testing.T) {
 	}
 	if _, ok := withdrawnWords(p, "nope"); ok {
 		t.Fatal("a line that is not there")
+	}
+}
+
+// withdrawPasteLines: as withdrawLines, the newest message being one paste of 14 lines that Claude Code wrapped, with
+// the lines Claude Code 2.1.358 writes after a message it has not answered (no uuid: nothing grew from the message).
+func withdrawPasteLines(t *testing.T, at time.Time) []string {
+	t.Helper()
+	rows := make([]string, 14)
+	for i := range rows {
+		rows[i] = "第 " + string(rune('a'+i)) + " 行"
+	}
+	content, err := json.Marshal("\n\n<pasted_content id=\"7f3b\">\n" + strings.Join(rows, "\n") + "\n</pasted_content id=\"7f3b\">\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := withdrawLines(at)
+	lines[3] = strings.Replace(lines[3], `"content":"按这个做"`, `"content":`+string(content), 1)
+	ts := at.UTC().Format(time.RFC3339Nano)
+	return append(lines,
+		`{"type":"api-request","sessionId":"`+withdrawID+`","timestamp":"`+ts+`","id":"req-1"}`,
+		`{"type":"cost-state","sessionId":"`+withdrawID+`","totalCostUSD":0}`,
+		`{"type":"last-prompt","sessionId":"`+withdrawID+`","lastPrompt":"第 a 行","leafUuid":"u2"}`,
+		`{"type":"api-request-route","sessionId":"`+withdrawID+`","provider":"p"}`,
+	)
+}
+
+// withdrawRefusal is a send's refusal: its code and its data, as the hub hands them to the apps.
+func withdrawRefusal(t *testing.T, err error) (string, map[string]any) {
+	t.Helper()
+	var re *rpc.Error
+	if !errors.As(err, &re) {
+		t.Fatalf("not a refusal: %v", err)
+	}
+	data := map[string]any{}
+	if len(re.Data) > 0 {
+		if err := json.Unmarshal(re.Data, &data); err != nil {
+			t.Fatalf("the refusal's data: %v", err)
+		}
+	}
+	return re.Code, data
+}
+
+// A send finds the words of the session's newest message in Claude's box and no verdict for them: the status pass
+// looked before Claude put them back, was kept out by a send's input lock, or never looked. The send judges it itself,
+// on the same two facts, and empties the box, where it was refused before until someone emptied the box at the computer
+// (seen with Claude Code 2.1.358: a 14-line paste taken back, its placeholder left in the box, every send after it
+// refused). Anything else in the box is still someone's draft, and nothing is pressed.
+func TestSendJudgesWithdrawnOnTheSpot(t *testing.T) {
+	ctx := context.Background()
+	send := sendOpts{session: withdrawID}
+	t.Run("a folded paste", func(t *testing.T) {
+		at := time.Now().Add(-25 * time.Second)
+		sim := newWithdrawSim("[Pasted text #8 +13 lines]")
+		n, _ := withdrawNode(t, sim, withdrawPasteLines(t, at))
+		n.echoes.expect(echoRecord{SessionID: withdrawID, ClientMsgID: "cid-1", Text: "第 a 行", SentAt: at, Line: "u2", In: echoInTranscript})
+		if err := n.checkPaneReady(ctx, "w1:p1", "claude", send); err != nil {
+			t.Fatalf("refused: %v", err)
+		}
+		if got := sim.pressed(); got != "ctrl+c" {
+			t.Fatalf("keys %q, want the box emptied once", got)
+		}
+		if sim.box != "" {
+			t.Fatalf("box %q: the next message would be glued to it", sim.box)
+		}
+		if !n.isWithdrawn(t, "u2") {
+			t.Fatal("the message is not marked withdrawn: the apps would show it as sent, with no reply")
+		}
+		if r, _ := n.echoes.record(withdrawID, "cid-1"); r.Withdrawn.IsZero() {
+			t.Fatal("the send's record does not say withdrawn")
+		}
+		// Emptied: the next send presses nothing more.
+		if err := n.checkPaneReady(ctx, "w1:p1", "claude", send); err != nil || sim.pressed() != "ctrl+c" {
+			t.Fatalf("second send: %v, keys %q", err, sim.pressed())
+		}
+	})
+	t.Run("words on one row", func(t *testing.T) {
+		at := time.Now().Add(-2 * time.Second)
+		sim := newWithdrawSim("按这个做")
+		n, _ := withdrawNode(t, sim, withdrawLines(at))
+		if err := n.checkPaneReady(ctx, "w1:p1", "claude", send); err != nil {
+			t.Fatalf("refused: %v", err)
+		}
+		if got := sim.pressed(); got != "ctrl+k ctrl+u" {
+			t.Fatalf("keys %q", got)
+		}
+		if !n.isWithdrawn(t, "u2") {
+			t.Fatal("not marked withdrawn")
+		}
+	})
+	t.Run("a verdict from a record alone", func(t *testing.T) {
+		// After a node restart the hub hands the verdict back: it knows neither the words nor the pane.
+		at := time.Now().Add(-2 * time.Second)
+		sim := newWithdrawSim("按这个做")
+		n, _ := withdrawNode(t, sim, withdrawLines(at))
+		n.echoes.expect(echoRecord{SessionID: withdrawID, ClientMsgID: "cid-1", Text: "按这个做", SentAt: at, Line: "u2", In: echoInTranscript, Withdrawn: at.Add(time.Second)})
+		if !n.lookOnce(withdrawID, "w1:p1") || !n.isWithdrawn(t, "u2") {
+			t.Fatal("the recorded verdict was not applied")
+		}
+		if err := n.checkPaneReady(ctx, "w1:p1", "claude", send); err != nil {
+			t.Fatalf("refused: %v", err)
+		}
+		if got := sim.pressed(); got != "ctrl+k ctrl+u" {
+			t.Fatalf("keys %q", got)
+		}
+	})
+
+	refused := []struct {
+		name   string
+		lines  func(at time.Time) []string
+		box    string
+		sim    func(s *withdrawSim)
+		record bool   // the newest message went in through Persona
+		folded bool   // the refusal says the box shows a folded paste
+		origin string // the refusal's draft_origin
+	}{
+		{name: "a draft typed at the computer", box: "先别动，我在改配置"},
+		{name: "the message's words, edited", box: "按这个做，先跑测试"},
+		{name: "a folded paste that is not the message", box: "[Pasted text #3 +2 lines]", folded: true},
+		{name: "the newest message was answered", box: "按这个做", lines: func(at time.Time) []string {
+			return withdrawLines(at, `{"type":"assistant","uuid":"a2","parentUuid":"x2","timestamp":"`+at.Add(time.Second).UTC().Format(time.RFC3339Nano)+`","message":{"id":"m2","role":"assistant","content":[{"type":"text","text":"1 2 3"}]}}`)
+		}},
+		// The words are the message's, but Claude works: the key that empties a tall box would stop it.
+		{name: "Claude working again, a send of Persona's", box: "按这个做", record: true, origin: draftOriginWithdrawnSend,
+			sim: func(s *withdrawSim) { s.workLine, s.escHint = true, true }},
+		{name: "Claude working again, typed at the computer", box: "按这个做", origin: draftOriginWithdrawnTyped,
+			sim: func(s *withdrawSim) { s.workLine, s.escHint = true, true }},
+		{name: "the host says working", box: "按这个做", record: true, origin: draftOriginWithdrawnSend,
+			sim: func(s *withdrawSim) { s.status = proto.StatusWorking }},
+	}
+	for _, c := range refused {
+		t.Run(c.name, func(t *testing.T) {
+			at := time.Now().Add(-2 * time.Second)
+			sim := newWithdrawSim(c.box)
+			if c.sim != nil {
+				sim.set(c.sim)
+			}
+			lines := withdrawLines(at)
+			if c.lines != nil {
+				lines = c.lines(at)
+			}
+			n, _ := withdrawNode(t, sim, lines)
+			if c.record {
+				n.echoes.expect(echoRecord{SessionID: withdrawID, ClientMsgID: "cid-1", Text: "按这个做", SentAt: at, Line: "u2", In: echoInTranscript})
+			}
+			code, data := withdrawRefusal(t, n.checkPaneReady(ctx, "w1:p1", "claude", send))
+			if code != "input_draft" {
+				t.Fatalf("code %q", code)
+			}
+			if got, _ := data["draft_origin"].(string); got != c.origin {
+				t.Fatalf("draft_origin %q, want %q", got, c.origin)
+			}
+			if got, _ := data["draft_folded"].(bool); got != c.folded {
+				t.Fatalf("draft_folded %v, want %v", got, c.folded)
+			}
+			if got, _ := data["draft"].(string); got != c.box {
+				t.Fatalf("draft %q, want the box's text", got)
+			}
+			if got := sim.pressed(); got != "" {
+				t.Fatalf("pressed %q in a box that was not emptied", got)
+			}
+			if f := n.files[withdrawID]; f != nil && f.IsWithdrawn("u2") {
+				t.Fatal("marked withdrawn without a verdict")
+			}
+		})
+	}
+}
+
+// A round of looks that decides nothing is not the last one: the same open turn is looked at again once its wait is
+// over, each wait twice the one before up to withdrawRelookMax. A round that decided, or one still running, starts no
+// other; a newer turn starts afresh.
+func TestWithdrawnLooksAgainAfterAnUndecidedRound(t *testing.T) {
+	var s withdrawState
+	const id = "s1"
+	turn := time.Unix(1_800_000_000, 0)
+	now := turn.Add(time.Second)
+	if !s.start(id, turn, now) {
+		t.Fatal("the turn's first round did not start")
+	}
+	if s.start(id, turn, now.Add(time.Hour)) {
+		t.Fatal("a second round started while the first runs")
+	}
+	wait := withdrawRelook
+	for round := 0; round < 8; round++ {
+		s.ended(id, turn, false, now)
+		if s.start(id, turn, now.Add(wait-time.Millisecond)) {
+			t.Fatalf("round %d: looked again before its wait of %v was over", round, wait)
+		}
+		now = now.Add(wait)
+		if !s.start(id, turn, now) {
+			t.Fatalf("round %d: not looked at again after %v: one undecided round would be the last", round, wait)
+		}
+		if wait *= 2; wait > withdrawRelookMax {
+			wait = withdrawRelookMax
+		}
+	}
+	if wait != withdrawRelookMax {
+		t.Fatalf("the wait never reached its cap: %v", wait)
+	}
+	s.ended(id, turn, true, now)
+	if s.start(id, turn, now.Add(24*time.Hour)) {
+		t.Fatal("looked again after a look decided")
+	}
+	next := turn.Add(time.Minute)
+	if !s.start(id, next, now) {
+		t.Fatal("a newer turn's first round did not start")
+	}
+	s.ended(id, turn, false, now) // the older turn's round, ending late
+	if s.start(id, next, now.Add(24*time.Hour)) {
+		t.Fatal("the older turn's round ended the newer one's")
+	}
+}
+
+// A look kept out by a send's input lock decides nothing (the send's own words may be in the box). That is not the
+// turn's last look: the status pass starts another round once the wait is over, and it decides.
+func TestWithdrawnJudgedAfterALookKeptOutByASend(t *testing.T) {
+	at := time.Now().Add(-2 * time.Second)
+	sim := newWithdrawSim("按这个做")
+	n, _ := withdrawNode(t, sim, withdrawLines(at))
+	a := n.agents[withdrawID]
+	unlock := n.execution().Writes().Take(withdrawID)
+	if n.lookOnce(withdrawID, "w1:p1") {
+		unlock()
+		t.Fatal("a look decided while a send held the input lock")
+	}
+	unlock()
+	// The round that look belonged to is over, undecided, and its wait has passed.
+	n.withdraws.mu.Lock()
+	n.withdraws.looked = map[string]lookRound{withdrawID: {at: at, wait: withdrawRelook, again: time.Now().Add(-time.Second)}}
+	n.withdraws.mu.Unlock()
+	if got := n.claudeStatus(withdrawID, a, time.Now()); got != proto.StatusWorking {
+		t.Fatalf("before the second round: %q", got)
+	}
+	eventually(t, "the status starts another round and it decides", func() bool { return n.isWithdrawn(t, "u2") })
+	if got := n.claudeStatus(withdrawID, a, time.Now()); got != proto.StatusIdle {
+		t.Fatalf("after the verdict: %q, want the host's idle", got)
+	}
+}
+
+// The send after such a look does not wait for the status pass: it judges on the spot, under its own input lock.
+func TestSendJudgesAfterALookKeptOutByASend(t *testing.T) {
+	at := time.Now().Add(-2 * time.Second)
+	sim := newWithdrawSim("按这个做")
+	n, _ := withdrawNode(t, sim, withdrawLines(at))
+	if !n.withdraws.start(withdrawID, at, time.Now()) {
+		t.Fatal("the round did not start")
+	}
+	unlock := n.execution().Writes().Take(withdrawID)
+	decided := n.lookOnce(withdrawID, "w1:p1")
+	n.withdraws.ended(withdrawID, at, decided, time.Now())
+	if decided || n.isWithdrawn(t, "u2") {
+		unlock()
+		t.Fatal("a look decided while a send held the input lock")
+	}
+	// The send holding the lock goes on to its check, long before the turn may be looked at again.
+	err := n.checkPaneReady(context.Background(), "w1:p1", "claude", sendOpts{session: withdrawID})
+	unlock()
+	if err != nil {
+		t.Fatalf("refused: %v", err)
+	}
+	if got := sim.pressed(); got != "ctrl+k ctrl+u" {
+		t.Fatalf("keys %q", got)
+	}
+	if !n.isWithdrawn(t, "u2") {
+		t.Fatal("not marked withdrawn")
+	}
+}
+
+// The refusal's words name where the text is (the Agent's input line in its terminal on the computer, not "the input
+// box on the computer", which read as the app's own composer) and what is known of it.
+func TestDraftMessageSaysWhereAndWhat(t *testing.T) {
+	const where = "这个 Agent 在电脑终端里的输入行"
+	for _, c := range []struct {
+		name, got, want string
+	}{
+		{"a draft", draftMessage("先别动"), "没发出去的内容：「先别动」"},
+		{"nothing readable", draftMessage(""), "没发出去的内容。"},
+		{"a folded paste", draftMessageOf("[Pasted text #8 +13 lines]", true, ""), "折叠显示的粘贴内容"},
+		{"taken back, a send of Persona's", draftMessageOf("按这个做", false, draftOriginWithdrawnSend), "回复前被打断"},
+		{"taken back, typed at the computer", draftMessageOf("按这个做", false, draftOriginWithdrawnTyped), "回复前又被收回"},
+	} {
+		if !strings.HasPrefix(c.got, where) || !strings.Contains(c.got, c.want) || strings.Contains(c.got, "输入框") || strings.Contains(c.got, "多行") {
+			t.Errorf("%s: %q", c.name, c.got)
+		}
 	}
 }

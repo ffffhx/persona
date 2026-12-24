@@ -9,7 +9,7 @@
   "updating": "This computer is updating Persona. Try again in a moment.",
   "unreachable": "The connection to this computer dropped. Reconnect it, check whether your last action went through, then try again.",
   "failed": "The request could not be completed. Open details for the diagnostic.",
-  "input_draft": "There is a draft in the terminal. Resolve it before sending.",
+  "input_draft": "This Agent’s input line in its terminal on the computer has text that hasn’t been sent. Deal with it there, then send again.",
   "dialog_open": "The terminal is waiting for a choice. Resolve it there first.",
   "dialog_open_agent": "Agent {agent} is blocked by the open terminal picker “{dialog}”. This message was not delivered. Make your choice in Needs You or in that Agent’s terminal, then retry.",
   "dialog_open_agent_effort_picker": "Agent {agent} is held by Claude Code’s “{dialog}” picker in its terminal. This message was not delivered. Esc closes the picker without changing any setting: close it in that Agent’s terminal, or allow sending to close it first, then retry.",

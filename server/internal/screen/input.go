@@ -308,6 +308,9 @@ type Input struct {
 	Text string
 	// Clearable is the draft a single-row box holds, which ctrl+k ctrl+u empty; "" when it cannot be cleared that way.
 	Clearable string
+	// Folded: the box shows Claude's placeholder for a paste or an image it folded (`[Pasted text #N +K lines]`,
+	// `[Image #N]`), so Text names the placeholder and not what was pasted.
+	Folded bool
 	// Suggestion is the next message Claude proposes after a turn (grey in an otherwise empty box: Tab takes it,
 	// Enter sends it); rows it wraps onto are joined with a space. Not the new-session tip (`Try "…"`).
 	Suggestion string
@@ -343,7 +346,7 @@ func ClaudeInput(ansi string) Input {
 		return in
 	}
 	if placeholderRE.MatchString(strings.Join(b.plain, " ")) {
-		in.Draft = true
+		in.Draft, in.Folded = true, true
 		return in
 	}
 	if len(b.plain) == 1 && tipRowRE.MatchString(strings.TrimSpace(strings.ReplaceAll(afterPill, " ", " "))) && colorless(ansi) {

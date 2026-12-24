@@ -29,8 +29,10 @@ import (
 //     A notice that Enter only closes (Claude Code's auto mode billing notice) is closed first when the send asks
 //     for it (dismiss_notice); a refusal says what the dialog is (its first line) and whether it is such a notice;
 //   - Claude's input box holds a draft typed at the computer, or bash mode: the message would be appended to it and
-//     sent together, or run as a command (input_draft, with the box's text). The app may ask to clear that exact
-//     draft and send (clear_draft).
+//     sent together, or run as a command (input_draft, with the box's text, whether it is a paste Claude folded, and
+//     whose words they are when the node can tell: draft_folded, draft_origin). The app may ask to clear that exact
+//     draft and send (clear_draft). The words of a message Claude took back are no draft: a send empties the box of
+//     them itself, judging it on the spot when nothing did before (withdrawn.go).
 // Sends carry the app's client_msg_id: a retry of one already delivered (the response was lost) is acknowledged
 // without typing it again. See docs/protocol/protocol.md "Sending messages".
 
@@ -166,6 +168,9 @@ type sendOpts struct {
 	// boxByCaller: the caller reads Claude's box itself right after this check, to refuse in words of its own (an
 	// effort or speed change: claudeBox). On a plain screen the box is then left to it, not probed here as well.
 	boxByCaller bool
+	// session: the session the pane's Claude runs, when the caller holds its input lock (a message being sent). Text
+	// found in the box is then checked against the session's newest message on the spot (withdrawnNow).
+	session string
 }
 
 // resumeLauncher is the launcher an offline session is resumed with to take a message, and the model to run it
@@ -360,13 +365,24 @@ func (n *Node) checkPaneReady(ctx context.Context, pane, kind string, opts sendO
 		code, in = screen.CheckClaude(shown)
 	}
 	// The words of a message Claude took back, still in its box: emptied first, or they would be glued to this one
-	// (withdrawn.go). A draft edited at the computer is not those words, and is refused below as before.
-	if code == screen.InputDraft && colored && !partial && n.clearWithdrawnDraft(ctx, pane, shown) {
-		time.Sleep(150 * time.Millisecond)
-		if shown, err = read(); err != nil {
-			return err
+	// (withdrawn.go). When no verdict says so yet, the send looks itself (withdrawnNow): the status pass may have looked
+	// too early, or not at all. A draft edited at the computer is not those words, and is refused below as before.
+	var held heldWords
+	if code == screen.InputDraft && colored && !partial {
+		emptied := n.clearWithdrawnDraft(ctx, pane, shown)
+		if !emptied && opts.session != "" {
+			if held = n.withdrawnNow(ctx, opts.session, pane, shown); held.withdrawn {
+				emptied = n.clearWithdrawnDraft(ctx, pane, shown)
+			}
 		}
-		code, in = screen.CheckClaude(shown)
+		if emptied {
+			held = heldWords{} // whatever shows now is not those words
+			time.Sleep(150 * time.Millisecond)
+			if shown, err = read(); err != nil {
+				return err
+			}
+			code, in = screen.CheckClaude(shown)
+		}
 	}
 	if code == screen.InputDraft && clearDraft != "" && in.Clearable == clearDraft {
 		if err := n.sendKeys(ctx, pane, screen.ClearKeys...); err != nil {
@@ -389,14 +405,52 @@ func (n *Node) checkPaneReady(ctx context.Context, pane, kind string, opts sendO
 		return dialogRefusal(screen.Plain(shown))
 	case screen.InputDraft:
 		// What the box was drawn with, never its text: a style the reader takes for typed words shows here.
-		n.logf("send to %s refused: text in the box, read %s: %s", pane, map[bool]string{true: "with colors", false: "without colors"}[colored], screen.BoxStyle(shown))
+		origin := draftOrigin(held)
+		n.logf("send to %s refused: text in the box, read %s: %s%s", pane, map[bool]string{true: "with colors", false: "without colors"}[colored], screen.BoxStyle(shown), draftLogNote(in.Folded, origin))
 		data := map[string]any{"draft": in.Text}
 		if in.Clearable != "" {
 			data["clearable"] = in.Clearable
 		}
-		return refusal(code, draftMessage(in.Text), data)
+		if in.Folded {
+			data["draft_folded"] = true
+		}
+		if origin != "" {
+			data["draft_origin"] = origin
+		}
+		return refusal(code, draftMessageOf(in.Text, in.Folded, origin), data)
 	}
 	return nil
+}
+
+// What a draft refusal says of the words in the box (input_draft's draft_origin), when the node can tell: the
+// session's newest message, which Claude took back before answering it and which could not be emptied now (Claude is
+// working again: the key that empties a tall box would stop it). Absent for anything else: a draft typed at the
+// computer, or words nothing in the transcript accounts for.
+const (
+	draftOriginWithdrawnSend  = "withdrawn_send"  // … sent through Persona
+	draftOriginWithdrawnTyped = "withdrawn_typed" // … typed at the computer
+)
+
+func draftOrigin(held heldWords) string {
+	switch {
+	case held.withdrawn && held.sent:
+		return draftOriginWithdrawnSend
+	case held.withdrawn:
+		return draftOriginWithdrawnTyped
+	}
+	return ""
+}
+
+// draftLogNote is the refusal's reason for the node's log, after the box's style: never the box's text.
+func draftLogNote(folded bool, origin string) string {
+	note := ""
+	if folded {
+		note += ", a folded paste"
+	}
+	if origin != "" {
+		note += ", origin " + origin
+	}
+	return note
 }
 
 // plainBoxRefusal checks Claude's input box on a plain screen (host.PlainScreen: Orca) before a message or one of
@@ -649,14 +703,31 @@ func (n *Node) closeNotices(ctx context.Context, pane, shown string, ansi bool) 
 // noticeSettle is how long Claude has to take a notice off the screen after Enter. Tests shorten it.
 var noticeSettle = time.Second
 
-func draftMessage(draft string) string {
+// draftMessage is the node's words for text found in the input line of the Agent's terminal: where it is, what it
+// shows, and that nothing was typed.
+func draftMessage(draft string) string { return draftMessageOf(draft, false, "") }
+
+// draftMessageOf says what is known of the text as well: a paste Claude folded shows as its placeholder only, so its
+// content is not quoted as if it were the text; words of the session's own newest message, taken back before a reply,
+// are named as that (origin: draftOrigin).
+func draftMessageOf(draft string, folded bool, origin string) string {
 	if r := []rune(draft); len(r) > 200 {
 		draft = string(r[:200]) + "…"
 	}
-	if draft == "" {
-		return "电脑上的输入框里有没发出去的内容，这条消息没有发出去，免得拼在一起。"
+	const where, unsent = "这个 Agent 在电脑终端里的输入行", "这条消息没有发出去，免得拼在一起。"
+	quoted := ""
+	if draft != "" {
+		quoted = "：「" + draft + "」"
 	}
-	return "电脑上的输入框里有没发出去的内容：「" + draft + "」。这条消息没有发出去，免得拼在一起。"
+	switch {
+	case origin == draftOriginWithdrawnSend:
+		return where + "里留着上一条消息：它在回复前被打断，内容退回了输入行，这次没能清掉" + quoted + "。" + unsent
+	case origin == draftOriginWithdrawnTyped:
+		return where + "里留着在电脑上发出、回复前又被收回的那条消息，这次没能清掉" + quoted + "。" + unsent
+	case folded:
+		return where + "里有一段折叠显示的粘贴内容，Persona 只看得到占位字样" + quoted + "。" + unsent
+	}
+	return where + "里有没发出去的内容" + quoted + "。" + unsent
 }
 
 func uncertain(err error) error       { return sessionexec.Uncertain(err) }

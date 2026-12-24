@@ -1,5 +1,5 @@
 {
-  "input_draft": "电脑上的输入框中还有未发送的内容",
+  "input_draft": "这个 Agent 在电脑终端里的输入行还有未发送的内容",
   "dialog_open": "电脑上当前有一个打开的对话框，请先处理后再发送",
   "dialog_open_named": "电脑上开着对话框「{dialog}」，先处理它再发",
   "delivery_unknown": "暂未确认消息是否送达，可点「核对」查询。",

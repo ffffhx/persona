@@ -5642,7 +5642,7 @@ Typing into someone else's terminal is the riskiest thing this App does. Before 
 | `code` | When | Other fields |
 | --- | --- | --- |
 | `dialog_open` | A dialog holds the keyboard: permission prompt, trust folder, model picker, rewind, Claude Code's own notices… (`Esc to cancel` / `Enter to confirm` at the bottom, or numbered options with a cursor under the input box) | `delivered: "none"`, `dialog` (the dialog's first line), `notice` (true when it's just a notice closed by pressing Enter) |
-| `input_draft` | Claude's input box has unsent text from the computer, bash mode (`!`), a paste placeholder, or a long draft cut off by the pane | `delivered: "none"`, `draft` (the text in the input box), `clearable` (only when it's a single line; on Orca, one row of the box) |
+| `input_draft` | Claude's input box has unsent text from the computer, bash mode (`!`), a paste placeholder, or a long draft cut off by the pane | `delivered: "none"`, `draft` (the text in the input box), `clearable` (only when it's a single line; on Orca, one row of the box), `draft_folded: true` (the box shows Claude's placeholder for a folded paste or image, so `draft` is the placeholder and not the content), `draft_origin` (only when the node can tell whose words they are: `withdrawn_send` for this session's newest message, sent through Persona and taken back before any reply; `withdrawn_typed` for one typed at the computer; see "Withdrawn messages"). Both new fields are optional: an older node sends neither |
 | `open_elsewhere` | The Claude session to resume is open somewhere else: a live claude has it open in `sessions/<pid>.json` (Claude desktop, a terminal Persona doesn't drive). Another `claude --resume` would have two processes writing the session at once | `delivered: "none"`, `pid`, `where` (`desktop`, `terminal`, `program`, `other`, or `agents_list` for a parked session's pane on Claude Code's agents list): the hub words the refusal by it in the app's language (`rpc-errors.open_elsewhere_*`); one without it keeps the node's words |
 | `engine_missing` | A session is to be started or resumed, but this computer's engine (herdr) isn't running or isn't installed | `delivered: "none"`, `detail` (the engine's own error); a refusal about one engine also has `engine` (its id) and `reason` (`not_running`, `not_installed` or `incompatible`), which the hub words in the reader's language naming that engine (`rpc-errors.engine_<reason>`; Orca's starts, #17037); a start whose engine is `unavailable` or `start_failed` on a computer that has other engines also has `available` (their ids), and the words name them and where to switch (`rpc-errors.engine_<reason>_switch`, #31300) |
 | `agent_not_in_front` | A message to a session that isn't live, on an engine that can't resume it from a message (Orca, one that starts no sessions), while the terminal it was last seen in is still open: its agent may be suspended there | `delivered: "none"`; the hub words it in the request's language (`rpc-errors.agent_not_in_front`, #17044) |
@@ -5886,6 +5886,15 @@ becomes the next turn).
 - **Sending again**: before typing, the node empties Claude's input box when it still holds exactly the withdrawn words,
   so they are not sent twice or glued to the new message. Words edited there are someone's draft: the send is refused
   with `input_draft` as before.
+- **When the look happens**: the status pass looks in short rounds once the host calls the Claude at rest. A round that
+  decides nothing is not the last: Claude puts the words back a moment after it stops, the host can call a Claude at
+  rest before its turn shows, and a send can hold the session's input lock for the whole round. The same turn is looked
+  at again after a wait that doubles from 5 s up to 2 min, until a look decides. A send does not wait for that: when it
+  finds text in the box and no verdict for it, it judges on the spot, under the input lock it already holds, on the same
+  two facts, and empties the box of exactly those words. Without this the placeholder of a withdrawn paste refused every
+  later send until someone emptied the box at the computer (seen on Claude Code 2.1.358). When the box holds the
+  message's words but no verdict is possible (Claude is working again, and the key that empties a tall box would stop
+  it), the refusal is still `input_draft`, with `draft_origin` naming the words (see "Sending messages").
 
 ### File preview
 

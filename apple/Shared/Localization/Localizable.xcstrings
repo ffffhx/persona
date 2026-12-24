@@ -248857,24 +248857,24 @@
       },
       "extractionState": "manual"
     },
-    "There's Text in the Computer's Input Box": {
+    "There's Text in This Agent's Terminal Input Line": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "There's Text in the Computer's Input Box"
+            "value": "There's Text in This Agent's Terminal Input Line"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "コンピューターの入力欄に文字があります"
+            "value": "この Agent のコンピューター上のターミナルの入力行に文字があります"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "电脑上的输入框里有字"
+            "value": "这个 Agent 在电脑终端里的输入行有内容"
           }
         }
       },

@@ -344,6 +344,11 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 			// Never press Escape or send an outside owner's go-ahead into an unseen dialog (#5965).
 			opts.readBox = true
 		}
+		if kind == "claude" {
+			// This send holds the session's input lock: text found in Claude's box is checked against the session's newest
+			// message on the spot, and emptied when Claude took that message back (withdrawn.go).
+			opts.session = id
+		}
 		if err := n.checkPaneFor(ctx, pane, kind, opts); err != nil {
 			if opts.SwitchNow {
 				n.dropSwitchNow(id, err) // a draft or a dialog: nothing typed, and no switch left waiting for the user

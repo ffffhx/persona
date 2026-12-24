@@ -103,7 +103,7 @@
     <string name="designsystem_feedback_certificate_changed">hub 的证书变了，请重新扫码</string>
     <string name="designsystem_feedback_incompatible">hub 版本或安全配置不兼容，请更新 hub 后重新连接</string>
     <string name="designsystem_feedback_local_permission">请允许访问本地网络后重新连接</string>
-    <string name="designsystem_feedback_input_draft">电脑上有草稿，请先到终端处理；手机输入已保留</string>
+    <string name="designsystem_feedback_input_draft">这个 Agent 在电脑终端里的输入行有未发送的内容，请先到终端处理；手机输入已保留</string>
     <string name="designsystem_feedback_dialog_open">电脑上有对话框，请先处理交互或打开终端</string>
     <string name="designsystem_feedback_stale_session">会话已变化，请刷新并核对目标会话</string>
     <string name="designsystem_feedback_invalid">操作内容不符合要求，请检查输入</string>
