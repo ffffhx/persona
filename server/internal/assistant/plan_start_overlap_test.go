@@ -482,22 +482,15 @@ func TestPlanOverlapSameRequestFanOut(t *testing.T) {
 		t.Fatal("the same Inbox item must still confirm a cross-direction overlap")
 	}
 
+	// Other asks from the same message in this direction, under other titles, are no deterministic match: one
+	// message often asks for several things, and the overlap judge decides whether one repeats another.
 	add("todo_tests", "Add regression tests", "app")
 	add("todo_trace", "Trace the crash", "app")
-	add("todo_build", "Check the build", "app")
-	appendDistinctFrom(&plan.Tasks[0], "todo_build", "Separate build check")
-	_, _, err := service.resolvePlanStartOverlaps(ctx, plan, planOpen, nil, planStartOptions{})
-	if err == nil || !strings.Contains(err.Error(), "todo_tests") || !strings.Contains(err.Error(), "todo_trace") ||
-		strings.Contains(err.Error(), "todo_build") || strings.Contains(err.Error(), "todo_guide") {
-		t.Errorf("expected just the two missing IDs in one refusal: %v", err)
+	if m := service.deterministicTaskOverlap(ctx, plan.Conversation, plan.ID, 0, plan.Tasks[0], service.overlapCandidateTodos(ctx)); m != nil {
+		t.Errorf("another ask from the same message was bound to %s", m.overlap.TodoID)
 	}
-	owner := context.WithValue(ctx, ownerStartKey{}, true)
-	if _, _, err := service.resolvePlanStartOverlaps(owner, plan, planOpen, nil, planStartOptions{allowOverlapIndices: []int{0}}); err != nil {
-		t.Fatal(err)
-	}
-	reasons := distinctReasonMap(plan.Tasks[0])
-	if len(reasons) != 3 || reasons["todo_tests"] != ownerOverlapOverrideReason || reasons["todo_trace"] != ownerOverlapOverrideReason || reasons["todo_build"] != "Separate build check" {
-		t.Errorf("owner override did not cover exactly the missing IDs: %v", reasons)
+	if _, _, err := service.resolvePlanStartOverlaps(ctx, plan, planOpen, nil, planStartOptions{}); err != nil || plan.Tasks[0].Skipped {
+		t.Errorf("other asks from the same message blocked the start: %v", err)
 	}
 	plan.Tasks[0].Title = "  UPDATE the  guide "
 	plan.Tasks[0].DistinctFrom = nil

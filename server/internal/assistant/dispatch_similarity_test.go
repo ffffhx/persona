@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -97,6 +98,33 @@ func TestDispatchReuseChecksOverlapWhenRequestNamesMultipleTodos(t *testing.T) {
 	}
 	if todoCount(s) != 2 || len(f.started()) != 0 {
 		t.Fatal("refused planning started new work")
+	}
+}
+
+// The owner's message that triggered a dispatch can cover several things, including work that is already running.
+// Only the proposed title, goal and instructions say what the new task is, so only they reach the overlap judge and
+// only they can ground its evidence.
+func TestDispatchSimilarityIgnoresTheTriggeringOwnerMessage(t *testing.T) {
+	said := "The landscape crash on login is being fixed already. Separately, tidy the billing receipts export."
+	s, f, _ := briefService(t, said)
+	seedOverlapTodo(t, s, f, "Fix the landscape crash on login", "", "login", "/code/other-worktree",
+		`{"candidate":1,"proposed_evidence":"landscape crash on login","existing_evidence":"landscape crash on login"}`)
+	intent := "Tidy the billing receipts export"
+	got, refused := tool(t, s, "task_plan", briefTask(map[string]any{"title": intent, "prompt": intent + " on the login page",
+		"goal": "the billing receipts export is tidy", "owner_step": "outward"}))
+	if refused {
+		t.Fatalf("the owner's own words made unrelated work an overlap: %s", got)
+	}
+	f.mu.Lock()
+	asked := slices.Clone(f.dispatchAsked)
+	f.mu.Unlock()
+	if len(asked) == 0 {
+		t.Fatal("the overlap judge was never asked, so the case proves nothing")
+	}
+	for _, payload := range asked {
+		if strings.Contains(payload, "being fixed already") {
+			t.Fatalf("the triggering owner message reached the overlap judge: %s", payload)
+		}
 	}
 }
 

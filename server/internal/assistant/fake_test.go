@@ -82,6 +82,7 @@ type fakeHub struct {
 	needTriage           []string
 	ownModels            bool                         // the test sets hello.Models itself: no fake model
 	dispatchMatch        string                       // optional response from the dispatch overlap judge
+	dispatchAsked        []string                     // what the dispatch overlap judge was sent
 	infoTagModel         bool                         // the service tags with information categories (Service.noInfoTag off)
 	devices              []Device                     // devices.list answers these when set (else one per machine with sessions)
 	devicesFull          bool                         // devices.list says its list is complete (a machine not in it was removed)
@@ -1810,6 +1811,7 @@ func (f *fakeHub) fakeModel(t testing.TB) {
 			f.lessonsAsked = append(f.lessonsAsked, modelCall{in.System, user})
 			reply, fail = f.lessons, f.lessons == ""
 		case strings.HasPrefix(in.System, dispatchReuse):
+			f.dispatchAsked = append(f.dispatchAsked, user)
 			reply = cmp.Or(f.dispatchMatch, `{"candidate":0}`)
 		case strings.HasSuffix(strings.TrimSpace(in.System), jsonOnly):
 			f.judged++

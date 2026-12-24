@@ -127,7 +127,7 @@ func TestDispatchSeparationDoesNotHideOtherWork(t *testing.T) {
 				}
 				f.setSessions("box", sessions...)
 				f.mu.Lock()
-				if match == "semantic" {
+				if match == "semantic" || match == "request" { // another title from the same message is the judge's too
 					f.dispatchMatch = similarityReply
 				}
 				f.mu.Unlock()
