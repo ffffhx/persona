@@ -818,6 +818,10 @@ private fun LazyListScope.coreTaskDetailBodySections(
     val content = detail.task.content
     val terminal = TasksKernelFormat.isTerminal(detail.task.summary.phase)
     coreTaskResultsSection(results = detail.results, onOpenLink = onOpenLink)
+    coreTaskLatestReportSection(
+        taskId = detail.task.address.id.raw,
+        report = CoreTaskDetailFormat.latestReportView(content.supervision?.progress),
+    )
     coreTaskBriefSection(
         brief = CoreTaskDetailFormat.briefView(
             brief = content.brief,

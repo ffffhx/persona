@@ -47,6 +47,7 @@ import persona.core.designsystem.Tone
 import persona.core.designsystem.foldToggle
 import persona.core.designsystem.icons.PersonaIcons
 import persona.feature.agents.R
+import persona.feature.chat.DocumentMarkdown
 
 /** Recap summary card ("Since you looked") for updates since the owner last inspected the task. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -102,6 +103,41 @@ internal fun LazyListScope.coreTaskRecapSection(
                         text = stringResource(R.string.agents_tasks_kernel_recap_jump_rounds),
                         onClick = onJumpToRounds,
                         modifier = Modifier.testTag("core-detail-recap-jump-rounds"),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * What the task's Agent last reported to its supervisor, as the Agent wrote it: when, whether it is blocked or asks
+ * something, and the original text (Markdown). Nothing before its first report.
+ */
+internal fun LazyListScope.coreTaskLatestReportSection(
+    taskId: String,
+    report: CoreTaskDetailFormat.LatestReportView?,
+) {
+    if (report == null) return
+    item(key = "core-detail-report-header") {
+        JSectionHeader(
+            title = stringResource(R.string.agents_tasks_kernel_report_title),
+            modifier = Modifier.testTag("core-detail-report-header"),
+            trailing = TasksKernelFormat.formatTimestamp(report.at).takeIf(String::isNotBlank),
+        )
+    }
+    item(key = "core-detail-report-card") {
+        JCard(modifier = Modifier.fillMaxWidth().testTag("core-detail-report-card")) {
+            Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
+                CoreTaskDetailFormat.reportKindLabelRes(report.kind)?.let { label ->
+                    JTag(text = stringResource(label), modifier = Modifier.testTag("core-detail-report-kind"))
+                }
+                ReadingContent {
+                    DocumentMarkdown(
+                        text = report.text,
+                        id = "core-detail-report/$taskId",
+                        modifier = Modifier.testTag("core-detail-report-text"),
+                        bodyStyle = PersonaTheme.type.callout,
                     )
                 }
             }

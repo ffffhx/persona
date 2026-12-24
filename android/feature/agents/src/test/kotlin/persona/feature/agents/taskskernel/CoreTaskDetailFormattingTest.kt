@@ -8,6 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import persona.core.contracts.DecisionReview
 import persona.core.contracts.TaskBrief
+import persona.core.contracts.TaskProgress
 import persona.core.contracts.TodoAsk
 import persona.core.contracts.TodoImage
 import persona.core.contracts.api.CoreTaskContent
@@ -305,5 +306,32 @@ class CoreTaskDetailFormattingTest {
         assertTrue(CoreTaskDetailFormat.isManagedLink(CoreTaskLink("l3", "web", "context", externalRef = "inbox:123")))
         assertTrue(CoreTaskDetailFormat.isManagedLink(CoreTaskLink("l4", "web", "context", externalRef = "binding:456")))
         assertFalse(CoreTaskDetailFormat.isManagedLink(CoreTaskLink("l5", "github_pr", "delivery", externalRef = "nwverse/persona#31403")))
+    }
+
+    @Test
+    fun latestReportViewShowsTheAgentsOwnWords() {
+        assertNull(CoreTaskDetailFormat.latestReportView(null))
+        assertNull(CoreTaskDetailFormat.latestReportView(TaskProgress(kind = "blocked", text = "  ")))
+
+        val oneLine = CoreTaskDetailFormat.latestReportView(
+            TaskProgress(kind = "blocked", text = "Needs the vendor key", line = "Waiting for a key", at = "2026-12-24T02:30:00Z"),
+        )
+        assertEquals(CoreTaskDetailFormat.LatestReportView("blocked", "Needs the vendor key", "2026-12-24T02:30:00Z"), oneLine)
+
+        val detailed = CoreTaskDetailFormat.latestReportView(
+            TaskProgress(kind = "question", text = "Which account?", line = "Asks which account", detail = "## Question\n\nWhich account?\n"),
+        )
+        assertEquals("## Question\n\nWhich account?", detailed?.text)
+        assertEquals("question", detailed?.kind)
+        assertNull(detailed?.at)
+    }
+
+    @Test
+    fun reportKindLabelNamesOnlyBlockedAndQuestion() {
+        assertEquals(R.string.agents_tasks_kernel_report_kind_blocked, CoreTaskDetailFormat.reportKindLabelRes("blocked"))
+        assertEquals(R.string.agents_tasks_kernel_report_kind_question, CoreTaskDetailFormat.reportKindLabelRes("question"))
+        assertNull(CoreTaskDetailFormat.reportKindLabelRes("progress"))
+        assertNull(CoreTaskDetailFormat.reportKindLabelRes("done"))
+        assertNull(CoreTaskDetailFormat.reportKindLabelRes(""))
     }
 }

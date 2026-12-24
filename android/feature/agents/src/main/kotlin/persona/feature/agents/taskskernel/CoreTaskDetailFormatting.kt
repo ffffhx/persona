@@ -5,6 +5,7 @@ import java.net.URI
 import java.util.Locale
 import persona.core.contracts.DecisionReview
 import persona.core.contracts.TaskBrief
+import persona.core.contracts.TaskProgress
 import persona.core.contracts.TodoAsk
 import persona.core.contracts.TodoImage
 import persona.core.contracts.api.CoreTaskContent
@@ -223,6 +224,27 @@ internal object CoreTaskDetailFormat {
 
     /** Classifies raw `startError` text via shared domain `startFailurePlain`. */
     fun plainStartError(raw: String?): StartFailurePlain = startFailurePlain(raw.orEmpty())
+
+    /**
+     * The report the task's Agent last sent its supervisor (`supervision.progress`), as the Agent wrote it: [text] is
+     * the original (its Markdown detail, else its one line), [kind] what it reported and [at] when.
+     */
+    data class LatestReportView(val kind: String, val text: String, val at: String?)
+
+    /** Null before the Agent's first report, and for a report with no text. */
+    fun latestReportView(progress: TaskProgress?): LatestReportView? {
+        val text = progress?.reportText?.trim().orEmpty()
+        if (progress == null || text.isEmpty()) return null
+        return LatestReportView(kind = progress.kind, text = text, at = progress.at)
+    }
+
+    /** The label of a report the owner should notice: the Agent says it is blocked, or asks something. */
+    @StringRes
+    fun reportKindLabelRes(kind: String): Int? = when (kind) {
+        "blocked" -> R.string.agents_tasks_kernel_report_kind_blocked
+        "question" -> R.string.agents_tasks_kernel_report_kind_question
+        else -> null
+    }
 
     /** True when `brief.goal` duplicates the task title after whitespace and case normalization. */
     fun isRedundantBriefGoal(goal: String?, title: String): Boolean {

@@ -310,6 +310,12 @@ is written at all, a line still waiting for its window's end included, and a rep
 line, so the first report once it is back on gets its line at once. Each report reads the setting once, and gives the
 read up after 5 seconds (the defaults apply then), so a database that does not answer holds the Agent's tool call no
 longer; a line that waited reads it again when its window ends. Shutting the service down drops the waiting lines.
+
+The line and the detail are for the apps: no prompt, supervision message or briefing reads them. One exception is the
+owner's own cards. A decision, or an owner-facing `ask_user` question linked to the task, names the latest report in one
+line when it says the Agent is blocked or asks something and no earlier review came after it: its kind, its time, the
+line (else `text`) and where the full report is. The detail stays in the task's details, because it is the Agent's
+claim and nobody has checked it (`docs/assistant/todos.md` "Decisions the owner can answer").
 Either way each report is kept and shown as it arrives: only the line waits or is left out, and the row shows `text`
 meanwhile.
 `text` keeps the Agent's words in one line; `detail` keeps the whole report (Markdown, at most 2000 characters) when it

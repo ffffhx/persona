@@ -306,6 +306,9 @@
     <string name="agents_tasks_kernel_recap_count_format">%2$s %1$d 件</string>
 
     <string name="agents_tasks_kernel_results_title">成果物</string>
+    <string name="agents_tasks_kernel_report_title">最新の報告</string>
+    <string name="agents_tasks_kernel_report_kind_blocked">ブロック中</string>
+    <string name="agents_tasks_kernel_report_kind_question">質問</string>
     <string name="agents_tasks_kernel_result_kind_change">コード変更</string>
     <string name="agents_tasks_kernel_result_kind_deploy">デプロイ</string>
     <string name="agents_tasks_kernel_result_kind_report">レポート</string>

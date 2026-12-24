@@ -306,6 +306,9 @@
     <string name="agents_tasks_kernel_recap_count_format">%1$d 条%2$s</string>
 
     <string name="agents_tasks_kernel_results_title">交付产物</string>
+    <string name="agents_tasks_kernel_report_title">最新汇报</string>
+    <string name="agents_tasks_kernel_report_kind_blocked">受阻</string>
+    <string name="agents_tasks_kernel_report_kind_question">提问</string>
     <string name="agents_tasks_kernel_result_kind_change">代码变更</string>
     <string name="agents_tasks_kernel_result_kind_deploy">部署发布</string>
     <string name="agents_tasks_kernel_result_kind_report">结论报告</string>

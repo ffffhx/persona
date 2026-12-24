@@ -595,6 +595,7 @@ func (s *Service) askConclusion(ctx context.Context, t Todo, in conclusionInput)
 		s.prepareDecisionTodoImages(t, &a)
 		a.CostOfWaiting, a.CostOfWaitingFull = in.Decision.CostOfWaiting, in.Decision.CostOfWaitingFull
 		a.From, a.Stands = s.decisionBackground(ctx, t) // the hub's, not the model's: where it came from, where it stands
+		a.AgentReportKind, a.AgentReportLine, a.AgentReportAt = latestAgentReport(t, askedAt)
 		a.ForBriefing, a.Check = in.ForBriefing, in.Check
 		if a.ForBriefing {
 			a.RaisedBy = in.RaisedBy
