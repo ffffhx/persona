@@ -6,8 +6,56 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
+
+// An owner's decision names its task's latest blocked or question report in one line after its background when no
+// earlier review came after the report: the agent's own line, the supervisor's paraphrase when there is one, and
+// where the full report is. Any other report, or one a review already answered, leaves the background as it was. An
+// owner's question says the same line under its body.
+func TestLatestAgentReportOnAnOwnersCard(t *testing.T) {
+	said := time.Date(2026, 12, 24, 10, 30, 0, 0, time.UTC)
+	asked := said.Add(5 * time.Minute)
+	const text = "Needs the owner to ask the vendor for the key"
+	const origin = "Started by the assistant on 2026-12-24, in the main conversation"
+	const line = "Agent's latest report (blocked, 12-24 10:30): Needs the owner to ask the vendor for the key (full report in the task's details, under Latest report)"
+	from := &assistantwire.TodoDecisionOrigin{Main: true, At: said, ByAssistant: true}
+	for _, tc := range []struct {
+		name    string
+		kind    string
+		at      time.Time
+		reviews []time.Time
+		want    string
+	}{
+		{"blocked before this card's own review", "blocked", said, []time.Time{said.Add(-time.Hour), asked}, origin + " · " + line},
+		{"an earlier review came after it", "blocked", said, []time.Time{said.Add(time.Minute), asked}, origin},
+		{"a progress report", "progress", said, nil, origin},
+		{"no report", "", time.Time{}, nil, origin},
+	} {
+		kind, quoted, at := permconfirm.LatestAgentReport(tc.kind, "", text, tc.at, len(tc.reviews), func(i int) time.Time { return tc.reviews[i] }, asked, textfmt.OneLine)
+		background := permconfirm.DecisionBackgroundText(i18n.En, time.UTC, "", "", "", "", "", from, "leader", "routine", "hub")
+		if got := permconfirm.BackgroundWithAgentReport(i18n.En, time.UTC, background, kind, quoted, at, textfmt.Clip); got != tc.want {
+			t.Errorf("%s: background %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	kind, quoted, at := permconfirm.LatestAgentReport("question", "Asks which vendor account to use", text, said, 0, nil, asked, textfmt.OneLine)
+	if kind != "question" || quoted != "Asks which vendor account to use" || !at.Equal(said) {
+		t.Errorf("report %q %q at %v, want the question's paraphrased line", kind, quoted, at)
+	}
+	if _, folded, _ := permconfirm.LatestAgentReport("blocked", "", "Needs the owner\nto ask the vendor", said, 0, nil, asked, textfmt.OneLine); folded != "Needs the owner to ask the vendor" {
+		t.Errorf("quoted %q, want the agent's words on one line", folded)
+	}
+
+	if got := permconfirm.QuestionWithAgentReport(i18n.En, time.UTC, "Body", "blocked", text, said, textfmt.Clip); got != "Body\n\n"+line {
+		t.Errorf("question body %q, want the line under it", got)
+	}
+	if got := permconfirm.QuestionWithAgentReport(i18n.En, time.UTC, "Body", "", "", time.Time{}, textfmt.Clip); got != "Body" {
+		t.Errorf("question body without a report %q", got)
+	}
+}
 
 func TestAgentReportDue(t *testing.T) {
 	reported := time.Date(2026, 12, 24, 10, 30, 0, 0, time.UTC)

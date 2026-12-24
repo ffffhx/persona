@@ -1,6 +1,7 @@
 package permconfirm
 
 import (
+	"cmp"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -35,6 +36,22 @@ func AgentReportDue(kind string, at time.Time, reviews []time.Time, askedAt time
 	return true
 }
 
+// LatestAgentReport is what an owner's card asked at askedAt names of its task's latest agent report: the report's
+// kind, the one line the card quotes and when it was said, when the report belongs on the card (AgentReportDue), and
+// zero values when it does not. line is the report as the supervisor paraphrased it and text the agent's own words,
+// quoted when there is no paraphrase; oneLine folds what is quoted into a single line. The task's reviews are given
+// by their number and the time of each. The card never carries the report's detail, which no one has checked.
+func LatestAgentReport(kind, line, text string, at time.Time, reviews int, reviewedAt func(i int) time.Time, askedAt time.Time, oneLine func(string) string) (string, string, time.Time) {
+	times := make([]time.Time, 0, reviews)
+	for i := range reviews {
+		times = append(times, reviewedAt(i))
+	}
+	if !AgentReportDue(kind, at, times, askedAt) {
+		return "", "", time.Time{}
+	}
+	return kind, oneLine(cmp.Or(line, text)), at
+}
+
 // AgentReportLine renders the one line an owner's card adds about its task's latest blocked or question report: its
 // kind, when it was said, the agent's own single line, and where the full report is. The line is the agent's claim,
 // not a checked fact, so the card quotes one clipped line and points to the task's details instead of carrying the
@@ -66,4 +83,16 @@ func WithAgentReportLine(existing, line, sep string) string {
 		return line
 	}
 	return existing + sep + line
+}
+
+// BackgroundWithAgentReport is a decision card's background (DecisionBackgroundText) with the agent report line
+// (AgentReportLine) after it on the same line; the background alone when no report is named.
+func BackgroundWithAgentReport(l i18n.Lang, loc *time.Location, background, kind, line string, at time.Time, clip func(string, int) string) string {
+	return WithAgentReportLine(background, AgentReportLine(l, loc, kind, line, at, clip), " · ")
+}
+
+// QuestionWithAgentReport is an owner's question body with the agent report line under it as a paragraph of its own;
+// the body alone when no report is named.
+func QuestionWithAgentReport(l i18n.Lang, loc *time.Location, body, kind, line string, at time.Time, clip func(string, int) string) string {
+	return WithAgentReportLine(body, AgentReportLine(l, loc, kind, line, at, clip), "\n\n")
 }
