@@ -12,6 +12,11 @@ on:
         description: 'Run the test shards; false runs only the build shard and the core-only install from packages'
         type: boolean
         default: true
+      # VERIFICATION ONLY, never part of a pull request: see the targeted job below.
+      targeted:
+        description: 'Verification only: also run the three owner-card tests of the assistant root package by name'
+        type: boolean
+        default: false
 permissions:
   contents: read
 # The compile-only runs (CI's routine dispatch, tests: false) have a group of their own, so one never cancels a run with
@@ -128,6 +133,64 @@ jobs:
             ~/go/pkg/mod
             ~/.cache/go-build
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
+  # VERIFICATION ONLY, never part of a pull request. The hosted managers shards hit go test's 10-minute limit before
+  # they reach decision_test.go, so this job runs the three owner-card tests by name, in the tag group that holds them,
+  # against the same Postgres fixture. It adds a job and an input; the jobs above and below are unchanged. A test that
+  # is missing, skipped or not reported as passed fails the job, so a filter that matches nothing cannot pass.
+  targeted:
+    name: Server targeted owner-card tests
+    if: inputs.targeted
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache: false
+      - name: Run the three tests and require each to pass
+        shell: bash
+        run: |
+          set -euo pipefail
+          tests=(TestDecisionBackgroundNamesAgentReport TestQuestionBodyNamesAgentReport TestAcceptedCardLinksAgentReply)
+          for t in "${tests[@]}"; do
+            grep -q "^func ${t}(t \*testing.T) {" server/internal/assistant/decision_test.go ||
+              { echo "::error::$t is not declared in decision_test.go"; exit 1; }
+          done
+          fixture=$(mktemp -d "$RUNNER_TEMP/persona-ci-db.XXXXXX")
+          container=persona-ci-db-targeted
+          trap 'docker rm -fv "$container" >/dev/null 2>&1 || true' EXIT
+          docker run --detach --name "$container" \
+            -e POSTGRES_USER=persona -e POSTGRES_PASSWORD=ci-only -e POSTGRES_DB=persona_test \
+            -p 127.0.0.1::5432 postgres:18-alpine \
+            -c max_connections=500 -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+          python3 scripts/ci/postgres.py "$container" "$fixture/database.json"
+          GOFLAGS=$(sh scripts/test/go_trimpath.sh --test)
+          export GOFLAGS
+          pattern="^($(IFS='|'; echo "${tests[*]}"))\$"
+          log="$RUNNER_TEMP/targeted.log"
+          status=0
+          (cd server && python3 ../scripts/test/server_test_env.py --database-file "$fixture/database.json" -- \
+            go test -count=1 -timeout=30m -v \
+            -tags=assistant_shard,assistant_todo,assistant_schedule,assistant_tools_prompts \
+            -run "$pattern" ./internal/assistant) > "$log" 2>&1 || status=$?
+          grep -E '^(=== RUN|--- |PASS|FAIL|ok|panic:|testing: warning)' "$log" || true
+          failed=0
+          for t in "${tests[@]}"; do
+            if grep -Eq "^[[:blank:]]*--- SKIP: ${t}[[:blank:]/]" "$log"; then
+              echo "::error::$t was skipped"; failed=1
+            fi
+            if ! grep -Eq "^[[:blank:]]*--- PASS: ${t} " "$log"; then
+              echo "::error::$t did not report a pass"; failed=1
+            fi
+          done
+          if [ "$status" -ne 0 ]; then
+            echo "::error::go test exited $status"; tail -n 80 "$log"; exit 1
+          fi
+          [ "$failed" -eq 0 ]
 
   # CI's routine dispatch passes tests: false (ci.yml's server_tests): the server's compile checks still run every time
   # (the build shard: Windows build and vet, the build-tags programs, a build without each module, the core-only hub

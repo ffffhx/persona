@@ -17,6 +17,11 @@ on:
         required: false
         type: string
         default: ''
+      # VERIFICATION ONLY, never part of a pull request: see the targeted job below.
+      targeted:
+        description: 'Verification only: also run the two latest-report tests of the task detail formatter by name'
+        type: boolean
+        default: false
 permissions:
   actions: read
   contents: read
@@ -24,6 +29,72 @@ concurrency:
   group: android-${{ github.repository }}-${{ github.ref_name }}-android
   cancel-in-progress: true
 jobs:
+  # VERIFICATION ONLY, never part of a pull request. The hosted lint-build-test-0 lane was cancelled at its time limit
+  # before it reported the agents module's unit tests, so this job runs that one test class and requires the two
+  # latest-report tests in its result file. It adds a job and an input; the jobs below are unchanged. Gradle fails a
+  # filter that matches no test, and a test that is missing, skipped or failed in the result file fails the job.
+  targeted:
+    name: Android targeted latest-report tests
+    if: inputs.targeted
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Install Android SDK
+        run: sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;29.0.14206865'
+      - name: Pin the reviewed NDK for native builds
+        run: |
+          set -euo pipefail
+          NDK_ROOT="$ANDROID_HOME/ndk/29.0.14206865"
+          test -f "$NDK_ROOT/source.properties"
+          printf 'ANDROID_NDK_HOME=%s\n' "$NDK_ROOT" >> "$GITHUB_ENV"
+          printf 'ANDROID_NDK_ROOT=%s\n' "$NDK_ROOT" >> "$GITHUB_ENV"
+      - name: Install Rust Android targets
+        run: rustup target add --toolchain 1.98.0 aarch64-linux-android x86_64-linux-android
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: true
+      - name: Run the formatter test class and require the two tests to pass
+        shell: bash
+        run: |
+          set -euo pipefail
+          class=persona.feature.agents.taskskernel.CoreTaskDetailFormattingTest
+          source=android/feature/agents/src/test/kotlin/persona/feature/agents/taskskernel/CoreTaskDetailFormattingTest.kt
+          tests=(latestReportViewShowsTheAgentsOwnWords reportKindLabelNamesOnlyBlockedAndQuestion)
+          for t in "${tests[@]}"; do
+            grep -q "fun ${t}()" "$source" || { echo "::error::$t is not declared in $source"; exit 1; }
+          done
+          (cd android && bash ./gradlew --no-daemon --no-watch-fs --console=plain \
+            :feature:agents:testDebugUnitTest --tests "$class")
+          result="android/feature/agents/build/test-results/testDebugUnitTest/TEST-$class.xml"
+          test -f "$result" || { echo "::error::no result file $result"; exit 1; }
+          python3 - "$result" "${tests[@]}" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = {c.get("name"): c for c in ET.parse(sys.argv[1]).getroot().iter("testcase")}
+          bad = 0
+          for name in sys.argv[2:]:
+              case = cases.get(name)
+              if case is None:
+                  print(f"::error::{name} did not run"); bad = 1
+              elif any(case.find(tag) is not None for tag in ("failure", "error", "skipped")):
+                  print(f"::error::{name} failed or was skipped"); bad = 1
+              else:
+                  print(f"PASS {name}")
+          sys.exit(bad)
+          PY
+
   android:
     name: Android ${{ matrix.lane }}
     runs-on: ubuntu-latest
