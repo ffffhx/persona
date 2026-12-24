@@ -546,6 +546,12 @@ their entries in `board.status_groups` and `board.sidebar_tree`, even when `clos
 When the hub merges several managers' lists, `boards_by_manager` maps the IDs of managers that supplied a board to
 their complete board objects. A request scoped to one manager can use its existing `board` field.
 
+The board leads each section with its `high` priority to-dos, in `board.sidebar_tree` and in each direction group,
+ahead of the section's own sub-order and the newest-first order. Priority never moves a to-do to another section,
+and `low` is not sunk below normal. Clients draw this order as it comes and mark the high-priority rows; the web
+sidebar tree shows a High mark. This is the owner's decision of 2026-12-24 and stands apart from the evidence gate
+for a priority menu in [north-star.md](north-star.md): there is still no menu and no client-side sort key.
+
 The manager reuses the serialized `GET /api/v1/todos` response across full-access clients with the same
 effective filters, paging or closed-row limit, field selection, and language. The full response,
 `fields=list`, and `fields=notes` use separate entries. After a change, one reader rebuilds an entry while overlapping
