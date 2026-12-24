@@ -14,6 +14,7 @@ import (
 	w "github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 type multiMachinePermHub struct {
@@ -712,5 +713,145 @@ func TestExplicitKeepReadonlyChoiceBlocksSameMachineFallback(t *testing.T) {
 	}
 	if got := len(hub.startedList()); got != 0 {
 		t.Fatalf("refused same-machine writable takeover started %d agent(s)", got)
+	}
+}
+
+// TestMultiQuestionAskUserCardKeepReadonlyOrderBlocksSameMachineFallback verifies the multi-question
+// ask_user card order edge case for rw-nongrant-fallback: when the same ask_user card contains both
+// an execution-offer question answered "Keep read-only" and an ordinary question answered "Markdown",
+// both question orders ("Keep read-only -> Markdown" and "Markdown -> Keep read-only") must block
+// same-machine writable takeover until a subsequent fresh owner approval arrives.
+func TestMultiQuestionAskUserCardKeepReadonlyOrderBlocksSameMachineFallback(t *testing.T) {
+	qExec := proto.Question{
+		Question: "Allow writable continuation?",
+		Options: []proto.QuestionOption{
+			{Label: "Keep read-only", Description: "Stay in read-only mode"},
+			{Label: "Implement fix", Description: "Switch to writable mode", GrantsExecute: true},
+		},
+	}
+	qFormat := proto.Question{
+		Question: "Report format?",
+		Options: []proto.QuestionOption{
+			{Label: "Markdown", Description: "Write report as Markdown"},
+			{Label: "Plain text", Description: "Write report as plain text"},
+		},
+	}
+
+	for _, tc := range []struct {
+		name      string
+		questions []proto.Question
+	}{
+		{name: "forward_keep_readonly_then_markdown", questions: []proto.Question{qExec, qFormat}},
+		{name: "reverse_markdown_then_keep_readonly", questions: []proto.Question{qFormat, qExec}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hub := newReadonlyToWritableJourneyHub()
+			svc, store := newInMemoryPermService(t, hub)
+
+			const workspace = "/Users/me/works/persona-hub-rw-fix"
+
+			// Dispatch the initial read-only audit through task_plan so stage.Readonly and
+			// stage.ReadonlyAt are recorded just like production read-only tasks.
+			if _, err := runToolOn(t, svc, "server", "conv1", "task_plan", map[string]any{
+				"tasks": []map[string]any{{
+					"title": "Multi-question keep read-only audit", "goal": "Inspect read-only",
+					"prompt": "Inspect read-only", "role": "worker",
+					"machine": "box", "launcher": "codex", "cwd": workspace,
+					"readonly": true, "capability": "readonly",
+					"done_when": []string{"Audit report ready"},
+				}},
+			}); err != nil {
+				t.Fatalf("initial readonly task_plan: %v", err)
+			}
+			waitWorkspaceCond(t, "initial read-only codex audit started", func() bool {
+				return len(hub.startedList()) == 1
+			})
+
+			rawTodos := permHTTP(t, svc, http.MethodGet, "/api/v1/todos", nil, "", http.StatusOK)
+			var list struct {
+				Todos []struct {
+					ID     string `json:"id"`
+					Agents []struct {
+						SessionID string `json:"session_id"`
+					} `json:"agents"`
+				} `json:"todos"`
+			}
+			if err := json.Unmarshal(rawTodos, &list); err != nil || len(list.Todos) != 1 || len(list.Todos[0].Agents) != 1 {
+				t.Fatalf("todos: %v (%s)", err, rawTodos)
+			}
+			todoID := list.Todos[0].ID
+			auditSession := list.Todos[0].Agents[0].SessionID
+			hub.setSessions("box", proto.Session{
+				SessionID: auditSession, MachineID: "box", Agent: "codex", Launcher: "codex",
+				Cwd: workspace, PermissionMode: proto.ModePlan, Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: time.Now().UTC(),
+			})
+			// Ensure decisionNow() (microsecond truncated) strictly postdates stage.ReadonlyAt.
+			time.Sleep(2 * time.Millisecond)
+
+			ix := proto.Interaction{
+				ID:        "ix_multi_keep_ro",
+				MachineID: "box",
+				SessionID: auditSession,
+				TodoID:    wireids.TodoID(todoID),
+				Kind:      proto.IxQuestion,
+				ToolName:  "ask_user",
+				CreatedAt: time.Now().UTC(),
+				Questions: tc.questions,
+			}
+			res := proto.Resolution{
+				Answers: map[string]string{
+					qExec.Question:   "Keep read-only",
+					qFormat.Question: "Markdown",
+				},
+			}
+			svc.InteractionResolved(t.Context(), assistant.InteractionResolved{
+				Interaction: ix,
+				Resolution:  res,
+				Status:      "resolved",
+			})
+
+			decisions, err := store.ListTodoDecisions(t.Context(), todoID, false)
+			if err != nil || len(decisions) != 2 {
+				t.Fatalf("expected 2 card decision rows, got %+v (%v)", decisions, err)
+			}
+			var sawDenied, sawOrdinary bool
+			for _, d := range decisions {
+				if d.Source != db.DecisionCard || d.SourceMessage != ix.ID || d.GrantsExecute {
+					t.Fatalf("unexpected card decision row: %+v", d)
+				}
+				if d.ExecutionOfferDenied {
+					sawDenied = true
+				} else {
+					sawOrdinary = true
+				}
+			}
+			if !sawDenied || !sawOrdinary {
+				t.Fatalf("expected one denied and one ordinary card row, got %+v", decisions)
+			}
+
+			// Switch brief work_mode without decision_id so we reach the same-machine owner-engagement
+			// fallback path (takeOver -> readonlyWriteApproval -> ContinuationPermissionAllowed).
+			if _, err := runToolOn(t, svc, "server", "conv1", "task_scope", map[string]any{
+				"todo_id": todoID, "work_mode": "execute",
+				"change": "Attempt writable phase on same machine", "why": "Test multi-question card order guard",
+			}); err != nil {
+				t.Fatalf("task_scope: %v", err)
+			}
+
+			out, err := runToolOn(t, svc, "server", "conv1", "task_plan", map[string]any{
+				"tasks": []map[string]any{{
+					"title": "Writable takeover on box", "prompt": "Edit code on box", "role": "worker",
+					"machine": "box", "launcher": "claude", "cwd": workspace,
+					"permission": proto.ModeBypass, "readonly": false,
+					"continues": todoID, "continues_why": "Attempt writable takeover despite Keep read-only", "user_requested": true,
+				}},
+			})
+			if err == nil || !strings.Contains(err.Error(), "permission_escalation") {
+				t.Fatalf("expected permission_escalation refusal after multi-question Keep read-only (%s), got out=%q err=%v", tc.name, out, err)
+			}
+			if got := len(hub.startedList()); got != 1 {
+				t.Fatalf("refused same-machine writable takeover (%s) started %d agent(s), want 1 (initial audit only)", tc.name, got)
+			}
+		})
 	}
 }
