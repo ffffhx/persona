@@ -30,6 +30,7 @@ type fakeRow struct {
 	itemType      string
 	parentTitle   string
 	subOrder      int
+	highPriority  bool
 }
 
 func (r *fakeRow) ID() string     { return r.id }
@@ -40,6 +41,7 @@ func (r *fakeRow) Section() (assistantwire.TodoBoardSectionKey, int) {
 func (r *fakeRow) Stated() bool                                  { return r.stated }
 func (r *fakeRow) View() *assistantwire.TodoSummary              { return r.view }
 func (r *fakeRow) Quiet() bool                                   { return r.quiet }
+func (r *fakeRow) HighPriority() bool                            { return r.highPriority }
 func (r *fakeRow) ItemType() string                              { return r.itemType }
 func (r *fakeRow) Direction() string                             { return r.direction }
 func (r *fakeRow) DirectionName() string                         { return r.directionName }

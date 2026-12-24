@@ -6,6 +6,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/task/workspace"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 )
 
 // The board projection's root side (#15774): the section constants, the options a board read passes, the section a
@@ -157,6 +158,7 @@ func (r listedBoardRow) Section() (assistantwire.TodoBoardSectionKey, int) {
 func (r listedBoardRow) Stated() bool                     { return r.t.stateSection != "" }
 func (r listedBoardRow) View() *assistantwire.TodoSummary { return r.t.View }
 func (r listedBoardRow) Quiet() bool                      { return r.t.Quiet }
+func (r listedBoardRow) HighPriority() bool               { return r.t.Priority == db.PriorityHigh }
 func (r listedBoardRow) ItemType() string {
 	if itemType := strings.TrimSpace(r.t.ItemType); itemType != "" {
 		return itemType

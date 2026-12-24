@@ -32,6 +32,8 @@ type Row interface {
 	// View is the to-do's projected view, nil when the read projected none.
 	View() *assistantwire.TodoSummary
 	Quiet() bool
+	// HighPriority reports whether the to-do's priority is high: such a to-do leads its section.
+	HighPriority() bool
 	// ItemType is the to-do's item type as the board shows it.
 	ItemType() string
 	// Direction is the to-do's effective direction, DirectionName its label.
@@ -595,9 +597,19 @@ func EffectiveDirections(items []DirectionRow, directions map[string]string) map
 	return resolved
 }
 
+// boardPriorityRank puts a high-priority to-do ahead of the others in its section. Normal and low share a rank: the
+// board only leads with high and never sinks low.
+func boardPriorityRank(m *todoBoardItemMeta) int {
+	if m.item.HighPriority() {
+		return 0
+	}
+	return 1
+}
+
 func compareBoardMeta(a, b *todoBoardItemMeta) int {
 	return cmp.Or(
 		cmp.Compare(boardSectionPriority(a.section), boardSectionPriority(b.section)),
+		cmp.Compare(boardPriorityRank(a), boardPriorityRank(b)),
 		cmp.Compare(a.subOrder, b.subOrder),
 		cmp.Compare(a.viewRank, b.viewRank),
 		b.item.CreatedAt().Compare(a.item.CreatedAt()),
@@ -617,6 +629,7 @@ func compareBoardDirectionMember(a, b *todoBoardItemMeta) int {
 	return cmp.Or(
 		cmp.Compare(boardSectionPriority(a.section), boardSectionPriority(b.section)),
 		childOrder,
+		cmp.Compare(boardPriorityRank(a), boardPriorityRank(b)),
 		cmp.Compare(a.subOrder, b.subOrder),
 		cmp.Compare(a.viewRank, b.viewRank),
 		b.item.CreatedAt().Compare(a.item.CreatedAt()),
