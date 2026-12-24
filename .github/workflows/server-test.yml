@@ -196,10 +196,12 @@ jobs:
           # The wiring in the assistant root package, in the tag group that holds decision_test.go.
           run_named ./internal/assistant server/internal/assistant/decision_test.go \
             assistant_shard,assistant_todo,assistant_schedule,assistant_tools_prompts \
-            TestDecisionBackgroundNamesAgentReport TestQuestionBodyNamesAgentReport TestAcceptedCardLinksAgentFinalReport
+            TestDecisionBackgroundNamesAgentReport TestQuestionBodyNamesAgentReport TestAcceptedCardLinksAgentFinalReport \
+            TestAcceptedCardReadsAHandInWithoutAReportBlock
           # The report selection and its regression cases.
           run_named ./internal/assistant/cardreport server/internal/assistant/cardreport/report_link_test.go '' \
             TestLatestFinalReport TestLatestFinalReportReadsABoundedNumberOfSessions TestFinalReportLine \
+            TestLatestFinalReportStopsReadingWhenItsTimeIsSpent TestLatestFinalReportOnARealHandIn TestCardFull \
             TestLinksReport TestWithReportLink TestReplyFirstLine
           [ "$failed" -eq 0 ]
 
