@@ -21,6 +21,8 @@ type WorkerReportArgs struct {
 	Handoff    *TaskHandoffReceipt `json:"handoff_receipt"`
 	Findings   *ReportedFindings   `json:"findings"`
 	Watch      *AgentWatchRequest  `json:"watch"`
+	// FullReport: with a done report, the Agent's word that the reply ending this turn is its full report.
+	FullReport bool `json:"full_report,omitempty"`
 }
 
 // CriterionReportState is the worker's assessment of one acceptance criterion.

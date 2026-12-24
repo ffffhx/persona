@@ -112,7 +112,7 @@ func TestLatestFinalReport(t *testing.T) {
 		{"the report block alone, in Chinese", []Binding{own}, in(say("r1", 5, strings.Replace(workReport, textfmt.WorkReportEnglish, textfmt.WorkReportChinese, 1)), say("c1", 6, "已交")), "s1/r1"},
 		{"a user message that pastes a report", []Binding{own}, in(ask("u1", 1, full), say("c1", 4, "Noted.")), ""},
 	} {
-		got, ok := LatestFinalReport(context.Background(), tc.bound, func(_ context.Context, b Binding) (Page, bool) {
+		got, ok := LatestFinalReport(context.Background(), "todo_1", "", tc.bound, func(_ context.Context, b Binding) (Page, bool) {
 			p, ok := tc.pages[b.Session]
 			return p, ok
 		})
@@ -142,7 +142,7 @@ func TestLatestFinalReportReadsABoundedNumberOfSessions(t *testing.T) {
 		asked = append(asked, b.Session)
 		return Page{Items: []proto.Item{say("r-"+b.Session, 100, full)}}, true
 	}
-	if got, ok := LatestFinalReport(context.Background(), bound, read); ok {
+	if got, ok := LatestFinalReport(context.Background(), "todo_1", "", bound, read); ok {
 		t.Errorf("report %+v with a held session unread, want none", got)
 	}
 	if strings.Join(asked, ",") != "s4,s3,s2" {
@@ -150,7 +150,7 @@ func TestLatestFinalReportReadsABoundedNumberOfSessions(t *testing.T) {
 	}
 	// The same, with the oldest session let go before the report was written: it cannot hold a newer one.
 	asked, bound[0].ReleasedAt = nil, at(5)
-	if got, ok := LatestFinalReport(context.Background(), bound, read); !ok || got.Session != "s4" || len(asked) != ReportMaxReads {
+	if got, ok := LatestFinalReport(context.Background(), "todo_1", "", bound, read); !ok || got.Session != "s4" || len(asked) != ReportMaxReads {
 		t.Errorf("report %+v (ok %v) after reading %v, want the newest session's", got, ok, asked)
 	}
 }
@@ -172,11 +172,11 @@ func TestLatestFinalReportStopsReadingWhenItsTimeIsSpent(t *testing.T) {
 		spend() // the node took all the time there was
 		return Page{Items: []proto.Item{say("r-"+b.Session, 100, full)}}, true
 	}
-	if got, ok := LatestFinalReport(ctx, bound, read); ok || strings.Join(asked, ",") != "s2" {
+	if got, ok := LatestFinalReport(ctx, "todo_1", "", bound, read); ok || strings.Join(asked, ",") != "s2" {
 		t.Errorf("report %+v (ok %v) after reading %v, want none after the one read the time allowed", got, ok, asked)
 	}
 	asked = nil
-	if got, ok := LatestFinalReport(ctx, bound, read); ok || len(asked) != 0 {
+	if got, ok := LatestFinalReport(ctx, "todo_1", "", bound, read); ok || len(asked) != 0 {
 		t.Errorf("report %+v (ok %v) after reading %v, want no read with no time left", got, ok, asked)
 	}
 }
@@ -189,7 +189,7 @@ func TestFinalReportLine(t *testing.T) {
 		{workReport, "compared three vendors"},
 		{bare, "Persona work report"},
 	} {
-		got, ok := LatestFinalReport(context.Background(), []Binding{{Machine: "mac", Session: "s1", LinkedAt: at(0)}}, func(context.Context, Binding) (Page, bool) {
+		got, ok := LatestFinalReport(context.Background(), "todo_1", "", []Binding{{Machine: "mac", Session: "s1", LinkedAt: at(0)}}, func(context.Context, Binding) (Page, bool) {
 			return Page{Items: []proto.Item{say("r1", 5, tc.text)}}, true
 		})
 		if !ok || got.Line != tc.want {
@@ -285,103 +285,292 @@ func TestCardFull(t *testing.T) {
 	}
 }
 
-// handIn is the transcript a real task's Agent left behind, with made-up content, as Claude Code writes it: the Agent
-// reports done to its supervisor and then writes report as its reply; a later turn reports done again and answers
-// with a short confirmation. minutes are counted from the moment the task took the session.
-func handIn(t *testing.T, report string) []string {
-	t.Helper()
-	written := 0
-	line := func(role string, content any) string {
-		written++
-		message := map[string]any{"role": role, "content": content}
-		raw, err := json.Marshal(map[string]any{"type": role, "uuid": "line-" + strconv.Itoa(written), "timestamp": at(written).Format(time.RFC3339), "message": message})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(raw)
-	}
-	say := func(text string) string {
-		return line("assistant", []map[string]any{{"type": "text", "text": text}})
-	}
-	reportDone := func(id, text string) []string {
-		input := map[string]any{"kind": "done", "text": text}
-		return []string{
-			line("assistant", []map[string]any{{"type": "tool_use", "id": id, "name": "mcp__persona__report_to_supervisor", "input": input}}),
-			line("user", []map[string]any{{"type": "tool_result", "tool_use_id": id, "content": "Reported to your supervisor."}}),
-		}
-	}
-	lines := []string{line("user", "Tidy the picnic checklist and report back.")}
-	lines = append(lines, reportDone("toolu_1", "Checklist tidied: three groups, one duplicate removed.")...)
-	lines = append(lines, say(report), line("user", "Is the checklist handed in?"))
-	lines = append(lines, reportDone("toolu_2", "Handed in.")...)
-	return append(lines, say("已交。")) // i18n-ignore: the confirmation the real task's Agent answered with
+// script writes a Claude Code transcript as the runtime does, one line a minute from the moment the task took the
+// session: the user's prompts, the Agent's messages, its report calls with the hub's answers, and the line the
+// runtime ends a turn with. All content is made up.
+type script struct {
+	t     *testing.T
+	lines []string
 }
 
-// nodePage is what a node answers session.items with for a transcript: the transcript reader's page of the newest
+func (s *script) line(fields map[string]any) {
+	s.t.Helper()
+	fields["uuid"] = "line-" + strconv.Itoa(len(s.lines)+1)
+	fields["timestamp"] = at(len(s.lines) + 1).Format(time.RFC3339)
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.lines = append(s.lines, string(raw))
+}
+
+func (s *script) message(role string, content any) {
+	s.line(map[string]any{"type": role, "message": map[string]any{"role": role, "content": content}})
+}
+
+func (s *script) prompt(text string) { s.message("user", text) }
+
+func (s *script) say(text string) {
+	s.message("assistant", []map[string]any{{"type": "text", "text": text}})
+}
+
+// report is a report_to_supervisor call with the hub's answer; failed marks the answer as an error.
+func (s *script) report(id string, input map[string]any, answer string, failed bool) {
+	s.message("assistant", []map[string]any{{"type": "tool_use", "id": id, "name": "mcp__persona__report_to_supervisor", "input": input}})
+	s.message("user", []map[string]any{{"type": "tool_result", "tool_use_id": id, "content": answer, "is_error": failed}})
+}
+
+// end is the line the runtime writes when a turn is over.
+func (s *script) end() {
+	s.line(map[string]any{"type": "system", "subtype": "turn_duration", "durationMs": 1000})
+}
+
+// page is what a node answers session.items with for the transcript: the transcript reader's page of the newest
 // turns, sent as JSON and read as the hub reads it. (What else a node does to a page, tool titles and timing notes,
 // leaves the messages' text alone and is not repeated here.)
-func nodePage(t *testing.T, lines []string) Page {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "session.jsonl")
-	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
-		t.Fatal(err)
+func (s *script) page() Page {
+	s.t.Helper()
+	path := filepath.Join(s.t.TempDir(), "session.jsonl")
+	if err := os.WriteFile(path, []byte(strings.Join(s.lines, "\n")+"\n"), 0o600); err != nil {
+		s.t.Fatal(err)
 	}
 	file := transcript.NewFile(path)
 	if _, err := file.Refresh(); err != nil {
-		t.Fatal(err)
+		s.t.Fatal(err)
 	}
 	items, more, _ := file.PageTurns(0, ReportReadTurns, 2000)
 	wire, err := json.Marshal(map[string]any{"items": items, "has_more": more})
 	if err != nil {
-		t.Fatal(err)
+		s.t.Fatal(err)
 	}
 	var page Page
 	if err := json.Unmarshal(wire, &page); err != nil {
-		t.Fatal(err)
+		s.t.Fatal(err)
 	}
 	return page
 }
 
-// A real hand-in carries no work report block unless the Agent was asked for one, and the transcript reader adds
-// none. Its done reports say which turns handed the work in, and each of those turns ends with a reply: the report in
-// one, a confirmation in the other. Nothing in the transcript says which reply is the report, so neither is linked.
-// With the block, the same sequence names the report and not the confirmation after it.
-func TestLatestFinalReportOnARealHandIn(t *testing.T) {
-	const body = "## Picnic checklist: what changed\n\n1. Food, gear and paperwork are now three groups.\n2. The duplicate sunscreen entry is gone.\n\nChecked by reading the list top to bottom twice."
-	own := []Binding{{Machine: "mac", Session: "s1", LinkedAt: at(0)}}
-	// read answers page for the task's session after checking that it holds the sequence as it was written.
-	read := func(report string) (func(context.Context, Binding) (Page, bool), string) {
-		page := nodePage(t, handIn(t, report))
-		reports, replies, reportID := 0, 0, ""
+// itemOf is the id the transcript reader gave the Agent's message text, "" when the page has no such message.
+func itemOf(page Page, text string) string {
+	for _, it := range page.Items {
+		if it.Role == "assistant" && it.Kind == proto.KindText && strings.TrimSpace(it.Text) == text {
+			return it.ID
+		}
+	}
+	return ""
+}
+
+const (
+	handInTodo   = "todo_1"
+	handInBody   = "## Picnic checklist: what changed\n\n1. Food, gear and paperwork are now three groups.\n2. The duplicate sunscreen entry is gone.\n\nChecked by reading the list top to bottom twice."
+	handInLine   = "Picnic checklist: what changed"
+	handInAnswer = "Reported to your supervisor."
+	confirmation = "已交。" // i18n-ignore: the confirmation the real task's Agent answered with
+)
+
+var (
+	plainDone    = map[string]any{"kind": "done", "text": "Checklist tidied: three groups, one duplicate removed."}
+	fullDone     = map[string]any{"kind": "done", "text": "Checklist tidied: three groups, one duplicate removed.", "full_report": true}
+	handInOwn    = []Binding{{Machine: "mac", Session: "s1", LinkedAt: at(0)}}
+	firstReceipt = Receipt(handInTodo, "mac", "s1", "", at(2))
+	nextReceipt  = Receipt(handInTodo, "mac", "s1", "", at(9))
+)
+
+// handedIn is the real task's sequence with the new field: the Agent hands in a full report (the hub answers with a
+// receipt) and writes it as ordinary text, the runtime ends the turn, and a later turn reports done again, without
+// the field, and answers with a short confirmation.
+func handedIn(t *testing.T) *script {
+	s := &script{t: t}
+	s.prompt("Tidy the picnic checklist and report back.")
+	s.report("toolu_1", fullDone, WithReceipt(handInAnswer, handInTodo, firstReceipt), false)
+	s.say(handInBody)
+	s.end()
+	s.prompt("Is the checklist handed in?")
+	s.report("toolu_2", plainDone, handInAnswer, false)
+	s.say(confirmation)
+	s.end()
+	return s
+}
+
+func latestOn(page Page, expect string) (FinalReport, bool) {
+	return LatestFinalReport(context.Background(), handInTodo, expect, handInOwn, func(context.Context, Binding) (Page, bool) { return page, true })
+}
+
+// A hand-in from before the hub gave receipts, or one whose Agent did not say its reply is the full report, carries no
+// work report block unless the Agent was asked for one, and the transcript reader adds none. Its done reports say
+// which turns handed the work in, and each of those turns ends with a reply: the report in one, a confirmation in the
+// other. Nothing says which reply is the report, so neither is linked, and such history cannot be given receipts
+// afterwards. With the block, the same sequence names the report and not the confirmation after it.
+func TestLatestFinalReportOnAHandInWithoutAReceipt(t *testing.T) {
+	write := func(report string) Page {
+		s := &script{t: t}
+		s.prompt("Tidy the picnic checklist and report back.")
+		s.report("toolu_1", plainDone, handInAnswer, false)
+		s.say(report)
+		s.end()
+		s.prompt("Is the checklist handed in?")
+		s.report("toolu_2", plainDone, handInAnswer, false)
+		s.say(confirmation)
+		s.end()
+		page := s.page()
+		reports := 0
 		for _, it := range page.Items {
 			var input struct{ Kind string }
-			switch {
-			case it.Kind == proto.KindToolUse && strings.HasSuffix(it.ToolName, "report_to_supervisor"):
-				if json.Unmarshal(it.ToolInput, &input) == nil && input.Kind == "done" {
-					reports++
-				}
-			case it.Role == "assistant" && it.Kind == proto.KindText:
-				replies++
-				if strings.TrimSpace(it.Text) == report {
-					reportID = it.ID
-				}
+			if it.Kind == proto.KindToolUse && strings.HasSuffix(it.ToolName, reportTool) && json.Unmarshal(it.ToolInput, &input) == nil && input.Kind == "done" {
+				reports++
 			}
 		}
-		if reports != 2 || replies != 2 || reportID == "" || page.HasMore {
-			t.Fatalf("read %d done reports and %d replies, the report as %q (more %v): want both turns as they were written", reports, replies, reportID, page.HasMore)
+		if reports != 2 || itemOf(page, report) == "" || itemOf(page, confirmation) == "" || page.HasMore {
+			t.Fatalf("read %d done reports, the report as %q, the confirmation as %q (more %v): want both turns as they were written",
+				reports, itemOf(page, report), itemOf(page, confirmation), page.HasMore)
 		}
-		return func(context.Context, Binding) (Page, bool) { return page, true }, reportID
+		return page
 	}
-	plain, _ := read(body)
-	if page, _ := plain(context.Background(), own[0]); slices.ContainsFunc(page.Items, func(it proto.Item) bool { return hasReportHeading(it.Text) }) {
-		t.Fatal("the transcript reader wrote a report heading into a message")
+	plain := write(handInBody)
+	if slices.ContainsFunc(plain.Items, func(it proto.Item) bool { return hasReportHeading(it.Text) || strings.Contains(it.Text, receiptLead) }) {
+		t.Fatal("the transcript reader wrote a report heading or a receipt into the page")
 	}
-	if got, ok := LatestFinalReport(context.Background(), own, plain); ok {
+	if got, ok := latestOn(plain, ""); ok {
 		t.Errorf("report %+v for an ordinary report and a later confirmation, want none: nothing names the report", got)
 	}
-	marked, reportID := read(body + "\n\n" + workReport)
-	got, ok := LatestFinalReport(context.Background(), own, marked)
-	if !ok || got.ItemID != reportID || got.Line != "Picnic checklist: what changed" {
-		t.Errorf("report %+v (ok %v), want message %q that carries the block", got, ok, reportID)
+	marked := write(handInBody + "\n\n" + workReport)
+	got, ok := latestOn(marked, "")
+	if !ok || got.ItemID != itemOf(marked, handInBody+"\n\n"+workReport) || got.Line != handInLine || got.Receipt != "" {
+		t.Errorf("report %+v (ok %v), want the message that carries the block", got, ok)
+	}
+}
+
+// The hub names a full report by its receipt: the Agent's last message after the hub's answer, in the turn the
+// runtime ended. A later turn that reports done without the field and only confirms does not replace it; a newer full
+// report does.
+func TestLatestFinalReportNamesAFullReportHandedIn(t *testing.T) {
+	page := handedIn(t).page()
+	reply := itemOf(page, handInBody)
+	if reply == "" || itemOf(page, confirmation) == "" || page.HasMore {
+		t.Fatalf("page %+v, want the report and the confirmation as they were written", page.Items)
+	}
+	for _, expect := range []string{"", firstReceipt} {
+		got, ok := latestOn(page, expect)
+		if !ok || got.ItemID != reply || got.Receipt != firstReceipt || got.Line != handInLine || got.Session != "s1" {
+			t.Errorf("expecting %q: report %+v (ok %v), want message %q, not the confirmation after it", expect, got, ok, reply)
+		}
+	}
+
+	const second = "## Picnic checklist: second pass\n\nThe paperwork group now lists the park permit."
+	s := handedIn(t)
+	s.prompt("Add the park permit.")
+	s.report("toolu_3", fullDone, WithReceipt(handInAnswer, handInTodo, nextReceipt), false)
+	s.report("toolu_4", fullDone, WithReceipt(handInAnswer, handInTodo, nextReceipt), false) // the same hand-in, said twice
+	s.say(second)
+	s.end()
+	page = s.page()
+	if got, ok := latestOn(page, nextReceipt); !ok || got.ItemID != itemOf(page, second) || got.Receipt != nextReceipt {
+		t.Errorf("report %+v (ok %v), want the newer full report %q", got, ok, itemOf(page, second))
+	}
+}
+
+// What does not name a message names none, and never falls back to an older report or to whatever message is nearby.
+func TestLatestFinalReportDoesNotGuessAHandIn(t *testing.T) {
+	const second = "## Picnic checklist: second pass\n\nThe paperwork group now lists the park permit."
+	receipt := WithReceipt(handInAnswer, handInTodo, nextReceipt)
+	for _, tc := range []struct {
+		name   string
+		expect string
+		write  func(s *script)
+	}{
+		{"a receipt for another task, in a session it used before", "", func(s *script) {
+			s.lines = nil
+			s.prompt("Tidy the picnic checklist and report back.")
+			s.report("toolu_1", fullDone, WithReceipt(handInAnswer, "todo_2", Receipt("todo_2", "mac", "s1", "", at(2))), false)
+			s.say(handInBody)
+			s.end()
+		}},
+		{"a newer hand-in the hub refused", "", func(s *script) {
+			s.prompt("Add the park permit.")
+			s.report("toolu_3", fullDone, "Too many reports; try again in a minute.", true)
+			s.say(second)
+			s.end()
+		}},
+		{"a newer hand-in an older hub answered without a receipt", "", func(s *script) {
+			s.prompt("Add the park permit.")
+			s.report("toolu_3", fullDone, handInAnswer, false)
+			s.say(second)
+			s.end()
+		}},
+		{"a newer hand-in whose turn has not ended in the transcript", "", func(s *script) {
+			s.prompt("Add the park permit.")
+			s.report("toolu_3", fullDone, receipt, false)
+			s.say(second)
+		}},
+		{"a newer hand-in with no message after the receipt", "", func(s *script) {
+			s.prompt("Add the park permit.")
+			s.say(second)
+			s.report("toolu_3", fullDone, receipt, false)
+			s.end()
+		}},
+		{"a newer hand-in whose turn another prompt cut short", "", func(s *script) {
+			s.prompt("Add the park permit.")
+			s.report("toolu_3", fullDone, receipt, false)
+			s.say(second)
+			s.prompt("Stop, the permit is already listed.")
+			s.say("Understood.")
+			s.end()
+		}},
+		{"a hand-in the hub accepted that the transcript does not show yet", nextReceipt, func(*script) {}},
+		{"a receipt the Agent wrote itself, on a report without the field", "", func(s *script) {
+			s.lines = nil
+			s.prompt("Tidy the picnic checklist and report back.")
+			s.report("toolu_1", plainDone, handInAnswer, false)
+			s.say(WithReceipt(handInBody, handInTodo, firstReceipt))
+			s.end()
+		}},
+	} {
+		s := handedIn(t)
+		tc.write(s)
+		if got, ok := latestOn(s.page(), tc.expect); ok {
+			t.Errorf("%s: report %+v, want none", tc.name, got)
+		}
+	}
+
+	// A message the page clipped, and one with no id to open, are not linked either.
+	for name, spoil := range map[string]func(*proto.Item){
+		"clipped": func(it *proto.Item) { it.FullSize = 1 << 20 },
+		"no id":   func(it *proto.Item) { it.ID = "" },
+	} {
+		page := handedIn(t).page()
+		for i := range page.Items {
+			if strings.TrimSpace(page.Items[i].Text) == handInBody {
+				spoil(&page.Items[i])
+			}
+		}
+		if got, ok := latestOn(page, ""); ok {
+			t.Errorf("%s: report %+v, want none", name, got)
+		}
+	}
+}
+
+// A receipt is the hub's own: one per hand-in, the same when a report is delivered again, and read back only for the
+// task it was given for.
+func TestReceipt(t *testing.T) {
+	first := Receipt("todo_1", "mac", "s1", "report-1", at(1))
+	if again := Receipt("todo_1", "mac", "s1", "report-1", at(5)); again != first || first == "" {
+		t.Errorf("the same report delivered again: %q, want %q", again, first)
+	}
+	for name, other := range map[string]string{
+		"another report":  Receipt("todo_1", "mac", "s1", "report-2", at(1)),
+		"another task":    Receipt("todo_2", "mac", "s1", "report-1", at(1)),
+		"another session": Receipt("todo_1", "mac", "s2", "report-1", at(1)),
+		"a later time":    Receipt("todo_1", "mac", "s1", "", at(2)),
+	} {
+		if other == first || other == Receipt("todo_1", "mac", "s1", "", at(1)) {
+			t.Errorf("%s: receipt %q is not its own", name, other)
+		}
+	}
+	answer := WithReceipt("Reported.\nYour supervisor reviews it.", "todo_1", first)
+	if got := receiptIn(answer, "todo_1"); got != first {
+		t.Errorf("receipt %q read from %q, want %q", got, answer, first)
+	}
+	if got := receiptIn(answer, "todo_2") + receiptIn("Reported.", "todo_1") + receiptIn(receiptLead+"todo_1 ", "todo_1"); got != "" {
+		t.Errorf("receipt %q read where there is none", got)
 	}
 }

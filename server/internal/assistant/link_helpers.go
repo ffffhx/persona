@@ -141,7 +141,11 @@ func (s *Service) withAgentReportLink(ctx context.Context, t Todo, legacy string
 		}
 		bound = append(bound, b)
 	}
-	report, ok := cardreport.LatestFinalReport(ctx, bound, func(ctx context.Context, b cardreport.Binding) (page cardreport.Page, ok bool) {
+	expect := "" // the full report the hub holds as the task's latest, when its latest report handed one in
+	if v := t.Supervision; v != nil && v.Progress != nil {
+		expect = v.Progress.report
+	}
+	report, ok := cardreport.LatestFinalReport(ctx, t.ID, expect, bound, func(ctx context.Context, b cardreport.Binding) (page cardreport.Page, ok bool) {
 		params := map[string]any{"session_id": b.Session, "turns": cardreport.ReportReadTurns, "lazy_images": true}
 		ok = s.call(ctx, b.Machine, DeviceSessionItems, params, &page) == nil
 		return page, ok

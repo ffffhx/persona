@@ -6,7 +6,9 @@ For a to-do handoff, copy `handoff_receipt` and report the checked `head`/`artif
 
 Use `phase: waiting` with `wait_state` only for unmet criteria awaiting an actor, PR, issue, CI, deployment or a time window. Unobserved external waits default to a 2h recheck; prefer an approved blocked watch. If only manual checks or an unobserved page remain, use `kind: done`, `phase: done`, omit `wait_state`, and put follow-ups in `text`/`evidence`; any non-waiting phase clears the wait. Set `delivery_pr` to the real delivery PR; verify merge and deployment independently.
 
-For a genuinely output-free stretch (long build/test/migration), set `quiet_until` to when (RFC 3339) you expect to report again: working-Agent stalled/no-progress alerts pause until then; stopped/gone, owner-wait, review and overdue signals still fire. Cap: 2h/declaration, 4h cumulative/round, then real progress is required (later round/resume resets). Expired/invalid values are ignored; the report is accepted. Never hide stalls or wait indefinitely; decisions/answers go via `question`.{{template "shared/mcp_language" .}}
+For a genuinely output-free stretch (long build/test/migration), set `quiet_until` to when (RFC 3339) you expect to report again: working-Agent stalled/no-progress alerts pause until then; stopped/gone, owner-wait, review and overdue signals still fire. Cap: 2h/declaration, 4h cumulative/round, then real progress is required (later round/resume resets). Expired/invalid values are ignored; the report is accepted. Never hide stalls or wait indefinitely; decisions/answers go via `question`.
+
+With `done`, set `full_report: true` only when the reply you write next, the one that ends this turn, is your complete report in full: the hub links that reply for the person who checks the result. Omit it when that reply only confirms, summarizes or points to a report given earlier.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -135,6 +137,10 @@ For a genuinely output-free stretch (long build/test/migration), set `quiet_unti
     "quiet_until": {
       "type": "string",
       "description": "Optional RFC 3339 time; rules above."
+    },
+    "full_report": {
+      "type": "boolean",
+      "description": "Done only: the reply ending this turn is your complete report."
     },
     "urgent": {
       "type": "boolean",

@@ -139,9 +139,8 @@ type TaskProgress struct {
 	Detail string    `json:"detail,omitempty"`
 	At     time.Time `json:"at"`
 	// machine and session name the Agent that sent this report (in memory only, never on the wire), so a done report
-	// only settles left-over shells of the Agent that wrote it (#16418).
-	machine string
-	session string
+	// only settles left-over shells of the Agent that wrote it (#16418). report: its receipt, for a full report handed in.
+	machine, session, report string
 }
 
 // TaskReview is one review: the assistant's verdict, with each criterion's evidence or gap.

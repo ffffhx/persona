@@ -2,6 +2,9 @@ package cardreport
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"slices"
 	"strings"
 	"time"
@@ -38,10 +41,112 @@ type Page struct {
 }
 
 // FinalReport places a task's latest final work report: the message, its conversation, when it was written and the
-// one line a label may quote.
+// one line a label may quote. Receipt is the hub's receipt for the hand-in the message answers, "" for a report known
+// only by its block.
 type FinalReport struct {
-	Machine, Session, ItemID, Line string
-	At                             time.Time
+	Machine, Session, ItemID, Line, Receipt string
+	At                                      time.Time
+}
+
+// An Agent hands in a full report by saying so in its done report (report_to_supervisor with full_report). It says
+// that its reply is the report; it never says which message that is. The hub does: it answers the call with a receipt
+// for the task (WithReceipt), the runtime writes the call and the answer into the session's transcript, and the
+// report is the Agent's last message after that answer in the same turn, once the runtime has ended the turn.
+const (
+	reportTool  = "report_to_supervisor"
+	receiptLead = "Full report receipt: "
+	turnEndKind = "turn_duration"
+)
+
+// Receipt is the hub's mark for one full-report hand-in it accepted for task todoID from an Agent's session: the same
+// when a report is delivered again (its report id), else one for each report time.
+func Receipt(todoID, machine, session, reportID string, at time.Time) string {
+	if reportID == "" {
+		reportID = at.UTC().Format(time.RFC3339Nano)
+	}
+	sum := sha256.Sum256([]byte(strings.Join([]string{todoID, machine, session, reportID}, "\x00")))
+	return hex.EncodeToString(sum[:6])
+}
+
+// WithReceipt puts receipt, for task todoID, on the first line of the hub's answer to the report, where a page that
+// clips a long answer still shows it.
+func WithReceipt(answer, todoID, receipt string) string {
+	return receiptLead + todoID + " " + receipt + "\n" + answer
+}
+
+// receiptIn is the receipt for task todoID in the hub's answer to a report, "" when the answer has none.
+func receiptIn(answer, todoID string) string {
+	for line := range strings.Lines(answer) {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), receiptLead+todoID+" "); ok && rest != "" {
+			return rest
+		}
+	}
+	return ""
+}
+
+// declaresFullReport reports whether it is an Agent's call that hands in a full report.
+func declaresFullReport(it proto.Item) bool {
+	var input struct {
+		Kind       string `json:"kind"`
+		FullReport bool   `json:"full_report"`
+	}
+	return it.Role == "assistant" && it.Kind == proto.KindToolUse && it.ToolUseID != "" && strings.HasSuffix(it.ToolName, reportTool) &&
+		json.Unmarshal(it.ToolInput, &input) == nil && input.Kind == "done" && input.FullReport
+}
+
+// handIns reads the full reports handed in for task todoID from a page, oldest item first. replies names each report
+// message by its place in items, with the receipt it answers: the Agent's last message after the hub's receipt, in a
+// turn the runtime ended (a turn_duration item) before anything else began. unplaced holds the time of every hand-in
+// that names no message: a call the hub gave no receipt for (it failed, or the hub is older than the field), a receipt
+// with no message after it, and a turn that was stopped, is still going, or has no end the runtime wrote.
+func handIns(todoID string, items []proto.Item) (replies map[int]string, unplaced []time.Time) {
+	replies = map[int]string{}
+	calls := map[string]time.Time{} // hand-ins the hub has not answered with a receipt, by their tool use
+	var (
+		receipt string    // the newest receipt in the turn being read
+		since   time.Time // when the hub gave it
+		reply   = -1      // the Agent's last message after it
+	)
+	leave := func() { // the turn is over, or not known to be, without a message to name
+		if receipt != "" {
+			unplaced = append(unplaced, since)
+		}
+		receipt, reply = "", -1
+	}
+	for i, it := range items {
+		switch {
+		case it.Kind == proto.KindToolUse:
+			if declaresFullReport(it) {
+				calls[it.ToolUseID] = it.TS
+			}
+		case it.Kind == proto.KindToolResult:
+			if _, declared := calls[it.ToolUseID]; !declared || it.IsError || it.Role != "user" {
+				continue
+			}
+			if r := receiptIn(it.Text, todoID); r != "" {
+				delete(calls, it.ToolUseID)
+				leave() // an earlier receipt of the turn has no message of its own
+				receipt, since = r, it.TS
+			}
+		case it.Kind == proto.KindText && it.Role == "assistant":
+			if receipt != "" && strings.TrimSpace(it.Text) != "" {
+				reply = i
+			}
+		case it.Kind == turnEndKind:
+			if receipt != "" && reply >= 0 {
+				replies[reply], receipt, reply = receipt, "", -1
+			} else {
+				leave()
+			}
+		case it.Wake || it.Injected != nil || it.Task != nil || it.Role == "user" && it.ToolUseID == "":
+			leave() // another turn began
+		}
+	}
+	leave()
+	for _, at := range calls {
+		unplaced = append(unplaced, at)
+	}
+	return replies, unplaced
 }
 
 // reportDoubt is the latest moment at which a message the search could not read or verify may have been written; open
@@ -60,23 +165,29 @@ func (d *reportDoubt) until(at time.Time) {
 	}
 }
 
-// LatestFinalReport is the newest complete work report (textfmt.FinalWorkReport) among the messages a task's sessions
-// wrote while the task held them, or false when that message cannot be named for certain. It never guesses from a
-// reply's length or position: a closing remark after the report, later turns that only confirm, and a later session
-// that only hands the result over are not reports and are passed over.
+// LatestFinalReport is the newest report among the messages the sessions of task todoID wrote while the task held
+// them, or false when that message cannot be named for certain. Two things name a message as a report, and nothing
+// else does: the hub's receipt for a full report the Agent handed in (handIns), and a complete work report block at
+// the message's end (textfmt.FinalWorkReport). It never guesses from a reply's length or position: a closing remark
+// after the report, later turns that only confirm, and a later session that only hands the result over are not
+// reports and are passed over, so the last report named stays the task's until a newer one is.
 //
-// The report's own heading and fields are the only thing that names a message as the report. A report_to_supervisor
-// call says that the turn handed the work in, not which of the Agent's messages holds the report: an Agent that
-// reports done and then writes its report as ordinary text, and in a later turn reports done again and answers with a
-// short confirmation, leaves two turns that look the same to the hub. Neither message is linked then (the card keeps
-// what the supervisor attached), since choosing one by its length, its wording or its place would be a guess.
+// A report_to_supervisor call alone names no message. A transcript written before the hub gave receipts, or by an
+// Agent that did not say its reply is the full report, holds turns that look the same whether they end with the
+// report or with a short confirmation, and neither is linked (the card keeps what the supervisor attached). Such
+// history cannot be given receipts afterwards.
+//
+// expect is the receipt of the hand-in the hub holds as the task's latest report, "" when its latest report is none
+// or the hub no longer remembers: the answer must then be that hand-in's message, so a report the hub accepted before
+// its turn reached the transcript is never passed over for an older one.
 //
 // read answers the newest ReportReadTurns turns of one session (false when the node cannot be asked), for at most
 // ReportMaxReads sessions, newest link first, all within ReportReadBudget. Anything that may hold a newer report but
 // could not be checked withholds the answer: a session not read (the budget ran out, too), older turns a page left
-// out, a message clipped for the page, a report heading that does not parse, a message with no timestamp to place it
-// in the task's hold on the session, and a session the hub counts as another task's.
-func LatestFinalReport(ctx context.Context, bindings []Binding, read func(context.Context, Binding) (Page, bool)) (FinalReport, bool) {
+// out, a message clipped for the page, a report heading that does not parse, a hand-in that names no message, a
+// message with no timestamp to place it in the task's hold on the session, and a session the hub counts as another
+// task's.
+func LatestFinalReport(ctx context.Context, todoID, expect string, bindings []Binding, read func(context.Context, Binding) (Page, bool)) (FinalReport, bool) {
 	ctx, cancel := context.WithTimeout(ctx, ReportReadBudget)
 	defer cancel()
 	bound := slices.Clone(bindings)
@@ -101,26 +212,34 @@ func LatestFinalReport(ctx context.Context, bindings []Binding, read func(contex
 			doubt.until(b.ReleasedAt)
 			continue
 		}
-		if r, ok := b.newestReport(page, &doubt); ok && (!found || r.At.After(best.At)) {
+		if r, ok := b.newestReport(todoID, page, &doubt); ok && (!found || r.At.After(best.At)) {
 			best, found = r, true
 		}
 	}
-	if !found || doubt.open || !doubt.at.Before(best.At) {
+	if !found || doubt.open || !doubt.at.Before(best.At) || expect != "" && best.Receipt != expect {
 		return FinalReport{}, false
 	}
 	return best, true
 }
 
-// newestReport is the newest complete work report among the messages of page that b owns: an Agent's text written
-// from LinkedAt to ReleasedAt. A message that may be a report but cannot be verified, and the older turns the page
-// left out, are recorded in doubt with the latest time each can have.
-func (b Binding) newestReport(page Page, doubt *reportDoubt) (FinalReport, bool) {
+// newestReport is the newest report among the messages of page that b owns: an Agent's text written from LinkedAt to
+// ReleasedAt that is the message of a full report handed in for task todoID, or ends with a complete work report
+// block. A message that may be a report but cannot be verified, a hand-in that names no message, and the older turns
+// the page left out are recorded in doubt with the latest time each can have.
+func (b Binding) newestReport(todoID string, page Page, doubt *reportDoubt) (FinalReport, bool) {
+	replies, unplaced := handIns(todoID, page.Items)
+	for _, at := range unplaced {
+		if at.IsZero() || !at.Before(b.LinkedAt) && (b.ReleasedAt.IsZero() || !at.After(b.ReleasedAt)) {
+			doubt.until(at)
+		}
+	}
 	whole, oldest := !page.HasMore, time.Time{}
 	for i := len(page.Items) - 1; i >= 0; i-- {
 		it := page.Items[i]
+		receipt, handedIn := replies[i]
 		text := it.Role == "assistant" && it.Kind == proto.KindText && strings.TrimSpace(it.Text) != ""
 		if it.TS.IsZero() {
-			if text && (it.FullSize > 0 || hasReportHeading(it.Text)) {
+			if text && (it.FullSize > 0 || handedIn || hasReportHeading(it.Text)) {
 				doubt.open = true // nothing says whether the task held the session when this was written
 			}
 			continue
@@ -133,11 +252,18 @@ func (b Binding) newestReport(page Page, doubt *reportDoubt) (FinalReport, bool)
 		if !text || !b.ReleasedAt.IsZero() && it.TS.After(b.ReleasedAt) {
 			continue
 		}
+		found := FinalReport{Machine: b.Machine, Session: b.Session, ItemID: it.ID, Receipt: receipt, At: it.TS}
 		switch report, ok := textfmt.FinalWorkReport(it.Text); {
-		case it.FullSize > 0, ok && it.ID == "", !ok && hasReportHeading(it.Text):
+		case it.FullSize > 0, (ok || handedIn) && it.ID == "":
 			doubt.until(it.TS)
 		case ok:
-			return FinalReport{Machine: b.Machine, Session: b.Session, ItemID: it.ID, Line: reportLine(it.Text, report), At: it.TS}, true
+			found.Line = reportLine(it.Text, report)
+			return found, true
+		case handedIn:
+			found.Line = ReplyFirstLine(it.Text)
+			return found, true
+		case hasReportHeading(it.Text):
+			doubt.until(it.TS)
 		}
 	}
 	if !whole {

@@ -1250,3 +1250,117 @@ func TestAcceptedCardReadsAHandInWithoutAReportBlock(t *testing.T) {
 		t.Errorf("link %q, want it to open message %q, not the confirmation after it", links[0].URL, reportID)
 	}
 }
+
+// A full report handed in, from the Agent's report call to the card. The task is not one the owner reads, so nothing
+// at report time says a card will want the report: the Agent reports done with full_report, the hub answers with its
+// receipt for the task, the Agent writes the report as ordinary text and the runtime ends the turn. A later turn
+// reports done without the field and only confirms. The card of an accepted review links the report once its turn has
+// ended in the transcript, and still does after the confirmation.
+func TestAcceptedCardLinksAFullReportHandedIn(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
+	ctx := context.Background()
+	f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
+		return FeishuStatus{Ready: true, Enabled: true, Owner: "ou_me", PublicURL: "https://hub.example.com"}, nil
+	})
+	cur := todoNow(s, todo.ID)
+	if len(cur.Agents) == 0 || cur.Agents[0].LinkedAt.IsZero() || cur.Audience == db.AudienceHuman {
+		t.Fatalf("todo %+v, want the task's agent with its link time on a task not marked for the owner", cur)
+	}
+	agent := cur.Agents[0]
+	const body = "## Picnic checklist: what changed\n\n1. Food, gear and paperwork are now three groups.\n2. The duplicate sunscreen entry is gone.\n\nChecked by reading the list top to bottom twice."
+	const confirmation = "已交。" // i18n-ignore: the confirmation the real task's Agent answered with
+	var lines []string
+	line := func(fields map[string]any) {
+		t.Helper()
+		fields["uuid"] = "line-" + strconv.Itoa(len(lines)+1)
+		fields["timestamp"] = agent.LinkedAt.Add(time.Duration(len(lines)+1) * time.Minute).UTC().Format(time.RFC3339)
+		raw, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, string(raw))
+	}
+	message := func(role string, content any) {
+		line(map[string]any{"type": role, "message": map[string]any{"role": role, "content": content}})
+	}
+	say := func(text string) {
+		message("assistant", []map[string]any{{"type": "text", "text": text}})
+	}
+	end := func() {
+		line(map[string]any{"type": "system", "subtype": "turn_duration", "durationMs": 1000})
+	}
+	// report sends args to the hub as the Agent's report call, and writes the call and the hub's answer as the runtime does.
+	report := func(id, args string) string {
+		t.Helper()
+		res := s.agentTool(ctx, agent.MachineID, agent.SessionID, "report_to_supervisor", json.RawMessage(args))
+		if res.IsError || len(res.Content) != 1 {
+			t.Fatalf("report %s: %+v", args, res)
+		}
+		message("assistant", []map[string]any{{"type": "tool_use", "id": id, "name": "mcp__persona__report_to_supervisor", "input": json.RawMessage(args)}})
+		message("user", []map[string]any{{"type": "tool_result", "tool_use_id": id, "content": res.Content[0].Text}})
+		return res.Content[0].Text
+	}
+	// serve answers session.items with the transcript so far, as its reader pages it; it gives the id of the report's message.
+	serve := func() (reportID string) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "session.jsonl")
+		if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		file := transcript.NewFile(path)
+		if _, err := file.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		items, _, _ := file.PageTurns(0, cardreport.ReportReadTurns, 2000)
+		f.answerNode(DeviceSessionItems, func(string, json.RawMessage) (any, error) {
+			return map[string]any{"items": items}, nil
+		})
+		for _, it := range items {
+			if it.Role == "assistant" && it.Kind == proto.KindText && strings.TrimSpace(it.Text) == body {
+				reportID = it.ID
+			}
+		}
+		return reportID
+	}
+	card := func() []visualLink {
+		return s.withAgentReportLink(ctx, todoNow(s, todo.ID), "", nil)
+	}
+
+	message("user", "Tidy the picnic checklist and report back.")
+	answer := report("toolu_1", `{"kind":"done","text":"Checklist tidied: three groups, one duplicate removed.","evidence":["checklist.md"],"full_report":true}`)
+	if !strings.HasPrefix(answer, "Full report receipt: "+todo.ID+" ") {
+		t.Fatalf("answer %q, want the hub's receipt for the task on its first line", answer)
+	}
+	// The hub has the hand-in before its turn is whole in the transcript: nothing is linked yet.
+	if serve(); len(card()) != 0 {
+		t.Errorf("before the report is written: %+v, want no link", card())
+	}
+	say(body)
+	if serve(); len(card()) != 0 {
+		t.Errorf("before the runtime ended the turn: %+v, want no link", card())
+	}
+	end()
+	reportID := serve()
+	linksReport := func(when string) {
+		t.Helper()
+		links := card()
+		if reportID == "" || len(links) != 1 || links[0].Kind != proto.TodoCardLinkKindReport || !strings.Contains(links[0].Label, "Picnic checklist: what changed") {
+			t.Fatalf("%s: links %+v, want the report's message %q", when, links, reportID)
+		}
+		if at, err := url.Parse(links[0].URL); err != nil || at.Query().Get("at") != reportID {
+			t.Errorf("%s: link %q, want it to open message %q", when, links[0].URL, reportID)
+		}
+	}
+	linksReport("once the turn ended")
+
+	message("user", "Is the checklist handed in?")
+	if answer := report("toolu_2", `{"kind":"done","text":"Handed in.","evidence":["checklist.md"]}`); strings.Contains(answer, "Full report receipt") {
+		t.Fatalf("answer %q to a report without the field, want no receipt", answer)
+	}
+	say(confirmation)
+	end()
+	if again := serve(); again != reportID {
+		t.Fatalf("the report's message is %q after the later turn, was %q", again, reportID)
+	}
+	linksReport("after a later turn only confirmed")
+}
