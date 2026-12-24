@@ -589,43 +589,14 @@ func TestFeishuConclusionQuestionGoesToSupervisorWithoutAnswering(t *testing.T) 
 // Verification asks (!a.Conclusion) reflect the to-do's effective delivery state across locales and every surface
 // (Lark card, GET /todos ask, briefing feed, briefing card, snapshot), while preserving empty outcome (#14539).
 func TestConclusionVerificationCopyFollowsDeliveryState(t *testing.T) {
-	verifyAsk := &acceptAsk{}
-	for _, tc := range []struct {
-		name     string
-		lang     i18n.Lang
-		delivery *TodoDelivery
-		want     string
-	}{
-		{"zh live", i18n.ZhHans, &TodoDelivery{State: deliveryLive}, "✅ 做完了：已部署，按下面验收"},
-		{"zh pr", i18n.ZhHans, &TodoDelivery{State: deliveryPR}, "✅ 做完了：停在 PR，未部署，按下面验收"},
-		{"zh merged", i18n.ZhHans, &TodoDelivery{State: deliveryMerged}, "✅ 做完了：已合未部署，按下面验收"},
-		{"zh off", i18n.ZhHans, &TodoDelivery{State: deliveryOff, Gate: "Feature disabled by default"}, "✅ 做完了：已部署但默认关着，按下面验收"},
-		{"zh none", i18n.ZhHans, &TodoDelivery{State: deliveryNone}, "✅ 做完了：请验收结果"},
-		{"zh nil", i18n.ZhHans, nil, "✅ 做完了：请验收结果"},
-		{"en live", i18n.En, &TodoDelivery{State: deliveryLive}, "✅ Done: deployed, check it below"},
-		{"en pr", i18n.En, &TodoDelivery{State: deliveryPR}, "✅ Done: PR open, not deployed yet; check it below"},
-		{"en merged", i18n.En, &TodoDelivery{State: deliveryMerged}, "✅ Done: merged, not deployed yet; check it below"},
-		{"en off", i18n.En, &TodoDelivery{State: deliveryOff, Gate: "Feature disabled by default"}, "✅ Done: deployed, off by default; check it below"},
-		{"en none", i18n.En, &TodoDelivery{State: deliveryNone}, "✅ Done: please verify the result below"},
-		{"en nil", i18n.En, nil, "✅ Done: please verify the result below"},
-		{"ja live", i18n.Ja, &TodoDelivery{State: deliveryLive}, "✅ 完了：デプロイ済み。下の手順で確認してください"},
-		{"ja pr", i18n.Ja, &TodoDelivery{State: deliveryPR}, "✅ 完了：PR で停止中・未デプロイ。下の手順で確認してください"},
-		{"ja merged", i18n.Ja, &TodoDelivery{State: deliveryMerged}, "✅ 完了：マージ済み・未デプロイ。下の手順で確認してください"},
-		{"ja off", i18n.Ja, &TodoDelivery{State: deliveryOff, Gate: "Feature disabled by default"}, "✅ 完了：デプロイ済み・既定でオフ。下の手順で確認してください"},
-		{"ja none", i18n.Ja, &TodoDelivery{State: deliveryNone}, "✅ 完了：結果を確認してください"},
-		{"ja nil", i18n.Ja, nil, "✅ 完了：結果を確認してください"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := verdictText(tc.lang, verifyAsk, tc.delivery); got != tc.want {
-				t.Fatalf("verdictText(%q, %+v) = %q, want %q", tc.lang, tc.delivery, got, tc.want)
-			}
-		})
-	}
-	// A conclusion keeps its own reason regardless of delivery state.
-	concl := &acceptAsk{Conclusion: true, Outcome: outcomeDone, Reason: "已完成方案"}
-	if got := verdictText(i18n.ZhHans, concl, &TodoDelivery{State: deliveryMerged}); got != "✅ 做完了：已完成方案" {
-		t.Fatalf("conclusion verdictText = %q", got)
-	}
+	states := decisioncard.Deliveries{Live: deliveryLive, PR: deliveryPR, Merged: deliveryMerged, Off: deliveryOff, None: deliveryNone, Done: outcomeDone}
+	decisioncard.AssertVerdictFollowsDelivery(t, states, func(lang string, ask decisioncard.Ask, d *decisioncard.Delivery) string {
+		var delivery *TodoDelivery // nil stays nil: a task with no delivery recorded
+		if d != nil {
+			delivery = &TodoDelivery{State: d.State, Gate: d.Gate}
+		}
+		return verdictText(i18n.Lang(lang), &acceptAsk{Conclusion: ask.Conclusion, Outcome: ask.Outcome, Reason: ask.Reason}, delivery)
+	})
 
 	// End-to-end: accepted + user_check with delivery.state=merged under default delivery_gate=merged must never
 	// claim "已部署，按下面验收" on any surface, and must keep Outcome == "".
