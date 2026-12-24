@@ -2,7 +2,6 @@ package assistant
 
 import (
 	"cmp"
-	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistant/decisionformat"
 )
@@ -12,7 +11,6 @@ const (
 	decisionHeadlineMaxRunes        = decisionformat.HeadlineMaxRunes
 	decisionEvidenceMaxRunes        = decisionformat.EvidenceMaxRunes
 	decisionCardOptionsMaxRunes     = decisionformat.CardOptionsMaxRunes
-	decisionCardRecommendMaxRunes   = decisionformat.CardRecommendMaxRunes
 	decisionCardMetaMaxRunes        = decisionformat.CardMetaMaxRunes
 	decisionCardVerdictPrefixMargin = decisionformat.CardVerdictPrefixMargin
 	decisionCardFirstScreenMaxRunes = decisionformat.CardFirstScreenMaxRunes
@@ -32,12 +30,7 @@ func decisionHeadlineAndDetail(a *acceptAsk) (headline, detail string) {
 	if a == nil {
 		return "", ""
 	}
-	if strings.TrimSpace(a.Headline) != "" {
-		head, overflow := splitDecisionText(a.Headline, decisionHeadlineMaxRunes)
-		return head, appendDecisionDetail(overflow, a.EvidenceDetail)
-	}
-	head, overflow := splitDecisionText(a.Reason, decisionHeadlineMaxRunes)
-	return head, appendDecisionDetail(overflow, a.EvidenceDetail)
+	return decisionformat.HeadlineAndDetail(a.Headline, a.Reason, a.EvidenceDetail)
 }
 
 func decisionFullQuestion(a *acceptAsk) string {

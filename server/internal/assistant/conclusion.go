@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistant/decisionformat"
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
@@ -44,7 +43,6 @@ func decideAsk(a *acceptAsk) bool { return a.Conclusion && a.Outcome == outcomeD
 // verdictText is an ask's verdict line: the same words on its Lark card, the briefing's card and `brief` item, the board
 // and the snapshot. A verification ask (!a.Conclusion) reflects the to-do's effective delivery state.
 func verdictText(l i18n.Lang, a *acceptAsk, delivery *TodoDelivery) string {
-	label := i18n.T(l, "assistant-reports.verdict_"+cmp.Or(a.Outcome, outcomeDone))
 	reason := a.Reason
 	switch {
 	case !a.Conclusion:
@@ -52,10 +50,7 @@ func verdictText(l i18n.Lang, a *acceptAsk, delivery *TodoDelivery) string {
 	case decideAsk(a):
 		reason, _ = decisionHeadlineAndDetail(a)
 	}
-	if reason == "" {
-		return label
-	}
-	return i18n.T(l, "assistant-reports.verdict_line", i18n.Args{"verdict": label, "reason": reason})
+	return decisionformat.VerdictLine(l, cmp.Or(a.Outcome, outcomeDone), reason)
 }
 
 // verifyReason picks the verification ask's reason from the to-do's effective delivery state: only explicit live says
@@ -236,24 +231,7 @@ func (s *Service) decisionConclusionCard(ctx context.Context, t Todo, a acceptAs
 		Tag(i18n.T(l, "assistant-reports.tag_decision"), tagColor)
 
 	headline, evidenceDetail := decisionHeadlineAndDetail(&a)
-	labelPrefix := i18n.T(l, "assistant-reports.verdict_decide")
-	formatVerdict := func(h string) string {
-		if h == "" {
-			return labelPrefix
-		}
-		return i18n.T(l, "assistant-reports.verdict_line", i18n.Args{"verdict": labelPrefix, "reason": h})
-	}
-	verdictLine := formatVerdict(headline)
-	verdictBudget := decisionHeadlineMaxRunes + decisionCardVerdictPrefixMargin
-	if utf8.RuneCountInString(verdictLine) > verdictBudget {
-		prefixOverhead := utf8.RuneCountInString(formatVerdict("x")) - 1
-		headBudget := max(20, verdictBudget-prefixOverhead)
-		shortHead, headRest := splitDecisionText(headline, headBudget)
-		verdictLine = formatVerdict(shortHead)
-		if headRest != "" {
-			evidenceDetail = appendDecisionDetail(headRest, evidenceDetail)
-		}
-	}
+	verdictLine, evidenceDetail := decisionformat.FitDecisionVerdict(l, headline, evidenceDetail)
 	c.Markdown(botcard.EscapeMarkdown(verdictLine))
 
 	optionsNeedDetail := hasOptionLeadsOverflow(&a)
@@ -264,13 +242,9 @@ func (s *Service) decisionConclusionCard(ctx context.Context, t Todo, a acceptAs
 		if optBlock != "" {
 			c.Markdown(botcard.EscapeMarkdown(optBlock))
 		}
-	} else if r := recommendText(l, &a); r != "" {
-		line := r
-		if utf8.RuneCountInString(line) > decisionCardRecommendMaxRunes {
-			line = clipWordSafe(line, decisionCardRecommendMaxRunes)
-			clippedRecommend = r
-		}
-		if line != "" {
+	} else {
+		var line string
+		if line, clippedRecommend = decisionformat.FitRecommend(recommendText(l, &a)); line != "" {
 			c.Markdown(botcard.EscapeMarkdown(line))
 		}
 	}
@@ -305,28 +279,8 @@ func (s *Service) decisionConclusionCard(ctx context.Context, t Todo, a acceptAs
 	}
 	originShort := decisionOriginShort(l, loc, &a)
 
-	metaRemaining := decisionCardMetaMaxRunes
-	var metaParts []string
-	tryMeta := func(line string) bool {
-		if line == "" {
-			return false
-		}
-		sep := 0
-		if len(metaParts) > 0 {
-			sep = 3 // " · "
-		}
-		need := utf8.RuneCountInString(line) + sep
-		if need <= metaRemaining {
-			metaParts = append(metaParts, botcard.EscapeMarkdown(line))
-			metaRemaining -= need
-			return true
-		}
-		return false
-	}
-	deadlineShownInMeta := tryMeta(deadlineLine)
-	costShownInMeta := tryMeta(costLine)
-	tryMeta(visualCue)
-	tryMeta(originShort)
+	metaParts, inMeta := decisionformat.FitMeta(deadlineLine, costLine, visualCue, originShort)
+	deadlineShownInMeta, costShownInMeta := inMeta[0], inMeta[1]
 	if len(metaParts) > 0 {
 		c.Meta(metaParts...)
 	}
@@ -363,35 +317,14 @@ func (s *Service) decisionConclusionCard(ctx context.Context, t Todo, a acceptAs
 	case hasFollowUpSection:
 		detailsTitle = i18n.T(l, "assistant-reports.decision_details_with_send_title")
 	}
-	if evidenceDetail != "" {
-		detailSections = append(detailSections, closeOpenMarkdown(botcard.CardMarkdown(closeOpenMarkdown(evidenceDetail))))
+	details := decisionformat.Details{Evidence: evidenceDetail, Recommend: clippedRecommend, Background: backgroundText(l, loc, &a)}
+	if optionsNeedDetail {
+		details.Options, details.LeadsFull = a.Options, a.OptionLeadsFull
 	}
-	if clippedRecommend != "" {
-		detailSections = append(detailSections, botcard.EscapeMarkdown(clippedRecommend))
+	if !costShownInMeta || a.CostOfWaitingFull != "" {
+		details.Cost = fullCostOfWaiting(&a)
 	}
-	if optionsNeedDetail && len(a.Options) > 0 {
-		optLines := make([]string, 0, len(a.Options))
-		for i, o := range a.Options {
-			leads := fullOptionLeadsTo(&a, i)
-			if leads != "" {
-				optLines = append(optLines, botcard.EscapeMarkdown(i18n.T(l, "assistant-reports.decision_option",
-					i18n.Args{"n": i + 1, "label": o.Label, "leads_to": leads})))
-			} else {
-				optLines = append(optLines, botcard.EscapeMarkdown(i18n.T(l, "assistant-reports.decision_option_short",
-					i18n.Args{"n": i + 1, "label": o.Label})))
-			}
-		}
-		detailSections = append(detailSections,
-			i18n.T(l, "assistant-reports.decision_detail_options_heading")+"\n"+strings.Join(optLines, "\n"))
-	}
-	if fullCost := fullCostOfWaiting(&a); fullCost != "" && (!costShownInMeta || a.CostOfWaitingFull != "") {
-		detailSections = append(detailSections, botcard.EscapeMarkdown(
-			i18n.T(l, "assistant-reports.decision_cost", i18n.Args{"cost": fullCost})))
-	}
-	if bg := backgroundText(l, loc, &a); bg != "" {
-		detailSections = append(detailSections,
-			i18n.T(l, "assistant-reports.decision_detail_context_heading")+"\n"+botcard.EscapeMarkdown(bg))
-	}
+	detailSections = append(detailSections, details.Sections(l)...)
 	if u := validWebURL(a.Link); u != "" {
 		detailSections = append(detailSections,
 			i18n.T(l, "assistant-reports.verdict_link", i18n.Args{"link": "[" + botcard.EscapeMarkdown(clip(u, 80)) + "](" + u + ")"}))
