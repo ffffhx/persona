@@ -44,5 +44,13 @@
   "draft_image_badge": "[图片]",
   "draft_images_badge": "[{count} 张图片]",
   "draft_image_preview": "预览 {name}",
-  "draft_image_missing": "图片预览加载失败"
+  "draft_image_missing": "图片预览加载失败",
+  "draft_video_badge": "[视频]",
+  "draft_videos_badge": "[{count} 个视频]",
+  "draft_file_badge": "[文件]",
+  "draft_files_badge": "[{count} 个文件]",
+  "draft_video_missing": "视频预览加载失败",
+  "draft_file_open": "打开 {name}",
+  "draft_withdrawn_title": "已撤回",
+  "draft_withdrawn_note": "草稿已撤回，没有发送"
 }

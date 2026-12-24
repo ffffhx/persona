@@ -12,6 +12,7 @@ import (
 var outgoingDraftRoutes = []string{
 	"POST /api/v1/assistant/feed/{id}/send",
 	"GET /api/v1/assistant/feed/{id}/media/{index}",
+	"GET /api/v1/assistant/feed/{id}/file/{index}",
 	"POST /api/v1/assistant/draft-media",
 }
 

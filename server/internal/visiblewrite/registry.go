@@ -171,7 +171,7 @@ func buildBuiltinPolicies() map[string]ToolPolicy {
 		// entries, health, inbox, kb, mail, meeting, personal-todos, places, space
 		"decision_record",
 		"health_intake", "health_strength",
-		"inbox_move", "inbox_post",
+		"inbox_draft_withdraw", "inbox_move", "inbox_post",
 		"kb_update", "kb_relations",
 		"mail_move",
 		"meeting_highlights_set", "meeting_photo_note", "meeting_topics_set",

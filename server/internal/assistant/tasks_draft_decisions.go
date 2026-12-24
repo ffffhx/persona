@@ -109,7 +109,7 @@ func (s *Service) draftDecisionRoutes() {
 		switch {
 		case errors.Is(err, errDraftNotFound):
 			apierr.Write(w, http.StatusNotFound, err)
-		case errors.Is(err, errDraftNotOutgoing), errors.Is(err, errDraftImageInvalid), errors.Is(err, errDraftTextRequired):
+		case errors.Is(err, errDraftNotOutgoing), errors.Is(err, errDraftImageInvalid), errors.Is(err, errDraftFileInvalid), errors.Is(err, errDraftTextRequired):
 			apierr.Write(w, http.StatusBadRequest, err)
 		case errors.Is(err, errDraftDismissed):
 			apierr.WriteBody(w, http.StatusConflict, map[string]any{"code": "task_draft_dismissed", "error": i18n.T(i18n.OfWriter(w), "assistant-tasks.draft_dismissed"), "retryable": false, "delivered": "none"})
@@ -307,7 +307,7 @@ func (s *Service) decideStandaloneDraft(ctx context.Context, card FeedItem, b Me
 	if undoID == "" && active != "" {
 		return card, nil
 	}
-	if undoID != "" && active != undoID {
+	if undoID != "" && (active != undoID || cardWithdrawnAt(card) != nil) {
 		return FeedItem{}, errDraftStale
 	}
 	at := decisionNow()
@@ -404,20 +404,33 @@ func (s *Service) sendOutgoingDraft(ctx context.Context, id, text string) (FeedI
 	if isLarkSendTool(toolName) {
 		toolName = s.resolveOutgoingLarkTool(toolName)
 	}
-	imagePaths, err := outgoingImagePaths(b)
+	imageEntries, err := outgoingImageEntries(b)
 	if err != nil {
 		return FeedItem{}, false, err
 	}
-	allowEmptyText := len(imagePaths) > 0 && isLarkSendTool(toolName)
+	fileEntries, err := outgoingFileEntries(b)
+	if err != nil {
+		return FeedItem{}, false, err
+	}
+	allowEmptyText := (len(imageEntries) > 0 || len(fileEntries) > 0) && isLarkSendTool(toolName)
 	if text == "" && !allowEmptyText {
 		return FeedItem{}, false, errDraftTextRequired
 	}
-	for _, imgPath := range imagePaths {
-		if _, _, _, _, _, err := validateLocalDraftImage(imgPath); err != nil {
+	imagePaths := make([]string, 0, len(imageEntries))
+	for _, img := range imageEntries {
+		if _, _, _, _, _, _, err := validateLocalDraftImageWithDigest(img.Path, img.SHA256); err != nil {
 			return FeedItem{}, false, err
 		}
+		imagePaths = append(imagePaths, img.Path)
 	}
-	payloads, err := outgoingToolPayloadsForTool(b, toolName, text, imagePaths)
+	filePaths := make([]string, 0, len(fileEntries))
+	for _, f := range fileEntries {
+		if _, _, _, _, _, err := verifyLocalDraftFile(f.Path, f.SHA256); err != nil {
+			return FeedItem{}, false, err
+		}
+		filePaths = append(filePaths, f.Path)
+	}
+	payloads, err := outgoingToolPayloadsWithFilesForTool(b, toolName, text, imagePaths, filePaths)
 	if err != nil {
 		return FeedItem{}, false, err
 	}
@@ -442,14 +455,14 @@ func (s *Service) sendOutgoingDraft(ctx context.Context, id, text string) (FeedI
 			}
 			if res.IsError {
 				if idx > 0 {
-					return FeedItem{}, false, fmt.Errorf("sent %d of %d messages; next image failed: %s", idx, len(payloads), toolResultText(res))
+					return FeedItem{}, false, fmt.Errorf("sent %d of %d messages; next attachment failed: %s", idx, len(payloads), toolResultText(res))
 				}
 				return FeedItem{}, false, errors.New(toolResultText(res))
 			}
 			sent = true
 		}
 	}
-	if !sent && len(imagePaths) == 0 && b.ChatID != "" && b.Source != "" {
+	if !sent && len(imagePaths) == 0 && len(filePaths) == 0 && b.ChatID != "" && b.Source != "" {
 		if _, err := s.connectorReply(ctx, b.Source, connector.InboxReply{Thread: "chat:" + b.ChatID, Text: text}, "draft:"+card.ID); err == nil {
 			sent = true
 		} else if strings.EqualFold(b.Source, "larkx") {
@@ -512,58 +525,135 @@ func filterDraftMentions(originalDraft, finalText string, mentions []assistantwi
 	return out
 }
 
-func outgoingImagePaths(b MessageCard) ([]string, error) {
-	var paths []string
+func outgoingImageEntries(b MessageCard) ([]assistantwire.MessageImage, error) {
+	var out []assistantwire.MessageImage
 	seen := map[string]bool{}
-	add := func(p string) {
-		p = strings.TrimSpace(p)
+	add := func(img assistantwire.MessageImage) {
+		p := strings.TrimSpace(img.Path)
 		if p == "" || seen[p] {
 			return
 		}
 		seen[p] = true
-		paths = append(paths, p)
+		img.Path = p
+		out = append(out, img)
 	}
 	for _, img := range b.Images {
-		add(img.Path)
+		add(img)
 	}
-	if len(paths) == 0 {
-		add(b.Image)
+	if len(out) == 0 && strings.TrimSpace(b.Image) != "" {
+		add(assistantwire.MessageImage{Path: b.Image})
 	}
-	if len(paths) == 0 && len(b.ToolArgs) > 0 && string(b.ToolArgs) != "null" {
+	if len(out) == 0 && len(b.ToolArgs) > 0 && string(b.ToolArgs) != "null" {
 		var payload map[string]any
 		if err := json.Unmarshal(b.ToolArgs, &payload); err != nil {
 			return nil, fmt.Errorf("invalid draft tool_args: %w", err)
 		}
 		if img, _ := payload["image"].(string); strings.TrimSpace(img) != "" {
-			add(img)
+			add(assistantwire.MessageImage{Path: img})
 		}
+	}
+	return out, nil
+}
+
+func outgoingFileEntries(b MessageCard) ([]assistantwire.MessageFile, error) {
+	var out []assistantwire.MessageFile
+	seen := map[string]bool{}
+	add := func(f assistantwire.MessageFile) {
+		p := strings.TrimSpace(f.Path)
+		if p == "" || seen[p] {
+			return
+		}
+		seen[p] = true
+		f.Path = p
+		out = append(out, f)
+	}
+	for _, f := range b.Files {
+		add(f)
+	}
+	if len(out) == 0 && strings.TrimSpace(b.File) != "" {
+		add(assistantwire.MessageFile{Path: b.File})
+	}
+	if len(out) == 0 && len(b.ToolArgs) > 0 && string(b.ToolArgs) != "null" {
+		var payload map[string]any
+		if err := json.Unmarshal(b.ToolArgs, &payload); err != nil {
+			return nil, fmt.Errorf("invalid draft tool_args: %w", err)
+		}
+		if fp, _ := payload["file"].(string); strings.TrimSpace(fp) != "" {
+			add(assistantwire.MessageFile{Path: fp})
+		}
+	}
+	return out, nil
+}
+
+func outgoingImagePaths(b MessageCard) ([]string, error) {
+	entries, err := outgoingImageEntries(b)
+	if err != nil {
+		return nil, err
+	}
+	paths := make([]string, 0, len(entries))
+	for _, e := range entries {
+		paths = append(paths, e.Path)
 	}
 	return paths, nil
 }
 
 func outgoingToolPayloads(b MessageCard, text string, imagePaths []string) ([]json.RawMessage, error) {
-	return outgoingToolPayloadsForTool(b, outgoingDraftTool(b), text, imagePaths)
+	return outgoingToolPayloadsWithFilesForTool(b, outgoingDraftTool(b), text, imagePaths, nil)
 }
 
 func outgoingToolPayloadsForTool(b MessageCard, toolName, text string, imagePaths []string) ([]json.RawMessage, error) {
-	if len(imagePaths) <= 1 || !isLarkSendTool(toolName) {
+	return outgoingToolPayloadsWithFilesForTool(b, toolName, text, imagePaths, nil)
+}
+
+// outgoingToolPayloadsWithFilesForTool builds the ordered connector payloads:
+// 1) text + mentions (+ first image if any), 2) remaining images, 3) staged files/videos via "file".
+// For Lark send tools, text and files are sent as clean separate messages when no images are attached so
+// Feishu file messages never drop or conflict with text/@mentions; reply_to is preserved on every group call.
+func outgoingToolPayloadsWithFilesForTool(b MessageCard, toolName, text string, imagePaths, filePaths []string) ([]json.RawMessage, error) {
+	if !isLarkSendTool(toolName) {
 		img := ""
 		if len(imagePaths) > 0 {
 			img = imagePaths[0]
 		}
-		one, err := outgoingToolArgsWithImageForTool(b, toolName, text, img, true)
+		fp := ""
+		if len(filePaths) > 0 {
+			fp = filePaths[0]
+		}
+		one, err := outgoingToolArgsWithAttachmentForTool(b, toolName, text, img, fp, true)
 		if err != nil {
 			return nil, err
 		}
 		return []json.RawMessage{one}, nil
 	}
-	out := make([]json.RawMessage, 0, len(imagePaths))
-	for i, img := range imagePaths {
-		partText := ""
-		if i == 0 {
-			partText = text
+	if len(imagePaths) == 0 && len(filePaths) == 0 {
+		one, err := outgoingToolArgsWithAttachmentForTool(b, toolName, text, "", "", true)
+		if err != nil {
+			return nil, err
 		}
-		raw, err := outgoingToolArgsWithImageForTool(b, toolName, partText, img, i == 0)
+		return []json.RawMessage{one}, nil
+	}
+	out := make([]json.RawMessage, 0, len(imagePaths)+len(filePaths)+1)
+	if len(imagePaths) > 0 {
+		for i, img := range imagePaths {
+			partText := ""
+			if i == 0 {
+				partText = text
+			}
+			raw, err := outgoingToolArgsWithAttachmentForTool(b, toolName, partText, img, "", i == 0)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, raw)
+		}
+	} else if text != "" {
+		raw, err := outgoingToolArgsWithAttachmentForTool(b, toolName, text, "", "", true)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, raw)
+	}
+	for _, fp := range filePaths {
+		raw, err := outgoingToolArgsWithAttachmentForTool(b, toolName, "", "", fp, false)
 		if err != nil {
 			return nil, err
 		}
@@ -577,14 +667,22 @@ func outgoingToolArgs(b MessageCard, text string) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
+	files, err := outgoingFileEntries(b)
+	if err != nil {
+		return nil, err
+	}
 	img := ""
 	if len(imgs) > 0 {
 		img = imgs[0]
 	}
-	return outgoingToolArgsWithImageForTool(b, outgoingDraftTool(b), text, img, true)
+	fp := ""
+	if len(files) > 0 && img == "" {
+		fp = files[0].Path
+	}
+	return outgoingToolArgsWithAttachmentForTool(b, outgoingDraftTool(b), text, img, fp, true)
 }
 
-func outgoingToolArgsWithImageForTool(b MessageCard, toolName, text, imagePath string, includeTextAndMentions bool) (json.RawMessage, error) {
+func outgoingToolArgsWithAttachmentForTool(b MessageCard, toolName, text, imagePath, filePath string, includeTextAndMentions bool) (json.RawMessage, error) {
 	payload := map[string]any{}
 	if len(b.ToolArgs) > 0 && string(b.ToolArgs) != "null" {
 		if err := json.Unmarshal(b.ToolArgs, &payload); err != nil {
@@ -615,6 +713,11 @@ func outgoingToolArgsWithImageForTool(b MessageCard, toolName, text, imagePath s
 			payload["image"] = imagePath
 		} else {
 			delete(payload, "image")
+		}
+		if filePath != "" {
+			payload["file"] = filePath
+		} else {
+			delete(payload, "file")
 		}
 		if includeTextAndMentions && len(b.Mentions) > 0 {
 			mentions := filterDraftMentions(b.Draft, text, b.Mentions)
@@ -659,6 +762,11 @@ func outgoingToolArgsWithImageForTool(b MessageCard, toolName, text, imagePath s
 		} else {
 			delete(payload, "image")
 		}
+		if filePath != "" {
+			payload["file"] = filePath
+		} else {
+			delete(payload, "file")
+		}
 		delete(payload, "chat_id")
 		delete(payload, "chat")
 		delete(payload, "reply_to")
@@ -682,6 +790,13 @@ func outgoingToolArgsWithImageForTool(b MessageCard, toolName, text, imagePath s
 		}
 		if imagePath != "" {
 			payload["image"] = imagePath
+		} else {
+			delete(payload, "image")
+		}
+		if filePath != "" {
+			payload["file"] = filePath
+		} else {
+			delete(payload, "file")
 		}
 		if mentions := filterDraftMentions(b.Draft, text, b.Mentions); len(mentions) > 0 {
 			ms := make([]map[string]string, 0, len(mentions))
