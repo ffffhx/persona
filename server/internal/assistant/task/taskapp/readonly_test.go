@@ -95,6 +95,98 @@ func TestOwnerReadonlyApproval(t *testing.T) {
 	}
 }
 
+func TestOwnerReadonlyApprovalMultiQuestionCardOrder(t *testing.T) {
+	at := time.Now().UTC()
+	earlier := db.TodoDecisionRow{
+		ID: "dec_earlier", Source: db.DecisionManual, Question: "Which branch?", Choice: "main",
+		CreatedAt: at.Add(time.Minute),
+	}
+	cardTime := at.Add(2 * time.Minute)
+	keepReadonly := func(ts time.Time) db.TodoDecisionRow {
+		return db.TodoDecisionRow{
+			ID: "dec_q_exec", Source: db.DecisionCard, SourceMachine: "box", SourceSession: "agent01",
+			SourceMessage: "ix_multi_card", Question: "Allow writable continuation?", Choice: "Keep read-only",
+			ExecutionOfferDenied: true, CreatedAt: ts,
+		}
+	}
+	markdown := func(ts time.Time) db.TodoDecisionRow {
+		return db.TodoDecisionRow{
+			ID: "dec_q_fmt", Source: db.DecisionCard, SourceMachine: "box", SourceSession: "agent01",
+			SourceMessage: "ix_multi_card", Question: "Report format?", Choice: "Markdown",
+			CreatedAt: ts,
+		}
+	}
+
+	t.Run("forward_keep_readonly_then_markdown", func(t *testing.T) {
+		rows := []db.TodoDecisionRow{
+			earlier,
+			keepReadonly(cardTime),
+			markdown(cardTime.Add(time.Microsecond)),
+		}
+		if gotAt, ok := OwnerReadonlyApproval(rows, at); ok {
+			t.Fatalf("same-card ordinary answer restored approval after Keep read-only: at=%v", gotAt)
+		}
+		if !OwnerReadonlyDeclined(rows, at) {
+			t.Fatal("same-card ordinary answer cleared ExecutionOfferDenied refusal")
+		}
+	})
+
+	t.Run("reverse_markdown_then_keep_readonly", func(t *testing.T) {
+		rows := []db.TodoDecisionRow{
+			earlier,
+			markdown(cardTime),
+			keepReadonly(cardTime.Add(time.Microsecond)),
+		}
+		if gotAt, ok := OwnerReadonlyApproval(rows, at); ok {
+			t.Fatalf("reverse-order Keep read-only card authorized writable takeover: at=%v", gotAt)
+		}
+		if !OwnerReadonlyDeclined(rows, at) {
+			t.Fatal("reverse-order Keep read-only card did not report refusal")
+		}
+	})
+
+	t.Run("ordinary_multi_question_card_without_execution_offer", func(t *testing.T) {
+		rows := []db.TodoDecisionRow{
+			{
+				ID: "dec_plain_1", Source: db.DecisionCard, SourceMachine: "box", SourceSession: "agent01",
+				SourceMessage: "ix_plain_card", Question: "Which branch?", Choice: "main",
+				CreatedAt: cardTime,
+			},
+			{
+				ID: "dec_plain_2", Source: db.DecisionCard, SourceMachine: "box", SourceSession: "agent01",
+				SourceMessage: "ix_plain_card", Question: "Report format?", Choice: "Markdown",
+				CreatedAt: cardTime.Add(time.Microsecond),
+			},
+		}
+		if gotAt, ok := OwnerReadonlyApproval(rows, at); !ok || !gotAt.Equal(cardTime.Add(time.Microsecond)) {
+			t.Fatalf("ordinary multi-question card approval = (%v, %v), want (%v, true)", gotAt, ok, cardTime.Add(time.Microsecond))
+		}
+		if OwnerReadonlyDeclined(rows, at) {
+			t.Fatal("ordinary multi-question card unexpectedly marked declined")
+		}
+	})
+
+	t.Run("later_card_after_forward_order_decline_restores_approval", func(t *testing.T) {
+		laterCard := db.TodoDecisionRow{
+			ID: "dec_later_card", Source: db.DecisionCard, SourceMachine: "box", SourceSession: "agent01",
+			SourceMessage: "ix_followup_card", Question: "Proceed now?", Choice: "Yes, implement fix",
+			CreatedAt: at.Add(3 * time.Minute),
+		}
+		rows := []db.TodoDecisionRow{
+			earlier,
+			keepReadonly(cardTime),
+			markdown(cardTime.Add(time.Microsecond)),
+			laterCard,
+		}
+		if gotAt, ok := OwnerReadonlyApproval(rows, at); !ok || !gotAt.Equal(laterCard.CreatedAt) {
+			t.Fatalf("later card approval after decline = (%v, %v), want (%v, true)", gotAt, ok, laterCard.CreatedAt)
+		}
+		if OwnerReadonlyDeclined(rows, at) {
+			t.Fatal("later card approval after decline did not clear declined flag")
+		}
+	})
+}
+
 func TestPersistedReadonlyTaskModes(t *testing.T) {
 	if !IsReadonlyTask(true, "bypassPermissions", "") || !IsReadonlyTask(false, "plan", "") || !IsReadonlyTask(false, "", "readonly") ||
 		IsReadonlyTask(false, "default", "workspace") {
