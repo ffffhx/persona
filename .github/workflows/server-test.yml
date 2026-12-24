@@ -197,11 +197,19 @@ jobs:
           run_named ./internal/assistant server/internal/assistant/decision_test.go \
             assistant_shard,assistant_todo,assistant_schedule,assistant_tools_prompts \
             TestDecisionBackgroundNamesAgentReport TestQuestionBodyNamesAgentReport TestAcceptedCardLinksAgentFinalReport \
-            TestAcceptedCardReadsAHandInWithoutAReportBlock
+            TestAcceptedCardReadsAHandInWithoutAReportBlock TestAcceptedCardLinksAFullReportHandedIn
+          # The report tool's description and schema in the language goldens, which were edited by hand.
+          run_named ./internal/assistant server/internal/assistant/mcp_language_test.go \
+            assistant_shard,assistant_todo,assistant_schedule,assistant_tools_prompts \
+            TestGoldenMCPDiscoveryLanguages
+          # The same in the hub's tool golden.
+          run_named ./internal/hub server/internal/hub/mcp_tools_golden_test.go '' \
+            TestGoldenMCPTools
           # The report selection and its regression cases.
           run_named ./internal/assistant/cardreport server/internal/assistant/cardreport/report_link_test.go '' \
             TestLatestFinalReport TestLatestFinalReportReadsABoundedNumberOfSessions TestFinalReportLine \
-            TestLatestFinalReportStopsReadingWhenItsTimeIsSpent TestLatestFinalReportOnARealHandIn TestCardFull \
+            TestLatestFinalReportStopsReadingWhenItsTimeIsSpent TestLatestFinalReportOnAHandInWithoutAReceipt \
+            TestLatestFinalReportNamesAFullReportHandedIn TestLatestFinalReportDoesNotGuessAHandIn TestReceipt TestCardFull \
             TestLinksReport TestWithReportLink TestReplyFirstLine
           [ "$failed" -eq 0 ]
 
