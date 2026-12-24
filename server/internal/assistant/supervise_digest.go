@@ -1078,6 +1078,9 @@ func (s *Service) digestEntryForCurrentSignal(ctx context.Context, g superviseSi
 	if g.Kind == sigStaleTodo {
 		return s.staleTodoDigestEntry(ctx, g, web)
 	}
+	if g.Kind == sigHighPriorityWait {
+		return s.highPriorityWaitDigestEntry(ctx, g, web)
+	}
 	if g.inboxForwardFailed() {
 		return s.inboxForwardWakeEntry(ctx, g, web)
 	}
@@ -1221,6 +1224,10 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 	}
 	if g.Kind == sigStaleTodo {
 		e, ok, _ := s.staleTodoDigestEntry(ctx, g, web)
+		return e, ok, false
+	}
+	if g.Kind == sigHighPriorityWait {
+		e, ok, _ := s.highPriorityWaitDigestEntry(ctx, g, web)
 		return e, ok, false
 	}
 	if g.inboxForwardFailed() {

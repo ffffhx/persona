@@ -68,8 +68,8 @@ func digestFingerprint(e prompts.SuperviseEntry, g superviseSignal) (string, str
 		sum := sha256.Sum256(key)
 		return string(key), hex.EncodeToString(sum[:])
 	}
-	if g.Kind == sigStaleTodo {
-		// Keep the current stagnation phase in one stable slot without sharing the long durable-wake condition that
+	if phaseWake(g.Kind) {
+		// Keep the current stagnation or waiting phase in one stable slot without sharing the long durable-wake condition that
 		// other supervision changes also edit.
 		key, _ := json.Marshal([]string{g.Todo, g.Kind})
 		sum := sha256.Sum256([]byte(g.Key))
@@ -327,8 +327,8 @@ func (s *Service) reserveSupervisionDelivery(ctx context.Context, entries []prom
 		fingerprint := superviseFingerprint{Hash: hash, At: now.UTC(), Key: signals[i].Key, Permanent: signals[i].matterWake() || signals[i].Kind == sigBgJobCompleted || signals[i].Kind == sigAcceptanceRecheck || signals[i].Kind == sigAdmissionWait || signals[i].Kind == sigParkContactDue || signals[i].Kind == sigParkPRReviewDue || signals[i].Kind == sigPRConflict ||
 			signals[i].Kind == sigDraftPR || signals[i].Kind == sigParkedSummary || signals[i].Kind == sigPREvent || signals[i].Kind == sigPRMerged || signals[i].Kind == sigNeedsUserExternalInfo,
 			Routine: policy.Enabled && signals[i].stalledShell == "" && !signals[i].digestAtOnce(),
-			Stale:   signals[i].Kind == sigStaleTodo}
-		if signals[i].Kind == sigParkContactDue || signals[i].Kind == sigParkPRReviewDue || signals[i].Kind == sigAllStopped || signals[i].Kind == sigParkedSummary || signals[i].Kind == sigPREvent || signals[i].Kind == sigPRMerged || signals[i].Kind == sigNeedsUserExternalInfo || signals[i].Kind == sigRecovered || keptUntilChange(signals[i]) || signals[i].Kind == sigStaleTodo {
+			Stale:   phaseWake(signals[i].Kind)}
+		if signals[i].Kind == sigParkContactDue || signals[i].Kind == sigParkPRReviewDue || signals[i].Kind == sigAllStopped || signals[i].Kind == sigParkedSummary || signals[i].Kind == sigPREvent || signals[i].Kind == sigPRMerged || signals[i].Kind == sigNeedsUserExternalInfo || signals[i].Kind == sigRecovered || keptUntilChange(signals[i]) || phaseWake(signals[i].Kind) {
 			fingerprint.Todo = signals[i].Todo
 		}
 		if g := signals[i]; g.Kind == sigAcceptanceRecheck || g.Kind == sigAdmissionWait || g.Kind == sigTodoReady || g.Kind == sigParentCloseout || g.Kind == sigCoveredByDone || g.Kind == sigOutageRecovery || g.Kind == sigTopicFollowup ||
@@ -427,7 +427,7 @@ func (s *Service) ackSupervisionDedupLocked(ctx context.Context, signals []super
 func ackStaleSupervisionDedup(next map[string]superviseFingerprint, signals []superviseSignal, rendered []map[[2]string]string) bool {
 	changed := false
 	for _, g := range signals {
-		if g.Kind != sigStaleTodo {
+		if !phaseWake(g.Kind) {
 			continue
 		}
 		key, _ := digestFingerprint(prompts.SuperviseEntry{}, g)

@@ -82,7 +82,7 @@ func supervisionSignalAllowed(mode string, g superviseSignal) bool {
 	case sigStalled:
 		return g.reportedBlock()
 	case sigForegroundStalled, sigNoProgress, sigLeaderStuck, sigDirectionIdle, sigEstimateDue, sigOverdue, sigReviewNudge, sigStarted,
-		sigParkedSummary, sigPRConflict, sigDraftPR, sigPREvent, sigStaleTodo:
+		sigParkedSummary, sigPRConflict, sigDraftPR, sigPREvent, sigStaleTodo, sigHighPriorityWait:
 		return false
 	}
 	return g.Kind != sigCoveredByDone || g.CoveredByDone == nil || g.CoveredByDone.HealthReason == "" // outcomes keeps only the terminal look-back

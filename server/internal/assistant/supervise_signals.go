@@ -81,6 +81,10 @@ const (
 	sigBlockersUnblocked = "blockers_unblocked" // the last persistent blocker on an open to-do cleared
 	sigMergeTrainTurn    = "mergetrain_turn"    // retired, decoded to discard previously queued promotions
 	sigWriteConflict     = "write_conflict"     // two dispatched tasks declared overlapping write scopes
+	// sigHighPriorityWait: a high-priority to-do has sat in one wait past highPriorityWaitAfter with no Agent working
+	// under it. Its supervisor rechecks once per stretch of waiting whether a part that does not depend on the blocker
+	// is still undispatched; it is not an automatic dispatch and does not end the wait (high_priority_wait.go).
+	sigHighPriorityWait = "high_priority_wait"
 	// sigPRMerged: an unparked open supervised task's delivery PR merged with no other delivery PR open (pr_merge_wake.go, #13100).
 	sigPRMerged = "pr_merged"
 	// sigParentCloseout: an open parent to-do with no active Agent has all part_of children done (todo_parent_closeout.go, #13100).
@@ -314,7 +318,7 @@ func (g superviseSignal) userLevel() bool {
 	switch g.Kind {
 	case sigAcceptanceRecheck, sigReview, sigHandoffResult, sigAgentSendReplies, sigCardlessWait, sigPRMerged, sigParentCloseout, sigCoveredByDone,
 		sigNeedsYou, sigAsk, sigDecide, sigEscalated, sigDecisionReply, sigRecheck,
-		sigUndecidable, sigDeliveryHold, sigOwnerCannot, sigNeedsUserExternalInfo, sigStaleTodo,
+		sigUndecidable, sigDeliveryHold, sigOwnerCannot, sigNeedsUserExternalInfo, sigStaleTodo, sigHighPriorityWait,
 		sigParkDecided, sigParkedDue, sigFailed, sigInterrupted, sigOrphaned, sigTimedOut, sigAllStopped, sigStuck, sigStuckEscalated:
 		return true
 	case sigStalled:
@@ -523,6 +527,8 @@ type superviseBook struct {
 	staleTodoMu    sync.Mutex
 	lastStaleSweep time.Time
 	staleOwnerMu   sync.Mutex // serializes the durable per-phase owner-notice ledger
+	// lastHighPriorityWaitSweep throttles sweepHighPriorityWaits, under staleTodoMu.
+	lastHighPriorityWaitSweep time.Time
 	// noMainSince is when digests started leaving signals waiting for a main conversation (zero: the last one left none
 	// waiting), noMainLogged when that was last logged (sendDigest).
 	noMainSince, noMainLogged time.Time
@@ -1795,6 +1801,7 @@ func (s *Service) superviseWatch(ctx context.Context, now time.Time) {
 	s.sweepParentCloseout(ctx)
 	s.sweepCoveredByLookbacks(ctx)
 	s.sweepStaleTodos(ctx, now)
+	s.sweepHighPriorityWaits(ctx, now)
 	s.sweepCloseoutRejectionReminders(ctx, now)
 	if err := s.replayPRStatusClaims(ctx); err != nil {
 		s.logf("PR status: replay observations: %v", err)
