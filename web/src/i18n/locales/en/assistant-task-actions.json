@@ -44,5 +44,13 @@
   "draft_image_badge": "[Image]",
   "draft_images_badge": "[{count} images]",
   "draft_image_preview": "Preview {name}",
-  "draft_image_missing": "Image preview unavailable"
+  "draft_image_missing": "Image preview unavailable",
+  "draft_video_badge": "[Video]",
+  "draft_videos_badge": "[{count} videos]",
+  "draft_file_badge": "[File]",
+  "draft_files_badge": "[{count} files]",
+  "draft_video_missing": "Video preview unavailable",
+  "draft_file_open": "Open {name}",
+  "draft_withdrawn_title": "Withdrawn",
+  "draft_withdrawn_note": "Draft withdrawn; nothing was sent"
 }

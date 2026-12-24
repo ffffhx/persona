@@ -3,7 +3,9 @@ package assistant
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -103,22 +105,7 @@ func sniffDraftImageDims(mimeType string, data []byte) (int, int) {
 }
 
 func validateImagePathSyntax(raw string) (string, error) {
-	p := strings.TrimSpace(raw)
-	if p == "" {
-		return "", fmt.Errorf("%w: image path is empty", errDraftImageInvalid)
-	}
-	if len(p) > 4096 {
-		return "", fmt.Errorf("%w: image path is too long", errDraftImageInvalid)
-	}
-	for _, r := range p {
-		if unicode.IsControl(r) {
-			return "", fmt.Errorf("%w: image path contains control characters", errDraftImageInvalid)
-		}
-	}
-	if !strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "~/") {
-		return "", fmt.Errorf("%w: image %q must be an absolute path", errDraftImageInvalid, p)
-	}
-	return p, nil
+	return validateDraftPathSyntaxAndSafety(raw, "image", errDraftImageInvalid)
 }
 
 func formatImageMB(size int64) string {
@@ -126,51 +113,53 @@ func formatImageMB(size int64) string {
 }
 
 // validateLocalDraftImage verifies that a Hub-local image path exists as a regular non-symlink file, is non-empty,
-// does not exceed 10 MiB, and has valid PNG/JPEG/GIF/WebP/BMP magic bytes.
+// does not exceed 10 MiB, is not a sensitive path, and has valid PNG/JPEG/GIF/WebP/BMP magic bytes.
 func validateLocalDraftImage(rawPath string) (mimeType, ext string, size int64, width, height int, err error) {
-	p, err := validateImagePathSyntax(rawPath)
+	mimeType, ext, size, width, height, _, err = validateLocalDraftImageWithDigest(rawPath, "")
+	return mimeType, ext, size, width, height, err
+}
+
+func validateLocalDraftImageWithDigest(rawPath, expectedSHA256 string) (mimeType, ext string, size int64, width, height int, digest string, err error) {
+	p, err := resolveLocalDraftPath(rawPath, "image", errDraftImageInvalid)
 	if err != nil {
-		return "", "", 0, 0, 0, err
+		return "", "", 0, 0, 0, "", err
 	}
-	if strings.HasPrefix(p, "~/") {
-		home, herr := os.UserHomeDir()
-		if herr != nil || home == "" {
-			return "", "", 0, 0, 0, fmt.Errorf("%w: cannot expand home for %q", errDraftImageInvalid, p)
-		}
-		p = filepath.Join(home, p[2:])
-	}
-	p = filepath.Clean(p)
 	info, err := os.Lstat(p)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return "", "", 0, 0, 0, fmt.Errorf("%w: image file not found on hub: %s", errDraftImageInvalid, p)
+			return "", "", 0, 0, 0, "", fmt.Errorf("%w: image file not found on hub: %s", errDraftImageInvalid, p)
 		}
-		return "", "", 0, 0, 0, fmt.Errorf("%w: cannot access image %s: %v", errDraftImageInvalid, p, err)
+		return "", "", 0, 0, 0, "", fmt.Errorf("%w: cannot access image %s: %v", errDraftImageInvalid, p, err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return "", "", 0, 0, 0, fmt.Errorf("%w: image %s is a symbolic link; use a regular file path", errDraftImageInvalid, p)
+		return "", "", 0, 0, 0, "", fmt.Errorf("%w: image %s is a symbolic link; use a regular file path", errDraftImageInvalid, p)
 	}
 	if info.IsDir() {
-		return "", "", 0, 0, 0, fmt.Errorf("%w: image %s is a directory", errDraftImageInvalid, p)
+		return "", "", 0, 0, 0, "", fmt.Errorf("%w: image %s is a directory", errDraftImageInvalid, p)
 	}
 	if !info.Mode().IsRegular() {
-		return "", "", 0, 0, 0, fmt.Errorf("%w: image %s is not a regular file", errDraftImageInvalid, p)
+		return "", "", 0, 0, 0, "", fmt.Errorf("%w: image %s is not a regular file", errDraftImageInvalid, p)
 	}
 	if info.Size() <= 0 {
-		return "", "", 0, 0, 0, fmt.Errorf("%w: image %s is empty", errDraftImageInvalid, p)
+		return "", "", 0, 0, 0, "", fmt.Errorf("%w: image %s is empty", errDraftImageInvalid, p)
 	}
 	if info.Size() > draftImageMaxBytes {
-		return "", "", 0, 0, 0, fmt.Errorf("%w: image %s is %s, exceeding the 10 MB limit", errDraftImageInvalid, p, formatImageMB(info.Size()))
+		return "", "", 0, 0, 0, "", fmt.Errorf("%w: image %s is %s, exceeding the 10 MB limit", errDraftImageInvalid, p, formatImageMB(info.Size()))
 	}
 	data, err := readBoundedFile(p, draftImageMaxBytes)
 	if err != nil {
-		return "", "", 0, 0, 0, err
+		return "", "", 0, 0, 0, "", err
+	}
+	sum := sha256.Sum256(data)
+	digest = hex.EncodeToString(sum[:])
+	if want := strings.ToLower(strings.TrimSpace(expectedSHA256)); want != "" && digest != want {
+		return "", "", 0, 0, 0, "", fmt.Errorf("%w: image %s SHA-256 mismatch (content changed after staging)", errDraftImageInvalid, filepath.Base(p))
 	}
 	mimeType, ext, width, height, ok := sniffDraftImage(data)
 	if !ok {
-		return "", "", 0, 0, 0, fmt.Errorf("%w: image %s must be PNG, JPEG, GIF, WebP, or BMP", errDraftImageInvalid, p)
+		return "", "", 0, 0, 0, "", fmt.Errorf("%w: image %s must be PNG, JPEG, GIF, WebP, or BMP", errDraftImageInvalid, p)
 	}
-	return mimeType, ext, int64(len(data)), width, height, nil
+	return mimeType, ext, int64(len(data)), width, height, digest, nil
 }
 
 func readBoundedFile(p string, limit int64) ([]byte, error) {
@@ -324,6 +313,7 @@ func (s *Service) stageDraftImageBytes(name string, data []byte, sourcePath stri
 		return assistantwire.MessageImage{}, fmt.Errorf("commit draft image: %w", err)
 	}
 	cleanup = false
+	sum := sha256.Sum256(data)
 	displayName := sanitizeDraftImageName(name, ext)
 	if filepath.Ext(displayName) == "" {
 		displayName += ext
@@ -337,22 +327,15 @@ func (s *Service) stageDraftImageBytes(name string, data []byte, sourcePath stri
 		Size:       int64(len(data)),
 		Width:      w,
 		Height:     h,
+		SHA256:     hex.EncodeToString(sum[:]),
 	}, nil
 }
 
 func (s *Service) readLocalDraftImageBytes(rawPath string) (string, []byte, error) {
-	p, err := validateImagePathSyntax(rawPath)
+	p, err := resolveLocalDraftPath(rawPath, "image", errDraftImageInvalid)
 	if err != nil {
 		return "", nil, err
 	}
-	if strings.HasPrefix(p, "~/") {
-		home, herr := os.UserHomeDir()
-		if herr != nil || home == "" {
-			return "", nil, fmt.Errorf("%w: cannot expand home for %q", errDraftImageInvalid, p)
-		}
-		p = filepath.Join(home, p[2:])
-	}
-	p = filepath.Clean(p)
 	info, err := os.Lstat(p)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -394,7 +377,7 @@ func (s *Service) stageDraftImage(ctx context.Context, machine, rawPath string) 
 	if dir, derr := s.draftMediaDir(); derr == nil && strings.HasPrefix(p, "/") {
 		cleaned := filepath.Clean(p)
 		if isWithinDir(dir, cleaned) {
-			if mimeType, ext, size, w, h, verr := validateLocalDraftImage(cleaned); verr == nil {
+			if mimeType, ext, size, w, h, digest, verr := validateLocalDraftImageWithDigest(cleaned, ""); verr == nil {
 				base := filepath.Base(cleaned)
 				id := strings.TrimSuffix(base, filepath.Ext(base))
 				return assistantwire.MessageImage{
@@ -406,6 +389,7 @@ func (s *Service) stageDraftImage(ctx context.Context, machine, rawPath string) 
 					Size:       size,
 					Width:      w,
 					Height:     h,
+					SHA256:     digest,
 				}, nil
 			}
 		}
@@ -416,6 +400,9 @@ func (s *Service) stageDraftImage(ctx context.Context, machine, rawPath string) 
 		nodePath := p
 		if m, ok := s.fleetMachine(machine); ok && m.Home != "" {
 			nodePath = proto.ExpandHome(p, m.Home)
+		}
+		if reason, bad := isSensitiveDraftPath(nodePath); bad {
+			return assistantwire.MessageImage{}, fmt.Errorf("%w: refusing image path %q (%s)", errDraftImageInvalid, p, reason)
 		}
 		name, data, rerr := s.readDraftImageFromNode(ctx, machine, nodePath)
 		if rerr == nil {
@@ -503,12 +490,18 @@ func (s *Service) draftMediaRoutes() {
 			apierr.Write(w, http.StatusNotFound, errors.New("draft image is not stored in hub draft media cache"))
 			return
 		}
-		mimeType, ext, _, _, _, verr := validateLocalDraftImage(cleaned)
+		mimeType, ext, _, _, _, _, verr := validateLocalDraftImageWithDigest(cleaned, img.SHA256)
 		if verr != nil {
 			apierr.Write(w, http.StatusNotFound, verr)
 			return
 		}
-		data, err := readBoundedFile(cleaned, draftImageMaxBytes)
+		f, err := os.Open(cleaned)
+		if err != nil {
+			apierr.Write(w, http.StatusNotFound, err)
+			return
+		}
+		defer f.Close()
+		info, err := f.Stat()
 		if err != nil {
 			apierr.Write(w, http.StatusNotFound, err)
 			return
@@ -518,8 +511,7 @@ func (s *Service) draftMediaRoutes() {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "private, max-age=3600")
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename="%s"`, filename))
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(data)
+		http.ServeContent(w, r, filename, info.ModTime(), f)
 	})
 
 	s.handle("POST /api/v1/assistant/draft-media", func(w http.ResponseWriter, r *http.Request) {
@@ -527,10 +519,44 @@ func (s *Service) draftMediaRoutes() {
 			apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot upload draft media"))
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, draftImageMaxBytes+(1<<20))
+		asFile := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("kind")), "file")
+		maxBytes := int64(draftImageMaxBytes)
+		if asFile {
+			maxBytes = draftFileMaxBytes
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxBytes+(1<<20))
 		var name string
-		var data []byte
 		ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+		if asFile {
+			if strings.HasPrefix(ct, "multipart/form-data") {
+				if err := r.ParseMultipartForm(8 << 20); err != nil {
+					apierr.Write(w, http.StatusBadRequest, fmt.Errorf("invalid multipart upload: %w", err))
+					return
+				}
+				f, hdr, err := r.FormFile("file")
+				if err != nil {
+					apierr.Write(w, http.StatusBadRequest, errors.New("multipart field 'file' is required"))
+					return
+				}
+				defer f.Close()
+				staged, err := s.stageDraftFileStream(hdr.Filename, f, "")
+				if err != nil {
+					apierr.Write(w, http.StatusBadRequest, err)
+					return
+				}
+				apierr.WriteJSON(w, map[string]any{"file": staged})
+				return
+			}
+			name = strings.TrimSpace(r.URL.Query().Get("name"))
+			staged, err := s.stageDraftFileStream(name, r.Body, "")
+			if err != nil {
+				apierr.Write(w, http.StatusBadRequest, err)
+				return
+			}
+			apierr.WriteJSON(w, map[string]any{"file": staged})
+			return
+		}
+		var data []byte
 		if strings.HasPrefix(ct, "multipart/form-data") {
 			if err := r.ParseMultipartForm(draftImageMaxBytes); err != nil {
 				apierr.Write(w, http.StatusBadRequest, fmt.Errorf("invalid multipart upload: %w", err))
@@ -564,6 +590,8 @@ func (s *Service) draftMediaRoutes() {
 		}
 		apierr.WriteJSON(w, map[string]any{"image": img})
 	})
+
+	s.draftFileRoutes()
 }
 
 func cardMediaImages(b MessageCard) []assistantwire.MessageImage {

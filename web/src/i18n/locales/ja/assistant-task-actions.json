@@ -44,5 +44,13 @@
   "draft_image_badge": "[画像]",
   "draft_images_badge": "[{count} 枚の画像]",
   "draft_image_preview": "{name} をプレビュー",
-  "draft_image_missing": "画像プレビューを読み込めませんでした"
+  "draft_image_missing": "画像プレビューを読み込めませんでした",
+  "draft_video_badge": "[動画]",
+  "draft_videos_badge": "[{count} 本の動画]",
+  "draft_file_badge": "[ファイル]",
+  "draft_files_badge": "[{count} 件のファイル]",
+  "draft_video_missing": "動画プレビューを読み込めませんでした",
+  "draft_file_open": "{name} を開く",
+  "draft_withdrawn_title": "取り下げ済み",
+  "draft_withdrawn_note": "下書きを取り下げました。送信していません"
 }

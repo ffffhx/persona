@@ -1,16 +1,14 @@
-import { Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ApiError } from "../../lib/api";
 import { cardDismissed, cardFiled, cardSent, draftHeaders, feedItemManager, field, isOutgoingDraft, later, useFeed, type FeedItem } from "../../lib/feed";
-import { dismissMessage, draftImages, draftMentions, draftPlaceholder, humanImageSize, sendMessage, undoDismissMessage } from "../../lib/feed-drafts";
+import { cardWithdrawn, dismissMessage, draftFiles, draftImages, draftMentions, draftPlaceholder, sendMessage, undoDismissMessage } from "../../lib/feed-drafts";
 import { useInbox } from "../../lib/inbox";
 import { loadRoutedItem } from "../../lib/inbox-more";
-import { lazyPage } from "../../lib/lazy-page";
 import { MANAGER_HEADER, sameManager } from "../../lib/manager-choice";
 import { useStore } from "../../lib/store";
 import { statusWord, type WaitReason } from "../../lib/todo-wait-reason";
-import { useSignedURLs } from "../../lib/url-sign";
 import { uuid } from "../../lib/format";
-import { Button, cx, IconButton, Menu, toast, useMenu } from "../../ui/atoms";
+import { Button, IconButton, Menu, toast, useMenu } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { When } from "../../ui/When";
 import { CardBlock, CardHead, CardQuestion } from "../../ui/CardHead";
@@ -21,12 +19,9 @@ import { t } from "../../i18n";
 import type { ComponentType } from "react";
 import type { Todo, TodoStatus } from "../../lib/todos";
 import type { Session } from "../../lib/types";
-import type { ViewerImage } from "../chat/ImageViewer";
 import { OutboundSenderPicker, useOutboundSenderSelection, useOutboundToneAdapt } from "../chat/outbound-sender";
 import { invalidateInboxSenders, isEligibleInboxSenderItem, isEligibleSenderSource, isSenderInvalidationCode, useInboxSenders } from "../inbox/outbound-senders";
-
-const LazyImageViewer = lazyPage(() => import("../chat/ImageViewer").then((m) => m.ImageViewer));
-const EMPTY_URLS: readonly string[] = [];
+import { DraftAttachments } from "./DraftAttachments";
 
 export interface DraftTaskHelpers {
   useTodo: (id: string | undefined) => Todo | undefined;
@@ -59,8 +54,9 @@ export default function MessageDraft({ item, tasks }: { item: FeedItem; tasks: D
   const sent = cardSent(item);
   // handled without a reply from here: nothing left to edit or send
   const filed = cardFiled(item);
+  const withdrawn = cardWithdrawn(item);
   const dismissed = cardDismissed(item);
-  const resolved = !!(sent || filed || dismissed);
+  const resolved = !!(sent || filed || dismissed || withdrawn);
   const busy = useFeed((s) => !!s.busy[item.id]);
   const sessionManager = useStore((s) => {
     for (const list of Object.values(s.sessions)) {
@@ -70,8 +66,6 @@ export default function MessageDraft({ item, tasks }: { item: FeedItem; tasks: D
     return undefined;
   });
   const [text, setText] = useState<string | null>(null);
-  const [previewIdx, setPreviewIdx] = useState<number | null>(null);
-  const [brokenImages, setBrokenImages] = useState<Record<number, boolean>>({});
   const attemptRef = useRef<{ cardId: string; draft: string; clientId: string } | null>(null);
   const headingId = useId();
   const itemId = outgoing ? undefined : item.ref;
@@ -80,23 +74,7 @@ export default function MessageDraft({ item, tasks }: { item: FeedItem; tasks: D
   const replyTo = outgoing ? field(item, "reply_to")?.trim() : undefined;
   const mentions = useMemo(() => (outgoing ? draftMentions(item) : []), [item, outgoing]);
   const images = useMemo(() => draftImages(item), [item]);
-  const imageURLs = useMemo(() => (images.length > 0 ? images.map((img) => img.src) : EMPTY_URLS), [images]);
-  const signedImageURLs = useSignedURLs(imageURLs);
-  const viewerImages = useMemo<ViewerImage[]>(
-    () =>
-      images.map((img, idx) => ({
-        id: img.id || `${item.id}:${idx}`,
-        src: signedImageURLs[idx] || img.src,
-        mime: img.mime,
-        name: img.name,
-        label: img.name,
-      })),
-    [images, item.id, signedImageURLs],
-  );
-  useEffect(() => {
-    setBrokenImages({});
-    setPreviewIdx(null);
-  }, [item.id]);
+  const files = useMemo(() => (outgoing ? draftFiles(item) : []), [item, outgoing]);
 
   // A legacy draft with no manager can still infer the owner from a unique list match.
   const lookupOwner = !resolved && !!itemId && !sessionManager && !feedItemManager(item);
@@ -195,14 +173,16 @@ export default function MessageDraft({ item, tasks }: { item: FeedItem; tasks: D
     : [field(item, "sender"), field(item, "chat")].filter(Boolean).join(" · ");
   const headerWord = sent
     ? t(outgoing ? "assistant-task-actions.sent_as_you" : "assistant-task-actions.replied_as_you")
-    : dismissed
-      ? t(outgoing ? "assistant-task-actions.discard_draft" : "assistant-task-actions.dismiss_draft")
-      : filed
-        ? t("assistant-task-actions.filed_title")
-        : t(outgoing ? "assistant-task-actions.outgoing_draft_title" : "assistant-task-actions.draft_waiting");
+    : withdrawn
+      ? t("assistant-task-actions.draft_withdrawn_title")
+      : dismissed
+        ? t(outgoing ? "assistant-task-actions.discard_draft" : "assistant-task-actions.dismiss_draft")
+        : filed
+          ? t("assistant-task-actions.filed_title")
+          : t(outgoing ? "assistant-task-actions.outgoing_draft_title" : "assistant-task-actions.draft_waiting");
   const theySaid = field(item, "text");
   const canSend = outgoing
-    ? !blank && (Boolean(draft.trim()) || images.length > 0)
+    ? !blank && (Boolean(draft.trim()) || images.length > 0 || files.length > 0)
     : !blank && Boolean(draft.trim()) && sender.canSend && !tone.converting;
 
   return (
@@ -278,59 +258,16 @@ export default function MessageDraft({ item, tasks }: { item: FeedItem; tasks: D
           <div className="whitespace-pre-line text-card-title">{displayed}</div>
         )}
       </CardBlock>
-      {images.length > 0 && (
-        <div className="flex flex-wrap gap-2" data-testid="draft-images">
-          {images.map((img, idx) => {
-            const broken = !!brokenImages[idx];
-            const signedSrc = signedImageURLs[idx];
-            const meta = [
-              img.width && img.height ? `${img.width}×${img.height}` : undefined,
-              humanImageSize(img.size),
-            ].filter(Boolean).join(" · ");
-            return (
-              <div key={img.id || `${idx}:${img.name}`} className="flex max-w-[200px] flex-col gap-1">
-                <button
-                  type="button"
-                  data-testid="draft-image-thumb"
-                  disabled={broken}
-                  onClick={() => setPreviewIdx(idx)}
-                  aria-label={t("assistant-task-actions.draft_image_preview", { name: img.name })}
-                  className={cx(
-                    "group relative overflow-hidden rounded-control border border-line bg-field text-left",
-                    !broken && "cursor-zoom-in focus-visible:ring-2 focus-visible:ring-accent",
-                  )}
-                >
-                  {broken ? (
-                    <div className="flex h-24 w-36 flex-col items-center justify-center gap-1 px-2 text-center text-[11px] text-red" data-testid="draft-image-broken">
-                      <Icon name="image" size={16} />
-                      <span>{t("assistant-task-actions.draft_image_missing")}</span>
-                    </div>
-                  ) : signedSrc ? (
-                    <img
-                      src={signedSrc}
-                      alt={img.name}
-                      loading="lazy"
-                      onError={() => setBrokenImages((prev) => ({ ...prev, [idx]: true }))}
-                      className="block h-24 w-auto max-w-[198px] object-cover transition-transform duration-150 group-hover:scale-[1.02]"
-                    />
-                  ) : (
-                    <div className="flex h-24 w-36 items-center justify-center text-ink-3" aria-hidden="true">
-                      <Icon name="image" size={18} />
-                    </div>
-                  )}
-                </button>
-                <span className="truncate text-[11px] text-ink-2" title={meta ? `${img.name} (${meta})` : img.name}>
-                  {img.name}{meta ? ` · ${meta}` : ""}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-      )}
+      <DraftAttachments cardId={item.id} images={images} files={files} />
       {blank && <div className="text-label text-red">{t("assistant-task-actions.draft_blank", { blank })}</div>}
       {!resolved && eligibleSenders && <OutboundSenderPicker selection={sender} tone={tone} className="mt-0" />}
       {filed && <div className="text-label text-ink-2">{t("assistant-task-actions.filed_not_sent")}</div>}
-      {dismissed && <div className="text-label text-ink-2">{t(outgoing ? "assistant-task-actions.discarded_not_sent" : "assistant-task-actions.dismissed_not_sent")}</div>}
+      {withdrawn && (
+        <div className="text-label text-ink-2" data-testid="draft-withdrawn-note">
+          {t("assistant-task-actions.draft_withdrawn_note")}{withdrawn.reason ? ` · ${withdrawn.reason}` : ""}
+        </div>
+      )}
+      {!withdrawn && dismissed && <div className="text-label text-ink-2">{t(outgoing ? "assistant-task-actions.discarded_not_sent" : "assistant-task-actions.dismissed_not_sent")}</div>}
       {!resolved && (
         // Send is the card's one answer, the width of the card on a phone and at its right on a wider screen (card audit
         // P1); Later and Don't handle are in ⋯, as on a decision (#23314), where the hub offers them (`body.card`, #24222)
@@ -349,11 +286,6 @@ export default function MessageDraft({ item, tasks }: { item: FeedItem; tasks: D
           {aside.length > 0 && <IconButton icon="more" label={t("assistant-task-actions.more_actions")} onClick={menu.open} active={Boolean(menu.anchor)} disabled={busy} size={44} />}
           {aside.length > 0 && menu.anchor && <Menu anchor={menu.anchor} onClose={menu.close} side="top" align="right" width={264} items={aside} />}
         </div>
-      )}
-      {previewIdx !== null && viewerImages.length > 0 && (
-        <Suspense fallback={null}>
-          <LazyImageViewer images={viewerImages} start={previewIdx} onClose={() => setPreviewIdx(null)} />
-        </Suspense>
       )}
     </div>
   );

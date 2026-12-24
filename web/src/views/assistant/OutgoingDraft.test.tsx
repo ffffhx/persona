@@ -240,4 +240,131 @@ describe("standalone outgoing drafts in Needs you", () => {
       t("assistant-task-actions.draft_image_missing"),
     );
   });
+
+  it("renders inline <video controls playsInline> preview for staged videos and crisp file chips for ordinary files", async () => {
+    const mediaDraft = makeDraft({
+      id: "draft-video-file-1",
+      body: {
+        source: "larkx",
+        chat: "QA Group",
+        chat_id: "oc_qa_2",
+        tool: "larkx_send",
+        draft: "",
+        files: [
+          {
+            id: "file_vid_1",
+            path: "/cache/file_vid_1.mp4",
+            name: "walkthrough-recording.mp4",
+            mime: "video/mp4",
+            size: 3 * 1024 * 1024,
+            kind: "video",
+          },
+          {
+            id: "file_doc_1",
+            path: "/cache/file_doc_1.pdf",
+            name: "release-checklist-2026-very-long-filename.pdf",
+            mime: "application/pdf",
+            size: 512 * 1024,
+            kind: "file",
+          },
+          {
+            id: "file_zip_1",
+            path: "/cache/file_zip_1.zip",
+            name: "diagnostics.zip",
+            mime: "application/zip",
+            size: 2048,
+            kind: "file",
+          },
+        ],
+      },
+    });
+    getFeedState().feeds[conversation] = [mediaDraft];
+
+    await act(async () => {
+      root.render(<StrictMode><AssistantActionBar conversation={conversation} /></StrictMode>);
+      await import("./MessageDraft");
+    });
+
+    await act(async () => entry("needs").click());
+    const folded = host.querySelector<HTMLButtonElement>('button[data-needs-row="message:draft-video-file-1"]')!;
+    expect(folded.textContent).toContain(t("assistant-task-actions.draft_video_badge"));
+    expect(folded.textContent).toContain(t("assistant-task-actions.draft_files_badge", { count: 2 }));
+
+    await openNeedsRows();
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="draft-video-player"]')).not.toBeNull());
+
+    const card = host.querySelector<HTMLElement>('[data-testid="message-card"]')!;
+    const video = card.querySelector<HTMLVideoElement>('[data-testid="draft-video-player"]')!;
+    expect(video.controls).toBe(true);
+    expect(video.playsInline).toBe(true);
+    expect(video.getAttribute("preload")).toBe("metadata");
+    expect(video.getAttribute("src")).toContain("/api/v1/assistant/feed/draft-video-file-1/file/0");
+    expect(video.getAttribute("src")).toContain("sig=test");
+    expect(card.textContent).toContain("walkthrough-recording.mp4");
+    expect(card.textContent).toContain("3.0 MB");
+
+    const chips = [...card.querySelectorAll<HTMLElement>('[data-testid="draft-file-chip"]')];
+    expect(chips).toHaveLength(2);
+    expect(chips[0].textContent).toContain("release-checklist-2026-very-long-filename.pdf");
+    expect(chips[0].querySelector('[data-testid="draft-file-type"]')?.textContent).toBe("PDF");
+    expect(chips[0].textContent).toContain("512.0 KB");
+    const dl0 = chips[0].querySelector<HTMLAnchorElement>('[data-testid="draft-file-download"]')!;
+    expect(dl0.getAttribute("href")).toContain("/api/v1/assistant/feed/draft-video-file-1/file/1?download=1");
+    expect(dl0.getAttribute("download")).toBe("release-checklist-2026-very-long-filename.pdf");
+
+    expect(chips[1].textContent).toContain("diagnostics.zip");
+    expect(chips[1].querySelector('[data-testid="draft-file-type"]')?.textContent).toBe("ZIP");
+    expect(chips[1].textContent).toContain("2.0 KB");
+
+    // Video/file-only outgoing draft allows clicking Send even when text is empty.
+    const sendBtn = card.querySelector<HTMLButtonElement>('[data-testid="message-draft-send"]')!;
+    expect(sendBtn.disabled).toBe(false);
+
+    // Video load error renders graceful fallback without breaking the card.
+    await act(async () => {
+      video.dispatchEvent(new Event("error"));
+    });
+    expect(card.querySelector('[data-testid="draft-video-broken"]')?.textContent).toContain(
+      t("assistant-task-actions.draft_video_missing"),
+    );
+  });
+
+  it("removes a withdrawn/superseded outgoing draft from Needs you immediately", async () => {
+    const v1 = makeDraft({ id: "draft-v1" });
+    const v2 = makeDraft({
+      id: "draft-v2",
+      body: { ...makeDraft().body, draft: "@Alice updated draft v2." },
+    });
+    getFeedState().feeds[conversation] = [v1];
+
+    await act(async () => {
+      root.render(<StrictMode><AssistantActionBar conversation={conversation} /></StrictMode>);
+      await import("./MessageDraft");
+    });
+
+    await act(async () => entry("needs").click());
+    expect(host.querySelector('[data-needs-row="message:draft-v1"]')).not.toBeNull();
+
+    // Hub broadcasts v1 withdrawn (with dismissed_at + withdrawn_at + superseded_by) and new v2.
+    const { receiveFeedItems } = await import("../../lib/feed");
+    await act(async () => {
+      receiveFeedItems([
+        {
+          ...v1,
+          body: {
+            ...v1.body,
+            dismissed_at: "2026-12-20T08:05:00Z",
+            dismissal_id: "wdr_abc123",
+            withdrawn_at: "2026-12-20T08:05:00Z",
+            withdrawn_reason: "Replaced by newer draft",
+            superseded_by: "draft-v2",
+          },
+        },
+        v2,
+      ]);
+    });
+
+    expect(host.querySelector('[data-needs-row="message:draft-v1"]')).toBeNull();
+    expect(host.querySelector('[data-needs-row="message:draft-v2"]')).not.toBeNull();
+  });
 });

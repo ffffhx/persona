@@ -1,4 +1,4 @@
-Draft a message to review and send (never auto-sent). Inbox chat: reply (prefer inbox_suggest; optional `changes`). Standalone outgoing draft in Needs you (`larkx_send` / `lark_send`): pass `chat_id` (optional `chat` / `chat_name`, `source`, `mentions`, `reply_to`, `image`/`images` <=10MB, `tool`). No blanks; put caveats in `note`. Call once. {{template "shared/visible_write_entities" .}} {{template "shared/visible_write_im" .}}{{template "shared/mcp_language" .}}
+Draft a message to review and send (never auto-sent). Inbox chat: reply (prefer inbox_suggest; optional `changes`). Standalone outgoing draft in Needs you (`larkx_send`/`lark_send`): pass `chat_id` (optional `chat`/`chat_name`, `source`, `mentions`, `reply_to`, `image`/`images` <=10MB, `file`/`files` <=30MB incl. `.mp4`/`.webm`/`.mov`, `replace_draft_id`, `replace_reason`, `tool`). No blanks; put caveats in `note`. Call once. {{template "shared/visible_write_entities" .}} {{template "shared/visible_write_im" .}}{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -19,6 +19,13 @@ Draft a message to review and send (never auto-sent). Inbox chat: reply (prefer 
       "type": "array",
       "items": { "type": "string" }
     },
+    "file": { "type": "string" },
+    "files": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "replace_draft_id": { "type": "string" },
+    "replace_reason": { "type": "string" },
     "mentions": {
       "type": "array",
       "items": {
