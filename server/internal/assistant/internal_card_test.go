@@ -12,6 +12,7 @@ import (
 	"time"
 
 	preparedapproval "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -610,41 +611,72 @@ func TestInternalQueuePersistenceFailureEndsWithoutAuthorization(t *testing.T) {
 	}
 }
 
-func TestInternalReviewerRebuildsStaleBackgroundSupervisor(t *testing.T) {
-	ctx := context.Background()
-	staleAt := time.Now().Add(-6 * 24 * time.Hour).UTC()
-	mainRow := proto.Session{SessionID: "conv1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle}
+func mainServerRow() proto.Session {
+	return proto.Session{SessionID: "conv1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle}
+}
 
-	t.Run("missing_from_node_sessions", func(t *testing.T) {
-		e := newRouteEnv(t, nil, true)
+func newMainServerEnv(t *testing.T, bgID, bgMachine string, staleAt *time.Time, withSupervision bool, rows ...proto.Session) *routeEnv {
+	t.Helper()
+	e := newRouteEnv(t, nil, true)
+	if bgID != "" || bgMachine != "" || staleAt != nil {
 		setSettings(t, e.s, func(v *Settings) {
-			v.BackgroundSupervisor = "stale-codex-bg"
-			v.BackgroundSupervisorMachineID = "server"
-			v.BackgroundSupervisorAt = &staleAt
+			v.BackgroundSupervisor, v.BackgroundSupervisorMachineID, v.BackgroundSupervisorAt = bgID, bgMachine, staleAt
 		})
-		e.sessions("server", mainRow)
-		e.f.setSessions("server", mainRow)
+	}
+	if withSupervision {
+		e.f.mu.Lock()
+		e.f.items = []proto.Item{supervisionInput()}
+		e.f.mu.Unlock()
+	}
+	e.sessions("server", rows...)
+	e.f.setSessions("server", rows...)
+	return e
+}
 
+func startMainInternalAskWithHook(t *testing.T, ctx context.Context, onSend func()) *routeEnv {
+	t.Helper()
+	e := newMainServerEnv(t, "", "", nil, false, mainServerRow())
+	var once sync.Once
+	e.f.mu.Lock()
+	e.f.beforeAssistantSend = func() { once.Do(onSend) }
+	e.f.mu.Unlock()
+	args := json.RawMessage(`{"decision_scope":"internal","wait":false,"questions":[{"question":"Which verification shard?","options":[{"label":"Affected"},{"label":"All"}]}]}`)
+	if _, err := e.s.toolAskUser(ctx, "server", "conv1", args); err != nil {
+		t.Fatalf("toolAskUser failed: %v", err)
+	}
+	return e
+}
+
+func deviceControlFinderIx(id string) proto.Interaction {
+	now := time.Now().UTC()
+	return proto.Interaction{
+		ID: id, MachineID: "server", SessionID: "conv1", Kind: proto.IxPermission, ToolName: "computer_state",
+		SessionTitle: "Persona", Cwd: assistantHome, Summary: `Allow reading "Finder" on "Mac"?`,
+		ToolInput: json.RawMessage(`{"machine":"mac","app":"Finder"}`), CreatedAt: now, ExpiresAt: now.Add(15 * time.Minute),
+	}
+}
+
+func TestInternalReviewerRebuildsStaleBackgroundSupervisor(t *testing.T) {
+	ctx, staleAt, mainRow := context.Background(), time.Now().Add(-6*24*time.Hour).UTC(), mainServerRow()
+	t.Run("missing_from_node_sessions", func(t *testing.T) {
+		e := newMainServerEnv(t, "stale-codex-bg", "server", &staleAt, false, mainRow)
 		ix := askPermission("ix_stale_missing", "conv1")
 		ix.MachineID = "server"
 		to, home := e.s.internalReviewer(ctx, ix)
 		if to == "" || to == "stale-codex-bg" || to == "conv1" || home != "server" {
 			t.Fatalf("internalReviewer = (%q, %q), want freshly started reviewer on server", to, home)
 		}
-		cfg := e.s.settings(ctx)
-		if cfg.BackgroundSupervisor != to || cfg.BackgroundSupervisorMachineID != "server" || cfg.BackgroundSupervisorAt == nil {
+		if cfg := e.s.settings(ctx); cfg.BackgroundSupervisor != to || cfg.BackgroundSupervisorMachineID != "server" || cfg.BackgroundSupervisorAt == nil {
 			t.Fatalf("settings were not updated to the rebuilt reviewer: %+v", cfg)
 		}
 		if starts := len(conversationStarts(e.f)); starts != 1 {
 			t.Fatalf("started %d replacement conversations, want 1", starts)
 		}
 		// Within backgroundGrace, a second call reuses the newly started reviewer even before the node lists it.
-		to2, home2 := e.s.internalReviewer(ctx, ix)
-		if to2 != to || home2 != "server" || len(conversationStarts(e.f)) != 1 {
+		if to2, home2 := e.s.internalReviewer(ctx, ix); to2 != to || home2 != "server" || len(conversationStarts(e.f)) != 1 {
 			t.Fatalf("second internalReviewer = (%q, %q) with %d starts, want (%q, server) with 1 start", to2, home2, len(conversationStarts(e.f)), to)
 		}
 	})
-
 	for _, tc := range []struct {
 		name, bgID, bgMachine, ixID string
 		bornAgo                     time.Duration
@@ -668,77 +700,39 @@ func TestInternalReviewerRebuildsStaleBackgroundSupervisor(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e := newRouteEnv(t, nil, true)
-			if tc.bornAgo > 0 {
-				e.s.born = time.Now().Add(-tc.bornAgo)
-			}
-			setSettings(t, e.s, func(v *Settings) {
-				v.BackgroundSupervisor, v.BackgroundSupervisorMachineID, v.BackgroundSupervisorAt = tc.bgID, tc.bgMachine, &staleAt
-			})
 			rows := []proto.Session{mainRow}
 			if tc.extra != nil {
 				rows = append(rows, *tc.extra)
 			}
-			e.sessions("server", rows...)
-			e.f.setSessions("server", rows...)
+			e := newMainServerEnv(t, tc.bgID, tc.bgMachine, &staleAt, false, rows...)
+			if tc.bornAgo > 0 {
+				e.s.born = time.Now().Add(-tc.bornAgo)
+			}
 			ix := askPermission(tc.ixID, "conv1")
 			ix.MachineID = "server"
-			to, home := e.s.internalReviewer(ctx, ix)
-			if to == "" || to == tc.bgID || to == "conv1" || home != "server" {
+			if to, home := e.s.internalReviewer(ctx, ix); to == "" || to == tc.bgID || to == "conv1" || home != "server" {
 				t.Fatalf("internalReviewer = (%q, %q), want rebuilt reviewer on server", to, home)
 			}
-			if tc.checkMachine {
-				if got := e.s.settings(ctx).BackgroundSupervisorMachineID; got != "server" {
-					t.Fatalf("BackgroundSupervisorMachineID = %q, want server", got)
-				}
+			if tc.checkMachine && e.s.settings(ctx).BackgroundSupervisorMachineID != "server" {
+				t.Fatalf("BackgroundSupervisorMachineID = %q, want server", e.s.settings(ctx).BackgroundSupervisorMachineID)
 			}
 		})
 	}
-
 	t.Run("empty_list_before_first_node_inventory_does_not_duplicate", func(t *testing.T) {
-		e := newRouteEnv(t, nil, true)
-		setSettings(t, e.s, func(v *Settings) {
-			v.BackgroundSupervisor = "bg-existing"
-			v.BackgroundSupervisorMachineID = "server"
-			v.BackgroundSupervisorAt = &staleAt
-		})
-		e.sessions("server")
-		e.f.setSessions("server")
-
+		e := newMainServerEnv(t, "bg-existing", "server", &staleAt, false)
 		ix := askPermission("ix_unlisted_boot", "conv1")
 		ix.MachineID = "server"
-		to, home := e.s.internalReviewer(ctx, ix)
-		if to != "bg-existing" || home != "server" || len(conversationStarts(e.f)) != 0 {
+		if to, home := e.s.internalReviewer(ctx, ix); to != "bg-existing" || home != "server" || len(conversationStarts(e.f)) != 0 {
 			t.Fatalf("internalReviewer = (%q, %q) starts=%d, want (bg-existing, server) starts=0", to, home, len(conversationStarts(e.f)))
 		}
 	})
 }
 
 func TestUnattendedMainDeviceControlRebuildsStaleBackgroundSupervisor(t *testing.T) {
-	e := newRouteEnv(t, nil, true)
-	staleAt := time.Now().Add(-6 * 24 * time.Hour).UTC()
-	setSettings(t, e.s, func(v *Settings) {
-		v.BackgroundSupervisor = "stale-codex-bg"
-		v.BackgroundSupervisorMachineID = "server"
-		v.BackgroundSupervisorAt = &staleAt
-	})
-	e.f.mu.Lock()
-	e.f.items = []proto.Item{supervisionInput()}
-	e.f.mu.Unlock()
-	mainRow := proto.Session{SessionID: "conv1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle}
-	e.sessions("server", mainRow)
-	e.f.setSessions("server", mainRow)
-
-	now := time.Now().UTC()
-	ix := proto.Interaction{
-		ID: "ix_dc_stale_bg", MachineID: "server", SessionID: "conv1",
-		Kind: proto.IxPermission, ToolName: "computer_state", SessionTitle: "Persona", Cwd: assistantHome,
-		Summary:   `Allow reading "Finder" on "Mac"?`,
-		ToolInput: json.RawMessage(`{"machine":"mac","app":"Finder"}`),
-		CreatedAt: now, ExpiresAt: now.Add(15 * time.Minute),
-	}
+	staleAt, mainRow := time.Now().Add(-6*24*time.Hour).UTC(), mainServerRow()
+	e := newMainServerEnv(t, "stale-codex-bg", "server", &staleAt, true, mainRow)
+	ix := deviceControlFinderIx("ix_dc_stale_bg")
 	done := e.raise(ix)
-
 	var newBG string
 	waitFor(t, "stale background supervisor replaced and card relayed", func() bool {
 		bg := e.s.settings(context.Background()).BackgroundSupervisor
@@ -751,13 +745,11 @@ func TestUnattendedMainDeviceControlRebuildsStaleBackgroundSupervisor(t *testing
 	if hasRelayFrom(e.s, "stale-codex-bg", cardDeviceControl, "interaction_id="+ix.ID) {
 		t.Fatal("device_control card was routed to the stale offline background supervisor")
 	}
-
 	// Once the newly created background supervisor appears idle on the node, drain delivers the wake and it approves the card.
 	newRow := proto.Session{SessionID: newBG, MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle}
 	e.sessions("server", mainRow, newRow)
 	e.f.setSessions("server", mainRow, newRow)
 	e.noticeWith(newBG, "interaction_id="+ix.ID)
-
 	if _, err := runJSON(t, e.s, newBG, "interaction_answer", map[string]any{
 		"machine": "server", "session_id": "conv1", "interaction_id": ix.ID, "allow": true, "reason": "read-only state check",
 	}); err != nil {
@@ -769,44 +761,22 @@ func TestUnattendedMainDeviceControlRebuildsStaleBackgroundSupervisor(t *testing
 }
 
 func TestInternalReviewerStaleBackgroundStartFailureFailsClosed(t *testing.T) {
-	staleAt := time.Now().Add(-6 * 24 * time.Hour).UTC()
-	mainRow := proto.Session{SessionID: "conv1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle}
-
+	staleAt, mainRow := time.Now().Add(-6*24*time.Hour).UTC(), mainServerRow()
+	failStart := func(e *routeEnv) {
+		e.f.answerNode(DeviceAssistantSend, func(string, json.RawMessage) (any, error) { return nil, errors.New("start background failed") })
+	}
 	t.Run("device_control_falls_back_to_app_without_hanging_on_stale_bg", func(t *testing.T) {
-		e := newRouteEnv(t, nil, true)
-		setSettings(t, e.s, func(v *Settings) {
-			v.BackgroundSupervisor = "stale-codex-bg"
-			v.BackgroundSupervisorMachineID = "server"
-			v.BackgroundSupervisorAt = &staleAt
-		})
-		e.f.mu.Lock()
-		e.f.items = []proto.Item{supervisionInput()}
-		e.f.mu.Unlock()
-		e.sessions("server", mainRow)
-		e.f.setSessions("server", mainRow)
-		e.f.answerNode(DeviceAssistantSend, func(string, json.RawMessage) (any, error) {
-			return nil, errors.New("start background failed")
-		})
-
-		now := time.Now().UTC()
-		ix := proto.Interaction{
-			ID: "ix_dc_stale_fail", MachineID: "server", SessionID: "conv1",
-			Kind: proto.IxPermission, ToolName: "computer_state", SessionTitle: "Persona", Cwd: assistantHome,
-			Summary:   `Allow reading "Finder" on "Mac"?`,
-			ToolInput: json.RawMessage(`{"machine":"mac","app":"Finder"}`),
-			CreatedAt: now, ExpiresAt: now.Add(15 * time.Minute),
-		}
+		e := newMainServerEnv(t, "stale-codex-bg", "server", &staleAt, true, mainRow)
+		failStart(e)
+		ix := deviceControlFinderIx("ix_dc_stale_fail")
 		done := e.raise(ix)
 		waitFor(t, "unrouted device_control card shown in app", func() bool {
 			shown, ok := e.shown(ix.ID)
 			return ok && !shown.Delegating
 		})
 		e.settle()
-		if hasRelayFrom(e.s, "stale-codex-bg", cardDeviceControl, "interaction_id="+ix.ID) {
-			t.Fatal("failed rebuild fell back to the stale offline background supervisor")
-		}
-		if e.pushesOf(ix.ID) != 0 {
-			t.Fatalf("unrouted internal device_control pushed %d times, want 0", e.pushesOf(ix.ID))
+		if hasRelayFrom(e.s, "stale-codex-bg", cardDeviceControl, "interaction_id="+ix.ID) || e.pushesOf(ix.ID) != 0 {
+			t.Fatalf("failed rebuild relayed to stale bg or pushed %d times", e.pushesOf(ix.ID))
 		}
 		allow := true
 		if err := e.s.resolve(ix.ID, proto.Resolution{Allow: &allow}); err != nil {
@@ -816,23 +786,9 @@ func TestInternalReviewerStaleBackgroundStartFailureFailsClosed(t *testing.T) {
 			t.Fatalf("app resolution = %+v, want UserAllowed", got)
 		}
 	})
-
 	t.Run("ordinary_internal_permission_closes_unanswered", func(t *testing.T) {
-		e := newRouteEnv(t, nil, true)
-		setSettings(t, e.s, func(v *Settings) {
-			v.BackgroundSupervisor = "stale-codex-bg"
-			v.BackgroundSupervisorMachineID = "server"
-			v.BackgroundSupervisorAt = &staleAt
-		})
-		e.f.mu.Lock()
-		e.f.items = []proto.Item{supervisionInput()}
-		e.f.mu.Unlock()
-		e.sessions("server", mainRow)
-		e.f.setSessions("server", mainRow)
-		e.f.answerNode(DeviceAssistantSend, func(string, json.RawMessage) (any, error) {
-			return nil, errors.New("start background failed")
-		})
-
+		e := newMainServerEnv(t, "stale-codex-bg", "server", &staleAt, true, mainRow)
+		failStart(e)
 		ix := selfPermission("ix_perm_stale_fail", "conv1")
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -840,30 +796,17 @@ func TestInternalReviewerStaleBackgroundStartFailureFailsClosed(t *testing.T) {
 		if err != nil || r.Allow != nil || !r.Dismiss || r.Reason != "internal_reviewer_unavailable" {
 			t.Fatalf("stale reviewer rebuild failure resolved as %+v, %v; want Dismiss(internal_reviewer_unavailable)", r, err)
 		}
-		if hasRelayFrom(e.s, "stale-codex-bg", cardAgentPermission, "interaction_id="+ix.ID) {
-			t.Fatal("failed rebuild queued relay for stale offline background supervisor")
-		}
-		if e.pushesOf(ix.ID) != 0 {
-			t.Fatalf("failed rebuild pushed %d times, want 0", e.pushesOf(ix.ID))
+		if hasRelayFrom(e.s, "stale-codex-bg", cardAgentPermission, "interaction_id="+ix.ID) || e.pushesOf(ix.ID) != 0 {
+			t.Fatalf("failed rebuild relayed to stale bg or pushed %d times", e.pushesOf(ix.ID))
 		}
 	})
 }
 
 func TestInternalReviewerConcurrentStaleRebuildStartsOnce(t *testing.T) {
-	e := newRouteEnv(t, nil, true)
 	staleAt := time.Now().Add(-6 * 24 * time.Hour).UTC()
-	setSettings(t, e.s, func(v *Settings) {
-		v.BackgroundSupervisor = "stale-codex-bg"
-		v.BackgroundSupervisorMachineID = "server"
-		v.BackgroundSupervisorAt = &staleAt
-	})
-	mainRow := proto.Session{SessionID: "conv1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle}
-	e.sessions("server", mainRow)
-	e.f.setSessions("server", mainRow)
-
+	e := newMainServerEnv(t, "stale-codex-bg", "server", &staleAt, false, mainServerRow())
 	var sends atomic.Int32
-	sendEntered := make(chan struct{}, 1)
-	releaseSend := make(chan struct{})
+	sendEntered, releaseSend := make(chan struct{}, 1), make(chan struct{})
 	e.f.mu.Lock()
 	e.f.beforeAssistantSend = func() {
 		if sends.Add(1) == 1 {
@@ -872,13 +815,9 @@ func TestInternalReviewerConcurrentStaleRebuildStartsOnce(t *testing.T) {
 		}
 	}
 	e.f.mu.Unlock()
-
 	const workers = 8
 	start := make(chan struct{})
-	type result struct {
-		to, home string
-	}
-	results := make([]result, workers)
+	results := make([]struct{ to, home string }, workers)
 	var wg sync.WaitGroup
 	for i := range workers {
 		wg.Add(1)
@@ -888,7 +827,7 @@ func TestInternalReviewerConcurrentStaleRebuildStartsOnce(t *testing.T) {
 			ix := askPermission(fmt.Sprintf("ix_conc_%d", idx), "conv1")
 			ix.MachineID = "server"
 			to, home := e.s.internalReviewer(context.Background(), ix)
-			results[idx] = result{to: to, home: home}
+			results[idx] = struct{ to, home string }{to, home}
 		}(i)
 	}
 	close(start)
@@ -899,12 +838,8 @@ func TestInternalReviewerConcurrentStaleRebuildStartsOnce(t *testing.T) {
 	}
 	close(releaseSend)
 	wg.Wait()
-
-	if got := sends.Load(); got != 1 {
-		t.Fatalf("concurrent stale rebuild invoked assistant.send %d times, want 1", got)
-	}
-	if got := len(conversationStarts(e.f)); got != 1 {
-		t.Fatalf("concurrent stale rebuild started %d conversations, want 1", got)
+	if sends.Load() != 1 || len(conversationStarts(e.f)) != 1 {
+		t.Fatalf("concurrent stale rebuild invoked assistant.send %d times, starts=%d, want 1", sends.Load(), len(conversationStarts(e.f)))
 	}
 	want := e.s.settings(context.Background()).BackgroundSupervisor
 	if want == "" || want == "stale-codex-bg" || want == "conv1" {
@@ -918,33 +853,16 @@ func TestInternalReviewerConcurrentStaleRebuildStartsOnce(t *testing.T) {
 }
 
 func TestMainInternalAskUserSurvivesBackgroundColdStartBeyondThreeSeconds(t *testing.T) {
-	e := newRouteEnv(t, nil, true)
-	mainRow := proto.Session{SessionID: "conv1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle}
-	e.sessions("server", mainRow)
-	e.f.setSessions("server", mainRow)
-
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-
-	var coldStartOnce sync.Once
-	e.f.mu.Lock()
-	e.f.beforeAssistantSend = func() {
-		coldStartOnce.Do(func() {
-			timer := time.NewTimer(3300 * time.Millisecond)
-			defer timer.Stop()
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-			}
-		})
-	}
-	e.f.mu.Unlock()
-
-	args := json.RawMessage(`{"decision_scope":"internal","wait":false,"questions":[{"question":"Which verification shard?","options":[{"label":"Affected"},{"label":"All"}]}]}`)
-	if _, err := e.s.toolAskUser(ctx, "server", "conv1", args); err != nil {
-		t.Fatalf("toolAskUser failed: %v", err)
-	}
-
+	e := startMainInternalAskWithHook(t, ctx, func() {
+		timer := time.NewTimer(3300 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+	})
 	var bgID string
 	var ix proto.Interaction
 	waitFor(t, "cold-started background reviewer receives internal ask_user card", func() bool {
@@ -952,11 +870,8 @@ func TestMainInternalAskUserSurvivesBackgroundColdStartBeyondThreeSeconds(t *tes
 			t.Fatalf("card was prematurely dismissed during cold start: %+v", evs)
 		}
 		bgID = e.s.settings(context.Background()).BackgroundSupervisor
-		if bgID == "" || bgID == "conv1" {
-			return false
-		}
 		qs := e.s.pendingQuestions()
-		if len(qs) != 1 {
+		if bgID == "" || bgID == "conv1" || len(qs) != 1 {
 			return false
 		}
 		ix = qs[0]
@@ -966,45 +881,23 @@ func TestMainInternalAskUserSurvivesBackgroundColdStartBeyondThreeSeconds(t *tes
 		t.Fatalf("internal ask_user pushed to owner %d times, want 0", e.pushesOf(ix.ID))
 	}
 	if _, err := runJSON(t, e.s, bgID, "interaction_answer", map[string]any{
-		"machine":        "server",
-		"session_id":     "conv1",
-		"interaction_id": ix.ID,
-		"answers":        map[string]string{"Which verification shard?": "Affected"},
-		"reason":         "Use affected shard",
+		"machine": "server", "session_id": "conv1", "interaction_id": ix.ID,
+		"answers": map[string]string{"Which verification shard?": "Affected"}, "reason": "Use affected shard",
 	}); err != nil {
 		t.Fatalf("background reviewer failed to answer card: %v", err)
 	}
-	waitFor(t, "internal question resolved after background answer", func() bool {
-		return len(e.s.pendingQuestions()) == 0
-	})
+	waitFor(t, "internal question resolved after background answer", func() bool { return len(e.s.pendingQuestions()) == 0 })
 }
 
 func TestHandNonOwnerCardFailsClosedWhenColdStartExceedsResolveTimeout(t *testing.T) {
-	oldTimeout := internalReviewerResolveTimeout
-	internalReviewerResolveTimeout = 80 * time.Millisecond
-	t.Cleanup(func() { internalReviewerResolveTimeout = oldTimeout })
-
-	e := newRouteEnv(t, nil, true)
-	mainRow := proto.Session{SessionID: "conv1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle}
-	e.sessions("server", mainRow)
-	e.f.setSessions("server", mainRow)
-
+	oldTimeout := cardpolicy.InternalReviewerResolveTimeout
+	cardpolicy.InternalReviewerResolveTimeout = 80 * time.Millisecond
+	t.Cleanup(func() { cardpolicy.InternalReviewerResolveTimeout = oldTimeout })
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
-	var blockOnce sync.Once
-	e.f.mu.Lock()
-	e.f.beforeAssistantSend = func() {
-		blockOnce.Do(func() { <-release })
-	}
-	e.f.mu.Unlock()
-
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	args := json.RawMessage(`{"decision_scope":"internal","wait":false,"questions":[{"question":"Which verification shard?","options":[{"label":"Affected"},{"label":"All"}]}]}`)
-	if _, err := e.s.toolAskUser(ctx, "server", "conv1", args); err != nil {
-		t.Fatalf("toolAskUser failed: %v", err)
-	}
-
+	e := startMainInternalAskWithHook(t, ctx, func() { <-release })
 	waitFor(t, "card fails closed once cold start exceeds resolve timeout", func() bool {
 		return len(workEventsOf(e.s, "ask_internal_unavailable")) == 1 && len(e.s.pendingQuestions()) == 0
 	})
