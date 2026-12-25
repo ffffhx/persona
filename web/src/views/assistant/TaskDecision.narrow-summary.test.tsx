@@ -9,6 +9,7 @@ import { initI18n, t } from "../../i18n";
 import { setToken } from "../../lib/api";
 import { taskID, taskManagerID, type TaskSummary } from "../../lib/task-core-wire";
 import { taskSummaryToTodo } from "../../lib/todo-domain-wire";
+import { todoReadsChanged } from "../../lib/todo-read-changes";
 import { getState, reset } from "../../lib/store";
 import type { Todo, TodoAsk } from "../../lib/todos";
 import { isDecision, NeedsYouBody } from "./TaskRows";
@@ -200,5 +201,102 @@ describe("narrow Core TaskSummary decision rows", () => {
     expect(host.textContent).toContain("Canary 10%");
     expect(host.textContent).toContain("Ship all");
     expect(host.textContent).not.toContain(t("assistant-tasks.stopped_unfinished_hint"));
+  });
+
+  it("preserves hydrated decision options and an in-progress custom reply while background detail refresh is in flight", async () => {
+    const narrow = makeNarrowDecision({ id: taskID("todo_narrow_revalidate") });
+    const fullDetail: Todo = {
+      ...narrow,
+      origin: "main",
+      notes: "Detail notes",
+      ask: decisionAsk,
+      supervision: {
+        supervisor: "main",
+        state: "needs_user",
+        reviews: [{ at, verdict: "needs_user", reason: "Need decision." }],
+      },
+      decision_review: { review_at: at },
+    };
+    let detailCalls = 0;
+    const secondRead = deferredResponse();
+
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+      if (String(input) === `/api/v1/tasks/${narrow.id}`) {
+        detailCalls += 1;
+        return detailCalls === 1 ? Response.json({ task: fullDetail }) : secondRead.promise;
+      }
+      return Response.json({});
+    }));
+
+    await act(async () => {
+      root.render(
+        <NeedsYouParts
+          decision={narrow}
+          rowKey={`task:${narrow.id}`}
+          aside
+        />,
+      );
+    });
+
+    await vi.waitFor(() => {
+      expect(host.querySelector("[data-decision-row]")).not.toBeNull();
+    });
+
+    // Open custom reply and type a draft answer.
+    const writeBtn = host.querySelector<HTMLButtonElement>("[data-decision-write]");
+    if (writeBtn) await act(async () => { writeBtn.click(); });
+    const textarea = host.querySelector<HTMLTextAreaElement>("textarea")!;
+    expect(textarea).not.toBeNull();
+    const nativeSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    await act(async () => {
+      nativeSetter.call(textarea, "Hold until tomorrow morning");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(textarea.value).toBe("Hold until tomorrow morning");
+
+    // Simulate an unrelated task refresh triggering background detail revalidation (loading: true with cached data).
+    await act(async () => {
+      todoReadsChanged();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(detailCalls).toBe(2));
+
+    // DecisionRow stays mounted with options and the user's draft intact instead of flashing Loading.
+    expect(host.querySelector("[data-decision-row]")).not.toBeNull();
+    expect(host.querySelector("[data-decision-loading]")).toBeNull();
+    expect(host.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("Hold until tomorrow morning");
+
+    // When a brand-new decision round arrives on the narrow row, stale cached options are not shown while hydrating.
+    const nextRoundAt = "2026-12-25T13:00:00Z";
+    const nextNarrow = makeNarrowDecision({
+      id: taskID("todo_narrow_revalidate"),
+      updated_at: nextRoundAt,
+      needs: { kind: "decision", since: nextRoundAt },
+    });
+    await act(async () => {
+      root.render(
+        <NeedsYouParts
+          decision={nextNarrow}
+          rowKey={`task:${nextNarrow.id}`}
+          aside
+        />,
+      );
+    });
+    expect(host.querySelector("[data-decision-loading]")).not.toBeNull();
+    expect(host.querySelector("[data-decision-row]")).toBeNull();
+
+    await act(async () => {
+      secondRead.resolve(Response.json({
+        task: {
+          ...fullDetail,
+          updated_at: nextRoundAt,
+          needs: { kind: "decision", since: nextRoundAt },
+          ask: { ...decisionAsk, asked_at: nextRoundAt },
+        },
+      }));
+    });
+    await vi.waitFor(() => {
+      expect(host.querySelector("[data-decision-row]")).not.toBeNull();
+    });
   });
 });
