@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistant/cardreport"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -38,6 +39,26 @@ func (h *handInHub) DeviceCall(ctx context.Context, p assistant.DeviceCall) (jso
 		}
 	}
 	return h.staleAcceptHub.DeviceCall(ctx, p)
+}
+
+// handInDevices are the machines of the service a handInHub serves: the Agent of these tests reports through its own
+// tool, which only a service that has its machines answers. A call made through them is the hub's to answer, so the
+// transcript a test wrote is what a read of the session gets either way.
+type handInDevices struct {
+	*staleAcceptDevices
+	hub *handInHub
+}
+
+func newHandInDevices(hub *handInHub) handInDevices {
+	return handInDevices{staleAcceptDevices: &staleAcceptDevices{Devices: devices.New(devices.Options{}), hub: hub.staleAcceptHub}, hub: hub}
+}
+
+func (d handInDevices) Call(ctx context.Context, id, method string, params any) (json.RawMessage, error) {
+	raw, err := json.Marshal(params)
+	if err != nil {
+		return nil, err
+	}
+	return d.hub.DeviceCall(ctx, assistant.DeviceCall{Device: id, Method: method, Params: raw})
 }
 
 // handInTranscript writes a Claude Code transcript as the runtime does, one line a minute after from, and serves the
@@ -173,7 +194,7 @@ func TestAcceptanceWithOwnersCheckLinksTheReportHandedIn(t *testing.T) {
 			hub.mu.Lock()
 			hub.hello.PublicURL = "https://hub.example.com"
 			hub.mu.Unlock()
-			s, todoID, sid := adoptSupervisedStaleTask(t, hub, hub.staleAcceptHub)
+			s, todoID, sid := adoptSupervisedStaleTaskOn(t, hub, hub.staleAcceptHub, newHandInDevices(hub))
 			ctx := t.Context()
 			w := &handInTranscript{t: t, hub: hub, from: time.Now().UTC()}
 			// report sends input to the hub as the Agent's report call, and gives the hub's answer.

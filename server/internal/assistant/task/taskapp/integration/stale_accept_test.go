@@ -324,7 +324,15 @@ func setupSupervisedStaleEnv(t *testing.T, initialJudge string) (*assistant.Serv
 
 // adoptSupervisedStaleTask starts a service on hub, a hub that answers as base does except where a test overrides it,
 // and has the main conversation take base's worker session as a supervised task. It returns the task and the session.
+// The service has no machines of its own: the supervisor's tools and the turn events are all these tests use.
 func adoptSupervisedStaleTask(t *testing.T, hub assistant.Hub, base *staleAcceptHub) (*assistant.Service, string, string) {
+	t.Helper()
+	return adoptSupervisedStaleTaskOn(t, hub, base, nil)
+}
+
+// adoptSupervisedStaleTaskOn is adoptSupervisedStaleTask on a service that has devs as its machines, nil for none.
+// Only a service that has its machines answers an Agent's own tool call (a node's mcp.call).
+func adoptSupervisedStaleTaskOn(t *testing.T, hub assistant.Hub, base *staleAcceptHub, devs assistant.Devices) (*assistant.Service, string, string) {
 	t.Helper()
 	st := newStaleAcceptStore()
 	_ = st.PutSetting(t.Context(), "assistant", map[string]any{
@@ -340,7 +348,7 @@ func adoptSupervisedStaleTask(t *testing.T, hub assistant.Hub, base *staleAccept
 		SessionID: "wrk00001", MachineID: "box", Agent: "claude",
 		Status: proto.StatusIdle, State: proto.StateIdle, Cwd: "/code/app", UpdatedAt: time.Now(),
 	})
-	s := newService(assistant.Options{Hub: hub, Store: func() assistant.Store { return st }, Logf: safeTestLogf(t)})
+	s := newService(assistant.Options{Hub: hub, Devices: devs, Store: func() assistant.Store { return st }, Logf: safeTestLogf(t)})
 	t.Cleanup(s.Close)
 	if _, err := runToolOn(t, s, "server", "main0001", "agent_send", map[string]any{
 		"machine": "box", "session_id": "wrk00001", "text": "Fix the bug",
