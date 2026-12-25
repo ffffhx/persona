@@ -19,7 +19,7 @@ import { api, ApiError, credentialOwner, enc } from "./api";
 import { getState, acceptTodoWrite } from "./store";
 import { normalizeTaskWriteReply } from "./task-write-ack";
 import { apiTaskTwin, taskOwnerHeaders } from "./task-twin";
-import { taskDomainBackboneEnabled, personalItemToTodo, type PersonalItemLike, splitTodoPatchByDomain, isPersonalDomainRow } from "./todo-domain-wire";
+import { taskDomainBackboneEnabled, personalItemToTodo, type PersonalItemLike, splitTodoPatchByDomain, isPersonalDomainRow, isCoreReviewing } from "./todo-domain-wire";
 import { parseAPIError, retryable, unrecoverableError } from "./api-errors";
 import { activityOf, stateOf } from "./format";
 import { foldedState } from "./child-sessions";
@@ -308,6 +308,11 @@ export interface Todo {
   /** The hub's view of the row (#10226, docs/assistant/todo-status-sop.md "The hub's view"): read only behind
    *  Developing Persona's switches for now (features/tasks/todo-view-gates.ts). Unset from managers without `todo_view`. */
   view?: TodoSummary;
+  /** Narrow Core Task phase and sub-reasons carried from `/api/v1/tasks` summaries/details (#34745). */
+  phase?: import("./task-core-wire").CoreTaskPhase;
+  working?: import("./task-core-wire").CoreTaskWorking;
+  idle?: import("./task-core-wire").CoreTaskIdle;
+  needs?: import("./task-core-wire").CoreTaskNeeds;
   /** Server-computed weakest-link Target Repo delivery gate summary, populated only when todos_v2 === true (#15699). */
   repo_gate?: TodoRepoGate;
   /** Active persistent blocker edges blocking this to-do, populated only when todos_v2 === true (#16135, #16138). */
@@ -525,7 +530,7 @@ export const TODO_TONE_CLASS: Record<TodoTone, string> = {
  *  or finished-unseen (#4896): a supervised one whose work was judged finished (#3124), or an open one whose result
  *  waits on them — to verify, to acknowledge, or to decide (its `ask`, #2056). */
 export function awaitsReview(todo: Todo, status: TodoStatus): boolean {
-  const reviewRequired = reviewState(todo) === "pending_review" || !!openAsk(todo) || (todo.kind !== "concern" && todo.delivery?.state === "live");
+  const reviewRequired = reviewState(todo) === "pending_review" || isCoreReviewing(todo) || !!openAsk(todo) || (todo.kind !== "concern" && todo.delivery?.state === "live");
   return !todo.done_at && !acceptanceStands(todo) && !waitsForOwner(todo) && reviewRequired && (status === "follow_up" || status === "unread" || status === "not_started");
 }
 
@@ -784,6 +789,30 @@ export function todoSupervisorLabel(todo: Todo, status: TodoStatus, lookup?: Ses
  * 5. Follow-up: every attached agent is stopped (seen, not running, failed to start)
  * 6. Not started: no attached agent
  */
+function corePhaseStatus(todo: Todo): TodoStatus | undefined {
+  switch (todo.phase) {
+    case "done":
+    case "cancelled":
+      return "done";
+    case "working":
+      return todo.working?.reason === "starting" ? "not_started" : todo.working?.reason === "reviewing" ? "follow_up" : "working";
+    case "waiting":
+      return todo.wait?.kind === "usage_limit" || todo.view?.reason === "usage_limit" ? "usage_limit" : "waiting";
+    case "needs_you":
+      return todo.needs?.kind === "retry" ? "failed"
+        : (decisionDismissed(todo) || activeDecisionLater(todo)) && !["question", "plan", "tool", "secret", "form"].includes(todo.needs?.kind ?? "") ? "follow_up" : "needs_you";
+    case "pending_review":
+      return "unread";
+    case "idle":
+      switch (todo.idle?.reason) {
+        case "queued": return "queued";
+        case "start_failed": return "failed";
+        case "finished": case "stopped": case "computer_offline": return "follow_up";
+        default: return responsibleOf(todo) ? "follow_up" : "not_started";
+      }
+  }
+}
+
 export function todoStatus(todo: Todo, lookup?: SessionLookup): TodoStatus {
   if (todo.start_error) return "failed";
   if (todo.done_at) return "done";
@@ -799,6 +828,10 @@ export function todoStatus(todo: Todo, lookup?: SessionLookup): TodoStatus {
   const active = (todo.agents ?? []).filter((a) => !a.released_at);
   if (active.length === 0) {
     if (todo.child_summary && todo.child_summary.working > 0) return "working";
+    if (todo.phase) {
+      const core = corePhaseStatus(todo);
+      if (core) return core;
+    }
     if (todo.view?.section === "working" && todo.view.reason !== "starting") return "working";
     if (todo.view?.steps && todo.view.steps.total > 0) {
       if (todo.view.section === "waiting" || todo.view.phase === "waiting") return "waiting";
@@ -1594,7 +1627,7 @@ export function dockAgents(sessions: Session[], todos: Todo[], conversation: str
   const cancelledTaskAgents = new Map<string, number>();
   const manual = new Set<string>();
   for (const t of todos) {
-    if (!t.origin) manual.add(t.id);
+    if (!t.origin && !t.phase) manual.add(t.id);
     else if (!t.done_at) for (const a of t.agents ?? []) if (!a.released_at) taskAgents.add(`${a.machine_id}/${a.session_id}`);
     if (isCancelled(t) || (Boolean(t.done_at) && reviewState(t) === "cancelled")) {
       const cancelMS = parseTimestampMS(t.cancelled_at) || parseTimestampMS(t.done_at);

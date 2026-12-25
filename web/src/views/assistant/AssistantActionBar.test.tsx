@@ -14,6 +14,8 @@ import { loadPages } from "../../lib/lazy-page";
 import { getSession, getState, putTodo, refresh, refreshTodos, reset, upsertSession } from "../../lib/store";
 import { interactionID } from "../../lib/ids-wire";
 import type { Todo } from "../../lib/todos";
+import { taskSummaryToTodo } from "../../lib/todo-domain-wire";
+import type { TaskSummary } from "../../features/tasks/types";
 import { stateName } from "../../lib/state-labels";
 import { ago } from "../../lib/format";
 import { usageLimitLabel } from "../../lib/usage-limit";
@@ -2058,7 +2060,6 @@ describe("Assistant Needs you / In progress trays", () => {
     await act(async () => {
       await refresh();
       await refreshTodos();
-      upsertSession(moreSessions[0]);
     });
     expect(entry("needs").textContent).toBe(label.needs);
     act(() => entry("needs").click());
@@ -2419,5 +2420,108 @@ describe("Task rows opened by another conversation (#18618)", () => {
     await act(async () => all.click());
     expect(location.pathname).toBe("/todos");
     expect(new URLSearchParams(location.search).has("conversation")).toBe(false);
+  });
+
+  it("renders Starting only for working.reason=starting or legacy rows without view/phase, and routes reviewing to Persona reviewing", async () => {
+    const asSummary = (patch: Partial<TaskSummary>): Todo =>
+      taskSummaryToTodo({
+        id: "tray-task",
+        manager: "assistant",
+        title: "Demo task",
+        phase: "working",
+        updated_at: at,
+        ...patch,
+      } as TaskSummary);
+    const loadTodo = async (next: Todo) => {
+      todo = next;
+      await act(async () => refreshTodos());
+    };
+
+    // working.reason = "running": must show Working, never Starting
+    await loadTodo(asSummary({ phase: "working", working: { reason: "running" } }));
+    await act(async () => entry("running").click());
+    let statusEl = host.querySelector<HTMLElement>('[data-task-slot] [data-task-status]')!;
+    expect(statusEl.getAttribute("data-task-status")).toBe("working");
+    expect(statusEl.textContent).toBe(stateName("working"));
+    expect(statusEl.textContent).not.toBe(t("assistant-tasks.status_starting"));
+
+    // working.reason = "background": must show Working, never Starting
+    await loadTodo(asSummary({ phase: "working", working: { reason: "background" } }));
+    statusEl = host.querySelector<HTMLElement>('[data-task-slot] [data-task-status]')!;
+    expect(statusEl.getAttribute("data-task-status")).toBe("working");
+    expect(statusEl.textContent).toBe(stateName("working"));
+
+    // working.reason = "starting": must show Starting
+    await loadTodo(asSummary({ phase: "working", working: { reason: "starting" } }));
+    statusEl = host.querySelector<HTMLElement>('[data-task-slot] [data-task-status]')!;
+    expect(statusEl.getAttribute("data-task-status")).toBe("starting");
+    expect(statusEl.textContent).toBe(t("assistant-tasks.status_starting"));
+
+    // idle.reason = "stopped" inside a started plan: must show Stopped, never Starting
+    await loadTodo(asSummary({ phase: "idle", idle: { reason: "stopped" } }));
+    statusEl = host.querySelector<HTMLElement>('[data-task-slot] [data-task-status]')!;
+    expect(statusEl.getAttribute("data-task-status")).toBe("stopped");
+    expect(statusEl.textContent).not.toBe(t("assistant-tasks.status_starting"));
+
+    // idle.reason = "not_started" inside a started plan: folds under Not started and never renders Starting
+    await loadTodo(asSummary({ phase: "idle", idle: { reason: "not_started" } }));
+    const notStartedToggle = host.querySelector<HTMLButtonElement>("[data-running-not-started] button");
+    if (notStartedToggle?.getAttribute("aria-expanded") === "false") {
+      act(() => notStartedToggle.click());
+    }
+    statusEl = host.querySelector<HTMLElement>('[data-task-slot] [data-task-status]')!;
+    expect(statusEl.getAttribute("data-task-status")).toBe("not_started");
+    expect(statusEl.textContent).not.toBe(t("assistant-tasks.status_starting"));
+
+    // Legacy row lacking both view and phase while startInFlight is true: keeps Starting fallback
+    await loadTodo({ id: "tray-task", title: "Demo task", origin: conversation, plan_id: plan.id, created_at: at, updated_at: at });
+    statusEl = host.querySelector<HTMLElement>('[data-task-slot] [data-task-status]')!;
+    expect(statusEl.getAttribute("data-task-status")).toBe("starting");
+    expect(statusEl.textContent).toBe(t("assistant-tasks.status_starting"));
+
+    // working.reason = "reviewing": routes to Persona reviewing tray, not stuck on Starting in In progress
+    await loadTodo(asSummary({ phase: "working", working: { reason: "reviewing", since: at } }));
+    expect(entry("review")).not.toBeNull();
+    expect(entry("review").textContent).toBe(`${label.review}1`);
+    await act(async () => entry("review").click());
+    statusEl = host.querySelector<HTMLElement>('[data-task-slot] [data-task-status]')!;
+    expect(statusEl.getAttribute("data-task-status")).toBe("review");
+    expect(statusEl.textContent).toBe(t("assistant-tasks.review_supervisor"));
+    expect(statusEl.textContent).not.toBe(t("assistant-tasks.status_starting"));
+  });
+
+  it("does not duplicate a Core TaskSummary row with its linked working session in the main conversation Progress drawer", async () => {
+    mainChat = conversation;
+    moreSessions = [{
+      machine_id: "demo",
+      session_id: "linked-worker",
+      title: "Linked worker session title",
+      cwd: "/demo",
+      state: "working",
+      status: "working",
+      background_working: true,
+      updated_at: at,
+      todo: { id: "tray-task", title: "Demo task" },
+    } as Session];
+    todo = taskSummaryToTodo({
+      id: "tray-task",
+      manager: "assistant",
+      title: "Demo task",
+      phase: "working",
+      working: { reason: "running" },
+      updated_at: at,
+    } as TaskSummary);
+    await act(async () => {
+      await refresh();
+      await refreshTodos();
+      upsertSession(moreSessions[0]);
+    });
+    await act(async () => entry("running").click());
+    const trayText = host.querySelector(".assistant-action-tray")?.textContent ?? "";
+    expect(trayText).toContain("Demo task");
+    expect(trayText).not.toContain("Linked worker session title");
+    const statusEl = host.querySelector<HTMLElement>('[data-task-slot] [data-task-status]')!;
+    expect(statusEl.getAttribute("data-task-status")).toBe("working");
+    expect(statusEl.textContent).toBe(stateName("working"));
   });
 });

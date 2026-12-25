@@ -13,6 +13,7 @@ import { taskMeter, taskSubtaskMeter, type TaskCardMetadata, type TaskMeter } fr
 import { agentRowKey, agentRowLabel, agentRowMark, agentRowTone, todoChipLabel, todoChipState } from "../../lib/task-row-status";
 import type { NeedsYouItem, RunningTask } from "../../lib/assistant-entries";
 import { field, hasDeferredPlanTasks, startFailure, startInFlight, useFeed, type FeedItem, type TaskPlan } from "../../lib/feed";
+import { hasProjectedTaskState, isCoreReviewing, isCoreStarting } from "../../lib/todo-domain-wire";
 import { removeTask, retryKey, retryTask } from "../../lib/feed-actions";
 import { backgroundWorkLine, type BackgroundWork } from "../../lib/background-work";
 import { acceptedAtRest, awaitsReview, dockAgents, type DockAgent, isRemovable, mostUrgentAgent, openAsk, orphanedLine, personalVerificationAsk, type SessionLookup, stoppedReason, todoSupervisorLabel, TODO_STATUS_INFO, updateTodo, waitingLine, type Todo, type TodoStatus, updateTodoReply } from "../../lib/todos";
@@ -210,7 +211,7 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, supe
   const cardPlan = card.plan_id ? plans[card.plan_id] : undefined;
   const toStart = !todo && !!cardPlan && (cardPlan.state === "open" || hasDeferredPlanTasks(cardPlan));
   // Starting only while an Agent is being started for it; an accepted concern still waits for its report, not a start.
-  const starting = !todo || (!(todo.kind === "concern" && acceptanceStands(todo)) && startInFlight(todo, plans));
+  const starting = !todo || (!(todo.kind === "concern" && acceptanceStands(todo)) && (isCoreStarting(todo) || (!hasProjectedTaskState(todo) && startInFlight(todo, plans))));
   const liveWork = !finished && state !== "cancelled" ? activity : undefined;
   const liveLine = backgroundWorkLine(liveWork);
   const agentActive = !finished && state !== "cancelled" && task?.active;
@@ -225,7 +226,8 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, supe
   const isNew = fresh && !countsOpen;
   const chip = todoChipState({ toStart, status: active ? "working" : state, done: finished, stage: todo?.stage, pr, todo });
   // judged finished and with its supervisor for review (the Persona reviewing tray, lib/assistant-entries `review`): the row says whose turn it is
-  const reviewing = !!supervisorReview && !liveWork && !finished && state !== "cancelled";
+  const coreReviewing = !!todo && isCoreReviewing(todo) && !["working", "waiting", "needs_you"].includes(state);
+  const reviewing = (!!supervisorReview || coreReviewing) && !liveWork && !finished && state !== "cancelled";
   const ask = useStore((s) => taskAsk(todo ? taskInteraction(todo, s.interactions, task?.lead) : undefined));
   // what a waiting task waits for (#3274): its agent's own line for it
   const agentWait = useStore((s) => (todo && todo.wait == null && state === "waiting" ? waitingLine(todo, taskSessionLookup(s)) : undefined));
@@ -654,7 +656,7 @@ function dockTasksIn(s: State, conversation: string, plans: Record<string, TaskP
     .filter((t) => t.origin === conversation && (!manager || sameManager(t.manager, manager)))
     .map((t) => ({ t, st: statusOf(t, lookup, plans) }))
     // a to-do nobody dispatched is not going on (#7552)
-    .filter((x) => DOCK_RANK[x.st] !== undefined && (x.st !== "not_started" || startInFlight(x.t, plans)))
+    .filter((x) => DOCK_RANK[x.st] !== undefined && (x.st !== "not_started" || isCoreStarting(x.t) || (!hasProjectedTaskState(x.t) && startInFlight(x.t, plans))))
     .sort((a, b) => DOCK_RANK[a.st]! - DOCK_RANK[b.st]! || byTime(b.t.created_at, a.t.created_at))
     .map(({ t: todo, st }) => {
       const lead = mostUrgentAgent(todo, lookup)?.session;

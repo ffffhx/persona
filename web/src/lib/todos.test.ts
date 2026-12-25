@@ -6,7 +6,10 @@ import { currentLanguage, initI18n, t } from "../i18n";
 import { repoGatePRLook } from "../features/tasks/repo-gate";
 import { hasRequestPieces } from "./request-pieces";
 import type { Interaction, Machine, Session } from "./types";
+import { taskSummaryToTodo } from "./todo-domain-wire";
+import type { TaskSummary } from "../features/tasks/types";
 import {
+  awaitsReview,
   heldDelivery,
   isCancelled,
   isClosedForHistory,
@@ -949,6 +952,36 @@ describe("主对话任务坞里的手动 Agent (dockAgents)", () => {
     expect(dockAgents(s, todos, "main", "main").map((x) => x.session.session_id)).toEqual(["m"]);
   });
 
+  it("does not emit task-linked sessions as standalone dock agents when Core TaskSummary rows omit origin and agents", () => {
+    const coreRunning = taskSummaryToTodo({
+      id: "todo_core_run",
+      manager: "assistant",
+      title: "Core running task",
+      phase: "working",
+      working: { reason: "running" },
+      updated_at: "2026-12-25T06:00:00Z",
+    } as TaskSummary);
+    const coreBg = taskSummaryToTodo({
+      id: "todo_core_bg",
+      manager: "assistant",
+      title: "Core background task",
+      phase: "working",
+      working: { reason: "background" },
+      updated_at: "2026-12-25T06:00:00Z",
+    } as TaskSummary);
+    const manualLegacy = task("todo_manual", [], { origin: undefined });
+    const s = [
+      mockSession("mac-1", "core-worker-1", "working", { background_working: true, todo: { id: coreRunning.id, title: coreRunning.title } }),
+      mockSession("mac-1", "core-worker-2", "working", { background_working: true, todo: { id: coreBg.id, title: coreBg.title } }),
+      mockSession("mac-1", "manual-worker", "working", { todo: { id: manualLegacy.id, title: manualLegacy.title } }),
+      mockSession("mac-1", "standalone-worker", "working"),
+    ];
+    expect(dockAgents(s, [coreRunning, coreBg, manualLegacy], "main", "main").map((x) => x.session.session_id).sort()).toEqual([
+      "manual-worker",
+      "standalone-worker",
+    ]);
+  });
+
   it("等你的在前，同一状态按进入状态的时间新的在前", () => {
     const s = [
       mockSession("mac-1", "old", "working", { state_since: "2026-11-04T08:00:00Z" }),
@@ -1456,5 +1489,50 @@ describe("superseded failed-start helpers and TodoLineKeySuperseded formatting (
     } finally {
       await initI18n(prev);
     }
+  });
+});
+
+describe("Core TaskSummary status projection (todoStatus / awaitsReview)", () => {
+  const fromSummary = (patch: Partial<TaskSummary>) =>
+    taskSummaryToTodo({
+      id: "todo_summary",
+      manager: "m1",
+      title: "Projected task",
+      phase: "working",
+      updated_at: "2026-12-01T00:00:00Z",
+      ...patch,
+    } as TaskSummary);
+
+  it("maps working reasons accurately without collapsing running/background/reviewing to not_started", () => {
+    const starting = fromSummary({ phase: "working", working: { reason: "starting" } });
+    expect(todoStatus(starting)).toBe("not_started");
+    expect(starting.view?.reason).toBe("starting");
+
+    const running = fromSummary({ phase: "working", working: { reason: "running" } });
+    expect(todoStatus(running)).toBe("working");
+
+    const background = fromSummary({ phase: "working", working: { reason: "background" } });
+    expect(todoStatus(background)).toBe("working");
+
+    const reviewing = fromSummary({ phase: "working", working: { reason: "reviewing" } });
+    const reviewingStatus = todoStatus(reviewing);
+    expect(reviewingStatus).toBe("follow_up");
+    expect(awaitsReview(reviewing, reviewingStatus)).toBe(true);
+    expect(todoStatusLabel(reviewing, reviewingStatus)).toBe(t("assistant-tasks.review_pending"));
+  });
+
+  it("maps waiting, needs_you, pending_review, and idle sub-reasons accurately", () => {
+    expect(todoStatus(fromSummary({ phase: "waiting", wait: { kind: "external" } }))).toBe("waiting");
+    expect(todoStatus(fromSummary({ phase: "waiting", wait: { kind: "usage_limit" } }))).toBe("usage_limit");
+    expect(todoStatus(fromSummary({ phase: "needs_you", needs: { kind: "question" } }))).toBe("needs_you");
+    expect(todoStatus(fromSummary({ phase: "needs_you", needs: { kind: "decision" } }))).toBe("needs_you");
+    expect(todoStatus(fromSummary({ phase: "needs_you", needs: { kind: "retry" } }))).toBe("failed");
+    expect(todoStatus(fromSummary({ phase: "pending_review" }))).toBe("unread");
+    expect(todoStatus(fromSummary({ phase: "idle", idle: { reason: "queued" } }))).toBe("queued");
+    expect(todoStatus(fromSummary({ phase: "idle", idle: { reason: "start_failed" } }))).toBe("failed");
+    expect(todoStatus(fromSummary({ phase: "idle", idle: { reason: "finished" } }))).toBe("follow_up");
+    expect(todoStatus(fromSummary({ phase: "idle", idle: { reason: "stopped" } }))).toBe("follow_up");
+    expect(todoStatus(fromSummary({ phase: "idle", idle: { reason: "computer_offline" } }))).toBe("follow_up");
+    expect(todoStatus(fromSummary({ phase: "idle", idle: { reason: "not_started" } }))).toBe("not_started");
   });
 });

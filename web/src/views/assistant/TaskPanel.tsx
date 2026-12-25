@@ -39,6 +39,7 @@ import { inDesktopApp, openInNewTabLabel } from "../../lib/open-in-tab";
 import { resolveTodoOriginConversation, sessionRelationRoute } from "../../lib/session-relations";
 import { t } from "../../i18n";
 import { startInFlight, useFeed } from "../../lib/feed";
+import { hasProjectedTaskState, isCoreStarting } from "../../lib/todo-domain-wire";
 import { TaskWorkspaceLine } from "./TaskWorkspace";
 import { todoWithDetail, useTodoDetail } from "../../features/tasks/todo-reads";
 import { usePublicUIPlacements } from "../../lib/ui-placements-client";
@@ -199,7 +200,7 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
     setLastAgent({ mid: chosen.machine_id, sid: chosen.session_id });
   }
   const target = awaitingLink ? agent : chosen && { mid: chosen.machine_id, sid: chosen.session_id };
-  const starting = st.status === "not_started" && (todo.view?.reason === "starting" || !todo.view && startInFlight(todo, plans));
+  const starting = st.status === "not_started" && (isCoreStarting(todo) || (!hasProjectedTaskState(todo) && startInFlight(todo, plans)));
   // the header also stands for the agent shown: after ⌄ picks another, its machine and project, not the lead's
   const shown = target && (sessions[target.mid] ?? []).find((x) => x.session_id === target.sid);
   // The chat header prepends the usage-limit line of the agent it shows, so the status word is not said twice.

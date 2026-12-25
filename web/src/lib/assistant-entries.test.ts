@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import fixture from "../../../spec/fixtures/entries/cases.json";
 import { assistantEntries, decisionLaterKey, needsYouBySupervisor, taskRequestRouting, type AssistantEntriesInput, type NeedsYouItem } from "./assistant-entries";
+import { taskSummaryToTodo } from "./todo-domain-wire";
+import type { TaskSummary } from "../features/tasks/types";
 import { buildRowSteps } from "./assistant-overview";
 import { parkedTaskRoots } from "./parked-task-roots";
 import { backgroundSupervisorTitle } from "./background-supervisor";
@@ -1112,5 +1114,77 @@ describe("cancelled task with lingering working agent", () => {
       now: Date.parse(now),
     });
     expect(got.running.map((item) => item.key)).toEqual(["task:todo_active", "agent:mac/w-zombie"]);
+  });
+});
+
+describe("Core TaskSummary rows in started plans (assistantEntries)", () => {
+  const at = "2026-12-25T06:00:00Z";
+  const now = Date.parse("2026-12-25T06:10:00Z");
+  const fromSummary = (id: string, patch: Partial<TaskSummary>): Todo =>
+    taskSummaryToTodo({
+      id,
+      manager: "assistant",
+      title: `Task ${id}`,
+      phase: "working",
+      updated_at: at,
+      ...patch,
+    } as TaskSummary);
+
+  it("routes reviewing to Persona reviewing and preserves running, starting, waiting, needs_you, and idle statuses", () => {
+    const todos = [
+      fromSummary("t_starting", { phase: "working", working: { reason: "starting" } }),
+      fromSummary("t_running", { phase: "working", working: { reason: "running" } }),
+      fromSummary("t_background", { phase: "working", working: { reason: "background" } }),
+      fromSummary("t_reviewing", { phase: "working", working: { reason: "reviewing", since: at } }),
+      fromSummary("t_waiting", { phase: "waiting", wait: { kind: "external", reason: "CI checks" } }),
+      fromSummary("t_needs", { phase: "needs_you", needs: { kind: "decision" } }),
+      fromSummary("t_idle_stopped", { phase: "idle", idle: { reason: "stopped" } }),
+    ];
+    const plans = {
+      p1: {
+        id: "p1",
+        conversation: "main",
+        state: "started" as const,
+        created_at: at,
+        tasks: todos.map((td) => ({ title: td.title, prompt: "work", cwd: "/repo", machine: "mac", todo_id: td.id })),
+      },
+    };
+    const sessions: Session[] = [
+      {
+        machine_id: "mac",
+        session_id: "w-run",
+        title: "Running worker session",
+        cwd: "/repo",
+        state: "working",
+        status: "working",
+        background_working: true,
+        updated_at: at,
+        todo: { id: "t_running", title: "Task t_running" },
+      },
+      {
+        machine_id: "mac",
+        session_id: "w-bg",
+        title: "Background worker session",
+        cwd: "/repo",
+        state: "working",
+        status: "working",
+        background_working: true,
+        updated_at: at,
+        todo: { id: "t_background", title: "Task t_background" },
+      },
+    ];
+    const got = assistantEntries({ conversation: "main", main: "main", todos, sessions, interactions: [], plans, feed: [], now });
+    expect(got.review.map((i) => i.key)).toEqual(["task:t_reviewing"]);
+    expect(got.parked.map((i) => i.key)).toEqual(["task:t_waiting"]);
+    expect(got.needsYou.map((i) => i.key)).toEqual(["task:t_needs"]);
+    expect(got.running.filter((i) => i.kind === "agent")).toEqual([]);
+    const runningById = new Map(
+      got.running.flatMap((i) => (i.kind === "task" ? [[i.todo.id, i.status]] : [])),
+    );
+    expect(runningById.get("t_starting")).toBe("not_started");
+    expect(runningById.get("t_running")).toBe("working");
+    expect(runningById.get("t_background")).toBe("working");
+    expect(runningById.get("t_idle_stopped")).toBe("follow_up");
+    expect(runningById.has("t_reviewing")).toBe(false);
   });
 });
