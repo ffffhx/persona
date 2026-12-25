@@ -54,7 +54,9 @@ export default function WaitingTaskRow({ rowKey, todo, status, countsOpenAttr, h
           : undefined;
   const conclusionLine = summary && conclusion && conclusion !== line ? conclusion : "";
   const reviewNote = summary && review?.note?.trim() && review.note.trim() !== conclusion ? review.note.trim() : "";
-  const stoppedHint = summary && !line && !conclusionLine && !reviewNote ? t("assistant-tasks.stopped_unfinished_hint") : "";
+  const decisionRow = todo.needs?.kind === "decision" || todo.view?.reason === "owner_decides";
+  const hydrated = Boolean(todo.ask || todo.supervision || todo.notes !== undefined);
+  const stoppedHint = summary && !decisionRow && (stopped || hydrated) && !line && !conclusionLine && !reviewNote ? t("assistant-tasks.stopped_unfinished_hint") : "";
   const label = cut?.invalid ? t("lib-api-errors.invalid_label")
     : approval ? t("assistant-tasks.delivery_ok") // its own words: no permission card waits (#13191)
       : waitsLabel(todo, status, task?.status === status ? task.wait : undefined);

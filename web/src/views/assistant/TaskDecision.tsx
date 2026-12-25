@@ -2,7 +2,7 @@ import { CriterionSummary } from "./CriterionSummary";
 // Task-review decisions use the existing row and draft actions, including legacy reviews without an acceptance ask.
 // Both dismissal and Later belong to the current request and are saved by its manager.
 import { openTask } from "../../lib/handoff";
-import { lazy, Suspense, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { credentialOwner, enc, errorText } from "../../lib/api";
 import { apiTaskTwin } from "../../lib/task-twin";
@@ -22,6 +22,7 @@ import { DecisionRow } from "./DecisionRow";
 import { ExpiredQuestion } from "./ExpiredQuestion";
 import WaitingTaskRow from "./WaitingTaskRow";
 import { FailedTaskRow } from "./FailedTaskRow";
+import { isDecision } from "./TaskRows";
 import RuleSuggestionLine from "./RuleSuggestionLine";
 import type { RuleCard } from "../../lib/rule-suggestion";
 import { useAskAboutDecision, useAskAboutDirection } from "./AskAboutDecision";
@@ -35,16 +36,47 @@ type Review = NonNullable<Todo["decision_review"]>;
 const SecondOpinionPanel = lazy(() => import("./SecondOpinionPanel"));
 
 export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, onCollapse, dock = false, aside = false }: { todo: Todo; rowKey?: string; hideTitle?: boolean; onOpenChat?: () => void; onCollapse?: () => void; /** Over the composer (#23243). */ dock?: boolean; /** Offer the Needs you actions, including Later and Don't handle (#24222, as on iOS). */ aside?: boolean }) {
-  const ask = openAsk(todo);
-  const detail = useTodoDetail(ask ? undefined : todo.id, todo.manager);
-  const review = latestReview(todoWithDetail(todo, detail).supervision);
-  const round = decisionRound(todo);
+  const listedAsk = openAsk(todo);
+  const detail = useTodoDetail(listedAsk ? undefined : todo.id, todo.manager);
+  const merged = todoWithDetail(todo, detail);
+  // Narrow Core TaskSummary rows omit ask/supervision/decision_* on list reads. When a background refresh
+  // revalidates detail (`detail.loading === true` with cached `detail.data`), retain the cached detail for
+  // the same decision round so DecisionRow stays mounted and an in-progress custom reply is not wiped.
+  const narrowNeedsYou = todo.phase === "needs_you" && !listedAsk && !todo.supervision;
+  const cachedSince = detail.data?.needs?.since || detail.data?.ask?.asked_at;
+  const cachedDetail = narrowNeedsYou && detail.data && (!todo.needs?.since || !cachedSince || todo.needs.since === cachedSince)
+    ? detail.data
+    : undefined;
+  const hydrated = cachedDetail && !openAsk(merged)
+    ? {
+        ...cachedDetail,
+        ...merged,
+        ask: merged.ask ?? cachedDetail.ask,
+        supervision: merged.supervision ?? cachedDetail.supervision,
+        decision_review: merged.decision_review ?? cachedDetail.decision_review,
+        decision_later: merged.decision_later ?? cachedDetail.decision_later,
+      }
+    : merged;
+  const ask = openAsk(hydrated);
+  const review = latestReview(hydrated.supervision);
+  const round = decisionRound(hydrated);
   const [refused, setRefused] = useState<{ round: string; choice: string }>();
   const [blockedDeclinedRound, setBlockedDeclinedRound] = useState<string | null>(null);
   const kept = blockedChoice(ask) || (ask && refused?.round === ask.asked_at ? refused.choice : "");
   const admission = useRef(false);
   const [busy, setBusy] = useState(false);
   const [dismissing, setDismissing] = useState(false);
+  const roundKey = round || todo.needs?.since || "";
+  const activeRound = useRef(roundKey);
+  useEffect(() => {
+    if (activeRound.current === roundKey) return;
+    activeRound.current = roundKey;
+    admission.current = false;
+    setBusy(false);
+    setDismissing(false);
+    setRefused(undefined);
+    setBlockedDeclinedRound(null);
+  }, [roundKey]);
   const secondOpinionTarget = `${todo.id}:${round}`;
   const [secondOpinionOpenKey, setSecondOpinionOpenKey] = useState<string | null>(null);
   const secondOpinionOpen = secondOpinionOpenKey === secondOpinionTarget;
@@ -57,8 +89,10 @@ export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, onCo
   const apply = (state: Review) => {
     if (!current()) return;
     const now = getState().todos.find((t) => t.id === todo.id && (t.manager || defaultManager()) === manager);
+    const nowRound = now ? decisionRound(now) || (now.phase === "needs_you" ? now.needs?.since || "" : "") : "";
+    const sameNarrowRound = Boolean(now && !decisionRound(now) && now.phase === "needs_you" && todo.needs?.since && now.needs?.since === todo.needs.since);
     // An old write cannot hide a newer review that arrived while it was pending.
-    if (now && decisionRound(now) === round) putTodo({ ...now, decision_review: state });
+    if (now && ((nowRound && nowRound === round) || sameNarrowRound)) putTodo({ ...now, decision_review: state });
     void refreshTodos();
   };
   const write = (undo?: string) => apiTaskTwin<Review>(
@@ -123,13 +157,13 @@ export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, onCo
     }
   };
   const laterKey = decisionLaterKey(todo);
-  const decisionLater = useDecisionLater({ id: todo.id, manager, round: laterRound(todo), onPending: (pending) => later(laterKey, pending) });
+  const decisionLater = useDecisionLater({ id: todo.id, manager, round: laterRound(hydrated), onPending: (pending) => later(laterKey, pending) });
   const defer = () => {
     if (!admission.current && current()) decisionLater.defer();
   };
   // Later and Don't handle in the Needs you tray and its Assistant dock (#24222), each where the hub offers it (`card.actions`), Don't
   // handle disabled where its route would refuse it; a hub before #24104 offers both, Don't handle once a round waits
-  const offersLater = aside && decisionLater.canDefer && !activeDecisionLater(todo) && cardOffer(ask?.card, "later", true).offered;
+  const offersLater = aside && decisionLater.canDefer && !activeDecisionLater(hydrated) && cardOffer(ask?.card, "later", true).offered;
   const dismissOffer = cardOffer(ask?.card, "dismiss", true);
   const offersDismiss = aside && dismissOffer.offered;
   const offersBlockedDismiss = Boolean(ask) && dismissOffer.offered;
@@ -144,8 +178,8 @@ export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, onCo
     {buttons}
   </div>;
   // a decision with options keeps them in its ⋯ menu (#23314): one place for "not one of these answers"
-  const askInMain = useAskAboutDecision({ todo, ask, disabled: busy, onOpenChat });
-  const askInDirection = useAskAboutDirection({ todo, ask, disabled: busy, onOpenChat });
+  const askInMain = useAskAboutDecision({ todo: hydrated, ask, disabled: busy, onOpenChat });
+  const askInDirection = useAskAboutDirection({ todo: hydrated, ask, disabled: busy, onOpenChat });
   const askDirectionOffer = cardOffer(ask?.card, "ask_in_direction", false);
   const moreItems: { aside: MenuItem[]; another: MenuItem[] } = {
     aside: [
@@ -166,17 +200,20 @@ export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, onCo
   // row (#5802; always mounted here), answered through the to-do's manager as the row's own answers are
   // (kept by the decision's round: what Always made is not said under the to-do's next decision)
   const rule = { id: todo.id + (ask?.asked_at ?? ""), suggestion: ask?.suggestion, headers: { [MANAGER_HEADER]: manager } };
-  if (ask?.questions?.length) return <ExpiredQuestion key={ask.asked_at} todo={todo} ask={ask} rowKey={rowKey}
+  if (ask?.questions?.length) return <ExpiredQuestion key={ask.asked_at} todo={hydrated} ask={ask} rowKey={rowKey}
     onBusyChange={setBusy}
     laterAction={offersLater && <Button className="min-h-11" busy={decisionLater.busy} disabled={busy} onClick={defer} testId="decision-later">{t("assistant-task-actions.later")}</Button>} />;
-  if (ask && askOptions(ask).length) return <><DecisionRow todo={todo} ask={ask} trayKeys={aside && !dock} rowKey={rowKey} hideTitle={hideTitle} admission={admission} onBusyChange={setBusy} blocked={busy} moreItems={moreItems} dock={dock} collapse={collapse} onBlockedChoice={(choice) => setRefused({ round: ask.asked_at, choice })} onDismiss={offersBlockedDismiss ? () => void dismiss() : undefined} dismissingBlocked={dismissing} blockedDone={blockedDeclinedRound === ask.asked_at} /><RuleSuggestionLine of={rule} /></>;
+  if (ask && askOptions(ask).length) return <><DecisionRow todo={hydrated} ask={ask} trayKeys={aside && !dock} rowKey={rowKey} hideTitle={hideTitle} admission={admission} onBusyChange={setBusy} blocked={busy} moreItems={moreItems} dock={dock} collapse={collapse} onBlockedChoice={(choice) => setRefused({ round: ask.asked_at, choice })} onDismiss={offersBlockedDismiss ? () => void dismiss() : undefined} dismissingBlocked={dismissing} blockedDone={blockedDeclinedRound === ask.asked_at} /><RuleSuggestionLine of={rule} /></>;
+  const hydrating = !ask && detail.loading && !review;
   return <><div data-needs-row={rowKey} className="flex min-w-0 flex-col gap-1.5 rounded-control bg-field px-3 py-2.5">
-    {ask ? <><AcceptRow stacked hideTitle={hideTitle} admission={admission} onBusyChange={setBusy} blocked={busy} secondary={(buttons || collapse) && <span data-decision-actions className="contents">{buttons}{collapse}</span>} row={askRow(todo, ask)} />{ask.for_briefing && <BriefingMark />}</> : <>
-      <div className="flex min-w-0 items-center gap-2 text-sm"><button type="button" onClick={open} className="min-w-0 flex-1 truncate text-left font-medium hover:underline">{todo.title}</button><span className="shrink-0 text-xs text-ink-2">{t("assistant-tasks.review_needs_user")}</span></div>
-      {(review?.reason || review?.note) && <p data-decision-legacy className="whitespace-pre-wrap text-sm select-text [overflow-wrap:anywhere]">{review.reason || review.note}</p>}
-      {review?.recommend && <p className="text-xs text-ink-2">{t("assistant-brief.recommend", { option: review.recommend })}</p>}
-      {review?.options?.length ? <ul className="text-xs text-ink-2">{review.options.map((option) => <li key={option.label}>{option.label}{option.leads_to ? t("assistant-decisionrow.leads_to", { leads: option.leads_to }) : ""}</li>)}</ul> : null}
-      <p className="text-xs text-ink-2">{t("assistant-decisionrow.missing_options")}</p>
+    {ask ? <><AcceptRow stacked hideTitle={hideTitle} admission={admission} onBusyChange={setBusy} blocked={busy} secondary={(buttons || collapse) && <span data-decision-actions className="contents">{buttons}{collapse}</span>} row={askRow(hydrated, ask)} />{ask.for_briefing && <BriefingMark />}</> : <>
+      <div className="flex min-w-0 items-center gap-2 text-sm"><button type="button" onClick={open} className="min-w-0 flex-1 truncate text-left font-medium hover:underline">{hydrated.title}</button><span className="shrink-0 text-xs text-ink-2">{t("assistant-tasks.review_needs_user")}</span></div>
+      {hydrating ? <div data-decision-loading><Loading /></div> : <>
+        {(review?.reason || review?.note) && <p data-decision-legacy className="whitespace-pre-wrap text-sm select-text [overflow-wrap:anywhere]">{review.reason || review.note}</p>}
+        {review?.recommend && <p className="text-xs text-ink-2">{t("assistant-brief.recommend", { option: review.recommend })}</p>}
+        {review?.options?.length ? <ul className="text-xs text-ink-2">{review.options.map((option) => <li key={option.label}>{option.label}{option.leads_to ? t("assistant-decisionrow.leads_to", { leads: option.leads_to }) : ""}</li>)}</ul> : null}
+        {!(detail.error != null && !review) && <p className="text-xs text-ink-2">{t("assistant-decisionrow.missing_options")}</p>}
+      </>}
       {secondOpinionOn && (
         <div data-decision-second-opinion className="flex min-w-0 flex-col gap-1.5">
           {!secondOpinionOpen ? (
@@ -190,7 +227,7 @@ export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, onCo
               <SecondOpinionPanel
                 key={secondOpinionTarget}
                 kind="decision"
-                decision={{ todo }}
+                decision={{ todo: hydrated }}
                 manager={manager}
                 onClose={() => setSecondOpinionOpenKey(null)}
               />
@@ -198,7 +235,10 @@ export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, onCo
           )}
         </div>
       )}
-      <div><Button disabled={busy} onClick={open}>{t("assistant-decisionrow.another")}</Button></div>
+      <div className="flex flex-wrap items-center gap-2">
+        {detail.error != null && !review && <Button disabled={busy} onClick={detail.retry}>{t("todos.retry")}</Button>}
+        <Button disabled={busy} onClick={open}>{t("assistant-decisionrow.another")}</Button>
+      </div>
     </>}
     {!ask && buttons && controls}
   </div><RuleSuggestionLine of={rule} /></>;
@@ -216,10 +256,19 @@ export type NeedsYouPartProps =
   /** The suggested rule of a plan card or a passed-up question, under it. */
   | { rule: RuleCard };
 
+function resolveNeedsYouPartProps(props: NeedsYouPartProps): NeedsYouPartProps {
+  if ("task" in props && reviewState(props.task) !== "user_check" && isDecision(props.task)) {
+    const { task, rowKey, hideTitle, onOpenChat, aside } = props;
+    return { decision: task, rowKey, hideTitle, onOpenChat, aside };
+  }
+  return props;
+}
+
 /** What views/assistant/Tasks loads, with the first card that draws one and not with the first screen
  *  (startup-preload's budget): a decision's row, an open acceptance ask's row, a failed start's row (#10365), or a
  *  suggested rule's line (#5802). One chunk behind one component, so the first screen names one file for all. */
-export default function NeedsYouParts(props: NeedsYouPartProps) {
+export default function NeedsYouParts(rawProps: NeedsYouPartProps) {
+  const props = resolveNeedsYouPartProps(rawProps);
   if ("decision" in props) return <><TaskDecision todo={props.decision} rowKey={props.rowKey} hideTitle={props.hideTitle} onOpenChat={props.onOpenChat} dock={props.dock} aside={props.aside} onCollapse={props.onCollapse} /><CriterionSummary todo={props.decision} /></>;
   if ("accept" in props) return (
     <div data-needs-row={props.rowKey} {...props.countsOpenAttr} className="min-w-0 rounded-control bg-field px-3 py-2.5">
