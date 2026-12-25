@@ -787,10 +787,9 @@ export function earlyCatalogBytes(dir: string, catalogs: [string, string][]): Pr
 // above the highest measured ja with cross-runner variance room: 491,610 -> 492,500 (+890). Accounting only;
 // the counting rule and every other threshold are unchanged. #18108 still owns reclamation.
 // Fork first-screen accounting on v0.26.0: always-on sidebar horizontal quota card (`UsageBars` + `usage.*` early
-// namespaces), unpinned-send anti-jump scroll FSM, Health first-screen entry, cancelled-task Progress badge filter,
-// and Core TaskSummary view/status projection add +1,041 B over v0.26.0's 492,391 B ja baseline
-// (measured en 491,443 B, ja 493,432 B, zh-Hans 492,111 B).
-export const FIRST_SCREEN_BUDGET = 493_550;
+// namespaces), unpinned-send anti-jump scroll FSM, Health first-screen entry, and cancelled-task Progress badge filter
+// add +658 B over v0.26.0's 492,391 B ja baseline (measured en 491,060 B, ja 493,049 B, zh-Hans 491,728 B).
+export const FIRST_SCREEN_BUDGET = 493_150;
 // The hash in a built file's name: the 8 characters of Rollup's [hash] (url-safe base64) between "-" and the
 // extension, as vite.config.ts names every chunk and asset ("assets/[name]-[hash].js", "[name]-[hash][extname]").
 const NAME_HASH = /-([A-Za-z0-9_-]{8})\.[^./]+$/;

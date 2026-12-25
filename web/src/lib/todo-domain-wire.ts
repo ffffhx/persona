@@ -85,53 +85,42 @@ function phaseLifecycle(summary: TaskSummary): Pick<Todo, "done_at" | "cancelled
 }
 
 /** Whether a to-do already carries an authoritative server view or Core Task phase projection. */
-export function hasProjectedTaskState(todo: Pick<Todo, "view" | "phase"> | undefined): boolean {
-  return Boolean(todo?.view || todo?.phase);
-}
+export const hasProjectedTaskState = (todo: Pick<Todo, "view" | "phase"> | undefined): boolean =>
+  Boolean(todo?.view || todo?.phase);
 
 /** Whether a to-do's projected server state explicitly says its Agent is starting right now. */
-export function isCoreStarting(todo: Pick<Todo, "done_at" | "view" | "phase" | "working"> | undefined): boolean {
-  return !todo?.done_at && (todo?.view?.reason === "starting" || (todo?.phase === "working" && todo?.working?.reason === "starting"));
-}
+export const isCoreStarting = (todo: Pick<Todo, "done_at" | "view" | "phase" | "working"> | undefined): boolean =>
+  !todo?.done_at && (todo?.view?.reason === "starting" || (todo?.phase === "working" && todo?.working?.reason === "starting"));
 
 /** Whether a Core Task summary/detail row is waiting on its supervisor's review (`working.reason === "reviewing"`). */
-export function isCoreReviewing(todo: Pick<Todo, "done_at" | "phase" | "working"> | undefined): boolean {
-  return !todo?.done_at && todo?.phase === "working" && todo?.working?.reason === "reviewing";
-}
+export const isCoreReviewing = (todo: Pick<Todo, "done_at" | "phase" | "working"> | undefined): boolean =>
+  !todo?.done_at && todo?.phase === "working" && todo?.working?.reason === "reviewing";
 
 const mkView = (phase: TodoPhase, section: TodoListSection, reason: TodoReason, since?: string): TodoSummary =>
   since ? { phase, section, reason, since, rank: 0 } : { phase, section, reason, rank: 0 };
 
 /** Synthesize the normalized `TodoSummary` view from Core Task `phase` and its sub-reasons (`working`, `idle`, `needs`, `wait`). */
 function summaryView(s: TaskSummary): TodoSummary | undefined {
-  switch (s.phase) {
-    case "working": {
-      const r = s.working?.reason;
-      return mkView("working", "working", r === "starting" ? "starting" : r === "background" ? "background" : r === "reviewing" ? "persona_working" : "agent_running", s.working?.since);
-    }
-    case "waiting":
-      return mkView("waiting", "waiting", s.wait?.kind === "usage_limit" ? "usage_limit" : "parked");
-    case "needs_you": {
-      const k = s.needs?.kind;
-      const reason: TodoReason = k === "retry" ? "failed_start" : k === "verify" || k === "signin" || k === "steps_proposed" ? k : k === "question" || k === "plan" || k === "tool" || k === "secret" || k === "form" ? "agent_asks" : "owner_decides";
-      return mkView("needs_you", "needs_you", reason, s.needs?.since);
-    }
-    case "pending_review":
-      return mkView("ready", "just_finished", "finished_unseen");
-    case "idle": {
-      const since = s.idle?.since;
-      switch (s.idle?.reason) {
-        case "queued": return mkView("todo", "todo", "queued", since);
-        case "start_failed": return mkView("todo", "todo", "failed_start", since);
-        case "computer_offline": return mkView("todo", "todo", "computer_offline", since);
-        case "finished": return mkView("ready", "just_finished", "finished_seen", since);
-        default: return mkView("todo", "todo", "rest", since);
-      }
-    }
-    case "done":
-      return mkView("done", "done", "completed", s.done_at);
-    case "cancelled":
-      return mkView("done", "done", "canceled", s.cancelled_at);
+  const p = s.phase;
+  if (p === "working") {
+    const r = s.working?.reason;
+    return mkView(p, p, r === "starting" || r === "background" ? r : r === "reviewing" ? "persona_working" : "agent_running", s.working?.since);
+  }
+  if (p === "waiting") return mkView(p, p, s.wait?.kind === "usage_limit" ? "usage_limit" : "parked");
+  if (p === "needs_you") {
+    const k = s.needs?.kind;
+    return mkView(p, p, k === "retry" ? "failed_start" : k === "verify" || k === "signin" || k === "steps_proposed" ? k : k === "question" || k === "plan" || k === "tool" || k === "secret" || k === "form" ? "agent_asks" : "owner_decides", s.needs?.since);
+  }
+  if (p === "pending_review") return mkView("needs_you", "needs_you", "verify");
+  if (p === "idle") {
+    const r = s.idle?.reason;
+    const at = s.idle?.since;
+    return r === "finished"
+      ? mkView("ready", "just_finished", "finished_seen", at)
+      : mkView("todo", "todo", r === "queued" || r === "computer_offline" ? r : r === "start_failed" ? "failed_start" : "rest", at);
+  }
+  if (p === "done" || p === "cancelled") {
+    return mkView("done", "done", p === "done" ? "completed" : "canceled", p === "done" ? s.done_at : s.cancelled_at);
   }
 }
 

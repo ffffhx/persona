@@ -394,6 +394,7 @@ export function assistantEntries(input: AssistantEntriesInput): AssistantEntries
     const quietDeliveryDecision = Boolean(todo.view?.section === "needs_you" && deliveryApproval);
     const quietOwnerDecision = quietDeliveryDecision || (!ownerActionDeferred && (
       reviewState(todo) === "user_check" ||
+      todo.phase === "pending_review" ||
       openSupervisorNeedsUser(todo) ||
       (todo.view?.section === "needs_you" && (decision || todo.view.reason === "owner_decides"))
     ));

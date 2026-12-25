@@ -100,6 +100,9 @@ describe("taskSummaryToTodo", () => {
     const decision = taskSummaryToTodo(summary({ phase: "needs_you", needs: { kind: "decision" } }));
     expect(decision.view).toEqual({ phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 });
 
+    const pendingReview = taskSummaryToTodo(summary({ phase: "pending_review" }));
+    expect(pendingReview.view).toEqual({ phase: "needs_you", section: "needs_you", reason: "verify", rank: 0 });
+
     const queued = taskSummaryToTodo(summary({ phase: "idle", idle: { reason: "queued", since: "2026-12-01T00:05:00Z" } }));
     expect(queued.view).toEqual({ phase: "todo", section: "todo", reason: "queued", since: "2026-12-01T00:05:00Z", rank: 0 });
 

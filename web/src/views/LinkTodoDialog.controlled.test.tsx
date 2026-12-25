@@ -40,11 +40,15 @@ vi.mock("../lib/todo-projects", async (importOriginal) => ({
   useTodoProjects: (...args: unknown[]) => mocks.useTodoProjects(...args),
 }));
 
-vi.mock("../lib/todos", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../lib/todos")>()),
+vi.mock("../lib/todo-create-link", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/todo-create-link")>()),
   createTodo: (...args: unknown[]) => mocks.createTodo(...args),
   linkAgentToTodo: (...args: unknown[]) => mocks.linkAgentToTodo(...args),
   linkSpaceToTodo: (...args: unknown[]) => mocks.linkSpaceToTodo(...args),
+}));
+
+vi.mock("../lib/todos", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/todos")>()),
   unlinkAgentFromTodo: (...args: unknown[]) => mocks.unlinkAgentFromTodo(...args),
   unlinkSpaceFromTodo: (...args: unknown[]) => mocks.unlinkSpaceFromTodo(...args),
 }));

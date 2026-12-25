@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import fixture from "../../../spec/fixtures/entries/cases.json";
 import { assistantEntries, decisionLaterKey, needsYouBySupervisor, taskRequestRouting, type AssistantEntriesInput, type NeedsYouItem } from "./assistant-entries";
 import { taskSummaryToTodo } from "./todo-domain-wire";
+import { hubNeedsYou, openByView, ownerNeeds } from "./todo-triage";
 import type { TaskSummary } from "../features/tasks/types";
 import { buildRowSteps } from "./assistant-overview";
 import { parkedTaskRoots } from "./parked-task-roots";
@@ -1186,5 +1187,38 @@ describe("Core TaskSummary rows in started plans (assistantEntries)", () => {
     expect(runningById.get("t_background")).toBe("working");
     expect(runningById.get("t_idle_stopped")).toBe("follow_up");
     expect(runningById.has("t_reviewing")).toBe(false);
+  });
+
+  it("preserves owner-action semantics for narrow pending_review summaries in ownerNeeds and assistantEntries", () => {
+    const verifyTodo = fromSummary("t_verify", { phase: "pending_review" });
+    const quietVerifyTodo = fromSummary("t_verify_quiet", { phase: "pending_review", quiet: true });
+    const open = openByView([verifyTodo, quietVerifyTodo]);
+
+    expect(hubNeedsYou(verifyTodo, open)).toBe(true);
+    expect(ownerNeeds([verifyTodo], undefined, now).get("t_verify")).toBe("owner_decides");
+
+    const plans = {
+      p1: {
+        id: "p1",
+        conversation: "main",
+        state: "started" as const,
+        created_at: at,
+        tasks: [
+          { title: verifyTodo.title, prompt: "work", cwd: "/repo", machine: "mac", todo_id: verifyTodo.id },
+          { title: quietVerifyTodo.title, prompt: "work", cwd: "/repo", machine: "mac", todo_id: quietVerifyTodo.id },
+        ],
+      },
+    };
+    const got = assistantEntries({
+      conversation: "main",
+      main: "main",
+      todos: [verifyTodo, quietVerifyTodo],
+      sessions: [],
+      interactions: [],
+      plans,
+      feed: [],
+      now,
+    });
+    expect(got.needsYou.map((i) => i.key)).toEqual(["task:t_verify", "task:t_verify_quiet"]);
   });
 });
