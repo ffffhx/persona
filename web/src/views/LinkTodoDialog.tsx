@@ -8,9 +8,11 @@ import { refresh, refreshTodos, setSpacesSupported, useStore } from "../lib/stor
 import { projectNames, useTodoProjects, type TodoProject } from "../lib/todo-projects";
 import {
   createTodo,
-  isLegacySpacesRouteError,
   linkAgentToTodo,
   linkSpaceToTodo,
+} from "../lib/todo-create-link";
+import {
+  isLegacySpacesRouteError,
   makeSessionLookup,
   todoStatus,
   TODO_TONE_CLASS,

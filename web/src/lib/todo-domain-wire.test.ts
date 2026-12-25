@@ -69,6 +69,55 @@ describe("taskSummaryToTodo", () => {
   it("throws on a row without an id", () => {
     expect(() => taskSummaryToTodo({} as TaskSummary)).toThrow(/id/);
   });
+
+  it("projects Core phase and sub-reasons into normalized view without losing raw fields", () => {
+    const starting = taskSummaryToTodo(summary({ phase: "working", working: { reason: "starting", since: "2026-12-01T00:01:00Z" } }));
+    expect(starting.view).toEqual({ phase: "working", section: "working", reason: "starting", since: "2026-12-01T00:01:00Z", rank: 0 });
+    expect((starting as unknown as TaskSummary).working?.reason).toBe("starting");
+
+    const running = taskSummaryToTodo(summary({ phase: "working", working: { reason: "running" } }));
+    expect(running.view).toEqual({ phase: "working", section: "working", reason: "agent_running", rank: 0 });
+
+    const background = taskSummaryToTodo(summary({ phase: "working", working: { reason: "background", since: "2026-12-01T00:02:00Z" } }));
+    expect(background.view).toEqual({ phase: "working", section: "working", reason: "background", since: "2026-12-01T00:02:00Z", rank: 0 });
+
+    const reviewing = taskSummaryToTodo(summary({ phase: "working", working: { reason: "reviewing", since: "2026-12-01T00:03:00Z" } }));
+    expect(reviewing.view).toEqual({ phase: "working", section: "working", reason: "persona_working", since: "2026-12-01T00:03:00Z", rank: 0 });
+    expect((reviewing as unknown as TaskSummary).working?.reason).toBe("reviewing");
+
+    const waiting = taskSummaryToTodo(summary({ phase: "waiting", wait: { kind: "external", reason: "CI checks" } }));
+    expect(waiting.view).toEqual({ phase: "waiting", section: "waiting", reason: "parked", rank: 0 });
+
+    const limit = taskSummaryToTodo(summary({ phase: "waiting", wait: { kind: "usage_limit" } }));
+    expect(limit.view).toEqual({ phase: "waiting", section: "waiting", reason: "usage_limit", rank: 0 });
+
+    const retry = taskSummaryToTodo(summary({ phase: "needs_you", needs: { kind: "retry", since: "2026-12-01T00:04:00Z" } }));
+    expect(retry.view).toEqual({ phase: "needs_you", section: "needs_you", reason: "failed_start", since: "2026-12-01T00:04:00Z", rank: 0 });
+
+    const question = taskSummaryToTodo(summary({ phase: "needs_you", needs: { kind: "question" } }));
+    expect(question.view).toEqual({ phase: "needs_you", section: "needs_you", reason: "agent_asks", rank: 0 });
+
+    const decision = taskSummaryToTodo(summary({ phase: "needs_you", needs: { kind: "decision" } }));
+    expect(decision.view).toEqual({ phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 });
+
+    const pendingReview = taskSummaryToTodo(summary({ phase: "pending_review" }));
+    expect(pendingReview.view).toEqual({ phase: "needs_you", section: "needs_you", reason: "verify", rank: 0 });
+
+    const queued = taskSummaryToTodo(summary({ phase: "idle", idle: { reason: "queued", since: "2026-12-01T00:05:00Z" } }));
+    expect(queued.view).toEqual({ phase: "todo", section: "todo", reason: "queued", since: "2026-12-01T00:05:00Z", rank: 0 });
+
+    const startFailed = taskSummaryToTodo(summary({ phase: "idle", idle: { reason: "start_failed" } }));
+    expect(startFailed.view).toEqual({ phase: "todo", section: "todo", reason: "failed_start", rank: 0 });
+
+    const finished = taskSummaryToTodo(summary({ phase: "idle", idle: { reason: "finished" } }));
+    expect(finished.view).toEqual({ phase: "ready", section: "just_finished", reason: "finished_seen", rank: 0 });
+
+    const offline = taskSummaryToTodo(summary({ phase: "idle", idle: { reason: "computer_offline" } }));
+    expect(offline.view).toEqual({ phase: "todo", section: "todo", reason: "computer_offline", rank: 0 });
+
+    const notStarted = taskSummaryToTodo(summary({ phase: "idle", idle: { reason: "not_started" } }));
+    expect(notStarted.view).toEqual({ phase: "todo", section: "todo", reason: "rest", rank: 0 });
+  });
 });
 
 describe("personalItemToTodo", () => {

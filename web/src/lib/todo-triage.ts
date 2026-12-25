@@ -3,6 +3,7 @@
 // never from what an agent says about itself. The rules are the SOP's table, in its order; the first that holds wins.
 
 import { acceptanceStands, decisionDismissed, latestReview, reviewState } from "./supervision";
+import { isCoreReviewing } from "./todo-domain-wire";
 import { activeDecisionLater, heldDelivery, isCancelled, isClosedForHistory, isSupersededFailedStart, normalizedPR, openAsk, openMergePRs, PR_STATUS_FRESH_MS, todoDueBy, todoStatus, waitsForOwner, type PRFacts, type SessionLookup, type Todo, type TodoStatus } from "./todos";
 export { normalizedPR, openMergePRs, PR_STATUS_FRESH_MS };
 import { TODO_LIST_SECTIONS, TODO_REASONS } from "./todo-view-wire";
@@ -187,8 +188,8 @@ export function triage(todo: Todo, lookup: SessionLookup | undefined, now: numbe
   // Live owner requests above still have an actionable home.
   if (todo.wait != null && !todo.done_at) return at("parked", todo.wait.kind === "pr_merge" ? "pr_open" : "parked");
   // rule 8's signals, read here so rule 9 yields to them: a turn or review still awaiting acceptance stays Just finished
-  const finished = status === "unread" || review === "pending_review" || (ask && !ask.outcome) || ask?.outcome === "done";
-  const acceptanceRequired = review === "pending_review" || Boolean(todo.supervision?.supervisor);
+  const finished = status === "unread" || review === "pending_review" || isCoreReviewing(todo) || (ask && !ask.outcome) || ask?.outcome === "done";
+  const acceptanceRequired = review === "pending_review" || isCoreReviewing(todo) || Boolean(todo.supervision?.supervisor);
   // a parked hold is its supervisor's reading of the latest turn: an agent session left unread does not hide its PR
   // accepted or delivered work keeps its finished semantics whatever its PR facts say (#7614, #5732)
   const settled = !concern && (acceptanceStands(todo) || todo.delivery?.state === "live");

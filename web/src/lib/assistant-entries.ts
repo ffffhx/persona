@@ -6,6 +6,7 @@ import { cardBucket, taskCardSlots, type TaskCardMetadata } from "./task-cards";
 import { decisionDismissed, linkedParkInteraction, reviewState, withoutParkInteraction } from "./supervision";
 import { isFinishedCleared } from "./finished-cleared";
 import { finishedAt, hubNeedsYou, JUST_DONE_MS, openByView, supersededFailedStarts, triage } from "./todo-triage";
+import { hasProjectedTaskState, isCoreReviewing, isCoreStarting } from "./todo-domain-wire";
 import { activeDecisionLater, activeSubtaskStatus, awaitsReview, dockAgents, heldDelivery, heldForSupervisor, isAgentTask, isCancelled, isClosedForHistory, isSupersededFailedStart, makeSessionLookup, openAsk, taskReviewDecisionAsk, todoRank, todoStatus, withInteractionLookup, type SessionLookup, type Todo, type TodoStatus } from "./todos";
 import { byTime } from "./times";
 import { homeKey } from "./folded-rows";
@@ -147,12 +148,12 @@ export function unmetPrerequisiteIds(todo: Todo, byId: ReadonlyMap<string, Todo>
 /** An untouched personal to-do can be folded once live work, projected waits and legacy dispatch signals are ruled out. */
 export function isNotStartedTask(item: RunningTask, byId: ReadonlyMap<string, Todo>, plans?: Record<string, TaskPlan>): boolean {
   const todo = byId.get(item.todo.id) ?? item.todo;
-  if (item.status !== "not_started" || item.activity || isClosedTodo(todo) || (!todo.view && isAgentTask(todo))) return false;
+  if (item.status !== "not_started" || item.activity || isClosedTodo(todo) || isCoreStarting(todo) || (!todo.view && isAgentTask(todo))) return false;
   if (todo.kind === "concern" || todo.item_type === "concern" || (todo.view && todo.view.reason !== "rest")) return false;
   if (todo.wait || todo.primary_wait || todo.result_report || todo.check || todo.supervision?.parked || reviewState(todo)) return false;
   if (todo.repo_gate || todo.pr_status || todo.other_prs?.length) return false;
   return !todo.agents?.some((agent) => !agent.released_at && !agent.dismissed_at) &&
-    !todo.active_blockers?.length && unmetPrerequisiteIds(todo, byId).length === 0 && (Boolean(todo.view) || !startInFlight(todo, plans ?? {}));
+    !todo.active_blockers?.length && unmetPrerequisiteIds(todo, byId).length === 0 && (hasProjectedTaskState(todo) || !startInFlight(todo, plans ?? {}));
 }
 
 /**
@@ -203,7 +204,7 @@ export function taskAwaitsDecision(todo: Todo): boolean {
  *  (`heldForSupervisor`). An agent at work again keeps it In progress. */
 function underReview(todo: Todo, status: TodoStatus): boolean {
   if (heldForSupervisor(todo) && (status === "follow_up" || status === "unread" || status === "not_started")) return true; // #13191
-  return !todo.done_at && reviewState(todo) === "pending_review" && awaitsReview(todo, status);
+  return !todo.done_at && (reviewState(todo) === "pending_review" || isCoreReviewing(todo)) && awaitsReview(todo, status);
 }
 
 /** The message card still waits for Send: not sent, filed, dismissed, or put off. */
@@ -393,6 +394,7 @@ export function assistantEntries(input: AssistantEntriesInput): AssistantEntries
     const quietDeliveryDecision = Boolean(todo.view?.section === "needs_you" && deliveryApproval);
     const quietOwnerDecision = quietDeliveryDecision || (!ownerActionDeferred && (
       reviewState(todo) === "user_check" ||
+      todo.phase === "pending_review" ||
       openSupervisorNeedsUser(todo) ||
       (todo.view?.section === "needs_you" && (decision || todo.view.reason === "owner_decides"))
     ));
@@ -424,10 +426,10 @@ export function assistantEntries(input: AssistantEntriesInput): AssistantEntries
     // on the PR) the PR rule below files it
     else if (underReview(todo, status)) review.push({ item: { kind: "task", key, card, todo, status, countsOpen }, rank: todoRank(todo, status), at: card.at });
     // Use the To-dos page's wait classification. Live work and owner decisions outrank a hold or an open PR.
-    else if (reviewState(todo) !== "pending_review" && !isInternalPrerequisiteHandoff(todo, byTodo) && triage(todo, lookup, now, input.restored?.get(todo.id) ?? 0, isSuperseded).section === "parked") parked.push({ item: { kind: "task", key, card, todo, status, countsOpen }, at: card.at });
-    else if (bucket === "open" || reviewState(todo) === "pending_review") {
+    else if (reviewState(todo) !== "pending_review" && !isCoreReviewing(todo) && !isInternalPrerequisiteHandoff(todo, byTodo) && triage(todo, lookup, now, input.restored?.get(todo.id) ?? 0, isSuperseded).section === "parked") parked.push({ item: { kind: "task", key, card, todo, status, countsOpen }, at: card.at });
+    else if (bucket === "open" || reviewState(todo) === "pending_review" || isCoreReviewing(todo)) {
       const activity = taskBackgroundWork(todo, lookup);
-      if (bucket === "open" && reviewState(todo) !== "pending_review" && !activity && !runsLive(todo, status, lookup)) idle.add(todo.id);
+      if (bucket === "open" && reviewState(todo) !== "pending_review" && !isCoreReviewing(todo) && !activity && !runsLive(todo, status, lookup)) idle.add(todo.id);
       open.push({ item: { kind: "task", key, card, todo, status, activity, countsOpen }, rank: todoRank(todo, status), at: card.at });
     }
     else if (bucket === "shelved") shelved.push({ item: { kind: "task", key, card, todo, status, countsOpen: false }, at: card.at });

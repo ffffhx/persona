@@ -23,7 +23,10 @@ import { href } from "../../lib/router";
 import { navigateClearedSession } from "../../lib/session-clear";
 import { handoffFrom } from "../../lib/handoff";
 import { applyCompleteSessions, getState, patchAssistant, refreshTodos, reset } from "../../lib/store";
-import { TODO_STATUS_INFO, isOverdue, todoDueText, type Todo } from "../../lib/todos";
+import { todoDueText } from "../../lib/todo-create-link";
+import { TODO_STATUS_INFO, isOverdue, type Todo } from "../../lib/todos";
+import { taskSummaryToTodo } from "../../lib/todo-domain-wire";
+import type { TaskSummary } from "../../features/tasks/types";
 import type { Session } from "../../lib/types";
 import { loadFeed, type TaskPlan } from "../../lib/feed";
 import { defaultManager } from "../../lib/manager-choice";
@@ -763,5 +766,44 @@ describe("collaboration-role pipeline upgrade (Labs)", () => {
     await clickMore();
     const labels = [...document.querySelectorAll('[role="menuitem"]')].map((row) => row.querySelector("span")?.textContent);
     expect(labels).not.toContain(t("assistant-taskpanel.start_role_pipeline"));
+  });
+});
+
+describe("Core TaskSummary header status in TaskPanel", () => {
+  const startedPlan: TaskPlan = {
+    id: "plan-1",
+    conversation: "example-conversation",
+    state: "started",
+    created_at: at,
+    tasks: [{ title: "Example task", prompt: "Work", cwd: "/example", machine: "example-computer", todo_id: "example-task" }],
+  };
+  const asSummary = (patch: Partial<TaskSummary>): Todo =>
+    taskSummaryToTodo({
+      id: "example-task",
+      manager: defaultManager(),
+      title: "Example task",
+      phase: "working",
+      updated_at: at,
+      ...patch,
+    } as TaskSummary);
+
+  it("shows Starting only for working.reason=starting and avoids Starting for running, reviewing, or idle summaries in a started plan", async () => {
+    servedPlans = { [startedPlan.id]: startedPlan };
+    await act(async () => loadFeed("example-conversation"));
+
+    await open({ kind: "task", todo: "example-task" }, asSummary({ phase: "working", working: { reason: "running" } }), []);
+    expect(host.querySelector("aside header")?.textContent).toContain(TODO_STATUS_INFO.working.label);
+    expect(host.querySelector("aside header")?.textContent).not.toContain(t("assistant-tasks.status_starting"));
+
+    await open({ kind: "task", todo: "example-task" }, asSummary({ phase: "working", working: { reason: "reviewing" } }), []);
+    expect(host.querySelector("aside header")?.textContent).toContain(t("assistant-tasks.review_pending"));
+    expect(host.querySelector("aside header")?.textContent).not.toContain(t("assistant-tasks.status_starting"));
+
+    await open({ kind: "task", todo: "example-task" }, asSummary({ phase: "idle", idle: { reason: "not_started" } }), []);
+    expect(host.querySelector("aside header")?.textContent).toContain(TODO_STATUS_INFO.not_started.label);
+    expect(host.querySelector("aside header")?.textContent).not.toContain(t("assistant-tasks.status_starting"));
+
+    await open({ kind: "task", todo: "example-task" }, asSummary({ phase: "working", working: { reason: "starting" } }), []);
+    expect(host.querySelector("aside header")?.textContent).toContain(t("assistant-tasks.status_starting"));
   });
 });

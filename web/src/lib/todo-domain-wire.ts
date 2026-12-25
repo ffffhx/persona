@@ -9,6 +9,7 @@
 // This file holds only pure, side-effect-free adapters and the capability predicate so the mapping is unit-testable
 // without a DOM or a network. Transport orchestration lives in store.ts (which owns the credential/numbering fences).
 import type { TaskSummary } from "../features/tasks/types";
+import type { TodoListSection, TodoPhase, TodoReason, TodoSummary } from "./todo-view-wire";
 import type { Todo } from "./todos";
 
 /** The hub hello feature that advertises the Core Task contract for the merged read. */
@@ -83,18 +84,59 @@ function phaseLifecycle(summary: TaskSummary): Pick<Todo, "done_at" | "cancelled
   };
 }
 
+/** Whether a to-do already carries an authoritative server view or Core Task phase projection. */
+export const hasProjectedTaskState = (todo: Pick<Todo, "view" | "phase"> | undefined): boolean =>
+  Boolean(todo?.view || todo?.phase);
+
+/** Whether a to-do's projected server state explicitly says its Agent is starting right now. */
+export const isCoreStarting = (todo: Pick<Todo, "done_at" | "view" | "phase" | "working"> | undefined): boolean =>
+  !todo?.done_at && (todo?.view?.reason === "starting" || (todo?.phase === "working" && todo?.working?.reason === "starting"));
+
+/** Whether a Core Task summary/detail row is waiting on its supervisor's review (`working.reason === "reviewing"`). */
+export const isCoreReviewing = (todo: Pick<Todo, "done_at" | "phase" | "working"> | undefined): boolean =>
+  !todo?.done_at && todo?.phase === "working" && todo?.working?.reason === "reviewing";
+
+const mkView = (phase: TodoPhase, section: TodoListSection, reason: TodoReason, since?: string): TodoSummary =>
+  since ? { phase, section, reason, since, rank: 0 } : { phase, section, reason, rank: 0 };
+
+/** Synthesize the normalized `TodoSummary` view from Core Task `phase` and its sub-reasons (`working`, `idle`, `needs`, `wait`). */
+function summaryView(s: TaskSummary): TodoSummary | undefined {
+  const p = s.phase;
+  if (p === "working") {
+    const r = s.working?.reason;
+    return mkView(p, p, r === "starting" || r === "background" ? r : r === "reviewing" ? "persona_working" : "agent_running", s.working?.since);
+  }
+  if (p === "waiting") return mkView(p, p, s.wait?.kind === "usage_limit" ? "usage_limit" : "parked");
+  if (p === "needs_you") {
+    const k = s.needs?.kind;
+    return mkView(p, p, k === "retry" ? "failed_start" : k === "verify" || k === "signin" || k === "steps_proposed" ? k : k === "question" || k === "plan" || k === "tool" || k === "secret" || k === "form" ? "agent_asks" : "owner_decides", s.needs?.since);
+  }
+  if (p === "pending_review") return mkView("needs_you", "needs_you", "verify");
+  if (p === "idle") {
+    const r = s.idle?.reason;
+    const at = s.idle?.since;
+    return r === "finished"
+      ? mkView("ready", "just_finished", "finished_seen", at)
+      : mkView("todo", "todo", r === "queued" || r === "computer_offline" ? r : r === "start_failed" ? "failed_start" : "rest", at);
+  }
+  if (p === "done" || p === "cancelled") {
+    return mkView("done", "done", p === "done" ? "completed" : "canceled", p === "done" ? s.done_at : s.cancelled_at);
+  }
+}
+
 /**
  * Adapt one narrow Core Task summary to the wide legacy `Todo` row the store/UI cache consumes. TaskSummary overlaps
  * Todo's scalar fields by wire construction (id/manager/title/clocks/due/project/priority/direction/…), so the
- * overlap is spread rather than re-listed; only the required created_at default and phase-derived closed clocks are
- * normalized. Rich projections (notes, supervision, view, agents, blockers) are absent from the list summary and are
- * filled by the existing on-demand detail/lookup reads, exactly as the `/tasks` Tasks page already does.
+ * overlap is spread rather than re-listed; required clocks, phase-derived closed clocks, and a normalized `view`
+ * derived from `phase` / `working` / `idle` / `needs` / `wait` are attached so status/tray projections do not collapse
+ * narrow rows to `not_started`. Rich projections (notes, supervision, agents, blockers) are filled on demand.
  */
 export function taskSummaryToTodo(summary: TaskSummary): Todo {
   if (!summary || typeof summary.id !== "string" || !summary.id) {
     throw new Error("taskSummaryToTodo requires a TaskSummary with an id");
   }
   const priority = summary.priority === "normal" ? "" : (summary.priority ?? undefined);
+  const view = (summary as unknown as Partial<Todo>).view ?? summaryView(summary);
   return {
     ...(summary as unknown as Todo),
     id: summary.id,
@@ -102,6 +144,7 @@ export function taskSummaryToTodo(summary: TaskSummary): Todo {
     manager: summary.manager,
     created_at: summary.created_at ?? summary.updated_at,
     updated_at: summary.updated_at,
+    ...(view ? { view } : {}),
     ...phaseLifecycle(summary),
     ...(priority !== undefined ? { priority } : {}),
   };

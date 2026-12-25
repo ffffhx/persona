@@ -7,7 +7,8 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { formatDate, t as tr } from "../i18n";
 import { markId } from "../lib/agent-kind";
-import { setSidebarUsageCollapsed, useSidebarUsageCollapsed, useSidebarUsageMode, useUsageAlertAt } from "../lib/sidebar-usage";
+import { useSidebarUsageMode, useUsageAlertAt } from "../lib/sidebar-usage";
+import { setSidebarUsageCollapsed, useSidebarUsageCollapsed } from "../lib/usage-classic";
 import {
   canonicalUsageProvider,
   classicBalanceTone,
