@@ -289,7 +289,7 @@ internal fun ChatPageReaderContent(
             navigation = {
                 ChatPageReaderNavigation(horizontalPadding, lines, contentPlans, renderStyle, list,
                     planSheet, sheetPlan, glass, agentChat, hasPendingCards, scope, timeline, timelineVersion, onFreeze,
-                    chatList, snapshot.items, newestVisibleItem, readThrough, deferCount)
+                    chatList, snapshot.items, snapshot.history, newestVisibleItem, readThrough, deferCount)
             },
         ) { listBottomInset ->
             val sendFlight = LocalChatSendFlight.current
@@ -605,6 +605,7 @@ private fun ChatPageReaderNavigation(
     onFreeze: () -> Unit,
     chatList: ChatListState,
     items: List<Item>,
+    history: String?,
     newestVisibleItem: State<Item?>,
     readThrough: Item?,
     deferCount: Boolean,
@@ -654,6 +655,6 @@ private fun ChatPageReaderNavigation(
         }
         if (showJump) ChatJumpToLatest(
             timeline, timelineVersion, items, newestVisibleItem, readThrough,
-            deferCount = deferCount, agentChat = agentChat, onClick = chatList::returnToLatest)
+            deferCount = deferCount, agentChat = agentChat, onClick = chatList::returnToLatest, history = history)
     }
 }
