@@ -196,6 +196,32 @@ describe("a stopped unfinished task with no question or decision", () => {
     expect(card.textContent).toContain("Two blockers remain; the review comment is published.");
     expect(card.querySelector("button")?.textContent).toContain("Review the archived path alias");
   });
+
+  it("shows stopped_unfinished_hint when stopped_unfinished has no detail line", () => {
+    todo = {
+      id: "todo_stopped_bare",
+      title: "Stopped task without detail",
+      created_at: at,
+      updated_at: at,
+      view: { phase: "needs_you", section: "needs_you", reason: "stopped_unfinished", rank: 0 },
+    } as unknown as Todo;
+    renderStopped(true);
+    expect(host.textContent).toContain(t("assistant-tasks.stopped_unfinished_hint"));
+  });
+
+  it("never shows stopped_unfinished_hint for an unhydrated owner_decides narrow TaskSummary row", () => {
+    todo = {
+      id: "todo_narrow_owner_decides",
+      title: "Choose rollout channel",
+      phase: "needs_you",
+      needs: { kind: "decision", since: at },
+      created_at: at,
+      updated_at: at,
+      view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", since: at, rank: 0 },
+    } as unknown as Todo;
+    renderStopped(true);
+    expect(host.textContent).not.toContain(t("assistant-tasks.stopped_unfinished_hint"));
+  });
 });
 
 const todo_held = () => "todo_held";

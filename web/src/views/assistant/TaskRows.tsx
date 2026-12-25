@@ -455,9 +455,13 @@ export function taskNowLook(todo: Todo, { status, wait, supervisorLabel }: Pick<
     : { label: todoLook(todo, status, wait).label, tone: agentRowTone(agentRowKey({ live: false, status, todo: true, starting: true }), wait) };
 }
 
-/** A decision or review the task waits on, as the row has it (a decision with options, or a review only the user can settle). */
+/** A decision or review the task waits on, as the row has it (a decision with options, a review only the user can settle,
+ *  or an unhydrated Core TaskSummary decision row awaiting detail hydration). */
 export function isDecision(todo: Todo): boolean {
-  return openAsk(todo)?.outcome === "decide" || todo.supervision?.state === "needs_user";
+  const ask = openAsk(todo);
+  if (ask?.outcome === "decide" || todo.supervision?.state === "needs_user") return true;
+  if (ask || todo.supervision?.state || todo.delivery?.unblock === "user") return false;
+  return todo.phase === "needs_you" && (todo.needs?.kind === "decision" || todo.view?.reason === "owner_decides");
 }
 
 
@@ -631,7 +635,7 @@ export function NeedsYouBody({ item: row, nested = false, step = false, calmVeri
     return (
       <>{agentCards}
         <Suspense fallback={<div data-needs-row={rowKey} {...taskOpenAttr} className="truncate rounded-control bg-field px-3 py-2.5 text-label text-ink-2">{todo.title}</div>}>
-          <NeedsYouPart key={todo.id + (item.todo.supervision?.reviews?.at(-1)?.at || todo.decision_review?.review_at || ask?.asked_at)} rowKey={rowKey} hideTitle={nested && !(step && hasOptions)} decision={item.todo} onOpenChat={onOpenChat} aside={tray} />
+          <NeedsYouPart key={todo.id + (item.todo.supervision?.reviews?.at(-1)?.at || todo.decision_review?.review_at || ask?.asked_at || todo.needs?.since)} rowKey={rowKey} hideTitle={nested && !(step && hasOptions)} decision={item.todo} onOpenChat={onOpenChat} aside={tray} />
         </Suspense>
       </>
     );
