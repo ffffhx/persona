@@ -10,7 +10,7 @@ import { setToken } from "../../lib/api";
 import { taskID, taskManagerID, type TaskSummary } from "../../lib/task-core-wire";
 import { taskSummaryToTodo } from "../../lib/todo-domain-wire";
 import { todoReadsChanged } from "../../lib/todo-read-changes";
-import { getState, reset } from "../../lib/store";
+import { getState, putTodo, reset } from "../../lib/store";
 import type { Todo, TodoAsk } from "../../lib/todos";
 import { isDecision, NeedsYouBody } from "./TaskRows";
 import NeedsYouParts from "./TaskDecision";
@@ -298,5 +298,77 @@ describe("narrow Core TaskSummary decision rows", () => {
     await vi.waitFor(() => {
       expect(host.querySelector("[data-decision-row]")).not.toBeNull();
     });
+  });
+
+  it("does not apply a stale dismissal receipt onto a narrow row that already advanced to a newer decision round", async () => {
+    const narrowA = makeNarrowDecision({ id: taskID("todo_narrow_dismiss_race") });
+    const fullA: Todo = {
+      ...narrowA,
+      origin: "main",
+      notes: "Round A notes",
+      ask: decisionAsk,
+      supervision: {
+        supervisor: "main",
+        state: "needs_user",
+        reviews: [{ at, verdict: "needs_user", reason: "Round A decision." }],
+      },
+      decision_review: { review_at: at },
+    };
+    const roundBAt = "2026-12-25T13:30:00Z";
+    const narrowB = makeNarrowDecision({
+      id: taskID("todo_narrow_dismiss_race"),
+      updated_at: roundBAt,
+      needs: { kind: "decision", since: roundBAt },
+    });
+    const dismissGate = deferredResponse();
+    putTodo(narrowA);
+
+    vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
+      const url = String(input);
+      if (url === `/api/v1/tasks/${narrowA.id}` && (!init?.method || init.method === "GET")) {
+        return Response.json({ task: fullA });
+      }
+      if (url.endsWith("/decision-dismiss") && init?.method === "POST") {
+        return dismissGate.promise;
+      }
+      if (url.includes("/tasks") || url.includes("/todos")) {
+        return Response.json({ tasks: [narrowB], todos: [narrowB] });
+      }
+      return Response.json({});
+    }));
+
+    await act(async () => {
+      root.render(
+        <NeedsYouParts
+          decision={narrowA}
+          rowKey={`task:${narrowA.id}`}
+          aside
+        />,
+      );
+    });
+    await vi.waitFor(() => {
+      expect(host.querySelector("[data-decision-row]")).not.toBeNull();
+    });
+
+    // Open the more menu and trigger Don't handle for round A.
+    const moreBtn = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("assistant-decisionrow.more")}"]`)!;
+    await act(async () => { moreBtn.click(); });
+    const dismissItem = [...document.querySelectorAll<HTMLButtonElement>("[role=menuitem]")]
+      .find((el) => el.textContent?.startsWith(t("assistant-task-actions.dismiss_draft")))!;
+    expect(dismissItem).toBeDefined();
+    act(() => { dismissItem.click(); });
+
+    // Before round A's dismiss settles, a list refresh delivers round B as a narrow TaskSummary.
+    act(() => { putTodo(narrowB); });
+
+    await act(async () => {
+      dismissGate.resolve(Response.json({ review_at: at, dismissal_id: "dismiss_round_a" }));
+      await Promise.resolve();
+    });
+
+    // Round A's dismissal must NOT be stamped onto round B's narrow row.
+    const stored = getState().todos.find((entry) => entry.id === narrowA.id);
+    expect(stored?.needs?.since).toBe(roundBAt);
+    expect(stored?.decision_review).toBeUndefined();
   });
 });

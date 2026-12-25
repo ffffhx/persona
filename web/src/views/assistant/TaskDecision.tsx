@@ -78,8 +78,10 @@ export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, onCo
   const apply = (state: Review) => {
     if (!current()) return;
     const now = getState().todos.find((t) => t.id === todo.id && (t.manager || defaultManager()) === manager);
+    const nowRound = now ? decisionRound(now) || (now.phase === "needs_you" ? now.needs?.since || "" : "") : "";
+    const sameNarrowRound = Boolean(now && !decisionRound(now) && now.phase === "needs_you" && todo.needs?.since && now.needs?.since === todo.needs.since);
     // An old write cannot hide a newer review that arrived while it was pending.
-    if (now && (!decisionRound(now) || decisionRound(now) === round)) putTodo({ ...now, decision_review: state });
+    if (now && ((nowRound && nowRound === round) || sameNarrowRound)) putTodo({ ...now, decision_review: state });
     void refreshTodos();
   };
   const write = (undo?: string) => apiTaskTwin<Review>(
