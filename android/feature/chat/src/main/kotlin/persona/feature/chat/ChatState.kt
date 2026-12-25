@@ -75,10 +75,13 @@ internal class ChatTimeline(
     private data class ControlState(
         val frozen: Boolean = false,
         val freezeToken: Long = 0L,
+        val history: String? = null,
+        val historyEpoch: Long = 0L,
         val frozenLiveId: String? = null,
         val frozenLiveSeq: Long = 0L,
         val frozenLiveTargetSeq: Long = 0L,
         val frozenLivePending: Boolean = false,
+        val frozenLiveReanchor: Boolean = false,
         val frozenItemsRef: List<Item>? = null,
         val expanded: Map<String, ExpandedFold> = emptyMap(),
     )
@@ -87,6 +90,7 @@ internal class ChatTimeline(
         val sourceItems: List<Item>,
         val frozen: Boolean,
         val freezeToken: Long,
+        val history: String?,
         val live: Boolean,
         val liveTurnId: String?,
         val open: Set<String>,
@@ -108,33 +112,129 @@ internal class ChatTimeline(
     private var nextLivePassSeq = 0L
     private val inFlightLivePassSeqs = HashSet<Long>()
     private var nextFreezeToken = 0L
+    private var nextHistoryEpoch = 0L
     @Volatile private var lastLines: LinesCache? = null
 
     /** Keeps the lines of turns that did not change since the last [lines]: a chat changes at its end. */
     private val memo = ChatLinesMemo()
 
+    private fun historyRotated(previous: String?, current: String?): Boolean =
+        previous != null && current != null && previous != current
+
+    /**
+     * Aligns timeline state with [history]. On a genuine history epoch rotation, any frozen window re-anchors
+     * cleanly to [items] without union-merging pre-rotation items, stale pre-rotation live-turn pinning is cleared,
+     * and pre-rotation fold expansions are dropped. Never acquires [memoLock].
+     */
+    internal fun syncHistory(items: List<Item>, history: String?): Boolean {
+        if (history == null) return false
+        val current = control
+        if (current.history == history) return false
+        return synchronized(stateLock) {
+            val latest = control
+            if (latest.history == history) return@synchronized false
+            if (latest.history == null) {
+                control = latest.copy(history = history)
+                if (latest.frozen) window.freeze(items, history)
+                return@synchronized false
+            }
+            val nextEpoch = ++nextHistoryEpoch
+            if (latest.frozen) {
+                window.freeze(items, history)
+                control = latest.copy(
+                    freezeToken = ++nextFreezeToken,
+                    history = history,
+                    historyEpoch = nextEpoch,
+                    frozenLiveId = null,
+                    frozenLiveSeq = 0L,
+                    frozenLiveTargetSeq = 0L,
+                    frozenLivePending = false,
+                    frozenLiveReanchor = true,
+                    frozenItemsRef = items,
+                    expanded = emptyMap(),
+                )
+            } else {
+                shownLiveId = null
+                control = latest.copy(
+                    history = history,
+                    historyEpoch = nextEpoch,
+                    expanded = emptyMap(),
+                )
+            }
+            true
+        }
+    }
+
     /** A frozen window keeps the turn that was running when it froze, even after a newer one starts. */
-    fun freeze(items: List<Item>) {
-        val _ = freezeChanged(items)
+    fun freeze(items: List<Item>, history: String? = null) {
+        val _ = freezeChanged(items, history)
     }
 
     /** Freezes only on a following -> frozen transition without contending with background [lines] or [searchItems]. */
-    internal fun freezeChanged(items: List<Item>): Boolean {
-        if (control.frozen) return false
+    internal fun freezeChanged(items: List<Item>, history: String? = null): Boolean {
+        val current = control
+        if (current.frozen && !historyRotated(current.history, history)) {
+            if (current.history == null && history != null) syncHistory(items, history)
+            return false
+        }
         synchronized(stateLock) {
-            if (control.frozen) return false
-            window.freeze(items)
-            val targetSeq = inFlightLivePassSeqs.maxOrNull() ?: 0L
-            val pending = targetSeq > shownLiveSeq
-            control = control.copy(
-                frozen = true,
-                freezeToken = ++nextFreezeToken,
-                frozenLiveId = shownLiveId,
-                frozenLiveSeq = shownLiveSeq,
-                frozenLiveTargetSeq = if (pending) targetSeq else 0L,
-                frozenLivePending = pending,
-                frozenItemsRef = items,
-            )
+            val latest = control
+            if (latest.frozen) {
+                if (!historyRotated(latest.history, history)) {
+                    if (latest.history == null && history != null) {
+                        control = latest.copy(history = history)
+                        window.freeze(items, history)
+                    }
+                    return false
+                }
+                window.freeze(items, history)
+                control = latest.copy(
+                    freezeToken = ++nextFreezeToken,
+                    history = history,
+                    historyEpoch = ++nextHistoryEpoch,
+                    frozenLiveId = null,
+                    frozenLiveSeq = 0L,
+                    frozenLiveTargetSeq = 0L,
+                    frozenLivePending = false,
+                    frozenLiveReanchor = true,
+                    frozenItemsRef = items,
+                    expanded = emptyMap(),
+                )
+                return true
+            }
+            val rotated = historyRotated(latest.history, history)
+            val effectiveHistory = history ?: latest.history
+            window.freeze(items, effectiveHistory)
+            if (rotated) {
+                shownLiveId = null
+                control = latest.copy(
+                    frozen = true,
+                    freezeToken = ++nextFreezeToken,
+                    history = effectiveHistory,
+                    historyEpoch = ++nextHistoryEpoch,
+                    frozenLiveId = null,
+                    frozenLiveSeq = 0L,
+                    frozenLiveTargetSeq = 0L,
+                    frozenLivePending = false,
+                    frozenLiveReanchor = true,
+                    frozenItemsRef = items,
+                    expanded = emptyMap(),
+                )
+            } else {
+                val targetSeq = inFlightLivePassSeqs.maxOrNull() ?: 0L
+                val pending = targetSeq > shownLiveSeq
+                control = latest.copy(
+                    frozen = true,
+                    freezeToken = ++nextFreezeToken,
+                    history = effectiveHistory,
+                    frozenLiveId = shownLiveId,
+                    frozenLiveSeq = shownLiveSeq,
+                    frozenLiveTargetSeq = if (pending) targetSeq else 0L,
+                    frozenLivePending = pending,
+                    frozenLiveReanchor = false,
+                    frozenItemsRef = items,
+                )
+            }
             return true
         }
     }
@@ -155,6 +255,7 @@ internal class ChatTimeline(
                 frozenLiveSeq = 0L,
                 frozenLiveTargetSeq = 0L,
                 frozenLivePending = false,
+                frozenLiveReanchor = false,
                 frozenItemsRef = null,
             )
             return true
@@ -163,24 +264,54 @@ internal class ChatTimeline(
 
     fun isFrozen(): Boolean = control.frozen
 
-    fun hasWithheld(items: List<Item>): Boolean = window.hasWithheld(items)
+    fun hasWithheld(items: List<Item>, history: String? = null): Boolean {
+        val _ = syncHistory(items, history)
+        return window.hasWithheld(items, history)
+    }
 
     /** Admits newly arrived items into the frozen window while staying frozen so later arrivals stay withheld. */
-    internal fun advanceChanged(items: List<Item>): Boolean {
+    internal fun advanceChanged(items: List<Item>, history: String? = null): Boolean {
         if (!control.frozen) return false
         synchronized(stateLock) {
-            if (!control.frozen) return false
-            if (!window.advance(items)) return false
-            control = control.copy(
+            val latest = control
+            if (!latest.frozen) return false
+            if (historyRotated(latest.history, history)) {
+                window.freeze(items, history)
+                control = latest.copy(
+                    freezeToken = ++nextFreezeToken,
+                    history = history,
+                    historyEpoch = ++nextHistoryEpoch,
+                    frozenLiveId = null,
+                    frozenLiveSeq = 0L,
+                    frozenLiveTargetSeq = 0L,
+                    frozenLivePending = false,
+                    frozenLiveReanchor = true,
+                    frozenItemsRef = items,
+                    expanded = emptyMap(),
+                )
+                return true
+            }
+            val effectiveHistory = history ?: latest.history
+            if (!window.advance(items, effectiveHistory)) return false
+            control = latest.copy(
                 freezeToken = ++nextFreezeToken,
+                history = effectiveHistory,
                 frozenItemsRef = items,
             )
             return true
         }
     }
 
-    fun newMessageCount(items: List<Item>, below: Item?, lastRead: Item?, defer: Boolean = false): Int =
-        window.newMessageCount(items, below, lastRead, defer)
+    fun newMessageCount(
+        items: List<Item>,
+        below: Item?,
+        lastRead: Item?,
+        defer: Boolean = false,
+        history: String? = null,
+    ): Int {
+        val _ = syncHistory(items, history)
+        return window.newMessageCount(items, below, lastRead, defer, history)
+    }
 
     fun unfold(fold: Item, items: List<Item>) {
         val anchorId = items.asSequence()
@@ -202,13 +333,15 @@ internal class ChatTimeline(
         open: Set<String>,
         emptyGuards: EmptyResponseGuards = EmptyResponseGuards(),
         collaborationRoles: Boolean = false,
+        history: String? = null,
     ): Boolean {
         val cached = lastLines ?: return false
         val state = control
+        if (historyRotated(state.history, history) || historyRotated(cached.history, history)) return false
         if (cached.expanded !== state.expanded || cached.open != open || cached.emptyGuards != emptyGuards ||
             cached.collaborationRoles != collaborationRoles) return false
         if (state.frozen) {
-            if (state.frozenLivePending) return false
+            if (state.frozenLivePending || state.frozenLiveReanchor) return false
             if (state.frozenItemsRef !== items || cached.sourceItems !== items) return false
             return cached.snapshot.liveTurnId == state.frozenLiveId
         }
@@ -219,13 +352,19 @@ internal class ChatTimeline(
      * A frozen window keeps the fold it froze with and also takes in the work the store put in its place when the fold
      * was opened: the fold's own items then come twice, and every step of the open work line counted twice.
      */
-    fun searchItems(items: List<Item>): List<Item> {
+    fun searchItems(items: List<Item>, history: String? = null): List<Item> {
+        val _ = syncHistory(items, history)
         val state = control
-        return resolveItems(items, state.frozen, state.expanded)
+        return resolveItems(items, state.frozen, state.expanded, history)
     }
 
-    private fun resolveItems(items: List<Item>, frozen: Boolean, folds: Map<String, ExpandedFold>): List<Item> {
-        val windowed = if (frozen) window.items(items) else items
+    private fun resolveItems(
+        items: List<Item>,
+        frozen: Boolean,
+        folds: Map<String, ExpandedFold>,
+        history: String? = null,
+    ): List<Item> {
+        val windowed = if (frozen) window.items(items, history) else items
         if (folds.isEmpty()) {
             // A frozen window's snapshot is already keyed uniquely by item.id.
             return if (windowed !== items) windowed else deduplicateItems(windowed)
@@ -268,16 +407,17 @@ internal class ChatTimeline(
      * Records a completed unfrozen pass under [memoLock]. Returns true when this pass is the newest completed
      * unfrozen pass (so callers do not overwrite [lastLines] with an older pass's snapshot).
      */
-    private fun finishUnfrozenUnderMemoLock(passSeq: Long, liveTurnId: String?): Boolean {
+    private fun finishUnfrozenUnderMemoLock(passSeq: Long, epochBefore: Long, liveTurnId: String?): Boolean {
         var shouldSignal = false
         var isNewest = false
         synchronized(stateLock) {
+            val current = control
+            if (current.historyEpoch != epochBefore) return false
             if (passSeq >= shownLiveSeq) {
                 shownLiveId = liveTurnId
                 shownLiveSeq = passSeq
                 isNewest = true
             }
-            val current = control
             if (current.frozen && current.frozenLivePending && passSeq <= current.frozenLiveTargetSeq) {
                 // Keep the freshest completed pass up to the freeze target, and clear pending only once the
                 // newest pass that was in flight at freeze finishes.
@@ -304,7 +444,9 @@ internal class ChatTimeline(
         open: Set<String>,
         emptyGuards: EmptyResponseGuards = EmptyResponseGuards(),
         collaborationRoles: Boolean = false,
+        history: String? = null,
     ): persona.core.domain.lines.ChatSnapshot {
+        val _ = syncHistory(items, history)
         var passSeq = 0L
         val stateBefore = synchronized(stateLock) {
             val current = control
@@ -315,7 +457,7 @@ internal class ChatTimeline(
             current
         }
         try {
-            val resolved = resolveItems(items, stateBefore.frozen, stateBefore.expanded)
+            val resolved = resolveItems(items, stateBefore.frozen, stateBefore.expanded, history)
             return memoLock.withLock {
                 if (stateBefore.frozen) {
                     while (true) {
@@ -332,7 +474,13 @@ internal class ChatTimeline(
                     }
                 }
                 val currentControl = control
-                val effectiveLiveId = if (stateBefore.frozen) {
+                val reanchorLive = stateBefore.frozen &&
+                    currentControl.frozen &&
+                    currentControl.freezeToken == stateBefore.freezeToken &&
+                    currentControl.frozenLiveReanchor
+                val effectiveLiveId = if (reanchorLive) {
+                    null
+                } else if (stateBefore.frozen) {
                     if (currentControl.frozen && currentControl.freezeToken == stateBefore.freezeToken) {
                         currentControl.frozenLiveId
                     } else {
@@ -342,10 +490,12 @@ internal class ChatTimeline(
                     null
                 }
                 val cached = lastLines
-                if (cached != null &&
+                if (!reanchorLive &&
+                    cached != null &&
                     cached.sourceItems === resolved &&
                     cached.frozen == stateBefore.frozen &&
                     (!stateBefore.frozen || cached.freezeToken == stateBefore.freezeToken) &&
+                    !historyRotated(cached.history, stateBefore.history) &&
                     (if (stateBefore.frozen) cached.liveTurnId == effectiveLiveId else cached.live == live) &&
                     cached.open == open &&
                     cached.emptyGuards == emptyGuards &&
@@ -353,13 +503,14 @@ internal class ChatTimeline(
                     cached.expanded === stateBefore.expanded
                 ) {
                     if (!stateBefore.frozen) {
-                        val _ = finishUnfrozenUnderMemoLock(passSeq, cached.snapshot.liveTurnId)
+                        val _ = finishUnfrozenUnderMemoLock(passSeq, stateBefore.historyEpoch, cached.snapshot.liveTurnId)
                     }
                     return@withLock cached.snapshot
                 }
                 beforeMemo?.invoke()
                 val baseOptions = LineOptions(liveTurnId = effectiveLiveId, openWork = open,
-                    live = !stateBefore.frozen && live, collaborationRoles = collaborationRoles)
+                    live = if (stateBefore.frozen) (reanchorLive && live) else live,
+                    collaborationRoles = collaborationRoles)
                 val options = baseOptions.withEmptyResponseGuards(emptyGuards)
                 val foldAnchors = if (stateBefore.expanded.isEmpty()) emptyMap() else buildMap(stateBefore.expanded.size) {
                     for ((foldId, entry) in stateBefore.expanded) {
@@ -376,20 +527,34 @@ internal class ChatTimeline(
                 }
                 val built = memo.lines(source, options)
                 val isNewestUnfrozen = if (!stateBefore.frozen) {
-                    finishUnfrozenUnderMemoLock(passSeq, built.liveTurnId)
+                    finishUnfrozenUnderMemoLock(passSeq, stateBefore.historyEpoch, built.liveTurnId)
                 } else {
+                    if (reanchorLive) {
+                        synchronized(stateLock) {
+                            val current = control
+                            if (current.frozen && current.freezeToken == stateBefore.freezeToken && current.frozenLiveReanchor) {
+                                control = current.copy(
+                                    frozenLiveId = built.liveTurnId,
+                                    frozenLiveReanchor = false,
+                                )
+                            }
+                        }
+                    }
                     true
                 }
                 val stateAfter = control
+                val expectedFrozenLiveId = if (reanchorLive) built.liveTurnId else effectiveLiveId
                 if (isNewestUnfrozen &&
                     stateAfter.frozen == stateBefore.frozen &&
                     stateAfter.freezeToken == stateBefore.freezeToken &&
-                    (!stateBefore.frozen || stateAfter.frozenLiveId == effectiveLiveId)
+                    stateAfter.historyEpoch == stateBefore.historyEpoch &&
+                    (!stateBefore.frozen || stateAfter.frozenLiveId == expectedFrozenLiveId)
                 ) {
                     lastLines = LinesCache(
                         sourceItems = resolved,
                         frozen = stateBefore.frozen,
                         freezeToken = stateBefore.freezeToken,
+                        history = stateAfter.history,
                         live = live,
                         liveTurnId = built.liveTurnId,
                         open = open.toSet(),

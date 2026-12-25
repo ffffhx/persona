@@ -245,20 +245,23 @@ private class ChatPageAsyncProjections(
 @Composable
 private fun rememberChatPageAsyncProjections(
     liveItems: ChatLiveItems,
+    history: String?,
     searchVisible: Boolean,
     timeline: ChatTimeline,
     timelineVersionState: MutableIntState,
 ): ChatPageAsyncProjections {
+    val currentHistory = rememberUpdatedState(history)
     val searchableItems = produceState(emptyList<Item>(), liveItems, searchVisible) {
         if (!searchVisible) return@produceState
         val searchProjection = ChatSearchProjection()
         kotlinx.coroutines.flow.combine(
             liveItems.revisions,
             snapshotFlow { timelineVersionState.intValue },
-        ) { revision, version -> revision to version }.collect { (revision, version) ->
+            snapshotFlow { currentHistory.value },
+        ) { revision, version, currentHist -> Triple(revision, version, currentHist) }.collect { (revision, version, currentHist) ->
             val items = withContext(Dispatchers.Default) {
                 searchProjection.update(revision, timeline.isFrozen(), version) {
-                    timeline.searchItems(revision.current())
+                    timeline.searchItems(revision.current(), currentHist)
                 }
             }
             if (items != null) value = items
@@ -464,7 +467,9 @@ private class ChatPageContext(
     val imageLimits: ImageLimits,
     val pageFolds: ChatPageFolds,
     val currentSnapshotItems: State<List<Item>>,
+    val currentSnapshotHistory: State<String?>,
     val currentViewItems: State<List<Item>>,
+    val currentViewHistory: State<String?>,
     val currentLive: State<Boolean>,
     val currentOpenWork: State<Set<String>>,
     val currentProjectedFrom: State<List<Item>?>,
@@ -533,12 +538,14 @@ private class ChatPageContext(
     fun freezeTimeline() {
         if (timeline.isFrozen()) return
         val frozenItems = pageReader.currentItems()
-        if (!timeline.freezeChanged(frozenItems)) return
+        val frozenHistory = currentViewHistory.value
+        if (!timeline.freezeChanged(frozenItems, frozenHistory)) return
         pageAwait.timelineVersion.intValue++
         if (currentProjectedFrom.value !== currentSnapshotItems.value ||
             !timeline.matchesLastProjection(
                 currentSnapshotItems.value, currentLive.value, currentOpenWork.value,
                 pageProjection.currentEmptyGuards.value, inputs.chrome.collaborationRolesEnabled,
+                currentSnapshotHistory.value,
             )
         ) {
             pageAwait.projectionVersion.intValue++
@@ -552,6 +559,7 @@ private class ChatPageContext(
             !timeline.matchesLastProjection(
                 currentSnapshotItems.value, currentLive.value, currentOpenWork.value,
                 pageProjection.currentEmptyGuards.value, inputs.chrome.collaborationRolesEnabled,
+                currentSnapshotHistory.value,
             )
         ) {
             pageAwait.projectionVersion.intValue++
@@ -562,7 +570,7 @@ private class ChatPageContext(
         if (!timeline.isFrozen()) return
         val viewItems = currentViewItems.value
         val live = if (viewItems === currentSnapshotItems.value) pageReader.currentItems() else viewItems
-        if (!timeline.advanceChanged(live)) return
+        if (!timeline.advanceChanged(live, currentViewHistory.value)) return
         pageAwait.timelineVersion.intValue++
         pageAwait.projectionVersion.intValue++
     }
@@ -1017,7 +1025,7 @@ private fun ChatPage(inputs: ChatPageInputs) {
         collaborationRoles = chrome.collaborationRolesEnabled,
     )
     val asyncProjections = rememberChatPageAsyncProjections(
-        liveItems, pageHeaderFold.search.visible, pageAwait.timeline, pageAwait.timelineVersion,
+        liveItems, viewSnapshot.history, pageHeaderFold.search.visible, pageAwait.timeline, pageAwait.timelineVersion,
     )
     val pageContent = rememberChatPageContent(pageLines.lines)
     val glass = PersonaTheme.style == AppStyle.Glass
@@ -1088,7 +1096,9 @@ private fun ChatPage(inputs: ChatPageInputs) {
         inputs.onResumeInTerminal, snapshot.history,
     )
     val currentSnapshotItems = rememberUpdatedState(snapshot.items)
+    val currentSnapshotHistory = rememberUpdatedState(snapshot.history)
     val currentViewItems = rememberUpdatedState(viewSnapshot.items)
+    val currentViewHistory = rememberUpdatedState(viewSnapshot.history)
     val currentLive = rememberUpdatedState(pageAwait.live)
     val currentOpenWork = rememberUpdatedState(pageHeaderFold.openWork)
     val currentProjectedFrom = rememberUpdatedState(flags.projectedFrom.value)
@@ -1223,7 +1233,8 @@ private fun ChatPage(inputs: ChatPageInputs) {
         glass = glass, agentChat = agentChat, compactAgentPhone = compactAgentPhone, compactGlassAgent = compactGlassAgent, errorLine = errorLine,
         status = status, assistantFooterStatus = assistantFooterStatus, personaName = personaName,
         readyLine = readyLine, pageRecap = pageRecap, pageReader = pageReader, imageLimits = imageLimits,
-        pageFolds = pageFolds, currentSnapshotItems = currentSnapshotItems, currentViewItems = currentViewItems, currentLive = currentLive,
+        pageFolds = pageFolds, currentSnapshotItems = currentSnapshotItems, currentSnapshotHistory = currentSnapshotHistory,
+        currentViewItems = currentViewItems, currentViewHistory = currentViewHistory, currentLive = currentLive,
         currentOpenWork = currentOpenWork, currentProjectedFrom = currentProjectedFrom, computer = computer,
         computerLine = computerLine, persistModelPick = persistModelPick, messageMenu = messageMenuState,
         forkRewind = forkRewind, pageSubagents = pageSubagents, messageActions = messageActions,
@@ -1266,10 +1277,10 @@ private fun ChatPage(inputs: ChatPageInputs) {
             virtualReplies.prepareNavigation(lineKey, reply.id)
         } else reply?.let { virtualReplies.firstKey(lineKey, it.id) } ?: lineKey
     }
-    val hasWithheldState = remember(pageAwait.timeline, pageAwait.timelineVersion, viewSnapshot.items) {
+    val hasWithheldState = remember(pageAwait.timeline, pageAwait.timelineVersion, viewSnapshot.items, viewSnapshot.history) {
         derivedStateOf {
             val _ = pageAwait.timelineVersion.intValue
-            pageAwait.timeline.hasWithheld(viewSnapshot.items)
+            pageAwait.timeline.hasWithheld(viewSnapshot.items, viewSnapshot.history)
         }
     }
     ChatPageListEffects(
@@ -2522,12 +2533,13 @@ internal fun ChatJumpToLatest(
     deferCount: Boolean,
     agentChat: Boolean,
     onClick: () -> Unit,
+    history: String? = null,
 ) {
     // A changing visible row or timeline state only invalidates this button, never the chat page.
-    val count by remember(timeline, timelineVersion, items, newestVisibleItem, readThrough, deferCount) {
+    val count by remember(timeline, timelineVersion, items, newestVisibleItem, readThrough, deferCount, history) {
         derivedStateOf {
             val _ = timelineVersion.value
-            timeline.newMessageCount(items, newestVisibleItem.value, readThrough, defer = deferCount)
+            timeline.newMessageCount(items, newestVisibleItem.value, readThrough, defer = deferCount, history = history)
         }
     }
     if (agentChat) AgentChatJumpToLatest(count, onClick)
