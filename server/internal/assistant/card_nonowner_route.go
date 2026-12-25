@@ -777,6 +777,10 @@ func (s *Service) scheduleFailureTarget(ctx context.Context, t schedule.Task) (s
 	return cfg.Main, cfg.Main != ""
 }
 
+// internalReviewerResolveTimeout bounds waiting for an internal reviewer in handNonOwnerCard, including a
+// cold-starting background supervisor whose startConversation RPC commonly takes several seconds; a var for tests.
+var internalReviewerResolveTimeout = 30 * time.Second
+
 // handNonOwnerCard gives an internal decision an accountable reviewer and durable delivery; the pending interaction
 func (s *Service) handNonOwnerCard(ix proto.Interaction) bool {
 	// Preserve the private ("Just me") permission's App-only boundary: not supervisor-readable nor another surface's alert.
@@ -799,7 +803,7 @@ func (s *Service) handNonOwnerCard(ix proto.Interaction) bool {
 		return false
 	}
 	src := s.inputCardSource(ix, false)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), internalReviewerResolveTimeout)
 	defer cancel()
 	cfg := s.settings(ctx)
 	unattended, turnErr := s.unattendedAssistantPermission(ctx, ix)

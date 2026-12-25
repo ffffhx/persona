@@ -1425,10 +1425,14 @@ func TestBareAskUserStillRefusedDuringPrivateJustMeTurn(t *testing.T) {
 	s := newTestService(t, newFakeHub())
 	s.justMeSent("server", "s-priv")
 	s.justMeStarted("server", "s-priv", true, false)
-	raw := []byte(`{"questions":[{"question":"Pick option?","options":[{"label":"A"},{"label":"B"}]}]}`)
-	_, err := s.toolAskUser(context.Background(), "server", "s-priv", raw)
+	bare := []byte(`{"questions":[{"question":"Pick option?","options":[{"label":"A"},{"label":"B"}]}]}`)
+	if _, err := s.toolAskUser(context.Background(), "server", "s-priv", bare); err == nil {
+		t.Fatal("bare ask_user during private turn must be refused")
+	}
+	explicitInternal := []byte(`{"decision_scope":"internal","questions":[{"question":"Pick option?","options":[{"label":"A"},{"label":"B"}]}]}`)
+	_, err := s.toolAskUser(context.Background(), "server", "s-priv", explicitInternal)
 	if err == nil || !strings.Contains(err.Error(), "private (Just me)") {
-		t.Fatalf("bare ask_user during private turn must be blocked by justMeNow isolation, got err=%v", err)
+		t.Fatalf("explicit internal ask_user during private turn must be blocked by justMeNow isolation, got err=%v", err)
 	}
 }
 

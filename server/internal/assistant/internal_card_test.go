@@ -145,13 +145,16 @@ func TestAskUserOwnerDecisionSources(t *testing.T) {
 	if _, err := e.s.toolAskUser(context.Background(), "server", "lead1", json.RawMessage(`{"questions":[{"question":"Please share your 1Password private key"}]}`)); err == nil {
 		t.Fatal("unclassified private-key ask_user reached a card")
 	}
+	if _, err := e.s.toolAskUser(context.Background(), "server", "lead1", json.RawMessage(`{"questions":[{"question":"Unclassified"}]}`)); err == nil {
+		t.Fatal("unclassified bare ask_user reached a card")
+	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := e.s.toolAskUser(context.Background(), "server", "lead1", json.RawMessage(`{"questions":[{"question":"Unclassified"}]}`))
+		_, err := e.s.toolAskUser(context.Background(), "server", "lead1", json.RawMessage(`{"decision_scope":"internal","questions":[{"question":"Explicit internal"}]}`))
 		done <- err
 	}()
 	var ix proto.Interaction
-	waitFor(t, "bare execution ask routes internally without owner push", func() bool {
+	waitFor(t, "explicit internal ask routes internally without owner push", func() bool {
 		qs := e.s.pendingQuestions()
 		if len(qs) != 1 {
 			return false
@@ -160,7 +163,7 @@ func TestAskUserOwnerDecisionSources(t *testing.T) {
 		return e.s.internalCard(ix)
 	})
 	if e.pushesOf(ix.ID) != 0 || !isInternalAskUser(ix) {
-		t.Fatalf("bare execution ask pushed or lost internal scope: pushes=%d toolInput=%s", e.pushesOf(ix.ID), string(ix.ToolInput))
+		t.Fatalf("explicit internal ask pushed or lost internal scope: pushes=%d toolInput=%s", e.pushesOf(ix.ID), string(ix.ToolInput))
 	}
 	if err := e.s.resolve(ix.ID, proto.Resolution{Cancel: true}); err != nil {
 		t.Fatal(err)
@@ -911,5 +914,101 @@ func TestInternalReviewerConcurrentStaleRebuildStartsOnce(t *testing.T) {
 		if r.to != want || r.home != "server" {
 			t.Fatalf("worker %d got (%q, %q), want (%q, server)", i, r.to, r.home, want)
 		}
+	}
+}
+
+func TestMainInternalAskUserSurvivesBackgroundColdStartBeyondThreeSeconds(t *testing.T) {
+	e := newRouteEnv(t, nil, true)
+	mainRow := proto.Session{SessionID: "conv1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle}
+	e.sessions("server", mainRow)
+	e.f.setSessions("server", mainRow)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	var coldStartOnce sync.Once
+	e.f.mu.Lock()
+	e.f.beforeAssistantSend = func() {
+		coldStartOnce.Do(func() {
+			timer := time.NewTimer(3300 * time.Millisecond)
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+			}
+		})
+	}
+	e.f.mu.Unlock()
+
+	args := json.RawMessage(`{"decision_scope":"internal","wait":false,"questions":[{"question":"Which verification shard?","options":[{"label":"Affected"},{"label":"All"}]}]}`)
+	if _, err := e.s.toolAskUser(ctx, "server", "conv1", args); err != nil {
+		t.Fatalf("toolAskUser failed: %v", err)
+	}
+
+	var bgID string
+	var ix proto.Interaction
+	waitFor(t, "cold-started background reviewer receives internal ask_user card", func() bool {
+		if evs := workEventsOf(e.s, "ask_internal_unavailable"); len(evs) > 0 {
+			t.Fatalf("card was prematurely dismissed during cold start: %+v", evs)
+		}
+		bgID = e.s.settings(context.Background()).BackgroundSupervisor
+		if bgID == "" || bgID == "conv1" {
+			return false
+		}
+		qs := e.s.pendingQuestions()
+		if len(qs) != 1 {
+			return false
+		}
+		ix = qs[0]
+		return hasRelayFrom(e.s, bgID, cardAskUser, "interaction_id="+ix.ID)
+	})
+	if e.pushesOf(ix.ID) != 0 {
+		t.Fatalf("internal ask_user pushed to owner %d times, want 0", e.pushesOf(ix.ID))
+	}
+	if _, err := runJSON(t, e.s, bgID, "interaction_answer", map[string]any{
+		"machine":        "server",
+		"session_id":     "conv1",
+		"interaction_id": ix.ID,
+		"answers":        map[string]string{"Which verification shard?": "Affected"},
+		"reason":         "Use affected shard",
+	}); err != nil {
+		t.Fatalf("background reviewer failed to answer card: %v", err)
+	}
+	waitFor(t, "internal question resolved after background answer", func() bool {
+		return len(e.s.pendingQuestions()) == 0
+	})
+}
+
+func TestHandNonOwnerCardFailsClosedWhenColdStartExceedsResolveTimeout(t *testing.T) {
+	oldTimeout := internalReviewerResolveTimeout
+	internalReviewerResolveTimeout = 80 * time.Millisecond
+	t.Cleanup(func() { internalReviewerResolveTimeout = oldTimeout })
+
+	e := newRouteEnv(t, nil, true)
+	mainRow := proto.Session{SessionID: "conv1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle}
+	e.sessions("server", mainRow)
+	e.f.setSessions("server", mainRow)
+
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	var blockOnce sync.Once
+	e.f.mu.Lock()
+	e.f.beforeAssistantSend = func() {
+		blockOnce.Do(func() { <-release })
+	}
+	e.f.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	args := json.RawMessage(`{"decision_scope":"internal","wait":false,"questions":[{"question":"Which verification shard?","options":[{"label":"Affected"},{"label":"All"}]}]}`)
+	if _, err := e.s.toolAskUser(ctx, "server", "conv1", args); err != nil {
+		t.Fatalf("toolAskUser failed: %v", err)
+	}
+
+	waitFor(t, "card fails closed once cold start exceeds resolve timeout", func() bool {
+		return len(workEventsOf(e.s, "ask_internal_unavailable")) == 1 && len(e.s.pendingQuestions()) == 0
+	})
+	if len(e.f.pushed()) != 0 {
+		t.Fatalf("timed-out internal ask_user pushed to owner")
 	}
 }

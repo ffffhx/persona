@@ -33,11 +33,12 @@ func wantAll(t *testing.T, err error, wants ...string) {
 // owner call lacked why_owner, and only later did the decision-brief fields surface. One Parse must report the whole
 // independent set at once so a single retry passes.
 func TestParseAggregatesTheFourCollisionChain(t *testing.T) {
-	// 1. Bare execution question defaults cleanly to internal scope without failing.
+	// 1. Bare call without decision_scope/why_owner/owner_action must be rejected rather than silently defaulted to internal.
 	a, r := parseForTest(t, `{"questions":[{"question":"Proceed?","options":[{"label":"Yes"},{"label":"No"}]}]}`)
-	if r.Len() != 0 || a.DecisionScope != "internal" {
-		t.Fatalf("bare call findings = %d (%v), scope=%q; want 0 and internal", r.Len(), r.Err(), a.DecisionScope)
+	if r.Len() != 1 || a.DecisionScope != "" {
+		t.Fatalf("bare call findings = %d (%v), scope=%q; want 1 and empty", r.Len(), r.Err(), a.DecisionScope)
 	}
+	wantAll(t, r.Err(), "say decision_scope=internal")
 
 	// 2. internal + non-redline why_owner normalizes cleanly to owner; internal + redline is still refused.
 	a, r = parseForTest(t, `{"decision_scope":"internal","why_owner":"priority","questions":[{"question":"Q?","options":[{"label":"A"}]}]}`)
@@ -193,5 +194,82 @@ func TestAggregateUnwrapPreservesLeaves(t *testing.T) {
 	}
 	if len(agg.Unwrap()) != r.Len() {
 		t.Fatalf("unwrap leaves %d != findings %d", len(agg.Unwrap()), r.Len())
+	}
+}
+
+func TestAskUserRejectsAmbiguousOrOwnerBriefWithoutOwnerReason(t *testing.T) {
+	now := time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC)
+
+	rejectCases := []struct {
+		name string
+		raw  string
+		want []string
+	}{
+		{
+			name: "bare_call_without_scope_or_owner_reason",
+			raw:  `{"questions":[{"question":"Proceed with release?","options":[{"label":"Deploy"},{"label":"Hold"}]}]}`,
+			want: []string{"decision_scope=internal", "why_owner"},
+		},
+		{
+			name: "omitted_scope_with_owner_brief_fields",
+			raw:  `{"wait":false,"prior_decision":"none","new_context":"PR merged to main","questions":[{"question":"Proceed with production release?","recommend":"Deploy now","body_format":"markdown","options":[{"label":"Deploy now"},{"label":"Wait"}]}]}`,
+			want: []string{"why_owner", "owner_action"},
+		},
+		{
+			name: "omitted_scope_with_irreversible_flag",
+			raw:  `{"deadline":"2h","reversible":false,"questions":[{"question":"Drop staging table?","recommend":"Drop","options":[{"label":"Drop"},{"label":"Keep"}]}]}`,
+			want: []string{"why_owner", "owner_action"},
+		},
+		{
+			name: "explicit_internal_with_owner_brief_fields",
+			raw:  `{"decision_scope":"internal","prior_decision":"none","new_context":"PR merged","questions":[{"question":"Deploy now?","recommend":"Deploy","options":[{"label":"Deploy"},{"label":"Hold"}]}]}`,
+			want: []string{"why_owner", "decision_scope=internal"},
+		},
+		{
+			name: "explicit_internal_with_recommend_without_deadline",
+			raw:  `{"decision_scope":"internal","questions":[{"question":"Pick release lane?","recommend":"Canary","options":[{"label":"Canary"},{"label":"Full"}]}]}`,
+			want: []string{"why_owner", "decision_scope=internal"},
+		},
+		{
+			name: "explicit_internal_with_reversible_false",
+			raw:  `{"decision_scope":"internal","reversible":false,"questions":[{"question":"Run migration?","options":[{"label":"Run"},{"label":"Skip"}]}]}`,
+			want: []string{"why_owner", "decision_scope=internal"},
+		},
+	}
+
+	for _, tc := range rejectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _, _, r := Parse(json.RawMessage(tc.raw), now)
+			wantAll(t, r.Err(), tc.want...)
+			if !strings.Contains(tc.raw, `"decision_scope":"internal"`) && a.DecisionScope == "internal" {
+				t.Fatalf("ambiguous call silently defaulted to decision_scope=internal")
+			}
+		})
+	}
+
+	allowCases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "explicit_internal_execution_question",
+			raw:  `{"decision_scope":"internal","wait":false,"questions":[{"question":"Which verification shard?","options":[{"label":"Affected"},{"label":"All"}]}]}`,
+		},
+		{
+			name: "explicit_internal_reversible_deadline",
+			raw:  `{"decision_scope":"internal","deadline":"2h","reversible":true,"questions":[{"question":"Which verification shard?","recommend":"Affected","options":[{"label":"Affected"},{"label":"All"}]}]}`,
+		},
+	}
+
+	for _, tc := range allowCases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _, _, r := Parse(json.RawMessage(tc.raw), now)
+			if err := r.Err(); err != nil {
+				t.Fatalf("legitimate internal call rejected: %v", err)
+			}
+			if a.DecisionScope != "internal" {
+				t.Fatalf("DecisionScope = %q, want internal", a.DecisionScope)
+			}
+		})
 	}
 }
