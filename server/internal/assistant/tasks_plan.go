@@ -827,7 +827,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		if policy.Redact {
 			title, body = s.redactedNotice(ctx, l, space)
 		}
-		s.push(withCard(ctx, planCardSource(step)), Notification{CardID: p.ID, Subtitle: machineName, DeviceID: here, SessionID: sessionID, Title: title, Body: body})
+		s.push(withCard(ctx, planCardSource(step)), Notification{CardID: p.ID, Subtitle: machineName, DeviceID: here, SessionID: sessionID, Title: title, Body: body, Level: cardPushLevelForSource(planCardSource(step), proto.Interaction{}), GateClass: cardpolicy.SourceGateClass(planCardSource(step))})
 		if lead != "" || s.supervisionRoleOf(ctx, sessionID).IsLeader() {
 			s.lreports.plansDue.Store(true)
 			s.directionsSoon()

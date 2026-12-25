@@ -249,3 +249,51 @@ func TestGradingLegacyReasonAdapter(t *testing.T) {
 		}
 	}
 }
+
+func TestOwnerStepPlanStartCardDefaultPushGrading(t *testing.T) {
+	now := time.Date(2026, 12, 25, 13, 7, 50, 0, time.UTC)
+	// Default push grading when hub.ln_mode / hub.push_grading are unset: enabled=true, P0 pushes, P1 held.
+	defaultCfg := Resolve(nil, nil, "")
+	if !defaultCfg.Enabled {
+		t.Fatalf("default push grading Enabled = false, want true")
+	}
+
+	// Owner-step Start card (plan_irreversible / plan_money / plan_outward) with explicit P0 + PushGateDecision
+	// must pass default push grading without being held as ln_p1_held, and must not be burst-capped.
+	p0Plan := Policy{
+		Kind:      assistantwire.NotifyPush,
+		Level:     assistantwire.LevelP0,
+		Asked:     false,
+		MainConv:  true,
+		Manager:   assistantwire.AssistantID,
+		GateClass: assistantwire.PushGateDecision,
+	}
+	evalP0 := EvaluateGradingDecision(now, defaultCfg, defaultCfg, assistantwire.Attention{}, nil, p0Plan)
+	if !evalP0.Allow || evalP0.EffectiveLevel != assistantwire.LevelP0 || evalP0.LiveReason != "" {
+		t.Fatalf("P0 owner-step plan card under default grading = %+v, want Allow=true Level=P0", evalP0)
+	}
+	if capOrd, capCard := Classify(false, false, assistantwire.NotifyPush, evalP0.EffectiveLevel, "plan_1"); capOrd || capCard {
+		t.Fatalf("P0 owner-step plan card Classify = (%v, %v), want (false, false)", capOrd, capCard)
+	}
+
+	// Contrast: omitting Level on a non-Asked NotifyPush derives P1 and gets held as ln_p1_held under default grading.
+	unleveled := p0Plan
+	unleveled.Level = ""
+	unleveled.DerivedLevel = true
+	evalUnleveled := EvaluateGradingDecision(now, defaultCfg, defaultCfg, assistantwire.Attention{}, nil, unleveled)
+	if evalUnleveled.Allow || evalUnleveled.EffectiveLevel != assistantwire.LevelP1 || evalUnleveled.LiveReason != LegacyReasonP1 {
+		t.Fatalf("unleveled non-Asked plan push = %+v, want held P1 %q", evalUnleveled, LegacyReasonP1)
+	}
+
+	// Explicit owner attention modes still govern P0 plan Start cards (immersive holds out-of-focus; quiet hushes).
+	immersive := assistantwire.Attention{Mode: assistantwire.AttentionImmersive, Until: now.Add(time.Hour)}
+	evalImmersive := EvaluateGradingDecision(now, defaultCfg, defaultCfg, immersive, nil, p0Plan)
+	if evalImmersive.Allow || !evalImmersive.AttentionHeld || evalImmersive.Reason != assistantwire.AttentionReasonImmersiveHeld {
+		t.Fatalf("P0 owner-step plan card under Immersive attention = %+v, want AttentionHeld (%q)", evalImmersive, assistantwire.AttentionReasonImmersiveHeld)
+	}
+	quiet := assistantwire.Attention{Mode: assistantwire.AttentionQuiet, Until: now.Add(time.Hour)}
+	evalQuiet := EvaluateGradingDecision(now, defaultCfg, defaultCfg, quiet, nil, p0Plan)
+	if !evalQuiet.Allow || !evalQuiet.Hush || evalQuiet.EffectiveLevel != assistantwire.LevelP0 {
+		t.Fatalf("P0 owner-step plan card under Quiet attention = %+v, want Allow=true Hush=true P0", evalQuiet)
+	}
+}
