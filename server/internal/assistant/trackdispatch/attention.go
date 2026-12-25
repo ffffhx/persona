@@ -35,7 +35,7 @@ func CappedLevel(kind, level, limit string) string {
 	return limit
 }
 
-// cardPush: n carries a card (a question or an approval, a to-do's decision), which push_cap never lowers.
+// cardPush: n carries a card (a question, an approval, a to-do's decision, or an owner-decision plan card), which push_cap never lowers.
 func CardPush(n assistantwire.Notification) bool {
-	return n.Interaction != nil || n.Todo != nil || n.Kind == assistantwire.NotifyInput || n.Kind == assistantwire.NotifyDecide
+	return n.Interaction != nil || n.Todo != nil || n.Kind == assistantwire.NotifyInput || n.Kind == assistantwire.NotifyDecide || (n.CardID != "" && n.GateClass == assistantwire.PushGateDecision)
 }

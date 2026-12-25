@@ -50,6 +50,8 @@ func TestCapPushHoldsATracksPushesToItsCap(t *testing.T) {
 		{"a decision card", assistantwire.Notification{Kind: assistantwire.NotifyDecide, SessionID: "silent-chat", Level: assistantwire.LevelP0}, assistantwire.LevelP0, nil},
 		{"an interaction", assistantwire.Notification{Kind: assistantwire.NotifyPush, SessionID: "silent-chat", Level: assistantwire.LevelP0, Interaction: &proto.Interaction{ID: "ix-1"}}, assistantwire.LevelP0, nil},
 		{"a to-do", assistantwire.Notification{Kind: assistantwire.NotifyPush, SessionID: "silent-chat", Level: assistantwire.LevelP0, Todo: &assistantwire.NotifyTodo{ID: "t1"}}, assistantwire.LevelP0, nil},
+		{"an owner-decision plan card", assistantwire.Notification{Kind: assistantwire.NotifyPush, SessionID: "silent-chat", CardID: "plan_1", Level: assistantwire.LevelP0, GateClass: assistantwire.PushGateDecision}, assistantwire.LevelP0, nil},
+		{"a non-decision card", assistantwire.Notification{Kind: assistantwire.NotifyPush, SessionID: "silent-chat", CardID: "fail_1", Level: assistantwire.LevelP0, GateClass: assistantwire.PushGateSilent}, assistantwire.LevelP2, []string{"silent-chat"}},
 	} {
 		n := c.n
 		g.CapPush(ctx, &n)
