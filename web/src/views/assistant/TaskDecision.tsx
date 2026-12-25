@@ -2,7 +2,7 @@ import { CriterionSummary } from "./CriterionSummary";
 // Task-review decisions use the existing row and draft actions, including legacy reviews without an acceptance ask.
 // Both dismissal and Later belong to the current request and are saved by its manager.
 import { openTask } from "../../lib/handoff";
-import { lazy, Suspense, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { credentialOwner, enc, errorText } from "../../lib/api";
 import { apiTaskTwin } from "../../lib/task-twin";
@@ -66,6 +66,17 @@ export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, onCo
   const admission = useRef(false);
   const [busy, setBusy] = useState(false);
   const [dismissing, setDismissing] = useState(false);
+  const roundKey = round || todo.needs?.since || "";
+  const activeRound = useRef(roundKey);
+  useEffect(() => {
+    if (activeRound.current === roundKey) return;
+    activeRound.current = roundKey;
+    admission.current = false;
+    setBusy(false);
+    setDismissing(false);
+    setRefused(undefined);
+    setBlockedDeclinedRound(null);
+  }, [roundKey]);
   const secondOpinionTarget = `${todo.id}:${round}`;
   const [secondOpinionOpenKey, setSecondOpinionOpenKey] = useState<string | null>(null);
   const secondOpinionOpen = secondOpinionOpenKey === secondOpinionTarget;

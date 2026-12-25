@@ -371,4 +371,95 @@ describe("narrow Core TaskSummary decision rows", () => {
     expect(stored?.needs?.since).toBe(roundBAt);
     expect(stored?.decision_review).toBeUndefined();
   });
+
+  it("resets answer admission and busy state when a narrow decision row advances directly from round A to round B", async () => {
+    const id = taskID("todo_narrow_next_round");
+    const narrowA = makeNarrowDecision({ id });
+    const fullA: Todo = {
+      ...narrowA,
+      origin: "main",
+      notes: "Round A",
+      ask: decisionAsk,
+      supervision: {
+        supervisor: "main",
+        state: "needs_user",
+        reviews: [{ at, verdict: "needs_user", reason: "Round A decision." }],
+      },
+      decision_review: { review_at: at },
+    };
+    const roundBAt = "2026-12-25T14:00:00Z";
+    const narrowB = makeNarrowDecision({
+      id,
+      updated_at: roundBAt,
+      needs: { kind: "decision", since: roundBAt },
+    });
+    const fullB: Todo = {
+      ...narrowB,
+      origin: "main",
+      notes: "Round B",
+      ask: {
+        ...decisionAsk,
+        asked_at: roundBAt,
+        verdict: "Round B rollout question",
+        options: [
+          { label: "Approve B", leads_to: "Proceeds with B" },
+          { label: "Defer B", leads_to: "Waits for later" },
+        ],
+      },
+      supervision: {
+        supervisor: "main",
+        state: "needs_user",
+        reviews: [{ at: roundBAt, verdict: "needs_user", reason: "Round B decision." }],
+      },
+      decision_review: { review_at: roundBAt },
+    };
+    let currentDetail = fullA;
+    const acceptPosts: unknown[] = [];
+
+    vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
+      const url = String(input);
+      if (url === `/api/v1/tasks/${id}` && (!init?.method || init.method === "GET")) {
+        return Response.json({ task: currentDetail });
+      }
+      if (url.endsWith("/accept") && init?.method === "POST") {
+        acceptPosts.push(JSON.parse(String(init.body)));
+        return Response.json({ ok: true });
+      }
+      return Response.json({});
+    }));
+
+    // Mount via NeedsYouParts directly (same TaskDecision instance stays mounted across rounds).
+    await act(async () => {
+      root.render(<NeedsYouParts decision={narrowA} rowKey={`task:${id}`} aside />);
+    });
+    await vi.waitFor(() => {
+      expect(host.querySelector("[data-decision-row]")).not.toBeNull();
+    });
+
+    // Answer round A.
+    const optionA = host.querySelector<HTMLElement>("[data-decision-option]")!.closest("button")!;
+    await act(async () => { optionA.click(); });
+    expect(acceptPosts).toEqual([{ asked_at: at, option: "Canary 10%" }]);
+
+    // Next refresh delivers round B directly without an intermediate working state.
+    currentDetail = fullB;
+    await act(async () => {
+      todoReadsChanged();
+      root.render(<NeedsYouParts decision={narrowB} rowKey={`task:${id}`} aside />);
+      await Promise.resolve();
+    });
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("Approve B");
+    });
+
+    // Round B must be answerable (busy and admission.current were reset).
+    const optionB = host.querySelector<HTMLElement>("[data-decision-option]")!.closest("button")!;
+    expect(optionB.disabled).toBe(false);
+    await act(async () => { optionB.click(); });
+    expect(acceptPosts).toEqual([
+      { asked_at: at, option: "Canary 10%" },
+      { asked_at: roundBAt, option: "Approve B" },
+    ]);
+  });
 });
