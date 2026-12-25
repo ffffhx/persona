@@ -683,4 +683,87 @@ class ChatStateTest {
             assertEquals("id=$id", expected, itemBlockPart(id))
         }
     }
+
+    @Test fun frozenTimelineReanchorsCleanlyOnHistoryEpochRotationWithoutDuplicateBubblesOrStaleLiveSpinner() {
+        val timeline = ChatTimeline()
+        val oldUser = Item("old-u#0", 10, role = "user", kind = "text", text = "Run diagnostics")
+        val oldThought = Item("old-t#0", 11, role = "assistant", kind = "thinking", text = "Checking logs")
+        val oldCall = Item("old-c#0", 12, role = "assistant", kind = "tool_use", toolUseId = "old-tool", toolName = "Read")
+        val oldResult = Item("old-r#0", 13, role = "user", kind = "tool_result", toolUseId = "old-tool", text = "ok")
+        val epoch1 = listOf(oldUser, oldThought, oldCall, oldResult)
+
+        // Initial unfrozen pass on epoch-1 sets shownLiveId to oldUser's turn.
+        val liveEpoch1 = timeline.lines(epoch1, live = true, open = emptySet(), history = "h1")
+        assertTrue(liveEpoch1.lines.filterIsInstance<ChatLine.Work>().single().live)
+
+        // Freeze on epoch-1 (e.g., user scrolled up while turn was running).
+        assertTrue(timeline.freezeChanged(epoch1, history = "h1"))
+
+        // Same-epoch freeze still withholds newer replies and preserves the running turn.
+        val sameEpochLater = epoch1 + Item("old-a#0", 14, role = "assistant", kind = "text", text = "Same-epoch reply")
+        val frozenSameEpoch = timeline.lines(sameEpochLater, live = false, open = emptySet(), history = "h1")
+        assertFalse(frozenSameEpoch.lines.any { it.holds("old-a#0") })
+        assertTrue(frozenSameEpoch.lines.filterIsInstance<ChatLine.Work>().single().live)
+        assertTrue(timeline.hasWithheld(sameEpochLater, history = "h1"))
+
+        // History rotates to epoch-2 (projected-handoff-divergence): every item gets a rotated ID at the same seqs.
+        val newUser = Item("new-u#0", 10, role = "user", kind = "text", text = "Run diagnostics")
+        val newThought = Item("new-t#0", 11, role = "assistant", kind = "thinking", text = "Checking logs")
+        val newCall = Item("new-c#0", 12, role = "assistant", kind = "tool_use", toolUseId = "new-tool", toolName = "Read")
+        val newResult = Item("new-r#0", 13, role = "user", kind = "tool_result", toolUseId = "new-tool", text = "ok")
+        val newReply = Item("new-a#0", 14, role = "assistant", kind = "text", text = "Diagnostics complete")
+        val epoch2 = listOf(newUser, newThought, newCall, newResult, newReply)
+
+        val afterRotation = timeline.lines(epoch2, live = false, open = emptySet(), history = "h2")
+        val userRows = afterRotation.lines.filterIsInstance<ChatLine.Row>().filter { it.row.item?.item?.role == "user" }
+        assertEquals("must not duplicate user bubble across history epochs", listOf("new-u#0"), userRows.map { it.row.id })
+        assertFalse("must drop pre-rotation items", afterRotation.lines.any { it.holds("old-u#0") })
+        assertTrue("must show post-rotation reply", afterRotation.lines.any { it.holds("new-a#0") })
+        assertTrue("must not emit phantom empty-response notice", afterRotation.lines.none { it is ChatLine.EmptyResponse })
+
+        val workLines = afterRotation.lines.filterIsInstance<ChatLine.Work>()
+        assertEquals("must have a single work group, not doubled", 1, workLines.size)
+        assertFalse("stale pre-rotation live spinner must be cleared", workLines.single().live)
+        assertEquals("tool/thought steps must not be doubled", 2, workLines.single().steps.size)
+        assertEquals(epoch2.map { it.id }, timeline.searchItems(epoch2, history = "h2").map { it.id })
+
+        // Timeline stays frozen in epoch-2 so subsequent epoch-2 arrivals are withheld.
+        assertTrue(timeline.isFrozen())
+        val epoch2Next = epoch2 + Item("new-a2#0", 15, role = "assistant", kind = "text", text = "Later update")
+        assertTrue(timeline.hasWithheld(epoch2Next, history = "h2"))
+        assertEquals(1, timeline.newMessageCount(epoch2Next, below = null, lastRead = null, history = "h2"))
+        val stillFrozen = timeline.lines(epoch2Next, live = false, open = emptySet(), history = "h2")
+        assertFalse(stillFrozen.lines.any { it.holds("new-a2#0") })
+
+        // Following reveals the withheld epoch-2 item.
+        assertTrue(timeline.followChanged())
+        val followed = timeline.lines(epoch2Next, live = false, open = emptySet(), history = "h2")
+        assertTrue(followed.lines.any { it.holds("new-a2#0") })
+    }
+
+    @Test fun frozenTimelineRotationDuringLiveTurnReanchorsLiveTurnAndDropsStaleFolds() {
+        val timeline = ChatTimeline()
+        val oldUser = Item("old-u#0", 1, role = "user", kind = "text", text = "Investigate")
+        val oldFold = Item("old-fold#0", 2, role = "assistant", kind = "fold",
+            fold = Fold(items = 2, tools = 1, throughSeq = 3, throughId = "old-r#0"))
+        val epoch1 = listOf(oldUser, oldFold)
+        timeline.lines(epoch1, live = true, open = emptySet(), history = "h1")
+        timeline.freeze(epoch1, history = "h1")
+        timeline.unfold(oldFold, listOf(
+            Item("old-c#0", 2, role = "assistant", kind = "tool_use", toolUseId = "t1", toolName = "Read"),
+            Item("old-r#0", 3, role = "user", kind = "tool_result", toolUseId = "t1", text = "ok"),
+        ))
+
+        // Rotate while a new live turn is still running (no assistant text yet).
+        val newUser = Item("new-u#0", 1, role = "user", kind = "text", text = "Investigate")
+        val newThought = Item("new-t#0", 2, role = "assistant", kind = "thinking", text = "Still working")
+        val epoch2Live = listOf(newUser, newThought)
+
+        val projected = timeline.lines(epoch2Live, live = true, open = emptySet(), history = "h2")
+        assertEquals(listOf("new-u#0"), projected.lines.filterIsInstance<ChatLine.Row>().map { it.row.id })
+        assertTrue("re-anchored live turn must remain live without empty-response notice",
+            projected.lines.filterIsInstance<ChatLine.Work>().single().live)
+        assertTrue(projected.lines.none { it is ChatLine.EmptyResponse })
+        assertFalse("pre-rotation unfolded items must not leak", timeline.searchItems(epoch2Live, history = "h2").any { it.id.startsWith("old-") })
+    }
 }

@@ -363,4 +363,45 @@ class ChatListTest {
         assertFalse("worker thread did not finish", worker.isAlive)
         assertNull(workerError.get())
     }
+
+    @Test fun frozenWindowReanchorsOnHistoryEpochRotationWithoutUnionMergingOldIds() {
+        val window = ChatListWindow<Message>({ it.id }, compareBy { it.seq }, { it.incoming })
+        val old1 = Message("old-1", 10, text = "first")
+        val old2 = Message("old-2", 20, text = "second")
+        window.freeze(listOf(old1, old2), history = "epoch-1")
+        assertTrue(window.isFrozen)
+
+        // Within the same history epoch, unpinned freeze still withholds newer items and admits older pages/holes.
+        val sameEpochOlder = Message("old-0", 5, text = "older")
+        val sameEpochNewer = Message("old-3", 30, text = "newer")
+        val sameEpochLive = listOf(sameEpochOlder, old1, old2, sameEpochNewer)
+        assertEquals(listOf(sameEpochOlder, old1, old2), window.items(sameEpochLive, history = "epoch-1"))
+        assertTrue(window.hasWithheld(sameEpochLive, history = "epoch-1"))
+        assertEquals(1, window.newMessageCount(sameEpochLive, history = "epoch-1"))
+
+        // History epoch rotates with new item IDs at overlapping seq values (<= old boundary 20).
+        val rot1 = Message("rot-1", 10, text = "first")
+        val rot2 = Message("rot-2", 20, text = "second")
+        val rot3 = Message("rot-3", 25, text = "reply")
+        val rotatedLive = listOf(rot1, rot2, rot3)
+
+        val resolved = window.items(rotatedLive, history = "epoch-2")
+        assertEquals("must replace frozen items on history rotation, never union-merge old IDs", rotatedLive, resolved)
+        assertTrue("window stays frozen after epoch re-anchor", window.isFrozen)
+        assertFalse(window.hasWithheld(rotatedLive, history = "epoch-2"))
+        assertEquals(0, window.newMessageCount(rotatedLive, history = "epoch-2"))
+
+        // Subsequent arrivals in the new epoch remain withheld until advance/follow.
+        val rot4 = Message("rot-4", 30, text = "post-rotation arrival")
+        val postRotationLive = rotatedLive + rot4
+        assertEquals(rotatedLive, window.items(postRotationLive, history = "epoch-2"))
+        assertTrue(window.hasWithheld(postRotationLive, history = "epoch-2"))
+        assertEquals(1, window.newMessageCount(postRotationLive, history = "epoch-2"))
+
+        // advance() preserves the new epoch and rejects union-merging if epoch-3 later arrives.
+        assertTrue(window.advance(postRotationLive, history = "epoch-2"))
+        assertEquals(postRotationLive, window.items(postRotationLive, history = "epoch-2"))
+        val epoch3 = listOf(Message("e3-1", 10, text = "third epoch"))
+        assertEquals(epoch3, window.items(epoch3, history = "epoch-3"))
+    }
 }

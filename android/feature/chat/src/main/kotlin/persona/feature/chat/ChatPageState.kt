@@ -1328,6 +1328,7 @@ internal fun rememberChatPageProjection(
     collaborationRoles: Boolean = false,
 ): ChatPageProjection {
     val items = snapshot.items
+    val history = snapshot.history
     val emptyGuards = emptyResponseGuards(
         session = session,
         sessionKey = key,
@@ -1345,9 +1346,9 @@ internal fun rememberChatPageProjection(
     val olderBoundaryKnown = snapshot.olderBoundaryKnown
     val loading = snapshot.loading
     val projected by produceState(ProjectedTimeline(),
-        items, hasOlder, olderBoundaryKnown, loading, live, openWork, emptyGuards, projectionVersion, collaborationRoles) {
+        items, history, hasOlder, olderBoundaryKnown, loading, live, openWork, emptyGuards, projectionVersion, collaborationRoles) {
         val lines = withContext(Dispatchers.Default) {
-            timeline.lines(items, live, openWork.toSet(), emptyGuards, collaborationRoles)
+            timeline.lines(items, live, openWork.toSet(), emptyGuards, collaborationRoles, history)
         }
         value = ProjectedTimeline(lines, items, hasOlder, olderBoundaryKnown, loading)
         projectedFrom.value = items

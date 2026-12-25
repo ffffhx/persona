@@ -204,7 +204,7 @@ class ChatAntiJumpGateTest {
                 }
             }
         }
-        val tailMarker = harness.transcript.value.items.last().text.orEmpty().take(18)
+        val tailMarker = harness.transcript.value.items.last { it.kind == "text" }.text.orEmpty().take(18)
         rule.waitUntil(15_000) {
             rule.onAllNodesWithText(tailMarker, substring = true).fetchSemanticsNodes().isNotEmpty()
         }
@@ -630,5 +630,94 @@ class ChatAntiJumpGateTest {
         settle()
         assertAnchorStationary("after streaming delta following consecutive sends", anchorMarker, baselineTop)
         assertTrue("JumpToLatest must remain visible after consecutive sends", jumpCount() > 0)
+    }
+
+    @Test fun scenarioG_frozenWindowHistoryEpochRotationNeverDuplicatesBubbles() {
+        val epoch1Items = makeHistory(1, 24) + listOf(
+            Item("old-u-25", 25, role = "user", kind = "text", text = "Rotated turn prompt marker", ts = "2026-12-22T00:25:00Z"),
+            Item("old-t-26", 26, role = "assistant", kind = "thinking", text = "Inspecting workspace", ts = "2026-12-22T00:25:01Z"),
+            Item("old-c-27", 27, role = "assistant", kind = "tool_use", toolUseId = "old-tool-1", toolName = "Read", ts = "2026-12-22T00:25:02Z"),
+            Item("old-r-28", 28, role = "user", kind = "tool_result", toolUseId = "old-tool-1", text = "ok", ts = "2026-12-22T00:25:03Z"),
+        )
+        val harness = Harness(assistantKey, ChatRenderStyle.Assistant, epoch1Items, initialState = "working")
+        harness.transcript.value = harness.transcript.value.copy(history = "epoch-1")
+        mount(harness)
+
+        // Scroll up into history to freeze the chat timeline window on epoch-1.
+        chatListNode().performTouchInput {
+            swipeDown(startY = top + height * 0.25f, endY = bottom - height * 0.15f, durationMillis = 300)
+        }
+        settle()
+        jumpNode().assertIsDisplayed()
+
+        val (visibleMarker, _) = pickVisibleAnchor(1, 24)
+        assertEquals(
+            "expected exactly one instance of visible bubble before rotation",
+            1,
+            rule.onAllNodesWithText(visibleMarker, substring = true).fetchSemanticsNodes().size,
+        )
+
+        // Rotate history epoch (e.g. projected-handoff-divergence): every item gets a new ID while keeping seq.
+        val epoch2Items = (1..24).map { seq ->
+            Item(
+                id = "rot-hist-$seq",
+                seq = seq,
+                role = if (seq % 2 == 1) "user" else "assistant",
+                kind = "text",
+                text = "History turn #$seq: realistic message body keeping the conversation tall enough to measure pixel drift accurately.",
+                ts = "2026-12-22T00:%02d:%02dZ".format((seq / 2) % 60, (seq % 2) * 30),
+            )
+        } + listOf(
+            Item("rot-u-25", 25, role = "user", kind = "text", text = "Rotated turn prompt marker", ts = "2026-12-22T00:25:00Z"),
+            Item("rot-t-26", 26, role = "assistant", kind = "thinking", text = "Inspecting workspace", ts = "2026-12-22T00:25:01Z"),
+            Item("rot-c-27", 27, role = "assistant", kind = "tool_use", toolUseId = "rot-tool-1", toolName = "Read", ts = "2026-12-22T00:25:02Z"),
+            Item("rot-r-28", 28, role = "user", kind = "tool_result", toolUseId = "rot-tool-1", text = "ok", ts = "2026-12-22T00:25:03Z"),
+            Item("rot-a-29", 29, role = "assistant", kind = "text", text = "Rotated final reply", ts = "2026-12-22T00:25:10Z"),
+        )
+        rule.runOnIdle {
+            harness.sessionsFlow.value = harness.sessionsFlow.value.map { it.copy(status = "idle", state = "idle") }
+            harness.transcript.value = harness.transcript.value.copy(
+                history = "epoch-2",
+                items = epoch2Items,
+            )
+        }
+        settle()
+
+        // Must never union-merge pre-rotation and post-rotation items into duplicate bubbles.
+        assertEquals(
+            "history epoch rotation while frozen must not duplicate visible bubble '$visibleMarker'",
+            1,
+            rule.onAllNodesWithText(visibleMarker, substring = true).fetchSemanticsNodes().size,
+        )
+        assertTrue("JumpToLatest remains visible while unpinned after rotation", jumpCount() > 0)
+
+        // New arrivals after rotation in epoch-2 must still be withheld while unpinned, and JumpToLatest reveals them.
+        val afterRotationReply = Item(
+            "rot-a-30", 30, role = "assistant", kind = "text",
+            text = "Post-rotation withheld reply marker", ts = "2026-12-22T00:26:00Z",
+        )
+        rule.runOnIdle {
+            harness.transcript.value = harness.transcript.value.copy(
+                history = "epoch-2",
+                items = epoch2Items + afterRotationReply,
+            )
+        }
+        settle()
+        assertEquals(
+            "post-rotation arrival must remain withheld while unpinned",
+            0,
+            rule.onAllNodesWithText("Post-rotation withheld reply marker", substring = true).fetchSemanticsNodes().size,
+        )
+
+        jumpNode().performClick()
+        settle()
+        rule.waitUntil(10_000) {
+            rule.onAllNodesWithText("Post-rotation withheld reply marker", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(
+            "rotated turn prompt must appear exactly once at bottom too",
+            1,
+            rule.onAllNodesWithText("Rotated turn prompt marker", substring = true).fetchSemanticsNodes().size,
+        )
     }
 }

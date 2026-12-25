@@ -16,6 +16,7 @@ class ChatListWindow<T>(
 
     private class FrozenState<T>(
         private val initial: List<T>,
+        @Volatile var history: String? = null,
         private val explicitBoundary: T? = null,
     ) {
         private val mergeLock = Any()
@@ -153,11 +154,49 @@ class ChatListWindow<T>(
 
     val isFrozen: Boolean get() = frozenState != null
 
-    fun freeze(items: List<T>) {
-        if (frozenState != null) return
+    private fun historyRotated(previous: String?, current: String?): Boolean =
+        previous != null && current != null && previous != current
+
+    /**
+     * Returns the active frozen state aligned to [history]. If [history] belongs to a new epoch, the frozen
+     * window re-anchors directly to [live] without union-merging pre-rotation items. Never acquires merge locks.
+     */
+    private fun syncFrozen(live: List<T>, history: String?): FrozenState<T>? {
+        val current = frozenState ?: return null
+        if (history == null) return current
+        val currentHistory = current.history
+        if (currentHistory == history) return current
+        if (currentHistory == null) {
+            current.history = history
+            return current
+        }
+        return synchronized(stateLock) {
+            val latest = frozenState ?: return@synchronized null
+            val latestHistory = latest.history
+            when {
+                latestHistory == history -> latest
+                latestHistory == null -> {
+                    latest.history = history
+                    latest
+                }
+                else -> FrozenState(live.toList(), history = history).also { frozenState = it }
+            }
+        }
+    }
+
+    fun freeze(items: List<T>, history: String? = null) {
+        val current = frozenState
+        if (current != null && !historyRotated(current.history, history)) {
+            if (current.history == null && history != null) current.history = history
+            return
+        }
         synchronized(stateLock) {
-            if (frozenState != null) return
-            frozenState = FrozenState(items.toList())
+            val latest = frozenState
+            if (latest != null && !historyRotated(latest.history, history)) {
+                if (latest.history == null && history != null) latest.history = history
+                return
+            }
+            frozenState = FrozenState(items.toList(), history = history)
         }
     }
 
@@ -169,8 +208,8 @@ class ChatListWindow<T>(
     }
 
     /** Whether [live] currently holds items newer than the frozen boundary. Never blocks on background [items]. */
-    fun hasWithheld(live: List<T>): Boolean {
-        val current = frozenState ?: return false
+    fun hasWithheld(live: List<T>, history: String? = null): Boolean {
+        val current = syncFrozen(live, history) ?: return false
         return current.hasWithheld(live, order)
     }
 
@@ -178,10 +217,17 @@ class ChatListWindow<T>(
      * Admit items in [live] past the current frozen boundary while keeping the window frozen so subsequent
      * arrivals stay withheld. Returns true if the boundary moved. Never blocks on background [items].
      */
-    fun advance(live: List<T>): Boolean {
+    fun advance(live: List<T>, history: String? = null): Boolean {
         if (frozenState == null || live.isEmpty()) return false
         synchronized(stateLock) {
             val current = frozenState ?: return false
+            if (historyRotated(current.history, history)) {
+                frozenState = FrozenState(live.toList(), history = history)
+                return true
+            }
+            if (current.history == null && history != null) {
+                current.history = history
+            }
             if (!current.hasWithheld(live, order)) return false
             val liveMax = live.maxWithOrNull(order) ?: return false
             val existing = current.currentItems()
@@ -192,14 +238,14 @@ class ChatListWindow<T>(
             for (item in live) {
                 merged.putIfAbsent(id(item), item)
             }
-            frozenState = FrozenState(merged.values.toList(), explicitBoundary = liveMax)
+            frozenState = FrozenState(merged.values.toList(), history = history ?: current.history, explicitBoundary = liveMax)
             return true
         }
     }
 
     /** Preserve frozen values while admitting older pages and holes anywhere before the boundary. */
-    fun items(live: List<T>): List<T> {
-        val current = frozenState ?: return live
+    fun items(live: List<T>, history: String? = null): List<T> {
+        val current = syncFrozen(live, history) ?: return live
         return current.items(live, id, order)
     }
 
@@ -208,8 +254,14 @@ class ChatListWindow<T>(
      * keep the last count: streaming deltas must not rescan the transcript on the main thread. The next settled call,
      * or [follow], restores the exact count under the original rule.
      */
-    fun newMessageCount(live: List<T>, below: T? = null, lastRead: T? = null, defer: Boolean = false): Int {
-        val current = frozenState ?: return 0
+    fun newMessageCount(
+        live: List<T>,
+        below: T? = null,
+        lastRead: T? = null,
+        defer: Boolean = false,
+        history: String? = null,
+    ): Int {
+        val current = syncFrozen(live, history) ?: return 0
         return current.newMessageCount(live, below, lastRead, defer, id, order, countsAsUnread)
     }
 }
