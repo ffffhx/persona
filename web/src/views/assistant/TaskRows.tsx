@@ -419,9 +419,13 @@ export function taskStateLook(todo: Todo, status: TodoStatus, lookup: SessionLoo
     : { label: todoLook(todo, status, wait).label, tone: agentRowTone(agentRowKey({ live: false, status, todo: true, starting: true }), wait) };
 }
 
-/** A decision or review the task waits on, as the row has it (a decision with options, or a review only the user can settle). */
+/** A decision or review the task waits on, as the row has it (a decision with options, a review only the user can settle,
+ *  or an unhydrated Core TaskSummary decision row awaiting detail hydration). */
 export function isDecision(todo: Todo): boolean {
-  return openAsk(todo)?.outcome === "decide" || todo.supervision?.state === "needs_user";
+  const ask = openAsk(todo);
+  if (ask?.outcome === "decide" || todo.supervision?.state === "needs_user") return true;
+  if (ask || todo.supervision?.state || todo.delivery?.unblock === "user") return false;
+  return todo.phase === "needs_you" && (todo.needs?.kind === "decision" || todo.view?.reason === "owner_decides");
 }
 
 

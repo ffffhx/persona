@@ -22,6 +22,7 @@ import { DecisionRow } from "./DecisionRow";
 import { ExpiredQuestion } from "./ExpiredQuestion";
 import WaitingTaskRow from "./WaitingTaskRow";
 import { FailedTaskRow } from "./FailedTaskRow";
+import { isDecision } from "./TaskRows";
 import RuleSuggestionLine from "./RuleSuggestionLine";
 import type { RuleCard } from "../../lib/rule-suggestion";
 import { useAskAboutDecision, useAskAboutDirection } from "./AskAboutDecision";
@@ -35,10 +36,12 @@ type Review = NonNullable<Todo["decision_review"]>;
 const SecondOpinionPanel = lazy(() => import("./SecondOpinionPanel"));
 
 export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, onCollapse, dock = false, aside = false }: { todo: Todo; rowKey?: string; hideTitle?: boolean; onOpenChat?: () => void; onCollapse?: () => void; /** Over the composer (#23243). */ dock?: boolean; /** Offer the Needs you actions, including Later and Don't handle (#24222, as on iOS). */ aside?: boolean }) {
-  const ask = openAsk(todo);
-  const detail = useTodoDetail(ask ? undefined : todo.id, todo.manager);
-  const review = latestReview(todoWithDetail(todo, detail).supervision);
-  const round = decisionRound(todo);
+  const listedAsk = openAsk(todo);
+  const detail = useTodoDetail(listedAsk ? undefined : todo.id, todo.manager);
+  const hydrated = todoWithDetail(todo, detail);
+  const ask = openAsk(hydrated);
+  const review = latestReview(hydrated.supervision);
+  const round = decisionRound(hydrated);
   const [refused, setRefused] = useState<{ round: string; choice: string }>();
   const [blockedDeclinedRound, setBlockedDeclinedRound] = useState<string | null>(null);
   const kept = blockedChoice(ask) || (ask && refused?.round === ask.asked_at ? refused.choice : "");
@@ -58,7 +61,7 @@ export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, onCo
     if (!current()) return;
     const now = getState().todos.find((t) => t.id === todo.id && (t.manager || defaultManager()) === manager);
     // An old write cannot hide a newer review that arrived while it was pending.
-    if (now && decisionRound(now) === round) putTodo({ ...now, decision_review: state });
+    if (now && (!decisionRound(now) || decisionRound(now) === round)) putTodo({ ...now, decision_review: state });
     void refreshTodos();
   };
   const write = (undo?: string) => apiTaskTwin<Review>(
@@ -123,13 +126,13 @@ export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, onCo
     }
   };
   const laterKey = decisionLaterKey(todo);
-  const decisionLater = useDecisionLater({ id: todo.id, manager, round: laterRound(todo), onPending: (pending) => later(laterKey, pending) });
+  const decisionLater = useDecisionLater({ id: todo.id, manager, round: laterRound(hydrated), onPending: (pending) => later(laterKey, pending) });
   const defer = () => {
     if (!admission.current && current()) decisionLater.defer();
   };
   // Later and Don't handle in the Needs you tray and its Assistant dock (#24222), each where the hub offers it (`card.actions`), Don't
   // handle disabled where its route would refuse it; a hub before #24104 offers both, Don't handle once a round waits
-  const offersLater = aside && decisionLater.canDefer && !activeDecisionLater(todo) && cardOffer(ask?.card, "later", true).offered;
+  const offersLater = aside && decisionLater.canDefer && !activeDecisionLater(hydrated) && cardOffer(ask?.card, "later", true).offered;
   const dismissOffer = cardOffer(ask?.card, "dismiss", true);
   const offersDismiss = aside && dismissOffer.offered;
   const offersBlockedDismiss = Boolean(ask) && dismissOffer.offered;
@@ -144,8 +147,8 @@ export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, onCo
     {buttons}
   </div>;
   // a decision with options keeps them in its ⋯ menu (#23314): one place for "not one of these answers"
-  const askInMain = useAskAboutDecision({ todo, ask, disabled: busy, onOpenChat });
-  const askInDirection = useAskAboutDirection({ todo, ask, disabled: busy, onOpenChat });
+  const askInMain = useAskAboutDecision({ todo: hydrated, ask, disabled: busy, onOpenChat });
+  const askInDirection = useAskAboutDirection({ todo: hydrated, ask, disabled: busy, onOpenChat });
   const askDirectionOffer = cardOffer(ask?.card, "ask_in_direction", false);
   const moreItems: { aside: MenuItem[]; another: MenuItem[] } = {
     aside: [
@@ -166,17 +169,23 @@ export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, onCo
   // row (#5802; always mounted here), answered through the to-do's manager as the row's own answers are
   // (kept by the decision's round: what Always made is not said under the to-do's next decision)
   const rule = { id: todo.id + (ask?.asked_at ?? ""), suggestion: ask?.suggestion, headers: { [MANAGER_HEADER]: manager } };
-  if (ask?.questions?.length) return <ExpiredQuestion key={ask.asked_at} todo={todo} ask={ask} rowKey={rowKey}
+  if (ask?.questions?.length) return <ExpiredQuestion key={ask.asked_at} todo={hydrated} ask={ask} rowKey={rowKey}
     onBusyChange={setBusy}
     laterAction={offersLater && <Button className="min-h-11" busy={decisionLater.busy} disabled={busy} onClick={defer} testId="decision-later">{t("assistant-task-actions.later")}</Button>} />;
-  if (ask && askOptions(ask).length) return <><DecisionRow todo={todo} ask={ask} trayKeys={aside && !dock} rowKey={rowKey} hideTitle={hideTitle} admission={admission} onBusyChange={setBusy} blocked={busy} moreItems={moreItems} dock={dock} collapse={collapse} onBlockedChoice={(choice) => setRefused({ round: ask.asked_at, choice })} onDismiss={offersBlockedDismiss ? () => void dismiss() : undefined} dismissingBlocked={dismissing} blockedDone={blockedDeclinedRound === ask.asked_at} /><RuleSuggestionLine of={rule} /></>;
+  if (ask && askOptions(ask).length) return <><DecisionRow todo={hydrated} ask={ask} trayKeys={aside && !dock} rowKey={rowKey} hideTitle={hideTitle} admission={admission} onBusyChange={setBusy} blocked={busy} moreItems={moreItems} dock={dock} collapse={collapse} onBlockedChoice={(choice) => setRefused({ round: ask.asked_at, choice })} onDismiss={offersBlockedDismiss ? () => void dismiss() : undefined} dismissingBlocked={dismissing} blockedDone={blockedDeclinedRound === ask.asked_at} /><RuleSuggestionLine of={rule} /></>;
+  if (!ask && detail.loading) return (
+    <div data-needs-row={rowKey} data-decision-loading className="flex min-w-0 flex-col gap-1.5 rounded-control bg-field px-3 py-2.5">
+      {!hideTitle && <div className="flex min-w-0 items-center gap-2 text-sm"><button type="button" onClick={open} className="min-w-0 flex-1 truncate text-left font-medium hover:underline">{hydrated.title}</button><span className="shrink-0 text-xs text-ink-2">{t("assistant-tasks.review_needs_user")}</span></div>}
+      <Loading />
+    </div>
+  );
   return <><div data-needs-row={rowKey} className="flex min-w-0 flex-col gap-1.5 rounded-control bg-field px-3 py-2.5">
-    {ask ? <><AcceptRow stacked hideTitle={hideTitle} admission={admission} onBusyChange={setBusy} blocked={busy} secondary={(buttons || collapse) && <span data-decision-actions className="contents">{buttons}{collapse}</span>} row={askRow(todo, ask)} />{ask.for_briefing && <BriefingMark />}</> : <>
-      <div className="flex min-w-0 items-center gap-2 text-sm"><button type="button" onClick={open} className="min-w-0 flex-1 truncate text-left font-medium hover:underline">{todo.title}</button><span className="shrink-0 text-xs text-ink-2">{t("assistant-tasks.review_needs_user")}</span></div>
+    {ask ? <><AcceptRow stacked hideTitle={hideTitle} admission={admission} onBusyChange={setBusy} blocked={busy} secondary={(buttons || collapse) && <span data-decision-actions className="contents">{buttons}{collapse}</span>} row={askRow(hydrated, ask)} />{ask.for_briefing && <BriefingMark />}</> : <>
+      <div className="flex min-w-0 items-center gap-2 text-sm"><button type="button" onClick={open} className="min-w-0 flex-1 truncate text-left font-medium hover:underline">{hydrated.title}</button><span className="shrink-0 text-xs text-ink-2">{t("assistant-tasks.review_needs_user")}</span></div>
       {(review?.reason || review?.note) && <p data-decision-legacy className="whitespace-pre-wrap text-sm select-text [overflow-wrap:anywhere]">{review.reason || review.note}</p>}
       {review?.recommend && <p className="text-xs text-ink-2">{t("assistant-brief.recommend", { option: review.recommend })}</p>}
       {review?.options?.length ? <ul className="text-xs text-ink-2">{review.options.map((option) => <li key={option.label}>{option.label}{option.leads_to ? t("assistant-decisionrow.leads_to", { leads: option.leads_to }) : ""}</li>)}</ul> : null}
-      <p className="text-xs text-ink-2">{t("assistant-decisionrow.missing_options")}</p>
+      {!(detail.error != null && !review) && <p className="text-xs text-ink-2">{t("assistant-decisionrow.missing_options")}</p>}
       {secondOpinionOn && (
         <div data-decision-second-opinion className="flex min-w-0 flex-col gap-1.5">
           {!secondOpinionOpen ? (
@@ -190,7 +199,7 @@ export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, onCo
               <SecondOpinionPanel
                 key={secondOpinionTarget}
                 kind="decision"
-                decision={{ todo }}
+                decision={{ todo: hydrated }}
                 manager={manager}
                 onClose={() => setSecondOpinionOpenKey(null)}
               />
@@ -198,7 +207,10 @@ export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, onCo
           )}
         </div>
       )}
-      <div><Button disabled={busy} onClick={open}>{t("assistant-decisionrow.another")}</Button></div>
+      <div className="flex flex-wrap items-center gap-2">
+        {detail.error != null && !review && <Button disabled={busy} onClick={detail.retry}>{t("todos.retry")}</Button>}
+        <Button disabled={busy} onClick={open}>{t("assistant-decisionrow.another")}</Button>
+      </div>
     </>}
     {!ask && buttons && controls}
   </div><RuleSuggestionLine of={rule} /></>;
@@ -241,7 +253,7 @@ export default function NeedsYouParts(props: NeedsYouPartProps) {
       <CriterionSummary todo={task} />
       </div>
     );
-    if (!verifying && (task.supervision?.state === "needs_user" || ask?.outcome === "decide")) {
+    if (!verifying && isDecision(task)) {
       const round = task.supervision?.reviews?.at(-1)?.at || task.decision_review?.review_at || ask?.asked_at;
       return <><TaskDecision key={task.id + round} todo={task} rowKey={rowKey} hideTitle={hideTitle} onOpenChat={onOpenChat} aside={aside} /><CriterionSummary todo={task} /></>;
     }
