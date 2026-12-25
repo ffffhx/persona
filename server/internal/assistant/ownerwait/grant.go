@@ -70,7 +70,7 @@ func GrantRejection(ownerAction, whyOwner, decisionScope string) string {
 	if ownerAction != "" || whyOwner == WhyVisibleOthers || whyOwner == WhyIrreversible {
 		return "grants_execute cannot be combined with spending, a personal/unlock action, an outward write or an irreversible decision; use the owner Start/approval flow for those"
 	}
-	if decisionScope == ScopeInternal {
+	if decisionScope == ScopeInternal || (decisionScope == "" && whyOwner == "" && ownerAction == "") {
 		return "grants_execute on an option requires an owner-facing question, not decision_scope=internal"
 	}
 	return ""

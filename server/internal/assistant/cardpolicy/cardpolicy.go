@@ -13,6 +13,10 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+// InternalReviewerResolveTimeout bounds waiting for an internal reviewer in handNonOwnerCard, including a
+// cold-starting background supervisor whose startConversation RPC commonly takes several seconds; a var for tests.
+var InternalReviewerResolveTimeout = 30 * time.Second
+
 // AskUserDecisionClass maps validated ask_user owner arguments to their trusted DecisionClass.
 func AskUserDecisionClass(whyOwner, ownerAction string) proto.DecisionClass {
 	switch ownerAction {

@@ -8,14 +8,20 @@ import (
 	"time"
 )
 
-func TestP1B1BareQuestionDefaultsToInternalScope(t *testing.T) {
+func TestP1B1BareQuestionRequiresExplicitScopeOrOwnerReason(t *testing.T) {
 	raw := json.RawMessage(`{"questions":[{"question":"Use table-driven tests?","options":[{"label":"Yes"},{"label":"No"}]}]}`)
 	a, _, _, r := Parse(raw, time.Now())
-	if err := r.Err(); err != nil {
-		t.Fatalf("bare execution question should default to internal scope without error, got: %v", err)
+	if err := r.Err(); err == nil || !strings.Contains(err.Error(), "decision_scope=internal") {
+		t.Fatalf("bare question should require explicit decision_scope or why_owner/owner_action, got err=%v", err)
 	}
-	if a.DecisionScope != "internal" {
-		t.Fatalf("DecisionScope = %q, want %q", a.DecisionScope, "internal")
+	if a.DecisionScope != "" {
+		t.Fatalf("DecisionScope = %q, want empty", a.DecisionScope)
+	}
+
+	explicit := json.RawMessage(`{"decision_scope":"internal","questions":[{"question":"Use table-driven tests?","options":[{"label":"Yes"},{"label":"No"}]}]}`)
+	a2, _, _, r2 := Parse(explicit, time.Now())
+	if err := r2.Err(); err != nil || a2.DecisionScope != "internal" {
+		t.Fatalf("explicit internal question err=%v scope=%q, want nil and internal", err, a2.DecisionScope)
 	}
 }
 
