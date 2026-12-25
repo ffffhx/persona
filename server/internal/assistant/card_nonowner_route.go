@@ -799,7 +799,7 @@ func (s *Service) handNonOwnerCard(ix proto.Interaction) bool {
 		return false
 	}
 	src := s.inputCardSource(ix, false)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), cardpolicy.InternalReviewerResolveTimeout)
 	defer cancel()
 	cfg := s.settings(ctx)
 	unattended, turnErr := s.unattendedAssistantPermission(ctx, ix)

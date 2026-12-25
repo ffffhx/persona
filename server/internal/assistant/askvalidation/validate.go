@@ -59,10 +59,17 @@ func Parse(args json.RawMessage, now time.Time) (Call, DeadlineArgs, Deadline, *
 	if a.WhyOwner == "" && a.OwnerAction == "" {
 		switch a.DecisionScope {
 		case "":
-			if hasPersonalUnlockCue(args) {
+			switch {
+			case hasPersonalUnlockCue(args):
 				r.AddText("personal unlocks must use owner_action=personal_unlock, never provide a private key")
-			} else {
-				a.DecisionScope = "internal"
+			case hasOwnerBriefFields(args) || hasQuestionRecommend(da) || (da.Reversible.Known() && !da.Reversible.Bool()):
+				r.AddText("owner-decision fields (prior_decision, new_context, recommend, reversible=false) require why_owner or owner_action; supply why_owner/owner_action for an owner decision, or remove them and set decision_scope=internal for an internal execution question")
+			default:
+				r.AddText("say decision_scope=internal for execution questions, or supply why_owner/owner_action for an owner decision; personal unlocks must use owner_action=personal_unlock, never provide a private key")
+			}
+		case "internal":
+			if hasOwnerBriefFields(args) || (da.Reversible.Known() && !da.Reversible.Bool()) || (strings.TrimSpace(da.Deadline) == "" && hasQuestionRecommend(da)) {
+				r.AddText("owner-decision fields (prior_decision, new_context, recommend, reversible=false) cannot be combined with decision_scope=internal; supply why_owner or owner_action instead")
 			}
 		case "owner":
 			a.WhyOwner = "only_owner_knows"
@@ -143,7 +150,7 @@ func ModeHint(a Call) string {
 	case a.OwnerAction != "":
 		return "Required combo for a personal action: owner_action in personal_unlock/login/second_factor/experience_check/spending, no decision_scope=internal, no grants_execute option and no reversible default."
 	case a.DecisionScope == "internal":
-		return "Required combo for execution: omit owner_action/redline why_owner and omit grants_execute."
+		return "Required combo for execution: decision_scope=\"internal\" with no why_owner/owner_action, no owner-brief fields, and no grants_execute option."
 	case a.WhyOwner == ownerwait.WhyIrreversible:
 		return "Required combo for an irreversible owner decision: why_owner=\"irreversible\", plus prior_decision, new_context and each questions[i].recommend equal to an exact option label (no grants_execute and no reversible default)."
 	default:
@@ -158,4 +165,29 @@ func isRedlineOwnerAsk(ownerAction, whyOwner string) bool {
 func hasPersonalUnlockCue(raw json.RawMessage) bool {
 	text := strings.ToLower(string(raw))
 	return strings.Contains(text, "1password") || strings.Contains(text, "private key") || strings.Contains(text, "私钥") || strings.Contains(text, "personal_unlock") // i18n-ignore: personal unlock safety boundary
+}
+
+func hasOwnerBriefFields(raw json.RawMessage) bool {
+	var fields struct {
+		PriorDecision json.RawMessage `json:"prior_decision"`
+		NewContext    json.RawMessage `json:"new_context"`
+	}
+	if json.Unmarshal(raw, &fields) != nil {
+		return false
+	}
+	return hasNonNullJSON(fields.PriorDecision) || hasNonNullJSON(fields.NewContext)
+}
+
+func hasNonNullJSON(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	return trimmed != "" && trimmed != "null" && trimmed != `""`
+}
+
+func hasQuestionRecommend(da DeadlineArgs) bool {
+	for _, q := range da.Questions {
+		if strings.TrimSpace(q.Recommend) != "" {
+			return true
+		}
+	}
+	return false
 }
