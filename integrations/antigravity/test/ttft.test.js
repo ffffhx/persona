@@ -118,7 +118,7 @@ test("createTurnTtftTracker records tool-only responses after tool completion so
   assert.equal(emitted[3].tps, 150);
 });
 
-test("createTurnTtftTracker seals active streamed text step when followed by tool call without double-recording", () => {
+test("createTurnTtftTracker seals active streamed text step when followed by tool call and omits unaligned tool-step TPS", () => {
   let clock = 20_000;
   const emitted = [];
   const tracker = createTurnTtftTracker({
@@ -140,11 +140,22 @@ test("createTurnTtftTracker seals active streamed text step when followed by too
   tracker.onToolCall("tool-2", false);
   assert.equal(emitted.length, 1);
 
-  tracker.reportTps([{ step_index: 1, type: "PLANNER_RESPONSE", output_tokens: 500 }], 0);
-  assert.equal(emitted.length, 2);
-  assert.equal(emitted[1].sample_key, "agy:conv-text-then-tool:1:1");
-  assert.equal(emitted[1].gen_duration_ms, 2_500);
-  assert.equal(emitted[1].tps, 200);
+  // Tool-containing step keeps its L1 TTFT sample, while TPS enrichment is skipped because tool-call JSON
+  // tokens are not streamed through ACP text/thought chunks.
+  assert.equal(
+    tracker.reportTps([{ step_index: 1, type: "PLANNER_RESPONSE", output_tokens: 4500, tool_calls: [{ name: "write_file" }] }], 0),
+    true,
+  );
+  assert.equal(emitted.length, 1);
+
+  // Direct computeAgyStepTps check also rejects tool_calls even if outputSealed was not set.
+  assert.equal(
+    computeAgyStepTps(
+      { ttftMs: 1_000, firstOutputAt: 1_000, lastOutputAt: 4_000, outputSealed: false, hasThought: false },
+      { output_tokens: 4500, tool_calls: [{ name: "write_file" }] },
+    ),
+    null,
+  );
 });
 
 test("reportTps retries cleanly after incomplete transcript export settles", () => {

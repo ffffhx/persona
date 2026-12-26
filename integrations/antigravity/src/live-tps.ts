@@ -7,6 +7,7 @@ export interface LiveStepLike {
   status?: string;
   error?: unknown;
   content?: unknown;
+  tool_calls?: readonly unknown[];
   output_tokens?: number | string;
   usage?: {
     output_tokens?: number | string;
@@ -363,14 +364,15 @@ export interface AgyStepTpsMetric {
 }
 
 /**
- * Align AGY's combined PLANNER_RESPONSE.output_tokens (which includes hidden thinking tokens, thought summaries,
- * visible text, and tool call JSON) with the observed ACP streaming window (firstOutputAt -> lastOutputAt,
- * including agent_thought_chunk), filtering out hidden-thinking burst bias.
+ * Align AGY's PLANNER_RESPONSE.output_tokens with the observed ACP streaming window (firstOutputAt -> lastOutputAt,
+ * including agent_thought_chunk). Tool-containing responses are excluded from TPS enrichment because tool-call JSON
+ * arguments are not streamed through ACP text/thought chunks; hidden-thinking burst bias is also filtered out.
  */
 export function computeAgyStepTps(
   st: Partial<AgyTtftStep> | null | undefined,
   ps: LiveStepLike | null | undefined,
 ): AgyStepTpsMetric | null {
+  if (st?.outputSealed || (Array.isArray(ps?.tool_calls) && ps.tool_calls.length > 0)) return null;
   const outTokens = Number(ps?.output_tokens ?? ps?.usage?.output_tokens);
   const genMs = Number(st?.lastOutputAt) - Number(st?.firstOutputAt);
   const ttftMs = Number(st?.ttftMs);
