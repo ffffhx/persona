@@ -432,7 +432,6 @@ export function createTurnTtftTracker({
 }: TurnTtftTrackerOptions): TurnTtftTracker {
   let pendingSince = 0;
   let stepNum = 1;
-  let fromTool = false;
   let tpsReported = false;
   const steps: AgyTtftStep[] = [];
   const tools = new Map<string, boolean>();
@@ -468,7 +467,6 @@ export function createTurnTtftTracker({
     pendingSince = 0;
     const step = stepNum || 1;
     stepNum = step + 1;
-    fromTool = false;
     if (ttftMs > 300_000) return;
     const model = getModel() || "agy";
     const sampleKey = `agy:${rawId}:${seq}:${step}`;
@@ -503,7 +501,6 @@ export function createTurnTtftTracker({
         if (!done) return;
       }
       pendingSince = now();
-      fromTool = true;
       if (stepNum < 2) stepNum = 2;
     }
   }
@@ -512,22 +509,19 @@ export function createTurnTtftTracker({
     armInitial(): void {
       pendingSince = now();
       stepNum = 1;
-      fromTool = false;
     },
     onChunk(kind: "thought" | "message"): void {
       record(false, kind === "thought");
     },
     onToolCall(toolCallId?: string, done = false): void {
-      if (!fromTool && (stepNum || 1) === 1) {
-        record(true, false);
-      } else {
-        pendingSince = 0;
-        const cur = steps[steps.length - 1];
-        if (cur && !cur.outputSealed) {
-          cur.lastOutputAt = now();
-          cur.outputSealed = true;
+      if (toolCallId && tools.has(toolCallId)) {
+        if (done && tools.get(toolCallId) !== true) {
+          tools.set(toolCallId, true);
+          maybeRearmAfterTools();
         }
+        return;
       }
+      record(true, false);
       const id = toolCallId || `live-${toolAnonSeq++}`;
       tools.set(id, Boolean(done));
       if (done) maybeRearmAfterTools();

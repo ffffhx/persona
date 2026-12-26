@@ -58,6 +58,95 @@ test("computeAgyStepTps rejects short hidden-thinking burst bias", () => {
   assert.deepEqual(valid, { outputTokens: 1800, genMs: 10_000, tps: 180 });
 });
 
+test("createTurnTtftTracker records tool-only responses after tool completion so reportTps enriches final text", () => {
+  let clock = 10_000;
+  const emitted = [];
+  const tracker = createTurnTtftTracker({
+    rawId: "conv-multi-tool",
+    pid: "agy:conv-multi-tool",
+    seq: 2,
+    getModel: () => "demo-model",
+    getMeta: () => ({ launcher: "agy-ultra", provider: "antigravity", account: "Ultra", endpoint: "cloudcode-pa.googleapis.com" }),
+    now: () => clock,
+    onEmit: (s) => emitted.push(s),
+  });
+
+  // Step 1: initial prompt -> tool A directly (no preceding text/thought).
+  tracker.armInitial();
+  clock += 900;
+  tracker.onToolCall("tool-a", false);
+  clock += 400;
+  tracker.onToolDone("tool-a");
+
+  // Step 2: tool A completed -> tool B directly (no preceding text/thought).
+  clock += 1_200;
+  tracker.onToolCall("tool-b", false);
+  // Duplicate tool_call event for tool-b must not create a spurious step.
+  clock += 50;
+  tracker.onToolCall("tool-b", false);
+  clock += 350;
+  tracker.onToolDone("tool-b");
+
+  // Step 3: tool B completed -> final streamed text answer.
+  clock += 1_100;
+  tracker.onChunk("message");
+  clock += 3_000; // genMs=3000 >= 2 * ttftMs(1100)
+  tracker.onChunk("message");
+
+  // All 3 planner steps must be recorded with accurate TTFT.
+  assert.equal(emitted.length, 3);
+  assert.equal(emitted[0].sample_key, "agy:conv-multi-tool:2:1");
+  assert.equal(emitted[0].ttft_ms, 900);
+  assert.equal(emitted[1].sample_key, "agy:conv-multi-tool:2:2");
+  assert.equal(emitted[1].ttft_ms, 1_200);
+  assert.equal(emitted[2].sample_key, "agy:conv-multi-tool:2:3");
+  assert.equal(emitted[2].ttft_ms, 1_100);
+
+  // reportTps sees 3 PLANNER_RESPONSE steps matching all 3 tracked steps and enriches step 3's TPS.
+  tracker.reportTps(
+    [
+      { step_index: 1, type: "PLANNER_RESPONSE", output_tokens: 40 },
+      { step_index: 3, type: "PLANNER_RESPONSE", output_tokens: 55 },
+      { step_index: 5, type: "PLANNER_RESPONSE", output_tokens: 450 },
+    ],
+    0,
+  );
+  assert.equal(emitted.length, 4);
+  assert.equal(emitted[3].sample_key, "agy:conv-multi-tool:2:3");
+  assert.equal(emitted[3].output_tokens, 450);
+  assert.equal(emitted[3].gen_duration_ms, 3_000);
+  assert.equal(emitted[3].tps, 150);
+});
+
+test("createTurnTtftTracker seals active streamed text step when followed by tool call without double-recording", () => {
+  let clock = 20_000;
+  const emitted = [];
+  const tracker = createTurnTtftTracker({
+    rawId: "conv-text-then-tool",
+    pid: "agy:conv-text-then-tool",
+    seq: 1,
+    getModel: () => "demo-model",
+    now: () => clock,
+    onEmit: (s) => emitted.push(s),
+  });
+
+  tracker.armInitial();
+  clock += 1_000;
+  tracker.onChunk("thought");
+  clock += 2_500;
+  tracker.onToolCall("tool-1", false);
+  // Parallel tool call in the same step must not extend or double-record.
+  clock += 500;
+  tracker.onToolCall("tool-2", false);
+  assert.equal(emitted.length, 1);
+
+  tracker.reportTps([{ step_index: 1, type: "PLANNER_RESPONSE", output_tokens: 500 }], 0);
+  assert.equal(emitted.length, 2);
+  assert.equal(emitted[1].sample_key, "agy:conv-text-then-tool:1:1");
+  assert.equal(emitted[1].gen_duration_ms, 2_500);
+  assert.equal(emitted[1].tps, 200);
+});
+
 test("appendTimingSpoolLine writes bounded JSONL and rotates cleanly", () => {
   const dir = mkdtempSync(join(tmpdir(), "agy-ttft-spool-"));
   try {
