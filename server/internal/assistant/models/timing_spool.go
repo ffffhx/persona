@@ -112,7 +112,7 @@ func appendTimingSpool(path string, rec timingSpoolRecord) error {
 // to the local telemetry spool so external observability extensions/reporters can tail it
 // without coupling Core to any specific extension.
 func (s *Component) recordModelTiming(purpose, route, provider string, c ai.Config, reply ai.Reply, timing ai.Timing, err error) {
-	if err != nil || route == "cli" || timing.TTFTMS() <= 0 || timing.TTFTMS() > timingSpoolMaxTTFT {
+	if err != nil || route != "api" || strings.TrimSpace(c.ViaMachine) != "" || timing.TTFTMS() <= 0 || timing.TTFTMS() > timingSpoolMaxTTFT {
 		return
 	}
 	model := strings.TrimSpace(cmp.Or(reply.Model, c.Model))
@@ -124,13 +124,9 @@ func (s *Component) recordModelTiming(purpose, route, provider string, c ai.Conf
 		return
 	}
 	now := time.Now()
-	machineID := hubTimingMachineID
-	if via := strings.TrimSpace(c.ViaMachine); via != "" {
-		machineID = via
-	}
 	rec := timingSpoolRecord{
 		TS:        now.UnixMilli(),
-		MachineID: machineID,
+		MachineID: hubTimingMachineID,
 		Agent:     "hub_ai",
 		Launcher:  "hub_ai",
 		Provider:  strings.TrimSpace(provider),

@@ -134,7 +134,9 @@ func (s *Component) countedClientWithHealth(purpose, operation, provider string,
 			}
 		})
 	}
-	if route != "cli" {
+	// Only attach L1 streaming timing on direct API routes: cli has no HTTP stream,
+	// and api_via_node buffers the full response body before local SSE parsing.
+	if route == "api" {
 		client = client.WithTiming(func(reply ai.Reply, timing ai.Timing, err error) {
 			s.recordModelTiming(purpose, route, provider, c, reply, timing, err)
 		})
