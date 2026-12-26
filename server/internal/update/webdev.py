@@ -157,7 +157,7 @@ RUNTIME_PATH_SPECS = (
     RuntimePathSpec("runtime-packages/", "excluded", False, False, "node_runtime_packages", "Agent bridge packages installed and managed by the Node."),
     RuntimePathSpec("cache/", "excluded", False, False, "runtime_cache", "Derived images, media, downloads, and package caches can be fetched or rebuilt."),
     RuntimePathSpec("logs/", "excluded", False, False, "runtime_logs", "Local service diagnostics have their own lifecycle."),
-    RuntimePathSpec("telemetry/", "excluded", False, False, "runtime_telemetry", "Bounded rotating local timing telemetry spools (hub-ai-ttft.jsonl*, agy-ttft.jsonl*) are transient operational diagnostics."),
+    RuntimePathSpec("telemetry/", "excluded", False, False, "runtime_telemetry", "Bounded rotating local telemetry spools (hub-ai-ttft.jsonl*, agy-ttft.jsonl*, and opt-in router-ingress.jsonl*) are transient operational diagnostics."),
     RuntimePathSpec("run/", "excluded", False, False, "runtime_processes", "Runtime sockets and live process coordination, including the atomic runner-root record and its temporary staging files. The record preserves a private runner directory across restarts; it is not portable backup state."),
     RuntimePathSpec("update/", "excluded", False, True, "hub_update_files", "Hub updater staging, journals, and earlier development snapshots."),
     RuntimePathSpec("controlled-upgrade/", "excluded", False, True, "controlled_upgrade", "The installation's controlled-upgrade journal, recovery checklist, and private database backups."),

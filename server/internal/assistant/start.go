@@ -916,6 +916,7 @@ func (s *Service) startUserWith(ctx context.Context, p StartParams, start func(c
 	if p.Task {
 		return taskconversation.Start(ctx, taskConversationHost{s}, p, start)
 	}
+	rawText := p.Text
 	if p.Origin == "" || p.Origin == OriginUser {
 		p.Text = prompts.ProtectUserMessage(p.Text)
 	}
@@ -925,6 +926,10 @@ func (s *Service) startUserWith(ctx context.Context, p StartParams, start func(c
 	sess, err := start(ctx, p)
 	if err != nil {
 		return proto.Session{}, err
+	}
+	if models.RouterShadowLogEnabled() && !p.Untitled && p.GuestTools == nil && !p.Visitor {
+		sp := cmp.Or(p.Space, runSpace(sess))
+		s.models().RecordRouterIngressStart(p, sess, rawText, sp, (sp != "" && s.trackPolicy(ctx, sp).strictness() > 0) || sess.HiddenByDirectory() || s.hiddenByDirectory(sess.MachineID, sess))
 	}
 	if !p.Untitled {
 		if sess.Agent == "codex" && !p.Main && (p.Origin == "" || p.Origin == OriginUser) && p.GuestTools == nil {
@@ -1841,10 +1846,28 @@ func (s *Service) messageParams(ctx context.Context, p SendParams, owner bool) (
 		}
 	}
 	if err == nil && said {
-		if owner && (p.Human || p.ReplyInput || p.ChannelOwner) && !marked && id != "" {
-			sharedelegation.RecordAssistantOwnerText(ctx, s.store(), p.MachineID, p.SessionID, id, text)
-			finalText, _ := params["text"].(string)
-			s.turnResumeComponent().RecordOwner(ctx, p.MachineID, p.SessionID, id, finalText, params)
+		if owner && (p.Human || p.ReplyInput || p.ChannelOwner) && !marked {
+			if id != "" {
+				sharedelegation.RecordAssistantOwnerText(ctx, s.store(), p.MachineID, p.SessionID, id, text)
+				finalText, _ := params["text"].(string)
+				s.turnResumeComponent().RecordOwner(ctx, p.MachineID, p.SessionID, id, finalText, params)
+			}
+			if models.RouterShadowLogEnabled() && !s.isGuest(ctx, p.MachineID, p.SessionID) {
+				c, ok := s.session(ctx, p.MachineID, p.SessionID)
+				sp, blocked := runSpace(c), ok && (c.HiddenByDirectory() || s.hiddenByDirectory(p.MachineID, c))
+				if sp == "" {
+					if selfSp, _ := s.selfSpace(ctx, p.SessionID); selfSp != "" {
+						sp = selfSp
+					} else if !s.isMain(ctx, p.SessionID) {
+						if noted, noteErr := s.readNotedSpaces(ctx, []string{p.SessionID}); noteErr != nil {
+							blocked = true
+						} else {
+							sp = noted[p.SessionID]
+						}
+					}
+				}
+				s.models().RecordRouterIngressSend(ctx, p, id, text, params, c, sp, blocked || (sp != "" && s.trackPolicy(ctx, sp).strictness() > 0))
+			}
 		}
 		s.clearDeliveryFollowupTurn(p.SessionID)
 		s.setConversationOriginDevice(p.SessionID, string(p.OriginDeviceID))
