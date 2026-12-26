@@ -637,6 +637,15 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 		b.wakeForRecovery()
 	}
 	b.Mu.Unlock()
+	if !r.Ok && (out.State == HealthNotLoggedIn || out.Kind == ErrKindAuth || out.Kind == ErrKindNotLoggedIn) {
+		c.invalidateVerifiedLauncherModels(machine, launcher)
+		if out.Machine != "" && out.Machine != machine {
+			c.invalidateVerifiedLauncherModels(out.Machine, launcher)
+		}
+		if canon := c.host.Canonical(machine); canon != "" && canon != machine && canon != out.Machine {
+			c.invalidateVerifiedLauncherModels(canon, launcher)
+		}
+	}
 	if r.Ok && out.State == HealthOK {
 		successAt := at
 		if !r.At.IsZero() {

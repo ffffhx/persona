@@ -298,7 +298,12 @@ func (c *Component) forgetPreviousAgyAccountQuota(ctx context.Context, machine s
 		before string
 		models int
 	}
+	type switchedAccount struct {
+		machine  string
+		launcher string
+	}
 	var changes []change
+	var switched []switchedAccount
 	save := false
 	now := time.Now().UTC()
 	b := &c.health
@@ -329,6 +334,7 @@ func (c *Component) forgetPreviousAgyAccountQuota(ctx context.Context, machine s
 		}
 		own := !rec.AccountSeenAt.IsZero() && rec.QuotaScope == scope && rec.CheckedAt.After(since)
 		rec.AccountScope, rec.AccountSince, rec.AccountSeenAt, rec.QuotaScope, save = scope, since, asked, scope, true
+		switched = append(switched, switchedAccount{machine: rec.Machine, launcher: rec.Launcher})
 		b.rev++
 		rec.Rev = b.rev
 		if own || !rec.AgyQuota() || rec.State == HealthOK {
@@ -349,6 +355,16 @@ func (c *Component) forgetPreviousAgyAccountQuota(ctx context.Context, machine s
 		c.healthSaveLocked(ctx)
 	}
 	b.Mu.Unlock()
+	c.invalidateVerifiedLauncherModelsOnScopeChange(machine, current)
+	for _, sw := range switched {
+		c.invalidateVerifiedLauncherModels(sw.machine, sw.launcher)
+		if machine != "" && machine != sw.machine {
+			c.invalidateVerifiedLauncherModels(machine, sw.launcher)
+		}
+		if canon != "" && canon != sw.machine && canon != machine {
+			c.invalidateVerifiedLauncherModels(canon, sw.launcher)
+		}
+	}
 	for _, ch := range changes {
 		c.host.Logf("launcher health: %s on %s: signed-in account changed; dropped %d model quota failures of the previous one", ch.out.Launcher, ch.out.Machine, ch.models)
 		c.healthChanged(ctx, ch.out, ch.before)
