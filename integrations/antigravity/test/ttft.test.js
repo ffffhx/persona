@@ -147,6 +147,39 @@ test("createTurnTtftTracker seals active streamed text step when followed by too
   assert.equal(emitted[1].tps, 200);
 });
 
+test("reportTps retries cleanly after incomplete transcript export settles", () => {
+  let clock = 30_000;
+  const emitted = [];
+  const tracker = createTurnTtftTracker({
+    rawId: "conv-lag",
+    pid: "agy:conv-lag",
+    seq: 1,
+    getModel: () => "demo-model",
+    now: () => clock,
+    onEmit: (s) => emitted.push(s),
+  });
+
+  tracker.armInitial();
+  clock += 1_000;
+  tracker.onChunk("message");
+  clock += 2_500;
+  tracker.onChunk("message");
+  assert.equal(emitted.length, 1);
+
+  // Lagging transcript export has 0 new PLANNER_RESPONSE steps yet -> must return false and stay retryable.
+  assert.equal(tracker.reportTps([], 0), false);
+  assert.equal(emitted.length, 1);
+
+  // Once transcript export settles with the completed planner step -> reports TPS and returns true.
+  assert.equal(tracker.reportTps([{ step_index: 1, type: "PLANNER_RESPONSE", output_tokens: 500 }], 0), true);
+  assert.equal(emitted.length, 2);
+  assert.equal(emitted[1].tps, 200);
+
+  // Subsequent duplicate call is idempotent no-op.
+  assert.equal(tracker.reportTps([{ step_index: 1, type: "PLANNER_RESPONSE", output_tokens: 500 }], 0), false);
+  assert.equal(emitted.length, 2);
+});
+
 test("appendTimingSpoolLine writes bounded JSONL and rotates cleanly", () => {
   const dir = mkdtempSync(join(tmpdir(), "agy-ttft-spool-"));
   try {

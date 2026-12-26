@@ -51,9 +51,10 @@ type Client struct {
 
 // Timing holds passive streaming latency observations for an HTTP AI call.
 type Timing struct {
-	ttftMS        int // ms from HTTP request send to first non-empty streamed token/thinking chunk
-	ttfbMS        int // ms from HTTP request send to HTTP 200 headers received
-	genDurationMS int // ms from first non-empty streamed output chunk to last non-empty streamed output chunk
+	ttftMS               int // ms from HTTP request send to first non-empty streamed token/thinking chunk
+	ttfbMS               int // ms from HTTP request send to HTTP 200 headers received
+	genDurationMS        int // ms from first non-empty streamed output chunk to last non-empty streamed output chunk
+	hiddenThinkingTokens int // provider-reported reasoning tokens when no reasoning deltas were streamed
 }
 
 // TTFTMS returns ms from HTTP request send to first non-empty streamed output chunk.
@@ -65,11 +66,15 @@ func (t Timing) TTFBMS() int { return t.ttfbMS }
 // GenDurationMS returns ms from first to last non-empty streamed output chunk.
 func (t Timing) GenDurationMS() int { return t.genDurationMS }
 
+// HiddenThinkingTokens returns billed reasoning tokens that were NOT streamed as reasoning deltas.
+func (t Timing) HiddenThinkingTokens() int { return t.hiddenThinkingTokens }
+
 type streamTimer struct {
-	reqStart      time.Time
-	firstOutputAt time.Time
-	lastOutputAt  time.Time
-	ttfbMS        int
+	reqStart             time.Time
+	firstOutputAt        time.Time
+	lastOutputAt         time.Time
+	ttfbMS               int
+	hiddenThinkingTokens int
 }
 
 var timingNow = time.Now
@@ -99,12 +104,20 @@ func (st *streamTimer) noteChunk() {
 	st.lastOutputAt = now
 }
 
+func (st *streamTimer) noteHiddenThinking(reportedThinking, thinkingRunes int) {
+	if st == nil || reportedThinking <= 0 || thinkingRunes > 0 {
+		return
+	}
+	st.hiddenThinkingTokens = reportedThinking
+}
+
 func (st *streamTimer) timing() Timing {
 	if st == nil {
 		return Timing{}
 	}
 	var t Timing
 	t.ttfbMS = st.ttfbMS
+	t.hiddenThinkingTokens = st.hiddenThinkingTokens
 	if !st.reqStart.IsZero() && !st.firstOutputAt.IsZero() {
 		t.ttftMS = max(1, int(st.firstOutputAt.Sub(st.reqStart).Milliseconds()))
 		if st.lastOutputAt.After(st.firstOutputAt) {
@@ -666,6 +679,7 @@ func (c *Client) chat(ctx context.Context, r Request) (Reply, Timing, error) {
 	default:
 		reply, breakdown, answered, err = c.messagesWithBreakdownTimed(ctx, hc, key, r, &st)
 	}
+	st.noteHiddenThinking(breakdown.reportedThinking, breakdown.thinkingRunes)
 	err = c.redactError(err, key)
 	returned = true
 	if reply.Model == "" {
@@ -1518,6 +1532,7 @@ func (c *Client) responsesAttempt(ctx context.Context, hc *http.Client, key stri
 				refused = true
 			}
 		case "response.completed":
+			st.noteHiddenThinking(bd.reportedThinking, bd.thinkingRunes)
 			reply = finished()
 			if refused { // a refusal part, whatever text came with it: the same as the Messages API's stop_reason
 				return Reply{Model: reply.Model, Usage: reply.Usage}, true, &RefusalError{StopReason: "refusal"}

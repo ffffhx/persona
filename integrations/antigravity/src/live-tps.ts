@@ -418,7 +418,7 @@ export interface TurnTtftTracker {
   onChunk(kind: "thought" | "message"): void;
   onToolCall(toolCallId?: string, done?: boolean): void;
   onToolDone(toolCallId?: string): void;
-  reportTps(steps: readonly LiveStepLike[] | undefined | null, baseMax?: number): void;
+  reportTps(steps: readonly LiveStepLike[] | undefined | null, baseMax?: number): boolean;
 }
 
 export function createTurnTtftTracker({
@@ -532,15 +532,15 @@ export function createTurnTtftTracker({
       tools.set(toolCallId, true);
       maybeRearmAfterTools();
     },
-    reportTps(exportedSteps: readonly LiveStepLike[] | undefined | null, baseMax = -1): void {
-      if (tpsReported || !steps.length || !Array.isArray(exportedSteps)) return;
-      tpsReported = true;
+    reportTps(exportedSteps: readonly LiveStepLike[] | undefined | null, baseMax = -1): boolean {
+      if (tpsReported || !steps.length || !Array.isArray(exportedSteps)) return false;
       const planner = exportedSteps.filter((s, i) => {
         if (!s || s.type !== "PLANNER_RESPONSE") return false;
         const idx = typeof s.step_index === "number" && Number.isInteger(s.step_index) ? s.step_index : i;
         return idx > baseMax;
       });
-      if (planner.length !== steps.length) return;
+      if (planner.length !== steps.length) return false;
+      tpsReported = true;
       const meta = metaFields();
       for (let i = 0; i < steps.length; i++) {
         const st = steps[i]!;
@@ -563,6 +563,7 @@ export function createTurnTtftTracker({
           });
         } catch {}
       }
+      return true;
     },
   };
 }

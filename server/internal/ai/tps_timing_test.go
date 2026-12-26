@@ -137,4 +137,38 @@ func TestWithTimingCompletionsMessagesAndResponses(t *testing.T) {
 				gotTiming.TTFBMS(), gotTiming.TTFTMS(), gotTiming.GenDurationMS())
 		}
 	})
+
+	t.Run("hidden_reasoning_tokens_excluded_when_unstreamed", func(t *testing.T) {
+		firstSeen := make(chan struct{})
+		var once sync.Once
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			advance(500 * time.Millisecond)
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher, _ := w.(http.Flusher)
+			fmt.Fprint(w, "data: {\"model\":\"test-reason\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"yes\"}}]}\n\n")
+			if flusher != nil {
+				flusher.Flush()
+			}
+			<-firstSeen
+			advance(250 * time.Millisecond)
+			fmt.Fprint(w, "data: {\"model\":\"test-reason\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"!\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":520,\"completion_tokens_details\":{\"reasoning_tokens\":500}}}\n\n")
+			fmt.Fprint(w, "data: [DONE]\n\n")
+		}))
+		defer srv.Close()
+
+		var gotTiming Timing
+		c := New(Config{API: "chat", BaseURL: srv.URL, APIKey: "k", Model: "test-reason"}).
+			WithTiming(func(_ Reply, timing Timing, _ error) { gotTiming = timing })
+		reply, err := c.Chat(context.Background(), Request{
+			Messages: []Message{{Role: RoleUser, Content: "think"}},
+			OnText:   func(string) { once.Do(func() { close(firstSeen) }) },
+		})
+		if err != nil || reply.Text != "yes!" {
+			t.Fatalf("Chat failed: reply=%+v err=%v", reply, err)
+		}
+		if gotTiming.HiddenThinkingTokens() != 500 || reply.Usage.OutputTokens-gotTiming.HiddenThinkingTokens() != 20 {
+			t.Fatalf("expected hiddenThinkingTokens=500 (visible=20), got hidden=%d total=%d",
+				gotTiming.HiddenThinkingTokens(), reply.Usage.OutputTokens)
+		}
+	})
 }

@@ -141,8 +141,11 @@ func (s *Component) recordModelTiming(purpose, route, provider string, c ai.Conf
 		Precision: "stream_ttft",
 		SampleKey: fmt.Sprintf("hub:%s:%d:%d", cmp.Or(strings.TrimSpace(purpose), "default"), now.UnixNano(), timingSpoolSeq.Add(1)),
 	}
-	if reply.Usage.OutputTokens > 0 && timing.GenDurationMS() >= 200 && timing.GenDurationMS() <= 3_600_000 {
-		rec.OutputTokens = reply.Usage.OutputTokens
+	// Exclude provider-billed hidden reasoning tokens that were not streamed in the
+	// measured chunk window, so hidden thinking phases never inflate visible-stream TPS.
+	visibleOutputTokens := reply.Usage.OutputTokens - timing.HiddenThinkingTokens()
+	if visibleOutputTokens > 0 && timing.GenDurationMS() >= 200 && timing.GenDurationMS() <= 3_600_000 {
+		rec.OutputTokens = visibleOutputTokens
 		rec.GenDurationMS = timing.GenDurationMS()
 	}
 	s.host.StartEventWrite(func() {
