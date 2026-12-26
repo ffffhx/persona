@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -322,7 +323,7 @@ func TestEligibilityFallbackNeverMasksAuthOfflineOrUnknownErrors(t *testing.T) {
 				c.recordVerifiedLauncherModels(t.Context(), "peer-a", tc.launcher, proto.LauncherModels{
 					Agent:  "agy",
 					Models: []proto.AgentModel{{ID: "should-not-leak", Name: "Should Not Leak"}},
-				}, time.Now())
+				}, time.Now(), c.captureVerifiedModelFence("peer-a", tc.launcher), "")
 			}
 			if tc.setup != nil {
 				tc.setup(t, c, h)
@@ -491,4 +492,326 @@ func TestEligibilityFallbackConcurrentAccess(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+func setupThreeMachineEligibilityTest(t *testing.T) (*Component, *serviceHost, string, string) {
+	t.Helper()
+	c, h := setupEligibilityFallbackTest(t)
+	scope1 := proto.RuntimeQuotaScope("agy", "agy@team-a") + ":acct-1"
+	scope2 := proto.RuntimeQuotaScope("agy", "agy@team-a") + ":acct-2"
+	h.mu.Lock()
+	h.sessions["target-c"] = nil
+	h.devices = append(h.devices, assistantwire.Device{ID: "target-c", Name: "Target C", Online: true, Reachable: true})
+	h.zshrc["target-c"] = []proto.Launcher{
+		{Name: "agy@team-a", Agent: "agy", Source: "agy", Assistant: true, QuotaScope: scope1},
+	}
+	h.mu.Unlock()
+	return c, h, scope1, scope2
+}
+
+func TestEligibilityFallbackThreeMachineProvenanceAndTTL(t *testing.T) {
+	t.Run("peer_signout_does_not_leak_via_second_fallback_machine", func(t *testing.T) {
+		c, h, _, _ := setupThreeMachineEligibilityTest(t)
+		h.answerNode(assistantwire.DeviceLaunchersModels, func(machine string, _ json.RawMessage) (any, error) {
+			if machine == "peer-a" {
+				return proto.LauncherModels{
+					Agent:  "agy",
+					Models: []proto.AgentModel{{ID: "gemini-from-a", Name: "Gemini From A", Default: true}},
+				}, nil
+			}
+			return nil, &rpc.Error{Code: "internal", Message: testEligibilityRefusalMsg}
+		})
+
+		// A warms catalog; B falls back to A.
+		if rec := getMachineLauncherModels(t, h, "peer-a", "agy@team-a"); rec.Code != http.StatusOK {
+			t.Fatalf("peer-a warm = %d %s", rec.Code, rec.Body.String())
+		}
+		if rec := getMachineLauncherModels(t, h, "target-b", "agy@team-a"); rec.Code != http.StatusOK {
+			t.Fatalf("target-b fallback = %d %s", rec.Code, rec.Body.String())
+		}
+		if rows := c.cachedLauncherModelRows(WithLauncherPurpose(t.Context(), "assistant"), "target-b", "agy@team-a"); len(rows) != 0 {
+			t.Fatalf("target-b fallback must not populate cachedLauncherModelRows: got %+v", rows)
+		}
+
+		// A signs out; C hits eligibility refusal and must NOT inherit A's catalog via B.
+		c.RecordHealth(t.Context(), "peer-a", "agy@team-a", HealthResult{
+			Ok:          false,
+			NotLoggedIn: true,
+			Agent:       "agy",
+			Kind:        ErrKindNotLoggedIn,
+			Err:         "signed out",
+			Source:      HealthSourceCheck,
+		})
+		rec := getMachineLauncherModels(t, h, "target-c", "agy@team-a")
+		if rec.Code == http.StatusOK {
+			t.Fatalf("target-c leaked stale catalog via target-b after peer-a sign-out: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("peer_account_switch_does_not_leak_via_second_fallback_machine", func(t *testing.T) {
+		c, h, scope1, scope2 := setupThreeMachineEligibilityTest(t)
+		h.answerNode(assistantwire.DeviceLaunchersModels, func(machine string, _ json.RawMessage) (any, error) {
+			if machine == "peer-a" {
+				return proto.LauncherModels{
+					Agent:  "agy",
+					Models: []proto.AgentModel{{ID: "gemini-acct-1", Name: "Gemini Acct 1", Default: true}},
+				}, nil
+			}
+			return nil, &rpc.Error{Code: "internal", Message: testEligibilityRefusalMsg}
+		})
+
+		c.forgetPreviousAgyAccountQuota(t.Context(), "peer-a", []proto.LauncherEnvelope{
+			{Name: "agy@team-a", Agent: "agy", Source: "agy", QuotaScope: scope1},
+		}, time.Now().UTC().Add(-time.Minute))
+		if rec := getMachineLauncherModels(t, h, "peer-a", "agy@team-a"); rec.Code != http.StatusOK {
+			t.Fatalf("peer-a warm = %d %s", rec.Code, rec.Body.String())
+		}
+		if rec := getMachineLauncherModels(t, h, "target-b", "agy@team-a"); rec.Code != http.StatusOK {
+			t.Fatalf("target-b fallback = %d %s", rec.Code, rec.Body.String())
+		}
+
+		// A switches account and goes offline; C must not receive A's old catalog via B.
+		c.forgetPreviousAgyAccountQuota(t.Context(), "peer-a", []proto.LauncherEnvelope{
+			{Name: "agy@team-a", Agent: "agy", Source: "agy", QuotaScope: scope2},
+		}, time.Now().UTC())
+		h.mu.Lock()
+		h.devices[0].Online = false
+		h.devices[0].Reachable = false
+		h.mu.Unlock()
+
+		rec := getMachineLauncherModels(t, h, "target-c", "agy@team-a")
+		if rec.Code == http.StatusOK {
+			t.Fatalf("target-c leaked stale catalog via target-b after peer-a account switch: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("repeated_fallback_reads_do_not_extend_verification_ttl", func(t *testing.T) {
+		c, h, _, _ := setupThreeMachineEligibilityTest(t)
+		h.answerNode(assistantwire.DeviceLaunchersModels, func(machine string, _ json.RawMessage) (any, error) {
+			if machine == "peer-a" {
+				return proto.LauncherModels{
+					Agent:  "agy",
+					Models: []proto.AgentModel{{ID: "gemini-ttl", Name: "Gemini TTL", Default: true}},
+				}, nil
+			}
+			return nil, &rpc.Error{Code: "internal", Message: testEligibilityRefusalMsg}
+		})
+
+		if rec := getMachineLauncherModels(t, h, "peer-a", "agy@team-a"); rec.Code != http.StatusOK {
+			t.Fatalf("peer-a warm = %d %s", rec.Code, rec.Body.String())
+		}
+		// Repeated fallback reads on B must not create a fresh TTL on B or refresh A's timestamp.
+		for range 3 {
+			if rec := getMachineLauncherModels(t, h, "target-b", "agy@team-a"); rec.Code != http.StatusOK {
+				t.Fatalf("target-b fallback = %d %s", rec.Code, rec.Body.String())
+			}
+		}
+
+		// Age A's verification timestamp past TTL and take A offline.
+		expiredAt := time.Now().Add(-verifiedLauncherModelsTTL - time.Minute)
+		c.models.CacheMu.Lock()
+		mk := verifiedMachineModelKey{machine: "peer-a", runtime: "agy", launcher: "agy@team-a"}
+		if e, ok := c.models.verifiedModelsByMachine[mk]; ok {
+			e.at = expiredAt
+			c.models.verifiedModelsByMachine[mk] = e
+		}
+		lk := verifiedLauncherModelKey{runtime: "agy", launcher: "agy@team-a"}
+		if e, ok := c.models.verifiedModelsByLauncher[lk]; ok {
+			e.at = expiredAt
+			c.models.verifiedModelsByLauncher[lk] = e
+		}
+		c.models.CacheMu.Unlock()
+		h.mu.Lock()
+		h.devices[0].Online = false
+		h.devices[0].Reachable = false
+		h.mu.Unlock()
+
+		rec := getMachineLauncherModels(t, h, "target-c", "agy@team-a")
+		if rec.Code == http.StatusOK {
+			t.Fatalf("target-c served expired catalog after repeated fallback reads: %s", rec.Body.String())
+		}
+	})
+}
+
+// asyncModelsCallHost intercepts launchers.models RPCs without holding serviceHost.mu,
+// mirroring real network calls so tests can run concurrent invalidations while an RPC is in flight.
+type asyncModelsCallHost struct {
+	*serviceHost
+	onModelsCall func(ctx context.Context, machine string, params map[string]any) (proto.LauncherModels, error)
+}
+
+func (a *asyncModelsCallHost) Call(ctx context.Context, device, method string, params, out any) error {
+	if method == assistantwire.DeviceLaunchersModels && a.onModelsCall != nil {
+		m, _ := params.(map[string]any)
+		res, err := a.onModelsCall(ctx, device, m)
+		if err != nil {
+			return err
+		}
+		if out != nil {
+			raw, err := json.Marshal(res)
+			if err != nil {
+				return err
+			}
+			return json.Unmarshal(raw, out)
+		}
+		return nil
+	}
+	return a.serviceHost.Call(ctx, device, method, params, out)
+}
+
+func TestEligibilityFallbackInFlightInvalidationFence(t *testing.T) {
+	t.Run("account_switch_fences_inflight_ask_launcher_models", func(t *testing.T) {
+		c, h := setupEligibilityFallbackTest(t)
+		scope1 := proto.RuntimeQuotaScope("agy", "agy@team-a") + ":acct-1"
+		scope2 := proto.RuntimeQuotaScope("agy", "agy@team-a") + ":acct-2"
+		// Observe acct-1 with NO health record yet, matching a fresh healthy hub.
+		c.forgetPreviousAgyAccountQuota(t.Context(), "peer-a", []proto.LauncherEnvelope{
+			{Name: "agy@team-a", Agent: "agy", Source: "agy", QuotaScope: scope1},
+		}, time.Now().UTC().Add(-time.Minute))
+
+		inRPC := make(chan struct{})
+		releaseRPC := make(chan struct{})
+		c.host = &asyncModelsCallHost{
+			serviceHost: h,
+			onModelsCall: func(_ context.Context, machine string, _ map[string]any) (proto.LauncherModels, error) {
+				if machine == "peer-a" {
+					close(inRPC)
+					<-releaseRPC
+					return proto.LauncherModels{
+						Agent:  "agy",
+						Models: []proto.AgentModel{{ID: "gemini-stale-acct-1", Name: "Gemini Stale Acct 1", Default: true}},
+					}, nil
+				}
+				return proto.LauncherModels{}, &rpc.Error{Code: "internal", Message: testEligibilityRefusalMsg}
+			},
+		}
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := c.AskLauncherModels(WithLauncherPurpose(t.Context(), "assistant"), "peer-a", "agy@team-a", false)
+			done <- err
+		}()
+		<-inRPC
+
+		// Account switches while peer-a's RPC is still in flight.
+		c.forgetPreviousAgyAccountQuota(t.Context(), "peer-a", []proto.LauncherEnvelope{
+			{Name: "agy@team-a", Agent: "agy", Source: "agy", QuotaScope: scope2},
+		}, time.Now().UTC())
+		close(releaseRPC)
+		if err := <-done; err != nil {
+			t.Fatalf("AskLauncherModels returned unexpected error: %v", err)
+		}
+
+		// Take peer-a offline so target-b can only succeed if the fenced RPC polluted verified maps.
+		h.mu.Lock()
+		h.devices[0].Online = false
+		h.devices[0].Reachable = false
+		h.mu.Unlock()
+		c.models.CacheMu.Lock()
+		_, hasMachine := c.models.verifiedModelsByMachine[verifiedMachineModelKey{machine: "peer-a", runtime: "agy", launcher: "agy@team-a"}]
+		_, hasLauncher := c.models.verifiedModelsByLauncher[verifiedLauncherModelKey{runtime: "agy", launcher: "agy@team-a"}]
+		c.models.CacheMu.Unlock()
+		if hasMachine || hasLauncher {
+			t.Fatalf("fenced in-flight RPC republished stale catalog: hasMachine=%v hasLauncher=%v", hasMachine, hasLauncher)
+		}
+		if rows := c.cachedLauncherModelRows(WithLauncherPurpose(t.Context(), "assistant"), "peer-a", "agy@team-a"); len(rows) != 0 {
+			t.Fatalf("fenced in-flight RPC populated cached rows: %+v", rows)
+		}
+		if rec := getMachineLauncherModels(t, h, "target-b", "agy@team-a"); rec.Code == http.StatusOK {
+			t.Fatalf("target-b received stale catalog from fenced in-flight RPC: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("signout_fences_inflight_ask_launcher_models", func(t *testing.T) {
+		c, h := setupEligibilityFallbackTest(t)
+		inRPC := make(chan struct{})
+		releaseRPC := make(chan struct{})
+		c.host = &asyncModelsCallHost{
+			serviceHost: h,
+			onModelsCall: func(_ context.Context, machine string, _ map[string]any) (proto.LauncherModels, error) {
+				if machine == "peer-a" {
+					close(inRPC)
+					<-releaseRPC
+					return proto.LauncherModels{
+						Agent:  "agy",
+						Models: []proto.AgentModel{{ID: "gemini-before-signout", Name: "Gemini Before Signout", Default: true}},
+					}, nil
+				}
+				return proto.LauncherModels{}, &rpc.Error{Code: "internal", Message: testEligibilityRefusalMsg}
+			},
+		}
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := c.AskLauncherModels(WithLauncherPurpose(t.Context(), "assistant"), "peer-a", "agy@team-a", false)
+			done <- err
+		}()
+		<-inRPC
+
+		c.RecordHealth(t.Context(), "peer-a", "agy@team-a", HealthResult{
+			Ok:          false,
+			NotLoggedIn: true,
+			Agent:       "agy",
+			Kind:        ErrKindNotLoggedIn,
+			Err:         "signed out",
+			Source:      HealthSourceCheck,
+		})
+		close(releaseRPC)
+		if err := <-done; err != nil {
+			t.Fatalf("AskLauncherModels returned unexpected error: %v", err)
+		}
+
+		c.models.CacheMu.Lock()
+		_, hasMachine := c.models.verifiedModelsByMachine[verifiedMachineModelKey{machine: "peer-a", runtime: "agy", launcher: "agy@team-a"}]
+		_, hasLauncher := c.models.verifiedModelsByLauncher[verifiedLauncherModelKey{runtime: "agy", launcher: "agy@team-a"}]
+		c.models.CacheMu.Unlock()
+		if hasMachine || hasLauncher {
+			t.Fatalf("sign-out did not fence in-flight RPC: hasMachine=%v hasLauncher=%v", hasMachine, hasLauncher)
+		}
+		if rec := getMachineLauncherModels(t, h, "target-b", "agy@team-a"); rec.Code == http.StatusOK {
+			t.Fatalf("target-b received stale catalog after sign-out fenced in-flight RPC: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("account_switch_fences_inflight_live_peer_probe", func(t *testing.T) {
+		c, h := setupEligibilityFallbackTest(t)
+		scope1 := proto.RuntimeQuotaScope("agy", "agy@team-a") + ":acct-1"
+		scope2 := proto.RuntimeQuotaScope("agy", "agy@team-a") + ":acct-2"
+		c.forgetPreviousAgyAccountQuota(t.Context(), "peer-a", []proto.LauncherEnvelope{
+			{Name: "agy@team-a", Agent: "agy", Source: "agy", QuotaScope: scope1},
+		}, time.Now().UTC().Add(-time.Minute))
+
+		inPeerProbe := make(chan struct{})
+		releasePeerProbe := make(chan struct{})
+		c.host = &asyncModelsCallHost{
+			serviceHost: h,
+			onModelsCall: func(_ context.Context, machine string, _ map[string]any) (proto.LauncherModels, error) {
+				if machine == "peer-a" {
+					close(inPeerProbe)
+					<-releasePeerProbe
+					return proto.LauncherModels{
+						Agent:  "agy",
+						Models: []proto.AgentModel{{ID: "gemini-fenced-probe", Name: "Gemini Fenced Probe", Default: true}},
+					}, nil
+				}
+				return proto.LauncherModels{}, &rpc.Error{Code: "internal", Message: testEligibilityRefusalMsg}
+			},
+		}
+
+		recCh := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			recCh <- getMachineLauncherModels(t, h, "target-b", "agy@team-a")
+		}()
+		<-inPeerProbe
+
+		c.forgetPreviousAgyAccountQuota(t.Context(), "peer-a", []proto.LauncherEnvelope{
+			{Name: "agy@team-a", Agent: "agy", Source: "agy", QuotaScope: scope2},
+		}, time.Now().UTC())
+		close(releasePeerProbe)
+
+		rec := <-recCh
+		if rec.Code == http.StatusOK {
+			t.Fatalf("target-b served fenced live peer probe result: %s", rec.Body.String())
+		}
+	})
 }

@@ -33,6 +33,16 @@ type verifiedLauncherModelKey struct {
 	launcher string
 }
 
+type verifiedModelFenceKey struct {
+	machine  string
+	launcher string
+}
+
+type verifiedModelFence struct {
+	machineGen uint64
+	nameGen    uint64
+}
+
 type verifiedLauncherModels struct {
 	catalog proto.LauncherModels
 	machine string
@@ -260,13 +270,29 @@ func (c *Component) sameMachineID(a, b string) bool {
 	return ca != "" && cb != "" && ca == cb
 }
 
-func (c *Component) recordVerifiedLauncherModels(ctx context.Context, machine, name string, res proto.LauncherModels, started time.Time) {
+func (c *Component) captureVerifiedModelFence(machine, name string) verifiedModelFence {
+	st := &c.models
+	st.CacheMu.Lock()
+	defer st.CacheMu.Unlock()
+	return verifiedModelFence{
+		machineGen: st.verifiedModelsFence[verifiedModelFenceKey{machine: machine, launcher: name}],
+		nameGen:    st.verifiedNameFence[name],
+	}
+}
+
+func (c *Component) verifiedModelFenceChangedLocked(machine, name string, fence verifiedModelFence) bool {
+	st := &c.models
+	return st.verifiedModelsFence[verifiedModelFenceKey{machine: machine, launcher: name}] != fence.machineGen ||
+		st.verifiedNameFence[name] != fence.nameGen
+}
+
+func (c *Component) recordVerifiedLauncherModels(ctx context.Context, machine, name string, res proto.LauncherModels, started time.Time, fence verifiedModelFence, scopeBefore string) bool {
 	if machine == "" || name == "" || proto.IsExternalLauncher(name) {
-		return
+		return false
 	}
 	snap, ok := cloneVerifiedLauncherModels(res)
 	if !ok {
-		return
+		return false
 	}
 	agent := snap.Agent
 	if agent == "" {
@@ -278,23 +304,39 @@ func (c *Component) recordVerifiedLauncherModels(ctx context.Context, machine, n
 	if snap.Agent == "" {
 		snap.Agent = runtime
 	}
-	scope := c.knownLauncherQuotaScope(machine, name)
+	scopeAfter := c.knownLauncherQuotaScope(machine, name)
+	if scopeBefore != "" && scopeAfter != "" && scopeBefore != scopeAfter {
+		return false
+	}
 	now := time.Now()
+	fk := verifiedModelFenceKey{machine: machine, launcher: name}
 	st := &c.models
 	st.CacheMu.Lock()
 	defer st.CacheMu.Unlock()
-	if st.modelRowsChanged.After(started) {
-		return
+	if st.modelRowsChanged.After(started) || c.verifiedModelFenceChangedLocked(machine, name, fence) {
+		return false
 	}
+	lastScope := st.verifiedLastScope[fk]
+	if lastScope != "" && scopeBefore != "" && lastScope != scopeBefore {
+		return false
+	}
+	scope := cmp.Or(scopeBefore, lastScope, scopeAfter)
 	if st.verifiedModelsByMachine == nil {
 		st.verifiedModelsByMachine = map[verifiedMachineModelKey]verifiedLauncherModels{}
 	}
 	if st.verifiedModelsByLauncher == nil {
 		st.verifiedModelsByLauncher = map[verifiedLauncherModelKey]verifiedLauncherModels{}
 	}
+	if scope != "" {
+		if st.verifiedLastScope == nil {
+			st.verifiedLastScope = map[verifiedModelFenceKey]string{}
+		}
+		st.verifiedLastScope[fk] = scope
+	}
 	entry := verifiedLauncherModels{catalog: snap, machine: machine, scope: scope, at: now}
 	st.verifiedModelsByMachine[verifiedMachineModelKey{machine: machine, runtime: runtime, launcher: name}] = entry
 	st.verifiedModelsByLauncher[verifiedLauncherModelKey{runtime: runtime, launcher: name}] = entry
+	return true
 }
 
 func (c *Component) knownLauncherQuotaScope(machine, name string) string {
@@ -313,11 +355,58 @@ func (c *Component) invalidateVerifiedLauncherModelsOnScopeChange(machine string
 		return
 	}
 	canon := c.canonicalMachineKey(machine)
-	var changed []string
+	// Gather any distinct machine keys already tracked so alias/canonical IDs are fenced together
+	// without holding CacheMu while calling c.sameMachineID.
 	st := &c.models
 	st.CacheMu.Lock()
+	seenMachines := make([]string, 0, 4)
+	addSeen := func(id string) {
+		if id != "" && !slices.Contains(seenMachines, id) {
+			seenMachines = append(seenMachines, id)
+		}
+	}
+	for k := range st.verifiedModelsByMachine {
+		addSeen(k.machine)
+	}
+	for k := range st.verifiedLastScope {
+		addSeen(k.machine)
+	}
+	st.CacheMu.Unlock()
+
+	matchMachines := []string{machine}
+	if canon != "" && canon != machine {
+		matchMachines = append(matchMachines, canon)
+	}
+	for _, id := range seenMachines {
+		if !slices.Contains(matchMachines, id) && c.sameMachineID(id, machine) {
+			matchMachines = append(matchMachines, id)
+		}
+	}
+
+	var changed []string
+	markChanged := func(name string) {
+		if !slices.Contains(changed, name) {
+			changed = append(changed, name)
+		}
+	}
+	st.CacheMu.Lock()
+	if st.verifiedLastScope == nil {
+		st.verifiedLastScope = map[verifiedModelFenceKey]string{}
+	}
+	for name, scope := range currentScopes {
+		if name == "" || scope == "" {
+			continue
+		}
+		for _, m := range matchMachines {
+			fk := verifiedModelFenceKey{machine: m, launcher: name}
+			if prev := st.verifiedLastScope[fk]; prev != "" && prev != scope {
+				markChanged(name)
+			}
+			st.verifiedLastScope[fk] = scope
+		}
+	}
 	for k, e := range st.verifiedModelsByMachine {
-		if k.machine != machine && k.machine != canon {
+		if !slices.Contains(matchMachines, k.machine) {
 			continue
 		}
 		scope, listed := currentScopes[k.launcher]
@@ -325,7 +414,7 @@ func (c *Component) invalidateVerifiedLauncherModelsOnScopeChange(machine string
 			continue
 		}
 		if e.scope != "" && e.scope != scope {
-			changed = append(changed, k.launcher)
+			markChanged(k.launcher)
 		} else if e.scope == "" {
 			e.scope = scope
 			st.verifiedModelsByMachine[k] = e
@@ -333,12 +422,15 @@ func (c *Component) invalidateVerifiedLauncherModelsOnScopeChange(machine string
 	}
 	st.CacheMu.Unlock()
 	for _, name := range changed {
-		c.invalidateVerifiedLauncherModels(machine, name)
+		for _, m := range matchMachines {
+			c.invalidateVerifiedLauncherModels(m, name)
+		}
 	}
 }
 
 // invalidateVerifiedLauncherModels drops cached verified catalogs for (machine, name)
-// after logout, auth failure, or account switch so stale catalogs are never served.
+// after logout, auth failure, or account switch and advances the invalidation fence so
+// any in-flight RPC that started before this point cannot republish stale models.
 func (c *Component) invalidateVerifiedLauncherModels(machine, name string) {
 	if name == "" {
 		return
@@ -350,7 +442,11 @@ func (c *Component) invalidateVerifiedLauncherModels(machine, name string) {
 		c.invalidateVerifiedLauncherModelsByNameLocked(name)
 		return
 	}
-	// Drop any per-machine cached rows for (machine, name) as well.
+	if st.verifiedModelsFence == nil {
+		st.verifiedModelsFence = map[verifiedModelFenceKey]uint64{}
+	}
+	st.verifiedModelsFence[verifiedModelFenceKey{machine: machine, launcher: name}]++
+	// Drop any per-machine cached rows and model sets for (machine, name) as well.
 	for k := range st.RowsAt {
 		m, rest, ok := strings.Cut(k, "\x00")
 		if !ok {
@@ -360,6 +456,20 @@ func (c *Component) invalidateVerifiedLauncherModels(machine, name string) {
 		if l == name && m == machine {
 			delete(st.RowsAt, k)
 			delete(st.Rows, k)
+		}
+	}
+	for k := range st.CacheAt {
+		m, rest, ok := strings.Cut(k, "\x00")
+		if !ok {
+			continue
+		}
+		l, _, _ := strings.Cut(rest, "\x00")
+		if l == name && m == machine {
+			delete(st.CacheAt, k)
+			delete(st.Have, k)
+			delete(st.declared, k)
+			delete(st.aliases, k)
+			delete(st.defaults, k)
 		}
 	}
 	var affectedRuntimes []string
@@ -391,6 +501,10 @@ func (c *Component) invalidateVerifiedLauncherModels(machine, name string) {
 
 func (c *Component) invalidateVerifiedLauncherModelsByNameLocked(name string) {
 	st := &c.models
+	if st.verifiedNameFence == nil {
+		st.verifiedNameFence = map[string]uint64{}
+	}
+	st.verifiedNameFence[name]++
 	for k := range st.verifiedModelsByMachine {
 		if k.launcher == name {
 			delete(st.verifiedModelsByMachine, k)
@@ -615,26 +729,6 @@ func (c *Component) verifiedPeerSnapshotFallback(ctx context.Context, onlinePeer
 			return fb, cand.peerID, true
 		}
 	}
-
-	// Also check per-machine cached model rows populated by CacheLauncherModelRows on online peers.
-	seen, _ := c.ZshrcLaunchersLastSeen(ctx)
-	for _, peer := range onlinePeers {
-		if c.launcherAuthFailed(ctx, peer.ID, name) {
-			continue
-		}
-		if !c.peerHasLauncherRuntime(ctx, peer.ID, name, runtime, seen, false) && normalizeLauncherRuntime(name, "") != runtime {
-			continue
-		}
-		rows := c.cachedLauncherModelRows(ctx, peer.ID, name)
-		if len(rows) == 0 {
-			if canon := c.host.Canonical(peer.ID); canon != "" && canon != peer.ID {
-				rows = c.cachedLauncherModelRows(ctx, canon, name)
-			}
-		}
-		if fb, ok := cloneVerifiedLauncherModels(proto.LauncherModels{Agent: runtime, Models: rows}); ok {
-			return fb, peer.ID, true
-		}
-	}
 	return proto.LauncherModels{}, "", false
 }
 
@@ -656,6 +750,8 @@ func (c *Component) livePeerLauncherModelsFallback(ctx context.Context, onlinePe
 		}
 		attempts++
 		started := time.Now()
+		fence := c.captureVerifiedModelFence(peer.ID, name)
+		scopeBefore := c.knownLauncherQuotaScope(peer.ID, name)
 		pctx, cancel := context.WithTimeout(context.WithValue(ctx, noEligibilityFallbackKey{}, true), eligibilityPeerProbeTimeout)
 		res, err := c.LauncherModelRows(pctx, peer.ID, name, false)
 		cancel()
@@ -673,7 +769,9 @@ func (c *Component) livePeerLauncherModelsFallback(ctx context.Context, onlinePe
 			continue
 		}
 		fb.Agent = cmp.Or(fb.Agent, runtime)
-		c.recordVerifiedLauncherModels(ctx, peer.ID, name, fb, started)
+		if !c.recordVerifiedLauncherModels(ctx, peer.ID, name, fb, started, fence, scopeBefore) {
+			continue
+		}
 		return fb, peer.ID, true
 	}
 	return proto.LauncherModels{}, "", false

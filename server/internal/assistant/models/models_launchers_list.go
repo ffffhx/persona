@@ -728,6 +728,7 @@ func (s *Component) LauncherModelSet(ctx context.Context, machine, launcher stri
 	key := launcherModelCacheKey(ctx, machine, launcher)
 	c := &s.models
 	started := time.Now()
+	fence := s.captureVerifiedModelFence(machine, launcher)
 	c.CacheMu.Lock()
 	if c.CacheAt != nil && time.Since(c.CacheAt[key]) < 5*time.Minute {
 		set := c.Have[key]
@@ -772,7 +773,7 @@ func (s *Component) LauncherModelSet(ctx context.Context, machine, launcher stri
 		return nil
 	}
 	c.CacheMu.Lock()
-	if c.modelRowsChanged.After(started) {
+	if c.modelRowsChanged.After(started) || s.verifiedModelFenceChangedLocked(machine, launcher, fence) {
 		c.CacheMu.Unlock()
 		return set
 	}
@@ -818,6 +819,8 @@ func (s *Component) LauncherModelResolution(ctx context.Context, machine, launch
 // Each row's price is its model's reference price (modelPrice: the catalog's, else OpenRouter's list).
 func (s *Component) AskLauncherModels(ctx context.Context, machine, name string, refresh bool) (proto.LauncherModels, error) {
 	started := time.Now()
+	fence := s.captureVerifiedModelFence(machine, name)
+	scopeBefore := s.knownLauncherQuotaScope(machine, name)
 	res, err := s.LauncherModelRows(ctx, machine, name, refresh)
 	fallbackUsed := false
 	if err != nil {
@@ -893,10 +896,10 @@ func (s *Component) AskLauncherModels(ctx context.Context, machine, name string,
 			}
 		}
 	}
-	s.cacheLauncherModelRows(ctx, machine, name, res.Models, started)
-	s.cacheLauncherLocalDefault(ctx, machine, name, res.Agent, res.LocalDefault)
 	if !fallbackUsed {
-		s.recordVerifiedLauncherModels(ctx, machine, name, res, started)
+		s.cacheLauncherModelRows(ctx, machine, name, res.Models, started, fence)
+		s.cacheLauncherLocalDefault(ctx, machine, name, res.Agent, res.LocalDefault)
+		s.recordVerifiedLauncherModels(ctx, machine, name, res, started, fence, scopeBefore)
 	}
 	return res, nil
 }
@@ -929,10 +932,11 @@ func (s *Component) launcherModelPolicy(ctx context.Context, name string, l Stor
 const launcherModelRowsTTL = 30 * time.Minute
 
 func (s *Component) CacheLauncherModelRows(ctx context.Context, machine, launcher string, models []proto.AgentModel) {
-	s.cacheLauncherModelRows(ctx, machine, launcher, models, time.Now())
+	fence := s.captureVerifiedModelFence(machine, launcher)
+	s.cacheLauncherModelRows(ctx, machine, launcher, models, time.Now(), fence)
 }
 
-func (s *Component) cacheLauncherModelRows(ctx context.Context, machine, launcher string, models []proto.AgentModel, started time.Time) {
+func (s *Component) cacheLauncherModelRows(ctx context.Context, machine, launcher string, models []proto.AgentModel, started time.Time, fence verifiedModelFence) {
 	if machine == "" || launcher == "" || len(models) == 0 {
 		return
 	}
@@ -951,7 +955,7 @@ func (s *Component) cacheLauncherModelRows(ctx context.Context, machine, launche
 	key := launcherModelCacheKey(ctx, machine, launcher)
 	c := &s.models
 	c.CacheMu.Lock()
-	if c.modelRowsChanged.After(started) {
+	if c.modelRowsChanged.After(started) || s.verifiedModelFenceChangedLocked(machine, launcher, fence) {
 		c.CacheMu.Unlock()
 		return
 	}

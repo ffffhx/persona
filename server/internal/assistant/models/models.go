@@ -471,8 +471,11 @@ type modelsState struct {
 	defaults                 map[string]string                                   // machine \x00 launcher → its default model's resolved or own id
 	RowsAt                   map[string]time.Time                                `json:"-"` // machine \x00 launcher (+\x00 purpose) → full row cache timestamp
 	Rows                     map[string][]proto.AgentModel                       `json:"-"`
-	verifiedModelsByMachine  map[verifiedMachineModelKey]verifiedLauncherModels  // (canonicalMachine, runtime, launcher) → verified non-empty catalog
+	verifiedModelsByMachine  map[verifiedMachineModelKey]verifiedLauncherModels  // (machine, runtime, launcher) → verified non-empty catalog
 	verifiedModelsByLauncher map[verifiedLauncherModelKey]verifiedLauncherModels // (runtime, launcher) → latest verified non-empty catalog
+	verifiedModelsFence      map[verifiedModelFenceKey]uint64                    // (machine, launcher) → invalidation fence for in-flight fills
+	verifiedNameFence        map[string]uint64                                   // launcher → global invalidation fence for in-flight fills
+	verifiedLastScope        map[verifiedModelFenceKey]string                    // (machine, launcher) → last observed native account quota scope
 	modelRowsChanged         time.Time                                           // discards cache fills started before a gateway catalog change
 	LocalDefaultsAt          map[string]time.Time                                `json:"-"` // machine \x00 launcher (or \x00 agent:<name>) → LocalCLIDefault cache timestamp
 	LocalDefaults            map[string]*proto.LocalCLIDefault                   `json:"-"`

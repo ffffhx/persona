@@ -358,6 +358,12 @@ func (c *Component) forgetPreviousAgyAccountQuota(ctx context.Context, machine s
 	c.invalidateVerifiedLauncherModelsOnScopeChange(machine, current)
 	for _, sw := range switched {
 		c.invalidateVerifiedLauncherModels(sw.machine, sw.launcher)
+		if machine != "" && machine != sw.machine {
+			c.invalidateVerifiedLauncherModels(machine, sw.launcher)
+		}
+		if canon != "" && canon != sw.machine && canon != machine {
+			c.invalidateVerifiedLauncherModels(canon, sw.launcher)
+		}
 	}
 	for _, ch := range changes {
 		c.host.Logf("launcher health: %s on %s: signed-in account changed; dropped %d model quota failures of the previous one", ch.out.Launcher, ch.out.Machine, ch.models)
