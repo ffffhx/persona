@@ -7,6 +7,7 @@ export interface LiveStepLike {
   status?: string;
   error?: unknown;
   content?: unknown;
+  thinking?: unknown;
   tool_calls?: readonly unknown[];
   output_tokens?: number | string;
   usage?: {
@@ -373,7 +374,14 @@ export function computeAgyStepTps(
   st: Partial<AgyTtftStep> | null | undefined,
   ps: LiveStepLike | null | undefined,
 ): AgyStepTpsMetric | null {
-  if (st?.outputSealed || (Array.isArray(ps?.tool_calls) && ps.tool_calls.length > 0)) return null;
+  if (
+    st?.outputSealed ||
+    (Array.isArray(ps?.tool_calls) && ps.tool_calls.length > 0) ||
+    failedStatus(ps?.status) ||
+    Boolean(ps?.error)
+  ) {
+    return null;
+  }
   const outTokens = Number(ps?.output_tokens ?? ps?.usage?.output_tokens);
   const genMs = Number(st?.lastOutputAt) - Number(st?.firstOutputAt);
   const ttftMs = Number(st?.ttftMs);
@@ -526,8 +534,23 @@ export function createTurnTtftTracker({
     return norm === "RUNNING" || norm === "PENDING" || norm === "GENERATING" || norm === "UNSPECIFIED";
   }
 
+  function isFailedEmptyPlannerStep(s: LiveStepLike): boolean {
+    if (!failedStatus(s.status) && !s.error) return false;
+    const hasText = typeof s.content === "string" && s.content.trim().length > 0;
+    const hasThinking = typeof s.thinking === "string" && s.thinking.trim().length > 0;
+    const hasTools = Array.isArray(s.tool_calls) && s.tool_calls.length > 0;
+    return !hasText && !hasThinking && !hasTools;
+  }
+
   function stepWindowEligibleForTps(st: AgyTtftStep, ps: LiveStepLike): boolean {
-    if (st.outputSealed || (Array.isArray(ps.tool_calls) && ps.tool_calls.length > 0)) return false;
+    if (
+      st.outputSealed ||
+      (Array.isArray(ps.tool_calls) && ps.tool_calls.length > 0) ||
+      failedStatus(ps.status) ||
+      Boolean(ps.error)
+    ) {
+      return false;
+    }
     const genMs = st.lastOutputAt - st.firstOutputAt;
     if (!Number.isFinite(genMs) || !Number.isFinite(st.ttftMs) || st.ttftMs <= 0) return false;
     if (genMs < AGY_TPS_MIN_GEN_MS || genMs > AGY_TPS_MAX_GEN_MS) return false;
@@ -585,6 +608,7 @@ export function createTurnTtftTracker({
       if (tpsReported || !steps.length || !Array.isArray(exportedSteps)) return false;
       const planner = exportedSteps.filter((s, i) => {
         if (!s || s.type !== "PLANNER_RESPONSE") return false;
+        if (isFailedEmptyPlannerStep(s)) return false;
         const idx = typeof s.step_index === "number" && Number.isInteger(s.step_index) ? s.step_index : i;
         return idx > baseMax;
       });

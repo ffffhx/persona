@@ -234,6 +234,43 @@ test("reportTps waits for RUNNING planner exports and missing usage to settle be
   assert.equal(emitted[1].tps, 200);
 });
 
+test("reportTps ignores failed empty retry planner attempts so successful retry still enriches TPS", () => {
+  let clock = 38_000;
+  const emitted = [];
+  const tracker = createTurnTtftTracker({
+    rawId: "conv-retry",
+    pid: "agy:conv-retry",
+    seq: 1,
+    getModel: () => "demo-model",
+    now: () => clock,
+    onEmit: (s) => emitted.push(s),
+  });
+
+  tracker.armInitial();
+  // First attempt failed before producing any chunks; retry succeeded 1.2s later and streamed for 3s.
+  clock += 1_200;
+  tracker.onChunk("message");
+  clock += 3_000;
+  tracker.onChunk("message");
+  assert.equal(emitted.length, 1);
+
+  assert.equal(
+    tracker.reportTps(
+      [
+        { step_index: 1, type: "PLANNER_RESPONSE", status: "CORTEX_STEP_STATUS_ERROR", error: "EOF" },
+        { step_index: 2, type: "ERROR_MESSAGE", error: "API error (attempt 1): stream reading error: unexpected EOF" },
+        { step_index: 3, type: "PLANNER_RESPONSE", status: "DONE", content: "recovered answer", output_tokens: 600 },
+      ],
+      0,
+    ),
+    true,
+  );
+  assert.equal(emitted.length, 2);
+  assert.equal(emitted[1].sample_key, emitted[0].sample_key);
+  assert.equal(emitted[1].output_tokens, 600);
+  assert.equal(emitted[1].tps, 200);
+});
+
 test("createTurnTtftTracker keeps multiple already-completed tools in one planner response from splitting steps", () => {
   let clock = 40_000;
   const emitted = [];
