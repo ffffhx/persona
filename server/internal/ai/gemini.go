@@ -35,6 +35,10 @@ func (c *Client) geminiGenerateContent(ctx context.Context, hc *http.Client, key
 }
 
 func (c *Client) geminiGenerateContentWithBreakdown(ctx context.Context, hc *http.Client, key string, r Request) (Reply, outputBreakdown, bool, error) {
+	return c.geminiGenerateContentWithBreakdownTimed(ctx, hc, key, r, nil)
+}
+
+func (c *Client) geminiGenerateContentWithBreakdownTimed(ctx context.Context, hc *http.Client, key string, r Request, st *streamTimer) (Reply, outputBreakdown, bool, error) {
 	contents := make([]any, 0, len(r.Messages))
 	for i, m := range r.Messages {
 		role := "user"
@@ -93,6 +97,7 @@ func (c *Client) geminiGenerateContentWithBreakdown(ctx context.Context, hc *htt
 		req.Header.Set("x-goog-api-key", key)
 	}
 	c.setGatewayHeaders(ctx, req, r)
+	st.start()
 	resp, err := hc.Do(req)
 	if err != nil {
 		return Reply{}, outputBreakdown{}, false, fmt.Errorf("ai: %w", err)
@@ -102,6 +107,7 @@ func (c *Client) geminiGenerateContentWithBreakdown(ctx context.Context, hc *htt
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 		return Reply{}, outputBreakdown{}, false, c.newHTTPError(resp, raw, key)
 	}
+	st.noteTTFB()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return Reply{}, outputBreakdown{}, true, fmt.Errorf("ai: read response: %w", err)
