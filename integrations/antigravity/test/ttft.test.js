@@ -180,6 +180,126 @@ test("reportTps retries cleanly after incomplete transcript export settles", () 
   assert.equal(emitted.length, 2);
 });
 
+test("createTurnTtftTracker keeps multiple already-completed tools in one planner response from splitting steps", () => {
+  let clock = 40_000;
+  const emitted = [];
+  const tracker = createTurnTtftTracker({
+    rawId: "conv-completed-tools",
+    pid: "agy:conv-completed-tools",
+    seq: 1,
+    getModel: () => "demo-model",
+    now: () => clock,
+    onEmit: (s) => emitted.push(s),
+  });
+
+  // Step 1: two parallel tools whose initial ACP events both already carry status=completed.
+  tracker.armInitial();
+  clock += 900;
+  tracker.onToolCall("done-1", true);
+  clock += 5;
+  tracker.onToolCall("done-2", true);
+
+  // Step 2: model replies with streamed text after those completed tools.
+  clock += 1_100;
+  tracker.onChunk("message");
+  clock += 2_600;
+  tracker.onChunk("message");
+
+  // Exactly 2 planner responses (not 3), so reportTps enriches step 2 cleanly.
+  assert.equal(emitted.length, 2);
+  assert.equal(emitted[0].sample_key, "agy:conv-completed-tools:1:1");
+  assert.equal(emitted[0].ttft_ms, 900);
+  assert.equal(emitted[1].sample_key, "agy:conv-completed-tools:1:2");
+  assert.equal(emitted[1].ttft_ms, 1_100);
+
+  assert.equal(
+    tracker.reportTps(
+      [
+        { step_index: 1, type: "PLANNER_RESPONSE", output_tokens: 30 },
+        { step_index: 4, type: "PLANNER_RESPONSE", output_tokens: 520 },
+      ],
+      0,
+    ),
+    true,
+  );
+  assert.equal(emitted.length, 3);
+  assert.equal(emitted[2].sample_key, "agy:conv-completed-tools:1:2");
+  assert.equal(emitted[2].tps, 200);
+});
+
+test("createTurnTtftTracker disarms immediate rearm when an in-progress sibling tool follows a completed tool in the same response", () => {
+  let clock = 50_000;
+  const emitted = [];
+  const tracker = createTurnTtftTracker({
+    rawId: "conv-mixed-tools",
+    pid: "agy:conv-mixed-tools",
+    seq: 1,
+    getModel: () => "demo-model",
+    now: () => clock,
+    onEmit: (s) => emitted.push(s),
+  });
+
+  tracker.armInitial();
+  clock += 800;
+  tracker.onToolCall("fast-1", true);
+  clock += 2;
+  tracker.onToolCall("slow-2", false);
+  // slow-2 finishes 500ms later, then model responds 1000ms after slow-2 completes.
+  clock += 500;
+  tracker.onToolDone("slow-2");
+  clock += 1_000;
+  tracker.onChunk("message");
+  clock += 2_400;
+  tracker.onChunk("message");
+
+  assert.equal(emitted.length, 2);
+  assert.equal(emitted[0].ttft_ms, 800);
+  assert.equal(emitted[1].ttft_ms, 1_000);
+  assert.equal(
+    tracker.reportTps(
+      [
+        { step_index: 1, type: "PLANNER_RESPONSE", output_tokens: 25 },
+        { step_index: 4, type: "PLANNER_RESPONSE", output_tokens: 480 },
+      ],
+      0,
+    ),
+    true,
+  );
+  assert.equal(emitted.length, 3);
+  assert.equal(emitted[2].tps, 200);
+});
+
+test("createTurnTtftTracker still records a subsequent tool-only planner response after an LLM roundtrip following a completed tool", () => {
+  let clock = 60_000;
+  const emitted = [];
+  const tracker = createTurnTtftTracker({
+    rawId: "conv-seq-completed-tools",
+    pid: "agy:conv-seq-completed-tools",
+    seq: 1,
+    getModel: () => "demo-model",
+    now: () => clock,
+    onEmit: (s) => emitted.push(s),
+  });
+
+  tracker.armInitial();
+  clock += 700;
+  tracker.onToolCall("round1-tool", true);
+  // Real LLM roundtrip -> round 2 tool-only planner response.
+  clock += 950;
+  tracker.onToolCall("round2-tool", false);
+  clock += 200;
+  tracker.onToolDone("round2-tool");
+  clock += 800;
+  tracker.onChunk("message");
+  clock += 2_000;
+  tracker.onChunk("message");
+
+  assert.equal(emitted.length, 3);
+  assert.equal(emitted[0].ttft_ms, 700);
+  assert.equal(emitted[1].ttft_ms, 950);
+  assert.equal(emitted[2].ttft_ms, 800);
+});
+
 test("appendTimingSpoolLine writes bounded JSONL and rotates cleanly", () => {
   const dir = mkdtempSync(join(tmpdir(), "agy-ttft-spool-"));
   try {

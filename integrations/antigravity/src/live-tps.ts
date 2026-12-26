@@ -421,6 +421,8 @@ export interface TurnTtftTracker {
   reportTps(steps: readonly LiveStepLike[] | undefined | null, baseMax?: number): boolean;
 }
 
+const SAME_RESPONSE_TOOL_BURST_MS = 100;
+
 export function createTurnTtftTracker({
   rawId,
   pid,
@@ -431,6 +433,8 @@ export function createTurnTtftTracker({
   onEmit = () => {},
 }: TurnTtftTrackerOptions): TurnTtftTracker {
   let pendingSince = 0;
+  let rearmedByImmediateTool = false;
+  let rearmedAt = 0;
   let stepNum = 1;
   let tpsReported = false;
   const steps: AgyTtftStep[] = [];
@@ -465,6 +469,8 @@ export function createTurnTtftTracker({
     }
     const ttftMs = Math.max(1, tNow - pendingSince);
     pendingSince = 0;
+    rearmedByImmediateTool = false;
+    rearmedAt = 0;
     const step = stepNum || 1;
     stepNum = step + 1;
     if (ttftMs > 300_000) return;
@@ -495,12 +501,15 @@ export function createTurnTtftTracker({
     } catch {}
   }
 
-  function maybeRearmAfterTools(): void {
+  function maybeRearmAfterTools(fromImmediateTool = false): void {
     if (tools.size > 0) {
       for (const done of tools.values()) {
         if (!done) return;
       }
-      pendingSince = now();
+      const tNow = now();
+      pendingSince = tNow;
+      rearmedByImmediateTool = fromImmediateTool;
+      rearmedAt = fromImmediateTool ? tNow : 0;
       if (stepNum < 2) stepNum = 2;
     }
   }
@@ -508,29 +517,46 @@ export function createTurnTtftTracker({
   return {
     armInitial(): void {
       pendingSince = now();
+      rearmedByImmediateTool = false;
+      rearmedAt = 0;
       stepNum = 1;
     },
     onChunk(kind: "thought" | "message"): void {
+      rearmedByImmediateTool = false;
+      rearmedAt = 0;
       record(false, kind === "thought");
     },
     onToolCall(toolCallId?: string, done = false): void {
       if (toolCallId && tools.has(toolCallId)) {
         if (done && tools.get(toolCallId) !== true) {
           tools.set(toolCallId, true);
-          maybeRearmAfterTools();
+          maybeRearmAfterTools(false);
         }
         return;
       }
-      record(true, false);
+      const tNow = now();
+      const sameResponseImmediateSibling =
+        rearmedByImmediateTool && tNow - rearmedAt < SAME_RESPONSE_TOOL_BURST_MS;
+      if (!sameResponseImmediateSibling) {
+        rearmedByImmediateTool = false;
+        rearmedAt = 0;
+        record(true, false);
+      }
       const id = toolCallId || `live-${toolAnonSeq++}`;
       tools.set(id, Boolean(done));
-      if (done) maybeRearmAfterTools();
+      if (done) {
+        maybeRearmAfterTools(true);
+      } else if (sameResponseImmediateSibling) {
+        pendingSince = 0;
+        rearmedByImmediateTool = false;
+        rearmedAt = 0;
+      }
     },
     onToolDone(toolCallId?: string): void {
       if (!toolCallId) return;
       if (tools.get(toolCallId) === true) return;
       tools.set(toolCallId, true);
-      maybeRearmAfterTools();
+      maybeRearmAfterTools(false);
     },
     reportTps(exportedSteps: readonly LiveStepLike[] | undefined | null, baseMax = -1): boolean {
       if (tpsReported || !steps.length || !Array.isArray(exportedSteps)) return false;

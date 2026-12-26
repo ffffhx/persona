@@ -185,6 +185,7 @@ CLASSIFICATION: dict[str, object] = {
     # Diagnostics.
     "manager_logs": Skip("managers/*/manager.log*", LOGS),
     "runtime_logs": Skip("logs/", LOGS),
+    "runtime_telemetry": Skip("telemetry/", LOGS),
     "service_logs": Skip("*.log", LOGS),
     "rotated_logs": Skip("*.log.*", LOGS),
     "deployed_commit_log": Skip("deployed-commits.txt", LOGS),
