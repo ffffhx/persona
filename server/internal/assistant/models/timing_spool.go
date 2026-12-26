@@ -42,6 +42,7 @@ var (
 	timingSpoolMu           sync.Mutex
 	timingSpoolSeq          atomic.Uint64
 	timingSpoolPathOverride string
+	timingSpoolOnWrite      func()
 )
 
 func resolveTimingSpoolPath() string {
@@ -146,5 +147,8 @@ func (s *Component) recordModelTiming(purpose, route, provider string, c ai.Conf
 	}
 	s.host.StartEventWrite(func() {
 		_ = appendTimingSpool(path, rec)
+		if fn := timingSpoolOnWrite; fn != nil {
+			fn()
+		}
 	})
 }

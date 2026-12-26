@@ -72,25 +72,27 @@ type streamTimer struct {
 	ttfbMS        int
 }
 
+var timingNow = time.Now
+
 func (st *streamTimer) start() {
 	if st == nil {
 		return
 	}
-	*st = streamTimer{reqStart: time.Now()}
+	*st = streamTimer{reqStart: timingNow()}
 }
 
 func (st *streamTimer) noteTTFB() {
 	if st == nil || st.reqStart.IsZero() || st.ttfbMS != 0 {
 		return
 	}
-	st.ttfbMS = max(1, int(time.Since(st.reqStart).Milliseconds()))
+	st.ttfbMS = max(1, int(timingNow().Sub(st.reqStart).Milliseconds()))
 }
 
 func (st *streamTimer) noteChunk() {
 	if st == nil || st.reqStart.IsZero() {
 		return
 	}
-	now := time.Now()
+	now := timingNow()
 	if st.firstOutputAt.IsZero() {
 		st.firstOutputAt = now
 	}
