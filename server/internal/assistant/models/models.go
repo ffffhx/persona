@@ -463,19 +463,19 @@ type modelsState struct {
 	secret *secretkey.Box              // secret.key; a key made for this run only in tests
 	quotas staleread.Cache[quotaEntry] // the launchers' quota (models_quota.go)
 
-	CacheMu          sync.Mutex                        `json:"-"`
-	CacheAt          map[string]time.Time              `json:"-"`
-	Have             map[string]map[string]bool        `json:"-"` // machine \x00 launcher → its models (ids and what aliases resolve to)
-	declared         map[string][]string               // machine \x00 launcher → every id the launcher declared (ids, resolved, aliases)
-	aliases          map[string]map[string]string      // machine \x00 launcher → alias id → its resolved id
-	defaults         map[string]string                 // machine \x00 launcher → its default model's resolved or own id
-	RowsAt                   map[string]time.Time                               `json:"-"` // machine \x00 launcher (+\x00 purpose) → full row cache timestamp
-	Rows                     map[string][]proto.AgentModel                      `json:"-"`
+	CacheMu                  sync.Mutex                                          `json:"-"`
+	CacheAt                  map[string]time.Time                                `json:"-"`
+	Have                     map[string]map[string]bool                          `json:"-"` // machine \x00 launcher → its models (ids and what aliases resolve to)
+	declared                 map[string][]string                                 // machine \x00 launcher → every id the launcher declared (ids, resolved, aliases)
+	aliases                  map[string]map[string]string                        // machine \x00 launcher → alias id → its resolved id
+	defaults                 map[string]string                                   // machine \x00 launcher → its default model's resolved or own id
+	RowsAt                   map[string]time.Time                                `json:"-"` // machine \x00 launcher (+\x00 purpose) → full row cache timestamp
+	Rows                     map[string][]proto.AgentModel                       `json:"-"`
 	verifiedModelsByMachine  map[verifiedMachineModelKey]verifiedLauncherModels  // (canonicalMachine, runtime, launcher) → verified non-empty catalog
 	verifiedModelsByLauncher map[verifiedLauncherModelKey]verifiedLauncherModels // (runtime, launcher) → latest verified non-empty catalog
 	modelRowsChanged         time.Time                                           // discards cache fills started before a gateway catalog change
-	LocalDefaultsAt  map[string]time.Time              `json:"-"` // machine \x00 launcher (or \x00 agent:<name>) → LocalCLIDefault cache timestamp
-	LocalDefaults    map[string]*proto.LocalCLIDefault `json:"-"`
+	LocalDefaultsAt          map[string]time.Time                                `json:"-"` // machine \x00 launcher (or \x00 agent:<name>) → LocalCLIDefault cache timestamp
+	LocalDefaults            map[string]*proto.LocalCLIDefault                   `json:"-"`
 
 	customMu     sync.Mutex // one change of the remembered typed ids at a time (models_custom.go)
 	requestedMu  sync.Mutex // one change of the extensions' requested candidate lists at a time (model_candidates.go)
