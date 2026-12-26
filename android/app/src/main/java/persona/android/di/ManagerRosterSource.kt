@@ -1,13 +1,11 @@
 package persona.android.di
 
 import android.app.Application
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
@@ -15,9 +13,9 @@ import kotlinx.coroutines.launch
 import persona.android.PersonaApp
 import persona.core.contracts.ClientLanguage
 import persona.core.contracts.api.AssistantManagerChoice
-import persona.core.contracts.api.ConnectionState
 import persona.core.contracts.api.HubManagers
 import persona.core.contracts.api.ManagerRoster
+import persona.core.data.ManagerRosterReads
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -57,17 +55,19 @@ class ManagerRosterSource @Inject constructor(application: Application, private 
                 // What another hub's lists showed is not this one's (the first one's are kept: they may be read already).
                 if (hubId != lastHub) { if (lastHub != null) AssistantManagerChoice.forgetItems(); lastHub = hubId }
                 if (hub == null) return@collectLatest
-                // Online again, the hub said the roster changed, or the app's UI language changed (G19): read it.
-                merge(
-                    hub.connection.state.filter { it == ConnectionState.Online }.map { },
-                    managers.changes,
-                    ClientLanguage.changes.drop(1).map { },
-                ).collect {
-                    val read = try { managers.roster() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
-                    if (read != null) {
-                        mutable.value = read
-                        keepChoice(hubId, read)
-                    }
+                // Online again or on a new socket: read it at once, dropping what the connection before was still
+                // reading or waiting to retry. The hub said the roster changed, or the app's UI language changed (G19):
+                // read it, once for however many arrive meanwhile. The hub does not replay its `managers` pushes, so
+                // every reconnect reads (ManagerRosterReads).
+                val connection = hub.connection
+                ManagerRosterReads.follow(
+                    reconnects = ManagerRosterReads.reconnects(connection.state, connection.currentHello),
+                    changes = merge(managers.changes, ClientLanguage.changes.drop(1).map { }),
+                    generation = { connection.currentHello.value?.generation },
+                    read = { managers.roster() },
+                ) { roster ->
+                    mutable.value = roster
+                    keepChoice(hubId, roster)
                 }
             }
         }

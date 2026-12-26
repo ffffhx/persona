@@ -51,12 +51,34 @@ import java.time.Instant
 // The sidebar's switcher (docs/assistant/managers.md "Clients"): the current assistant at the sidebar's head, and under
 // it, when opened, the hub's assistants to switch between, New assistant and Manage assistants… (Settings › Assistants).
 
-/** The switcher's line for an assistant: Online · its computer, Offline · last synced …, Installing · code expires in n minutes. */
-internal fun switcherLine(res: Resources, manager: HubManager, now: Instant): String {
+/**
+ * The switcher's line for an assistant: Online · its computer, Offline · last synced …, Installing · code expires in
+ * n minutes; Not connected for one whose state is not known because this device cannot reach the hub ([notConnected]).
+ */
+internal fun switcherLine(res: Resources, manager: HubManager, now: Instant, notConnected: Boolean = false): String {
+    if (notConnected) return res.getString(R.string.settings_connection_not_connected)
     val line = ManagerText.statusLine(res, manager, now)
     val host = manager.host?.trim()?.takeIf { it.isNotEmpty() && manager.online && !manager.isInstalling } ?: return line
     return res.getString(R.string.settings_switcher_line, line, host)
 }
+
+/** The roster the switcher draws: [reported] as the hub gave it, or with nothing online while this device cannot reach the hub. */
+internal fun switcherRoster(reported: ManagerRoster, hubOnline: Boolean): ManagerRoster {
+    if (hubOnline) return reported
+    // Without the hub nothing is known to be online, as the assistant page reads it. The hub stamps `last_seen` on a
+    // manager's handshake and on its disconnect, so one that was online at the last read carries when it connected:
+    // drawn as "last synced" that dates an absence the hub never reported, and it is left out. A manager the hub
+    // reported offline keeps its own.
+    return reported.copy(managers = reported.managers.map { if (it.online) it.copy(online = false, lastSeen = null) else it })
+}
+
+/**
+ * The managers whose state is not known while this device cannot reach the hub: the ones online at the last read.
+ * Their line says the device is not connected rather than that they are offline; one the hub reported offline is not
+ * among them and keeps its Offline · last synced ….
+ */
+internal fun switcherNotConnected(reported: ManagerRoster, hubOnline: Boolean): Set<String> =
+    if (hubOnline) emptySet() else reported.managers.filter { it.online && !it.isInstalling }.mapTo(HashSet()) { it.id }
 
 /**
  * The switcher in the sidebar. [managers] is the selected hub's roster API (null in demo mode); without it, or before
@@ -111,8 +133,7 @@ fun AssistantSwitcher(
         fallback()
         return
     }
-    // Without the hub nothing is known to be online, as the assistant page reads it.
-    val roster = if (hubOnline) reported else reported.copy(managers = reported.managers.map { it.copy(online = false) })
+    val roster = switcherRoster(reported, hubOnline)
     val choice by AssistantManagerChoice.current.collectAsState()
     val model = remember(managers) { ManagersModel(managers) }
     val state by model.state.collectAsState()
@@ -125,6 +146,7 @@ fun AssistantSwitcher(
         while (counting) { delay(1000); now = Instant.now() }
     }
     AssistantSwitcherContent(roster, choice.shown, waiting, expanded, now, modifier, headModifier,
+        notConnected = switcherNotConnected(reported, hubOnline),
         failure = state.failure.takeIf { !naming && state.code == null },
         hubGroups = multiHubGroups,
         onToggle = { expanded = !expanded; if (expanded) model.clearFailure() },
@@ -168,6 +190,8 @@ internal fun AssistantSwitcherContent(
     onToggle: () -> Unit, onDismiss: () -> Unit, onPickHub: (HubGroupInfo) -> Unit = {},
     onPick: (HubManager) -> Unit, onNew: () -> Unit, onManage: () -> Unit,
     trailing: (@Composable () -> Unit)? = null, head: SwitcherHead? = null,
+    /** The managers drawn as Not connected ([switcherNotConnected]). */
+    notConnected: Set<String> = emptySet(),
 ) {
     val res = LocalResources.current
     val density = LocalDensity.current
@@ -181,7 +205,7 @@ internal fun AssistantSwitcherContent(
     var width by remember { mutableStateOf(Dp.Unspecified) }
     Box(modifier.fillMaxWidth().onSizeChanged { width = with(density) { it.width.toDp() } }) {
         if (head != null) head(current, current.id == default, expanded, onToggle)
-        else JAssistantSwitcherHeader(current.shownName, switcherLine(res, current, now), expanded, onToggle, headModifier,
+        else JAssistantSwitcherHeader(current.shownName, switcherLine(res, current, now, current.id in notConnected), expanded, onToggle, headModifier,
             // The default assistant shows the look's face (one identity with its main conversation, #6401);
             // any other keeps its first-letter monogram.
             avatar = {
@@ -196,7 +220,7 @@ internal fun AssistantSwitcherContent(
             Column(Modifier.fillMaxWidth().semantics { contentDescription = listLabel }) {
                 HubSwitcherSection(groups = hubGroups, onPickHub = onPickHub)
                 list.forEach { manager ->
-                    JAssistantSwitcherRow(manager, manager.id == default, switcherLine(res, manager, now),
+                    JAssistantSwitcherRow(manager, manager.id == default, switcherLine(res, manager, now, manager.id in notConnected),
                         current = manager.id == current.id, badge = waiting[manager.id] ?: 0, onClick = { onPick(manager) },
                         defaultTag = stringResource(R.string.settings_managers_default).takeIf { manager.id == default && roster.isMulti })
                 }
