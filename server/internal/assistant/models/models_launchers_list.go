@@ -829,6 +829,7 @@ func (s *Component) askLauncherModelSet(ctx context.Context, machine, launcher s
 	key := launcherModelCacheKey(ctx, machine, launcher)
 	c := &s.models
 	started := time.Now()
+	fence := s.captureVerifiedModelFence(machine, launcher)
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	res, partial, err := s.askLauncherModels(cctx, machine, launcher, false)
@@ -867,7 +868,7 @@ func (s *Component) askLauncherModelSet(ctx context.Context, machine, launcher s
 	}
 	c.CacheMu.Lock()
 	newer := c.CacheAt[key].After(started) && c.partial[key].IsZero() // a complete list came while this one was asked for
-	if c.modelRowsChanged.After(started) || partial && (ctx.Err() != nil || newer) {
+	if c.modelRowsChanged.After(started) || s.verifiedModelFenceChangedLocked(machine, launcher, fence) || partial && (ctx.Err() != nil || newer) {
 		c.CacheMu.Unlock()
 		return set, partial
 	}
@@ -925,9 +926,19 @@ func (s *Component) AskLauncherModels(ctx context.Context, machine, name string,
 // askLauncherModels is AskLauncherModels, and whether an extension did not say in time which models it adds (presetModels).
 func (s *Component) askLauncherModels(ctx context.Context, machine, name string, refresh bool) (_ proto.LauncherModels, partial bool, _ error) {
 	started := time.Now()
+	fence := s.captureVerifiedModelFence(machine, name)
 	res, err := s.LauncherModelRows(ctx, machine, name, refresh)
+	fallbackUsed := false
 	if err != nil {
-		return res, false, err
+		if isLauncherAuthFailureError(err) {
+			s.invalidateVerifiedLauncherModels(machine, name)
+			return res, false, err
+		}
+		if fb, ok := s.eligibilityFallbackLauncherModels(ctx, machine, name, err); ok {
+			res, err, fallbackUsed = fb, nil, true
+		} else {
+			return res, false, err
+		}
 	}
 	l, managed := s.ManagedOn(ctx, machine, name)
 	storedLauncher := l
@@ -1015,10 +1026,15 @@ func (s *Component) askLauncherModels(ctx context.Context, machine, name string,
 			}
 		}
 	}
-	if !partial || len(s.cachedLauncherModelRows(ctx, machine, name)) == 0 { // what is known to lack something replaces no rows
-		s.cacheLauncherModelRows(ctx, machine, name, res.Models, started)
+	if !fallbackUsed {
+		if !partial || len(s.cachedLauncherModelRows(ctx, machine, name)) == 0 { // what is known to lack something replaces no rows
+			s.cacheLauncherModelRows(ctx, machine, name, res.Models, started, fence)
+		}
+		s.cacheLauncherLocalDefault(ctx, machine, name, res.Agent, res.LocalDefault)
+		if !partial {
+			s.recordVerifiedLauncherModels(ctx, machine, name, res, started, fence)
+		}
 	}
-	s.cacheLauncherLocalDefault(ctx, machine, name, res.Agent, res.LocalDefault)
 	return res, partial, nil
 }
 
@@ -1050,10 +1066,11 @@ func (s *Component) launcherModelPolicy(ctx context.Context, name string, l Stor
 const launcherModelRowsTTL = 30 * time.Minute
 
 func (s *Component) CacheLauncherModelRows(ctx context.Context, machine, launcher string, models []proto.AgentModel) {
-	s.cacheLauncherModelRows(ctx, machine, launcher, models, time.Now())
+	fence := s.captureVerifiedModelFence(machine, launcher)
+	s.cacheLauncherModelRows(ctx, machine, launcher, models, time.Now(), fence)
 }
 
-func (s *Component) cacheLauncherModelRows(ctx context.Context, machine, launcher string, models []proto.AgentModel, started time.Time) {
+func (s *Component) cacheLauncherModelRows(ctx context.Context, machine, launcher string, models []proto.AgentModel, started time.Time, fence verifiedModelFence) {
 	if machine == "" || launcher == "" || len(models) == 0 {
 		return
 	}
@@ -1072,7 +1089,7 @@ func (s *Component) cacheLauncherModelRows(ctx context.Context, machine, launche
 	key := launcherModelCacheKey(ctx, machine, launcher)
 	c := &s.models
 	c.CacheMu.Lock()
-	if c.modelRowsChanged.After(started) {
+	if c.modelRowsChanged.After(started) || s.verifiedModelFenceChangedLocked(machine, launcher, fence) {
 		c.CacheMu.Unlock()
 		return
 	}
@@ -1108,6 +1125,7 @@ func (s *Component) invalidateGatewayModelRows(name string) {
 			delete(c.Rows, key)
 		}
 	}
+	s.invalidateVerifiedLauncherModelsByNameLocked(name)
 }
 
 // cachedLauncherModelRows returns previously fetched model rows for machine/launcher without calling any node.
