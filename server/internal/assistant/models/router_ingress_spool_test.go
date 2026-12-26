@@ -110,6 +110,7 @@ func TestRouterIngressSpoolOffByDefaultWritesNothingAndSpawnsNoGoroutine(t *test
 			"hello world",
 			map[string]any{"launcher": "claude", "model": "claude-opus-4"},
 			proto.Session{SessionID: "conv-main"},
+			true,
 			"",
 			false,
 		)
@@ -158,12 +159,14 @@ func TestRouterIngressSpoolOptInNonBlockingSchemaAndPermissions(t *testing.T) {
 				MachineID:      "devbox",
 				SessionID:      "conv-main",
 				Human:          true,
-				OriginDeviceID: wireids.DeviceID("ios-device-1"),
+				OriginDeviceID: wireids.DeviceID("dev_ios_1"),
+				ClientPlatform: "ios-app",
 			},
 			"msg-1",
 			rawText,
 			map[string]any{"launcher": "claude", "model": "claude-opus-4"},
 			proto.Session{SessionID: "conv-main"},
+			true,
 			"",
 			false,
 		)
@@ -244,7 +247,7 @@ func TestRouterIngressSpoolSkipsPrivateAndIsolatedSpaces(t *testing.T) {
 		context.Background(),
 		assistantwire.SendParams{MachineID: "devbox", SessionID: "conv-h1", Human: true},
 		"msg-h1", "sensitive blood test results", map[string]any{"launcher": "claude"},
-		proto.Session{SessionID: "conv-h1", Space: "health"}, "health", false,
+		proto.Session{SessionID: "conv-h1", Space: "health"}, true, "health", false,
 	)
 	// 2. Uppercase HEALTH space
 	comp.RecordRouterIngressStart(
@@ -257,28 +260,35 @@ func TestRouterIngressSpoolSkipsPrivateAndIsolatedSpaces(t *testing.T) {
 		context.Background(),
 		assistantwire.SendParams{MachineID: "devbox", SessionID: "conv-p1", Human: true},
 		"msg-p1", "personal diary entry", map[string]any{"launcher": "claude"},
-		proto.Session{SessionID: "conv-p1", Space: "qa-private"}, "qa-private", false,
+		proto.Session{SessionID: "conv-p1", Space: "qa-private"}, true, "qa-private", false,
 	)
 	// 4. Isolated/restricted track flagged by TrackPolicy (spaceBlocked=true)
 	comp.RecordRouterIngressSend(
 		context.Background(),
 		assistantwire.SendParams{MachineID: "devbox", SessionID: "conv-f1", Human: true},
 		"msg-f1", "tax return numbers", map[string]any{"launcher": "claude"},
-		proto.Session{SessionID: "conv-f1", Space: "finance"}, "finance", true,
+		proto.Session{SessionID: "conv-f1", Space: "finance"}, true, "finance", true,
 	)
 	// 5. Hidden directory session flagged by spaceBlocked=true even with empty spaceID
 	comp.RecordRouterIngressSend(
 		context.Background(),
 		assistantwire.SendParams{MachineID: "devbox", SessionID: "conv-hidden", Human: true},
 		"msg-hidden", "secret hidden dir message", map[string]any{"launcher": "claude"},
-		proto.Session{SessionID: "conv-hidden"}, "", true,
+		proto.Session{SessionID: "conv-hidden"}, true, "", true,
+	)
+	// 6. Unresolved session (sessKnown=false): must fail closed so hidden-directory sessions never leak.
+	comp.RecordRouterIngressSend(
+		context.Background(),
+		assistantwire.SendParams{MachineID: "devbox", SessionID: "conv-unresolved", Human: true},
+		"msg-unresolved", "cannot verify directory privacy", map[string]any{"launcher": "claude"},
+		proto.Session{}, false, "", false,
 	)
 
 	if got := host.startCalls.Load(); got != 0 {
-		t.Fatalf("expected 0 writes scheduled for private/isolated spaces, got %d", got)
+		t.Fatalf("expected 0 writes scheduled for private/isolated/unresolved sessions, got %d", got)
 	}
 	if _, err := os.Stat(spoolPath); !os.IsNotExist(err) {
-		t.Fatalf("expected no spool file after only private/isolated turns, err=%v", err)
+		t.Fatalf("expected no spool file after only private/isolated/unresolved turns, err=%v", err)
 	}
 
 	// Follow with one ordinary turn to confirm the spool works and contains zero private leakage.
@@ -286,7 +296,7 @@ func TestRouterIngressSpoolSkipsPrivateAndIsolatedSpaces(t *testing.T) {
 		context.Background(),
 		assistantwire.SendParams{MachineID: "devbox", SessionID: "conv-main", Human: true},
 		"msg-ok", "ordinary planning message", map[string]any{"launcher": "claude", "model": "claude-opus-4"},
-		proto.Session{SessionID: "conv-main"}, "", false,
+		proto.Session{SessionID: "conv-main"}, true, "", false,
 	)
 	waitSpoolWrites(t, written, 1)
 
@@ -444,6 +454,7 @@ func TestRouterIngressSpoolDeduplicatesSameTurnNoDoubleWrite(t *testing.T) {
 				"check deployment status",
 				map[string]any{"launcher": "claude", "model": "claude-opus-4"},
 				proto.Session{SessionID: "conv-dedup"},
+				true,
 				"",
 				false,
 			)
@@ -459,6 +470,7 @@ func TestRouterIngressSpoolDeduplicatesSameTurnNoDoubleWrite(t *testing.T) {
 		"follow up message",
 		map[string]any{"launcher": "claude", "model": "claude-opus-4"},
 		proto.Session{SessionID: "conv-dedup"},
+		true,
 		"",
 		false,
 	)
@@ -509,11 +521,25 @@ func TestRouterIngressSpoolStartAndSendSourceMapping(t *testing.T) {
 		proto.Session{SessionID: "conv-tg-start", MachineID: "devbox", Launcher: "claude", Model: "m-tg"},
 		"hi from telegram", "", false,
 	)
-	// Start from web client
+	// Start from web client using realistic dev_* credential ID + authenticated ClientPlatform
 	comp.RecordRouterIngressStart(
-		assistantwire.StartParams{Origin: "user", OriginDeviceID: wireids.DeviceID("web-session-1"), Text: "hi from web"},
+		assistantwire.StartParams{Origin: "user", OriginDeviceID: wireids.DeviceID("dev_a1b2c3"), ClientPlatform: "web", Text: "hi from web"},
 		proto.Session{SessionID: "conv-web-start", MachineID: "devbox", Launcher: "codex", Model: "m-web"},
 		"hi from web", "work", false,
+	)
+	// Send from web client using realistic dev_* credential ID + authenticated ClientPlatform
+	comp.RecordRouterIngressSend(
+		context.Background(),
+		assistantwire.SendParams{MachineID: "devbox", SessionID: "conv-web-send", Human: true, OriginDeviceID: wireids.DeviceID("dev_d4e5f6"), ClientPlatform: "web"},
+		"web-msg-1", "follow up from browser", map[string]any{"launcher": "codex", "model": "m-web"},
+		proto.Session{SessionID: "conv-web-send"}, true, "work", false,
+	)
+	// Send from native iOS app must stay "app" even if device ID starts with "web"
+	comp.RecordRouterIngressSend(
+		context.Background(),
+		assistantwire.SendParams{MachineID: "devbox", SessionID: "conv-ios-send", Human: true, OriginDeviceID: wireids.DeviceID("web-lookalike"), ClientPlatform: "ios-app"},
+		"ios-msg-1", "hi from ios", map[string]any{"launcher": "claude", "model": "m-ios"},
+		proto.Session{SessionID: "conv-ios-send"}, true, "", false,
 	)
 	// Internal origin (inbox/task) must be skipped
 	comp.RecordRouterIngressStart(
@@ -526,17 +552,17 @@ func TestRouterIngressSpoolStartAndSendSourceMapping(t *testing.T) {
 		context.Background(),
 		assistantwire.SendParams{MachineID: "devbox", SessionID: "conv-other", ChannelOwner: true},
 		"telegram-42", "channel reply", map[string]any{"launcher": "claude", "model": "m-ch"},
-		proto.Session{SessionID: "conv-other"}, "work", false,
+		proto.Session{SessionID: "conv-other"}, true, "work", false,
 	)
-	waitSpoolWrites(t, written, 4)
+	waitSpoolWrites(t, written, 6)
 
 	raw, err := os.ReadFile(spoolPath)
 	if err != nil {
 		t.Fatalf("read spool: %v", err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	if len(lines) != 4 {
-		t.Fatalf("expected 4 records (inbox skipped), got %d: %s", len(lines), string(raw))
+	if len(lines) != 6 {
+		t.Fatalf("expected 6 records (inbox skipped), got %d: %s", len(lines), string(raw))
 	}
 	byConv := map[string]routerIngressRecord{}
 	for _, line := range lines {
@@ -554,6 +580,12 @@ func TestRouterIngressSpoolStartAndSendSourceMapping(t *testing.T) {
 	}
 	if r := byConv["conv-web-start"]; r.Source != "web" || r.SpaceID != "work" || r.Launcher != "codex" {
 		t.Fatalf("unexpected web start record: %+v", r)
+	}
+	if r := byConv["conv-web-send"]; r.Source != "web" || r.TurnID != "web-msg-1" {
+		t.Fatalf("unexpected web send record: %+v", r)
+	}
+	if r := byConv["conv-ios-send"]; r.Source != "app" || r.TurnID != "ios-msg-1" {
+		t.Fatalf("unexpected ios send record: %+v", r)
 	}
 	if r := byConv["conv-other"]; r.Source != "channel" || r.IsMainChat || r.TurnID != "telegram-42" || r.SpaceID != "work" {
 		t.Fatalf("unexpected channel send record: %+v", r)

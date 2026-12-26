@@ -93,6 +93,13 @@ func OriginDevice(r *http.Request, guest bool) string {
 	return dev
 }
 
+// ClientPlatform returns the platform token from the hub-forwarded ClientHeader
+// (for example "web" from "web/1" or "ios-app" from "ios-app/3.0+400").
+func ClientPlatform(r *http.Request) string {
+	platform, _, _ := strings.Cut(strings.TrimSpace(r.Header.Get(assistantwire.ClientHeader)), "/")
+	return platform
+}
+
 func sanitizeDeviceID(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" || len(s) > maxOriginDeviceLen {

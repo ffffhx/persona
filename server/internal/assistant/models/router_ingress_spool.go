@@ -129,8 +129,9 @@ func textSHA256Prefix12(trimmed string) string {
 	return hex.EncodeToString(sum[:])[:12]
 }
 
-func routerIngressSourceFromDevice(originDeviceID string) string {
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(originDeviceID)), "web") {
+func routerIngressSourceFromPlatform(clientPlatform string) string {
+	p := strings.ToLower(strings.TrimSpace(clientPlatform))
+	if p == "web" || strings.HasPrefix(p, "web-") || strings.HasPrefix(p, "web/") {
 		return "web"
 	}
 	return "app"
@@ -143,7 +144,7 @@ func routerIngressSourceFromChannelID(clientMsgID string) string {
 	return "channel"
 }
 
-func routerIngressSourceFromOrigin(origin, originRef, originDeviceID string) string {
+func routerIngressSourceFromOrigin(origin, originRef, clientPlatform string) string {
 	switch strings.TrimSpace(origin) {
 	case "channel":
 		if strings.EqualFold(strings.TrimSpace(originRef), "feishu") {
@@ -153,7 +154,7 @@ func routerIngressSourceFromOrigin(origin, originRef, originDeviceID string) str
 	case "lark_agent":
 		return "feishu"
 	default:
-		return routerIngressSourceFromDevice(originDeviceID)
+		return routerIngressSourceFromPlatform(clientPlatform)
 	}
 }
 
@@ -340,13 +341,14 @@ func (s *Component) RecordRouterIngressStart(p assistantwire.StartParams, sess p
 	machineID := cmp.Or(sess.MachineID, p.MachineID)
 	launcher := cmp.Or(sess.Launcher, p.Launcher)
 	model := cmp.Or(sess.Model, p.Model)
-	source := routerIngressSourceFromOrigin(p.Origin, p.OriginRef, string(p.OriginDeviceID))
+	source := routerIngressSourceFromOrigin(p.Origin, p.OriginRef, p.ClientPlatform)
 	s.RecordRouterIngress(turnID, sess.SessionID, spaceID, machineID, source, p.Main, launcher, model, rawText, nil, spaceBlocked)
 }
 
 // RecordRouterIngressSend records an opt-in ingress observation for an authenticated owner send to an existing conversation.
-func (s *Component) RecordRouterIngressSend(ctx context.Context, p assistantwire.SendParams, clientMsgID, rawText string, params map[string]any, sess proto.Session, spaceID string, spaceBlocked bool) {
-	if !RouterShadowLogEnabled() || spaceBlocked || isPrivateRouterSpaceName(spaceID) {
+// When sessKnown is false (session lookup failed), the observation is skipped fail-closed so hidden-directory privacy cannot be bypassed.
+func (s *Component) RecordRouterIngressSend(ctx context.Context, p assistantwire.SendParams, clientMsgID, rawText string, params map[string]any, sess proto.Session, sessKnown bool, spaceID string, spaceBlocked bool) {
+	if !RouterShadowLogEnabled() || !sessKnown || spaceBlocked || isPrivateRouterSpaceName(spaceID) {
 		return
 	}
 	cfg := s.host.Settings(ctx)
@@ -355,7 +357,7 @@ func (s *Component) RecordRouterIngressSend(ctx context.Context, p assistantwire
 	model, _ := params["model"].(string)
 	launcher = cmp.Or(launcher, sess.Launcher)
 	model = cmp.Or(model, sess.Model)
-	source := routerIngressSourceFromDevice(string(p.OriginDeviceID))
+	source := routerIngressSourceFromPlatform(p.ClientPlatform)
 	if p.ChannelOwner {
 		source = routerIngressSourceFromChannelID(clientMsgID)
 	}

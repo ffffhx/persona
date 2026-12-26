@@ -624,6 +624,8 @@ func (h *Hub) relayHTTP(w http.ResponseWriter, r *http.Request, id string, send,
 			v += "/" + rc.Version
 		}
 		hdr.Set(assistantwire.ClientHeader, v)
+	} else if p.registeredDevice && strings.EqualFold(strings.TrimSpace(p.Kind), "web") {
+		hdr.Set(assistantwire.ClientHeader, "web")
 	}
 	if personSent(ctx) { // and whether a person's own app asks: what may change a held message (#10661)
 		hdr.Set(assistantwire.PersonHeader, "1")

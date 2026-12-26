@@ -927,7 +927,7 @@ func (s *Service) startUserWith(ctx context.Context, p StartParams, start func(c
 	if err != nil {
 		return proto.Session{}, err
 	}
-	if models.RouterShadowLogEnabled() && !p.Untitled && p.GuestTools == nil && !p.Visitor {
+	if models.RouterShadowLogEnabled() && !p.Untitled && p.GuestTools == nil && !p.Visitor && sess.SessionID != "" {
 		sp := cmp.Or(p.Space, runSpace(sess))
 		s.models().RecordRouterIngressStart(p, sess, rawText, sp, (sp != "" && s.trackPolicy(ctx, sp).strictness() > 0) || sess.HiddenByDirectory() || s.hiddenByDirectory(sess.MachineID, sess))
 	}
@@ -1646,7 +1646,7 @@ func (s *Service) startRoutes() {
 		p := appConversationStart{
 			Start: StartParams{Task: in.Task, Text: in.Prompt, Images: in.Images, Launcher: in.Launcher, Runtime: in.Runtime, Channel: in.Channel, Model: in.Model,
 				PermissionMode: in.PermissionMode, Effort: in.Effort, ServiceTier: in.ServiceTier, Orchestrator: in.Orchestrator,
-				Purpose: in.Purpose, MachineID: string(in.MachineID), Main: in.Main, Space: in.Space, Origin: origin, OriginRef: ref, GuestTools: guestTools},
+				Purpose: in.Purpose, MachineID: string(in.MachineID), Main: in.Main, Space: in.Space, Origin: origin, OriginRef: ref, GuestTools: guestTools, ClientPlatform: startops.ClientPlatform(r)},
 			OpenedBy: startops.RequestOpener(r), Device: wireids.DeviceID(originDevice), Via: in.Via, Guest: in.Guest != nil, ReportTasks: in.ReportTasks,
 			HumanStart: assistantwire.HumanStartOf(r.Context()), ReplyInput: assistantwire.ReplyInputOf(r.Context()),
 		}
@@ -1853,20 +1853,21 @@ func (s *Service) messageParams(ctx context.Context, p SendParams, owner bool) (
 				s.turnResumeComponent().RecordOwner(ctx, p.MachineID, p.SessionID, id, finalText, params)
 			}
 			if models.RouterShadowLogEnabled() && !s.isGuest(ctx, p.MachineID, p.SessionID) {
-				c, ok := s.session(ctx, p.MachineID, p.SessionID)
-				sp, blocked := runSpace(c), ok && (c.HiddenByDirectory() || s.hiddenByDirectory(p.MachineID, c))
-				if sp == "" {
-					if selfSp, _ := s.selfSpace(ctx, p.SessionID); selfSp != "" {
-						sp = selfSp
-					} else if !s.isMain(ctx, p.SessionID) {
-						if noted, noteErr := s.readNotedSpaces(ctx, []string{p.SessionID}); noteErr != nil {
-							blocked = true
-						} else {
-							sp = noted[p.SessionID]
+				if c, ok := s.session(ctx, p.MachineID, p.SessionID); ok {
+					sp, blocked := runSpace(c), c.HiddenByDirectory() || s.hiddenByDirectory(p.MachineID, c)
+					if sp == "" {
+						if selfSp, _ := s.selfSpace(ctx, p.SessionID); selfSp != "" {
+							sp = selfSp
+						} else if !s.isMain(ctx, p.SessionID) {
+							if noted, noteErr := s.readNotedSpaces(ctx, []string{p.SessionID}); noteErr != nil {
+								blocked = true
+							} else {
+								sp = noted[p.SessionID]
+							}
 						}
 					}
+					s.models().RecordRouterIngressSend(ctx, p, id, text, params, c, ok, sp, blocked || (sp != "" && s.trackPolicy(ctx, sp).strictness() > 0))
 				}
-				s.models().RecordRouterIngressSend(ctx, p, id, text, params, c, sp, blocked || (sp != "" && s.trackPolicy(ctx, sp).strictness() > 0))
 			}
 		}
 		s.clearDeliveryFollowupTurn(p.SessionID)
