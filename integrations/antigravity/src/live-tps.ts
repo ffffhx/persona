@@ -336,6 +336,7 @@ export function createTurnLiveTracker({
   };
 }
 
+import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 
@@ -409,6 +410,7 @@ export interface TurnTtftTrackerOptions {
   rawId: string;
   pid: string;
   seq: number;
+  runNonce?: string;
   getModel: () => string;
   getMeta?: () => { launcher?: string; provider?: string; account?: string; endpoint?: string };
   now?: () => number;
@@ -429,11 +431,13 @@ export function createTurnTtftTracker({
   rawId,
   pid,
   seq,
+  runNonce,
   getModel,
   getMeta,
   now = Date.now,
   onEmit = () => {},
 }: TurnTtftTrackerOptions): TurnTtftTracker {
+  const turnNonce = (typeof runNonce === "string" && runNonce.trim()) || randomBytes(4).toString("hex");
   let pendingSince = 0;
   let rearmedByImmediateTool = false;
   let rearmedAt = 0;
@@ -477,7 +481,7 @@ export function createTurnTtftTracker({
     stepNum = step + 1;
     if (ttftMs > 300_000) return;
     const model = getModel() || "agy";
-    const sampleKey = `agy:${rawId}:${seq}:${step}`;
+    const sampleKey = `agy:${rawId}:${turnNonce}:${seq}:${step}`;
     steps.push({
       step,
       sampleKey,

@@ -95,11 +95,11 @@ test("createTurnTtftTracker records tool-only responses after tool completion so
 
   // All 3 planner steps must be recorded with accurate TTFT.
   assert.equal(emitted.length, 3);
-  assert.equal(emitted[0].sample_key, "agy:conv-multi-tool:2:1");
+  assert.match(emitted[0].sample_key, /^agy:conv-multi-tool:[0-9a-f]{8}:2:1$/);
   assert.equal(emitted[0].ttft_ms, 900);
-  assert.equal(emitted[1].sample_key, "agy:conv-multi-tool:2:2");
+  assert.match(emitted[1].sample_key, /^agy:conv-multi-tool:[0-9a-f]{8}:2:2$/);
   assert.equal(emitted[1].ttft_ms, 1_200);
-  assert.equal(emitted[2].sample_key, "agy:conv-multi-tool:2:3");
+  assert.match(emitted[2].sample_key, /^agy:conv-multi-tool:[0-9a-f]{8}:2:3$/);
   assert.equal(emitted[2].ttft_ms, 1_100);
 
   // reportTps sees 3 PLANNER_RESPONSE steps matching all 3 tracked steps and enriches step 3's TPS.
@@ -112,7 +112,7 @@ test("createTurnTtftTracker records tool-only responses after tool completion so
     0,
   );
   assert.equal(emitted.length, 4);
-  assert.equal(emitted[3].sample_key, "agy:conv-multi-tool:2:3");
+  assert.equal(emitted[3].sample_key, emitted[2].sample_key);
   assert.equal(emitted[3].output_tokens, 450);
   assert.equal(emitted[3].gen_duration_ms, 3_000);
   assert.equal(emitted[3].tps, 150);
@@ -218,9 +218,9 @@ test("createTurnTtftTracker keeps multiple already-completed tools in one planne
 
   // Exactly 2 planner responses (not 3), so reportTps enriches step 2 cleanly.
   assert.equal(emitted.length, 2);
-  assert.equal(emitted[0].sample_key, "agy:conv-completed-tools:1:1");
+  assert.match(emitted[0].sample_key, /^agy:conv-completed-tools:[0-9a-f]{8}:1:1$/);
   assert.equal(emitted[0].ttft_ms, 900);
-  assert.equal(emitted[1].sample_key, "agy:conv-completed-tools:1:2");
+  assert.match(emitted[1].sample_key, /^agy:conv-completed-tools:[0-9a-f]{8}:1:2$/);
   assert.equal(emitted[1].ttft_ms, 1_100);
 
   assert.equal(
@@ -234,7 +234,7 @@ test("createTurnTtftTracker keeps multiple already-completed tools in one planne
     true,
   );
   assert.equal(emitted.length, 3);
-  assert.equal(emitted[2].sample_key, "agy:conv-completed-tools:1:2");
+  assert.equal(emitted[2].sample_key, emitted[1].sample_key);
   assert.equal(emitted[2].tps, 200);
 });
 
@@ -309,6 +309,48 @@ test("createTurnTtftTracker still records a subsequent tool-only planner respons
   assert.equal(emitted[0].ttft_ms, 700);
   assert.equal(emitted[1].ttft_ms, 950);
   assert.equal(emitted[2].ttft_ms, 800);
+});
+
+test("createTurnTtftTracker emits restart-unique sample_key while keeping initial TTFT and TPS enrichment keys identical", () => {
+  let clock = 70_000;
+  const run1 = [];
+  const run2 = [];
+  const t1 = createTurnTtftTracker({
+    rawId: "conv-resumed",
+    pid: "agy:conv-resumed",
+    seq: 1,
+    getModel: () => "demo-model",
+    now: () => clock,
+    onEmit: (s) => run1.push(s),
+  });
+  t1.armInitial();
+  clock += 1_000;
+  t1.onChunk("message");
+  clock += 2_500;
+  t1.onChunk("message");
+  t1.reportTps([{ step_index: 1, type: "PLANNER_RESPONSE", output_tokens: 500 }], 0);
+
+  // Simulated runtime restart resuming the same conversation with seq reset to 1.
+  const t2 = createTurnTtftTracker({
+    rawId: "conv-resumed",
+    pid: "agy:conv-resumed",
+    seq: 1,
+    getModel: () => "demo-model",
+    now: () => clock,
+    onEmit: (s) => run2.push(s),
+  });
+  t2.armInitial();
+  clock += 1_200;
+  t2.onChunk("message");
+  clock += 3_000;
+  t2.onChunk("message");
+  t2.reportTps([{ step_index: 3, type: "PLANNER_RESPONSE", output_tokens: 600 }], 2);
+
+  assert.equal(run1.length, 2);
+  assert.equal(run2.length, 2);
+  assert.equal(run1[0].sample_key, run1[1].sample_key);
+  assert.equal(run2[0].sample_key, run2[1].sample_key);
+  assert.notEqual(run1[0].sample_key, run2[0].sample_key);
 });
 
 test("appendTimingSpoolLine writes bounded JSONL and rotates cleanly", () => {
