@@ -155,22 +155,22 @@ func TestAssistantRemoteSendParamsOriginDeviceID(t *testing.T) {
 	})
 	h.bus.current = map[string]*busConn{busAssistant: {peer: hp}}
 
-	// Paired device
-	devCtx := context.WithValue(context.Background(), principalKey{}, principal{ID: "dev_phone_a", Role: roleFull, registeredDevice: true})
+	// Paired device (web token)
+	devCtx := context.WithValue(context.Background(), principalKey{}, principal{ID: "dev_phone_a", Role: roleFull, Kind: "web", registeredDevice: true})
 	if _, err := h.asst().SendParams(devCtx, "m1", "s1", map[string]any{"text": "open settings", "origin_device_id": "dev_spoofed"}); err != nil {
 		t.Fatal(err)
 	}
-	if p := <-got; p.OriginDeviceID != "dev_phone_a" {
-		t.Fatalf("paired device OriginDeviceID = %q, want dev_phone_a", p.OriginDeviceID)
+	if p := <-got; p.OriginDeviceID != "dev_phone_a" || p.ClientPlatform != "web" {
+		t.Fatalf("paired device = (origin=%q, platform=%q), want (dev_phone_a, web)", p.OriginDeviceID, p.ClientPlatform)
 	}
 
-	// Extension token -> empty OriginDeviceID
+	// Extension token -> empty OriginDeviceID and ClientPlatform
 	extCtx := context.WithValue(context.Background(), principalKey{}, principal{ID: "extension:bot", Role: roleExtension, Extension: "bot"})
 	if _, err := h.asst().SendParams(extCtx, "m1", "s1", map[string]any{"text": "automated"}); err != nil {
 		t.Fatal(err)
 	}
-	if p := <-got; p.OriginDeviceID != "" {
-		t.Fatalf("extension OriginDeviceID = %q, want empty", p.OriginDeviceID)
+	if p := <-got; p.OriginDeviceID != "" || p.ClientPlatform != "" {
+		t.Fatalf("extension = (origin=%q, platform=%q), want empty", p.OriginDeviceID, p.ClientPlatform)
 	}
 }
 
@@ -208,13 +208,13 @@ func TestKeepUndeliveredOriginDeviceIDExcludesPairingCode(t *testing.T) {
 	h.bus.current = map[string]*busConn{busAssistant: {peer: hp}}
 	m := &Machine{cfg: MachineConfig{ID: "m1"}}
 
-	// Paired device: both CredentialID and OriginDeviceID carry the paired device ID.
-	devCtx := context.WithValue(context.Background(), principalKey{}, principal{ID: "dev_phone_a", Role: roleFull, registeredDevice: true})
+	// Paired device: CredentialID, OriginDeviceID, and ClientPlatform carry the paired device identity.
+	devCtx := context.WithValue(context.WithValue(context.Background(), principalKey{}, principal{ID: "dev_phone_a", Role: roleFull, registeredDevice: true}), requestClientKey{}, requestClient{Platform: "web"})
 	if _, _, ok := h.keepUndelivered(devCtx, m, "s1", map[string]any{"client_msg_id": "msg-1", "text": "hello"}, assistantwire.CodeConversationBusy, "busy"); !ok {
 		t.Fatal("keepUndelivered paired device returned false")
 	}
-	if p := <-got; p.CredentialID != "dev_phone_a" || p.OriginDeviceID != "dev_phone_a" {
-		t.Fatalf("paired device keepUndelivered = (cred=%q, origin=%q), want (dev_phone_a, dev_phone_a)", p.CredentialID, p.OriginDeviceID)
+	if p := <-got; p.CredentialID != "dev_phone_a" || p.OriginDeviceID != "dev_phone_a" || p.ClientPlatform != "web" {
+		t.Fatalf("paired device keepUndelivered = (cred=%q, origin=%q, platform=%q), want (dev_phone_a, dev_phone_a, web)", p.CredentialID, p.OriginDeviceID, p.ClientPlatform)
 	}
 
 	// Unredeemed pairing code: CredentialID stays set for revocation checks, while OriginDeviceID is strictly empty.

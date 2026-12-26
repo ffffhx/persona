@@ -82,73 +82,53 @@ func (h modelsHost) ModelPurposeAllowed(ctx context.Context, purpose string) boo
 func (h modelsHost) BotmuxOwnerNodeCall(ctx context.Context, machine string) (devicewire.NodeCall, bool) {
 	return h.s.botmuxOwner().NodeCall(ctx, machine)
 }
-
 func (h modelsHost) Canonical(machine string) string { return h.s.canonical(machine) }
-
 func (h modelsHost) ConversationMachine(ctx context.Context, sid string, machine string) string {
 	return h.s.conversationMachine(ctx, sid, machine)
 }
-
 func (h modelsHost) DeviceLayer() models.DeviceLayer { return h.s.devs }
-
 func (h modelsHost) ExternalScope(ctx context.Context, machine string, sid string) bool {
 	return h.s.externalScope(ctx, machine, sid)
 }
-
 func (h modelsHost) ExternalStartScope(ctx context.Context, machine string, sid string, pick models.ModelPick) bool {
 	return h.s.externalStartScope(ctx, machine, sid, pick)
 }
-
 func (h modelsHost) FleetOn() bool { return h.s.fleetOn() }
-
 func (h modelsHost) GatewayPool(ctx context.Context, launcher string) (models.GatewayQuotaPool, bool) {
 	return h.s.gatewayPool(ctx, launcher)
 }
-
 func (h modelsHost) LauncherNow(ctx context.Context) string { return h.s.launcherNow(ctx) }
-
 func (h modelsHost) LogicalAdapterPick(ctx context.Context, machine string, row proto.Session, launcher string) error {
 	return h.s.logicalAdapterPick(ctx, machine, row, launcher)
 }
-
 func (h modelsHost) LogicalExecutionMachine(ctx context.Context, machine string, session string) string {
 	return h.s.logicalExecutionMachine(ctx, machine, session)
 }
-
 func (h modelsHost) LogicalIndex() ([]db.LogicalConversation, map[[2]string]*db.LogicalConversation, error) {
 	return h.s.logicalHistory().LogicalIndex()
 }
-
 func (h modelsHost) LogicalLiveTarget(machine string) (string, string, bool) {
 	return h.s.logicalHistory().LogicalLiveTarget(machine)
 }
-
 func (h modelsHost) LogicalPickConversation(ctx context.Context, machine string, session string) (*db.LogicalConversation, error) {
 	return h.s.logicalPickConversation(ctx, machine, session)
 }
-
 func (h modelsHost) LogicalUpdatePick(ctx context.Context, session string, change func(models.ModelPick, bool) (*models.ModelPick, bool)) (bool, error) {
 	return h.s.logicalUpdatePick(ctx, session, change)
 }
-
 func (h modelsHost) MachineByName(ctx context.Context, id string) (Device, bool) {
 	return h.s.machineByName(ctx, id)
 }
-
 func (h modelsHost) MachinePending(ctx context.Context, machine string) bool {
 	return h.s.machinePending(ctx, machine)
 }
-
 func (h modelsHost) MainMachine(ctx context.Context) string { return h.s.mainMachine(ctx) }
-
 func (h modelsHost) NameDesktopStart(machine string, started StartedSession) {
 	h.s.agentNaming().NameDesktopStart(machine, started)
 }
-
 func (h modelsHost) NewLinkedTodo(ctx context.Context, title string, notes string, machine string, sid string, cwd string, agent string) (string, error) {
 	return h.s.newLinkedTodo(ctx, title, notes, machine, sid, cwd, agent)
 }
-
 func (h modelsHost) NodeSessionsWhere(machine string, keep func(*proto.Session) bool) ([]proto.Session, int) {
 	return h.s.nodeSessionsWhere(machine, keep)
 }
@@ -157,19 +137,15 @@ func (h modelsHost) NodeSessionsWhere(machine string, keep func(*proto.Session) 
 func (h modelsHost) OrcaChatStarts(ctx context.Context, machine string) bool {
 	return h.s.orcaChats != nil && h.s.orcaChats.OrcaChatStarts(ctx, machine)
 }
-
 func (h modelsHost) PhysicalDeviceLayer() models.DeviceLayer {
 	return h.s.logicalHistory().PhysicalDevices()
 }
-
 func (h modelsHost) PlacementCandidate(ctx context.Context, machine string, rank *int) {
 	h.s.placementCandidate(ctx, machine, rank)
 }
-
 func (h modelsHost) PlacementHit(ctx context.Context, machine string, key string, args i18n.Args) {
 	h.s.placementHit(ctx, machine, key, args)
 }
-
 func (h modelsHost) PlacementReason(ctx context.Context, key string) { h.s.placementReason(ctx, key) }
 func (h modelsHost) ProfileChanged(p0 context.Context)               { h.s.ProfileChanged(p0) }
 func (h modelsHost) ModelPickChanged(ctx context.Context, sid string) {

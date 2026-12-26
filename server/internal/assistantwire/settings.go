@@ -257,6 +257,9 @@ type StartParams struct {
 	// OriginDeviceID is the hub-authenticated paired device ID that opened this conversation, set from
 	// DeviceIDHeader on POST /api/v1/assistant/conversations; never over the bus.
 	OriginDeviceID wireids.DeviceID `json:"-"`
+	// ClientPlatform is the hub-forwarded client platform token (for example "web" or "ios-app"),
+	// populated from ClientHeader on POST /api/v1/assistant/conversations.
+	ClientPlatform string `json:"client_platform,omitempty"`
 	// StartOpID is the normalized X-Persona-Op-Id for a new conversation start (#23538), forwarded to the node's
 	// assistant.send as op_id so beginStartOp guards against duplicate launches across restarts; never over the bus.
 	StartOpID proto.StartOpID `json:"-"`
@@ -293,6 +296,9 @@ type SendParams struct {
 	// OriginDeviceID is the hub-authenticated paired device ID (for example "dev_...") that sent this message, or
 	// "" when not sent by a paired user device. Set by the hub from verified credentials, never from request body.
 	OriginDeviceID wireids.DeviceID `json:"origin_device_id,omitempty"`
+	// ClientPlatform is the hub-observed client platform token (for example "web" or "ios-app"), derived by the hub
+	// from the request's sanitized client header or enrolled device token kind. Older hubs omit it.
+	ClientPlatform string `json:"client_platform,omitempty"`
 	// Caller carries hub-verified device ownership metadata for enrolled-device
 	// human turns (never Submission). Older hubs omit it.
 	Caller *devicewire.Caller `json:"caller,omitempty"`
@@ -320,6 +326,7 @@ type KeepUndeliveredParams struct {
 	Launcher       string           `json:"launcher,omitempty"`
 	CredentialID   string           `json:"credential_id,omitempty"`
 	OriginDeviceID wireids.DeviceID `json:"origin_device_id,omitempty"`
+	ClientPlatform string           `json:"client_platform,omitempty"`
 	// TriedAt is when the first send began for CodeDeliveryUnknown: its line is looked for from then on. Zero means
 	// nothing was typed, so the message is simply sent again. The original start, not when the connection ended,
 	// covers a slow first attempt.

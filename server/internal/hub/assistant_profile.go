@@ -229,13 +229,9 @@ func (a assistantRemote) SendParams(ctx context.Context, machine, session string
 		LauncherNote string         `json:"launcher_note"` // the main chat ran on another launcher, and why (#4659)
 	}
 	sp := assistantwire.SendParams{
-		MachineID:      machine,
-		SessionID:      session,
-		Params:         params,
-		Lang:           string(a.h.contextLang(ctx)),
-		Human:          personSent(ctx),
-		ReplyInput:     legacyAppOwner(ctx),
-		OriginDeviceID: wireids.DeviceID(originDeviceID(ctx)),
+		MachineID: machine, SessionID: session, Params: params, Lang: string(a.h.contextLang(ctx)),
+		Human: personSent(ctx), ReplyInput: legacyAppOwner(ctx), OriginDeviceID: wireids.DeviceID(originDeviceID(ctx)),
+		ClientPlatform: cmp.Or(requestClientOf(ctx).Platform, principalOf(ctx).Kind),
 	}
 	if tok := shareTurnTokenOf(ctx); tok != "" {
 		if c := devicewire.CallerOf(ctx); c.Kind == devicewire.CallerKindDevice && c.OwnerSubject != "" {
