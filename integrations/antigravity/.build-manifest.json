@@ -70,9 +70,9 @@
       "outSha256": "3bf8f0f23bae2669198e85b58c7d3ee85a31d8d7262cc3f63e0c4df72496323c"
     },
     "src/live-tps.ts": {
-      "srcSha256": "03715fd95ebdbb774ae04a67083c5b196bf8ee7e0690765c266f3b585d25b6bd",
+      "srcSha256": "2cfae38c3dd39a569be336c5c7b4b8ea7ef00938413b4f142cd475ebd42b2785",
       "out": "lib/live-tps.js",
-      "outSha256": "4d02742568b7d34dfd599d8bd1b55ed5491dbc82c3aa83f03b4ee0e9680087dd"
+      "outSha256": "d239dd2a33cd9ef0870838aa3db1cfbb7e2699f6b2339dc68d8e72c3ae712053"
     },
     "src/map.js": {
       "srcSha256": "cc39389a80a43c0de44ce1bf504622abb94a980703da97568a304e92072963d3",

@@ -520,6 +520,23 @@ export function createTurnTtftTracker({
     }
   }
 
+  function isUnsettledPlannerStatus(status: unknown): boolean {
+    if (typeof status !== "string" || !status.trim()) return false;
+    const norm = status.trim().toUpperCase().replace(/^CORTEX_STEP_STATUS_/, "");
+    return norm === "RUNNING" || norm === "PENDING" || norm === "GENERATING" || norm === "UNSPECIFIED";
+  }
+
+  function stepWindowEligibleForTps(st: AgyTtftStep, ps: LiveStepLike): boolean {
+    if (st.outputSealed || (Array.isArray(ps.tool_calls) && ps.tool_calls.length > 0)) return false;
+    const genMs = st.lastOutputAt - st.firstOutputAt;
+    if (!Number.isFinite(genMs) || !Number.isFinite(st.ttftMs) || st.ttftMs <= 0) return false;
+    if (genMs < AGY_TPS_MIN_GEN_MS || genMs > AGY_TPS_MAX_GEN_MS) return false;
+    const streamingDominatesTtft = genMs >= st.ttftMs * 2;
+    const alignedThinkingStream =
+      st.hasThought && genMs >= AGY_TPS_THINKING_MIN_GEN_MS && genMs * 2 >= st.ttftMs;
+    return streamingDominatesTtft || alignedThinkingStream;
+  }
+
   return {
     armInitial(): void {
       pendingSince = now();
@@ -572,6 +589,17 @@ export function createTurnTtftTracker({
         return idx > baseMax;
       });
       if (planner.length !== steps.length) return false;
+      // Keep reporting retryable until exported planner steps are no longer running and
+      // TPS-eligible steps have final output_tokens populated.
+      for (let i = 0; i < steps.length; i++) {
+        const st = steps[i]!;
+        const ps = planner[i]!;
+        if (isUnsettledPlannerStatus(ps.status)) return false;
+        if (stepWindowEligibleForTps(st, ps)) {
+          const outTokens = Number(ps.output_tokens ?? ps.usage?.output_tokens);
+          if (!Number.isFinite(outTokens) || outTokens <= 0) return false;
+        }
+      }
       tpsReported = true;
       const meta = metaFields();
       for (let i = 0; i < steps.length; i++) {

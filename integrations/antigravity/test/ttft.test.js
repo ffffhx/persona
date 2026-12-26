@@ -191,6 +191,49 @@ test("reportTps retries cleanly after incomplete transcript export settles", () 
   assert.equal(emitted.length, 2);
 });
 
+test("reportTps waits for RUNNING planner exports and missing usage to settle before finalizing", () => {
+  let clock = 35_000;
+  const emitted = [];
+  const tracker = createTurnTtftTracker({
+    rawId: "conv-unsettled",
+    pid: "agy:conv-unsettled",
+    seq: 1,
+    getModel: () => "demo-model",
+    now: () => clock,
+    onEmit: (s) => emitted.push(s),
+  });
+
+  tracker.armInitial();
+  clock += 1_000;
+  tracker.onChunk("message");
+  clock += 2_500;
+  tracker.onChunk("message");
+  assert.equal(emitted.length, 1);
+
+  // Step count matches, but step is still RUNNING with partial tokens -> stay retryable.
+  assert.equal(
+    tracker.reportTps([{ step_index: 1, type: "PLANNER_RESPONSE", status: "RUNNING", output_tokens: 120 }], 0),
+    false,
+  );
+  assert.equal(emitted.length, 1);
+
+  // Step is DONE, but output_tokens has not been populated yet -> stay retryable.
+  assert.equal(
+    tracker.reportTps([{ step_index: 1, type: "PLANNER_RESPONSE", status: "DONE" }], 0),
+    false,
+  );
+  assert.equal(emitted.length, 1);
+
+  // Final settled export with DONE status and final token usage -> emits TPS once and finalizes.
+  assert.equal(
+    tracker.reportTps([{ step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", output_tokens: 500 }], 0),
+    true,
+  );
+  assert.equal(emitted.length, 2);
+  assert.equal(emitted[1].output_tokens, 500);
+  assert.equal(emitted[1].tps, 200);
+});
+
 test("createTurnTtftTracker keeps multiple already-completed tools in one planner response from splitting steps", () => {
   let clock = 40_000;
   const emitted = [];
