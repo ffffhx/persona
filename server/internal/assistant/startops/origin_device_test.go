@@ -39,3 +39,25 @@ func TestOriginDevice(t *testing.T) {
 		})
 	}
 }
+
+func TestClientPlatform(t *testing.T) {
+	cases := []struct {
+		header string
+		want   string
+	}{
+		{"web/1", "web"},
+		{"web", "web"},
+		{"ios-app/3.0+400", "ios-app"},
+		{"android/2.1", "android"},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/conversations", nil)
+		if tc.header != "" {
+			r.Header.Set(assistantwire.ClientHeader, tc.header)
+		}
+		if got := ClientPlatform(r); got != tc.want {
+			t.Fatalf("ClientPlatform(%q) = %q, want %q", tc.header, got, tc.want)
+		}
+	}
+}

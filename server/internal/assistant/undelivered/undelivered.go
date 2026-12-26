@@ -115,6 +115,7 @@ type KeptMessage struct {
 	Human          bool             `json:"human,omitempty"`
 	CredentialID   string           `json:"credential_id,omitempty"`
 	OriginDeviceID wireids.DeviceID `json:"origin_device_id,omitempty"`
+	ClientPlatform string           `json:"client_platform,omitempty"`
 	Lang           string           `json:"lang,omitempty"`
 	At             time.Time        `json:"at"`
 	// State is proto.UndeliveredWaiting or proto.UndeliveredFailed.
@@ -327,7 +328,7 @@ func (c *Component) KeepUndelivered(ctx context.Context, p assistantwire.KeepUnd
 			nextAt = now.Add(undeliveredCompactionSettleWait)
 		}
 	}
-	k := KeptMessage{ID: id, Machine: p.MachineID, Session: p.SessionID, Params: params, Human: p.Human, Lang: string(lang), CredentialID: p.CredentialID, OriginDeviceID: p.OriginDeviceID,
+	k := KeptMessage{ID: id, Machine: p.MachineID, Session: p.SessionID, Params: params, Human: p.Human, Lang: string(lang), CredentialID: p.CredentialID, OriginDeviceID: p.OriginDeviceID, ClientPlatform: p.ClientPlatform,
 		WaitRestart: p.Code == nodeproto.CodeRestarting,
 		At:          now, State: proto.UndeliveredWaiting, Attempts: 1, NextAt: nextAt, CompactionEndedAt: settleEndedAt,
 		Error: undeliveredbg.Reason(lang, p.Code), WaitIdle: p.Code == assistantwire.CodeConversationBusy && !compacting, WaitBackground: waitBackground, WaitCompaction: waitCompaction}
@@ -1282,7 +1283,7 @@ func (c *Component) deliverKept(ctx context.Context, k KeptMessage) (doubt bool,
 		paramCtx = agentdelivery.WithNoNewReactionCarry(paramCtx)
 	}
 	params, err := c.host.MessageParams(paramCtx, assistantwire.SendParams{MachineID: k.Machine, SessionID: k.Session,
-		Params: keptParams, Lang: k.Lang, Human: k.Human, OriginDeviceID: k.OriginDeviceID}, true)
+		Params: keptParams, Lang: k.Lang, Human: k.Human, OriginDeviceID: k.OriginDeviceID, ClientPlatform: k.ClientPlatform}, true)
 	if err != nil {
 		return false, "", err // nothing was sent
 	}
