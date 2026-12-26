@@ -819,8 +819,17 @@ func (s *Component) LauncherModelResolution(ctx context.Context, machine, launch
 func (s *Component) AskLauncherModels(ctx context.Context, machine, name string, refresh bool) (proto.LauncherModels, error) {
 	started := time.Now()
 	res, err := s.LauncherModelRows(ctx, machine, name, refresh)
+	fallbackUsed := false
 	if err != nil {
-		return res, err
+		if isLauncherAuthFailureError(err) {
+			s.invalidateVerifiedLauncherModels(machine, name)
+			return res, err
+		}
+		if fb, ok := s.eligibilityFallbackLauncherModels(ctx, machine, name, err); ok {
+			res, err, fallbackUsed = fb, nil, true
+		} else {
+			return res, err
+		}
 	}
 	l, managed := s.ManagedNamed(ctx, name)
 	if res.Agent == "" && managed && l.AgentType() == "agy" {
@@ -886,6 +895,9 @@ func (s *Component) AskLauncherModels(ctx context.Context, machine, name string,
 	}
 	s.cacheLauncherModelRows(ctx, machine, name, res.Models, started)
 	s.cacheLauncherLocalDefault(ctx, machine, name, res.Agent, res.LocalDefault)
+	if !fallbackUsed {
+		s.recordVerifiedLauncherModels(ctx, machine, name, res, started)
+	}
 	return res, nil
 }
 
@@ -975,6 +987,7 @@ func (s *Component) invalidateGatewayModelRows(name string) {
 			delete(c.Rows, key)
 		}
 	}
+	s.invalidateVerifiedLauncherModelsByNameLocked(name)
 }
 
 // cachedLauncherModelRows returns previously fetched model rows for machine/launcher without calling any node.

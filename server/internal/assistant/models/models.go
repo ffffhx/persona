@@ -469,9 +469,11 @@ type modelsState struct {
 	declared         map[string][]string               // machine \x00 launcher → every id the launcher declared (ids, resolved, aliases)
 	aliases          map[string]map[string]string      // machine \x00 launcher → alias id → its resolved id
 	defaults         map[string]string                 // machine \x00 launcher → its default model's resolved or own id
-	RowsAt           map[string]time.Time              `json:"-"` // machine \x00 launcher (+\x00 purpose) → full row cache timestamp
-	Rows             map[string][]proto.AgentModel     `json:"-"`
-	modelRowsChanged time.Time                         // discards cache fills started before a gateway catalog change
+	RowsAt                   map[string]time.Time                               `json:"-"` // machine \x00 launcher (+\x00 purpose) → full row cache timestamp
+	Rows                     map[string][]proto.AgentModel                      `json:"-"`
+	verifiedModelsByMachine  map[verifiedMachineModelKey]verifiedLauncherModels  // (canonicalMachine, runtime, launcher) → verified non-empty catalog
+	verifiedModelsByLauncher map[verifiedLauncherModelKey]verifiedLauncherModels // (runtime, launcher) → latest verified non-empty catalog
+	modelRowsChanged         time.Time                                           // discards cache fills started before a gateway catalog change
 	LocalDefaultsAt  map[string]time.Time              `json:"-"` // machine \x00 launcher (or \x00 agent:<name>) → LocalCLIDefault cache timestamp
 	LocalDefaults    map[string]*proto.LocalCLIDefault `json:"-"`
 
