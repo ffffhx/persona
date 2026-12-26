@@ -41,6 +41,7 @@ type verifiedModelFenceKey struct {
 type verifiedModelFence struct {
 	machineGen uint64
 	nameGen    uint64
+	scope      string
 }
 
 type verifiedLauncherModels struct {
@@ -271,12 +272,15 @@ func (c *Component) sameMachineID(a, b string) bool {
 }
 
 func (c *Component) captureVerifiedModelFence(machine, name string) verifiedModelFence {
+	zshrcScope := c.knownLauncherQuotaScope(machine, name)
+	fk := verifiedModelFenceKey{machine: machine, launcher: name}
 	st := &c.models
 	st.CacheMu.Lock()
 	defer st.CacheMu.Unlock()
 	return verifiedModelFence{
-		machineGen: st.verifiedModelsFence[verifiedModelFenceKey{machine: machine, launcher: name}],
+		machineGen: st.verifiedModelsFence[fk],
 		nameGen:    st.verifiedNameFence[name],
+		scope:      cmp.Or(st.verifiedLastScope[fk], zshrcScope),
 	}
 }
 
@@ -286,7 +290,7 @@ func (c *Component) verifiedModelFenceChangedLocked(machine, name string, fence 
 		st.verifiedNameFence[name] != fence.nameGen
 }
 
-func (c *Component) recordVerifiedLauncherModels(ctx context.Context, machine, name string, res proto.LauncherModels, started time.Time, fence verifiedModelFence, scopeBefore string) bool {
+func (c *Component) recordVerifiedLauncherModels(ctx context.Context, machine, name string, res proto.LauncherModels, started time.Time, fence verifiedModelFence) bool {
 	if machine == "" || name == "" || proto.IsExternalLauncher(name) {
 		return false
 	}
@@ -304,10 +308,7 @@ func (c *Component) recordVerifiedLauncherModels(ctx context.Context, machine, n
 	if snap.Agent == "" {
 		snap.Agent = runtime
 	}
-	scopeAfter := c.knownLauncherQuotaScope(machine, name)
-	if scopeBefore != "" && scopeAfter != "" && scopeBefore != scopeAfter {
-		return false
-	}
+	zshrcAfter := c.knownLauncherQuotaScope(machine, name)
 	now := time.Now()
 	fk := verifiedModelFenceKey{machine: machine, launcher: name}
 	st := &c.models
@@ -317,10 +318,14 @@ func (c *Component) recordVerifiedLauncherModels(ctx context.Context, machine, n
 		return false
 	}
 	lastScope := st.verifiedLastScope[fk]
-	if lastScope != "" && scopeBefore != "" && lastScope != scopeBefore {
+	if lastScope != "" {
+		if fence.scope != "" && lastScope != fence.scope {
+			return false
+		}
+	} else if fence.scope != "" && zshrcAfter != "" && zshrcAfter != fence.scope {
 		return false
 	}
-	scope := cmp.Or(scopeBefore, lastScope, scopeAfter)
+	scope := cmp.Or(lastScope, fence.scope, zshrcAfter)
 	if st.verifiedModelsByMachine == nil {
 		st.verifiedModelsByMachine = map[verifiedMachineModelKey]verifiedLauncherModels{}
 	}
@@ -751,7 +756,6 @@ func (c *Component) livePeerLauncherModelsFallback(ctx context.Context, onlinePe
 		attempts++
 		started := time.Now()
 		fence := c.captureVerifiedModelFence(peer.ID, name)
-		scopeBefore := c.knownLauncherQuotaScope(peer.ID, name)
 		pctx, cancel := context.WithTimeout(context.WithValue(ctx, noEligibilityFallbackKey{}, true), eligibilityPeerProbeTimeout)
 		res, err := c.LauncherModelRows(pctx, peer.ID, name, false)
 		cancel()
@@ -769,7 +773,7 @@ func (c *Component) livePeerLauncherModelsFallback(ctx context.Context, onlinePe
 			continue
 		}
 		fb.Agent = cmp.Or(fb.Agent, runtime)
-		if !c.recordVerifiedLauncherModels(ctx, peer.ID, name, fb, started, fence, scopeBefore) {
+		if !c.recordVerifiedLauncherModels(ctx, peer.ID, name, fb, started, fence) {
 			continue
 		}
 		return fb, peer.ID, true

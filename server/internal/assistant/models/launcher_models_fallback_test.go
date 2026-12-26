@@ -323,7 +323,7 @@ func TestEligibilityFallbackNeverMasksAuthOfflineOrUnknownErrors(t *testing.T) {
 				c.recordVerifiedLauncherModels(t.Context(), "peer-a", tc.launcher, proto.LauncherModels{
 					Agent:  "agy",
 					Models: []proto.AgentModel{{ID: "should-not-leak", Name: "Should Not Leak"}},
-				}, time.Now(), c.captureVerifiedModelFence("peer-a", tc.launcher), "")
+				}, time.Now(), c.captureVerifiedModelFence("peer-a", tc.launcher))
 			}
 			if tc.setup != nil {
 				tc.setup(t, c, h)
@@ -812,6 +812,81 @@ func TestEligibilityFallbackInFlightInvalidationFence(t *testing.T) {
 		rec := <-recCh
 		if rec.Code == http.StatusOK {
 			t.Fatalf("target-b served fenced live peer probe result: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("post_switch_rpcs_replenish_and_probe_despite_stale_zshrc_snapshot", func(t *testing.T) {
+		c, h := setupEligibilityFallbackTest(t)
+		scope1 := proto.RuntimeQuotaScope("agy", "agy@team-a") + ":acct-1"
+		scope2 := proto.RuntimeQuotaScope("agy", "agy@team-a") + ":acct-2"
+
+		// Populate Zshrc snapshot with the OLD scope (scope1), simulating an unrefreshed Zshrc snapshot.
+		c.models.ZshrcMu.Lock()
+		c.models.Zshrc = map[string][]proto.Launcher{
+			"peer-a": {
+				{Name: "agy@team-a", Agent: "agy", Source: "agy", Assistant: true, QuotaScope: scope1},
+			},
+			"target-b": {
+				{Name: "agy@team-a", Agent: "agy", Source: "agy", Assistant: true, QuotaScope: scope1},
+			},
+		}
+		c.models.ZshrcMu.Unlock()
+
+		var peerModel atomic.Value
+		peerModel.Store("gemini-acct-1")
+		h.answerNode(assistantwire.DeviceLaunchersModels, func(machine string, _ json.RawMessage) (any, error) {
+			if machine == "peer-a" {
+				id, _ := peerModel.Load().(string)
+				return proto.LauncherModels{
+					Agent:  "agy",
+					Models: []proto.AgentModel{{ID: id, Name: id, Default: true}},
+				}, nil
+			}
+			return nil, &rpc.Error{Code: "internal", Message: testEligibilityRefusalMsg}
+		})
+
+		// Warm under acct-1, then observe account switch to acct-2 via listing WITHOUT updating Zshrc.
+		c.forgetPreviousAgyAccountQuota(t.Context(), "peer-a", []proto.LauncherEnvelope{
+			{Name: "agy@team-a", Agent: "agy", Source: "agy", QuotaScope: scope1},
+		}, time.Now().UTC().Add(-time.Minute))
+		if rec := getMachineLauncherModels(t, h, "peer-a", "agy@team-a"); rec.Code != http.StatusOK {
+			t.Fatalf("peer-a warm = %d %s", rec.Code, rec.Body.String())
+		}
+		peerModel.Store("gemini-acct-2")
+		c.forgetPreviousAgyAccountQuota(t.Context(), "peer-a", []proto.LauncherEnvelope{
+			{Name: "agy@team-a", Agent: "agy", Source: "agy", QuotaScope: scope2},
+		}, time.Now().UTC())
+
+		// 1. Live peer fallback probe started AFTER the switch must succeed and replenish verified maps
+		// even though st.Zshrc still carries scope1.
+		rec := getMachineLauncherModels(t, h, "target-b", "agy@team-a")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("target-b live peer probe after switch = %d %s, want 200", rec.Code, rec.Body.String())
+		}
+		var got proto.LauncherModels
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if len(got.Models) != 1 || got.Models[0].ID != "gemini-acct-2" {
+			t.Fatalf("got models = %+v, want gemini-acct-2", got.Models)
+		}
+		c.models.CacheMu.Lock()
+		entry, ok := c.models.verifiedModelsByMachine[verifiedMachineModelKey{machine: "peer-a", runtime: "agy", launcher: "agy@team-a"}]
+		c.models.CacheMu.Unlock()
+		if !ok || entry.scope != scope2 || len(entry.catalog.Models) != 1 || entry.catalog.Models[0].ID != "gemini-acct-2" {
+			t.Fatalf("verified peer snapshot not replenished under scope2: ok=%v entry=%+v", ok, entry)
+		}
+
+		// 2. Direct AskLauncherModels on peer-a after the switch must also replenish verified maps.
+		peerModel.Store("gemini-acct-2-refreshed")
+		if rec := getMachineLauncherModels(t, h, "peer-a", "agy@team-a"); rec.Code != http.StatusOK {
+			t.Fatalf("peer-a direct refresh = %d %s", rec.Code, rec.Body.String())
+		}
+		c.models.CacheMu.Lock()
+		entry2 := c.models.verifiedModelsByMachine[verifiedMachineModelKey{machine: "peer-a", runtime: "agy", launcher: "agy@team-a"}]
+		c.models.CacheMu.Unlock()
+		if entry2.scope != scope2 || len(entry2.catalog.Models) != 1 || entry2.catalog.Models[0].ID != "gemini-acct-2-refreshed" {
+			t.Fatalf("direct AskLauncherModels did not replenish verified snapshot: %+v", entry2)
 		}
 	})
 }

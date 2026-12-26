@@ -820,7 +820,6 @@ func (s *Component) LauncherModelResolution(ctx context.Context, machine, launch
 func (s *Component) AskLauncherModels(ctx context.Context, machine, name string, refresh bool) (proto.LauncherModels, error) {
 	started := time.Now()
 	fence := s.captureVerifiedModelFence(machine, name)
-	scopeBefore := s.knownLauncherQuotaScope(machine, name)
 	res, err := s.LauncherModelRows(ctx, machine, name, refresh)
 	fallbackUsed := false
 	if err != nil {
@@ -899,7 +898,7 @@ func (s *Component) AskLauncherModels(ctx context.Context, machine, name string,
 	if !fallbackUsed {
 		s.cacheLauncherModelRows(ctx, machine, name, res.Models, started, fence)
 		s.cacheLauncherLocalDefault(ctx, machine, name, res.Agent, res.LocalDefault)
-		s.recordVerifiedLauncherModels(ctx, machine, name, res, started, fence, scopeBefore)
+		s.recordVerifiedLauncherModels(ctx, machine, name, res, started, fence)
 	}
 	return res, nil
 }
