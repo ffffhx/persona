@@ -929,7 +929,7 @@ func (s *Service) startUserWith(ctx context.Context, p StartParams, start func(c
 	}
 	if models.RouterShadowLogEnabled() && !p.Untitled && p.GuestTools == nil && !p.Visitor && sess.SessionID != "" {
 		sp := cmp.Or(p.Space, runSpace(sess))
-		s.models().RecordRouterIngressStart(p, sess, rawText, sp, (sp != "" && s.trackPolicy(ctx, sp).strictness() > 0) || sess.HiddenByDirectory() || s.hiddenByDirectory(sess.MachineID, sess))
+		s.models().RecordRouterIngressStart(p, sess, rawText, sp, (sp != "" && s.trackPolicy(ctx, sp).strictness() > 0) || sess.HiddenByDirectory() || s.cachedHiddenByDirectory(cmp.Or(sess.MachineID, p.MachineID), sess, true, p.Cwd))
 	}
 	if !p.Untitled {
 		if sess.Agent == "codex" && !p.Main && (p.Origin == "" || p.Origin == OriginUser) && p.GuestTools == nil {
@@ -1854,7 +1854,7 @@ func (s *Service) messageParams(ctx context.Context, p SendParams, owner bool) (
 			}
 			if models.RouterShadowLogEnabled() && !s.isGuest(ctx, p.MachineID, p.SessionID) {
 				if c, ok := s.session(ctx, p.MachineID, p.SessionID); ok {
-					sp, blocked := runSpace(c), c.HiddenByDirectory() || s.hiddenByDirectory(p.MachineID, c)
+					sp, blocked := runSpace(c), c.HiddenByDirectory() || s.cachedHiddenByDirectory(p.MachineID, c, true, "")
 					if sp == "" {
 						if selfSp, _ := s.selfSpace(ctx, p.SessionID); selfSp != "" {
 							sp = selfSp
