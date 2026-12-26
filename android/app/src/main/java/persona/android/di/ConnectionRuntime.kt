@@ -291,6 +291,10 @@ class ConnectionRuntime @Inject constructor(application: Application) : HubConne
             override fun onLost(network: Network) = refreshNetwork()
             override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = refreshNetwork()
             override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = refreshNetwork()
+            // A restriction the system lifts (Doze, background data) comes with no other callback. While it held,
+            // activeNetwork read as null, so a read made then left the groups waiting for a network that is there.
+            // One that sets in changes nothing here: the socket is left to its own heartbeat.
+            override fun onBlockedStatusChanged(network: Network, blocked: Boolean) { if (!blocked) refreshNetwork() }
         })
         val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             try {

@@ -33,6 +33,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -41,12 +43,15 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -211,6 +216,70 @@ class ConnectionRuntimeStartupTest {
         } finally { group.close() }
     }
 
+    /**
+     * While the system restricts the app (Doze, background data) `activeNetwork` reads as null, and lifting the
+     * restriction comes as `onBlockedStatusChanged` alone. A read made in between parked the group waiting for a
+     * network; nothing read it again until some other property of the network changed.
+     */
+    @Test fun aLiftedRestrictionReadsTheNetworkAgainWhenNothingElseChanges() = runBlocking<Unit> {
+        val manager = app.getSystemService(ConnectivityManager::class.java)
+        val wifi = ShadowNetworkInfo.newInstance(
+            NetworkInfo.DetailedState.CONNECTED, ConnectivityManager.TYPE_WIFI, 0, true, NetworkInfo.State.CONNECTED)
+        val capabilities = ShadowNetworkCapabilities.newInstance()
+        shadowOf(capabilities).addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+        shadowOf(manager).setActiveNetworkInfo(wifi)
+        val active = checkNotNull(manager.activeNetwork)
+        shadowOf(manager).setNetworkCapabilities(active, capabilities)
+        val runtime = ConnectionRuntime(app)
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = MockResponse().setResponseCode(500)
+            }
+            server.start()
+            val group = group()
+            try {
+                val registered = shadowOf(manager).networkCallbacks.toSet()
+                runtime.start()
+                withTimeout(5_000) { runtime.settled() }
+                val callback = (shadowOf(manager).networkCallbacks - registered).single()
+                group.createTransport(HubScope("test-hub", "generation"), credentials(server.url("/").toString()), members = emptyList())
+                openGroups(runtime).value = listOf(group)
+                val connection = group.connection
+                suspend fun awaitAvailable(available: Boolean) =
+                    withTimeout(5_000) { while (network(connection).available != available) delay(10) }
+                assertTrue(network(connection).available)
+
+                // The restriction sets in. On its own it changes nothing: the socket is left to its heartbeat.
+                shadowOf(manager).setActiveNetworkInfo(null)
+                callback.onBlockedStatusChanged(active, true)
+                delay(300)
+                assertTrue("A restriction alone must not take the connection down", network(connection).available)
+
+                // Any read made while it holds (a capability change, the app coming to the front) finds no network.
+                callback.onCapabilitiesChanged(active, capabilities)
+                awaitAvailable(false)
+
+                // It lifts, and that is all the system says.
+                shadowOf(manager).setActiveNetworkInfo(wifi)
+                val restored = checkNotNull(manager.activeNetwork)
+                shadowOf(manager).setNetworkCapabilities(restored, capabilities)
+                callback.onBlockedStatusChanged(restored, false)
+                awaitAvailable(true)
+                val read = network(connection)
+                assertEquals(HubNetworkTransport.Wifi, read.transport)
+
+                // Said twice, the second changes nothing: the same network does not restart the connection.
+                callback.onBlockedStatusChanged(restored, false)
+                delay(300)
+                assertSame(read, network(connection))
+            } finally {
+                openGroups(runtime).value = emptyList()
+                group.close()
+                runtime.dataStore.close()
+            }
+        }
+    }
+
     @Test fun sameHubRePairKeepsLinkRoutesAndManualChoicesAfterRestart() = runBlocking<Unit> {
         WorkManagerTestInitHelper.initializeTestWorkManager(app)
         shadowOf(app.getSystemService(ConnectivityManager::class.java)).setActiveNetworkInfo(null)
@@ -337,6 +406,11 @@ class ConnectionRuntimeStartupTest {
 
     private fun network(connection: OkHttpHubConnection): HubNetwork =
         OkHttpHubConnection::class.java.getDeclaredField("network").apply { isAccessible = true }.get(connection) as HubNetwork
+
+    @Suppress("UNCHECKED_CAST")
+    private fun openGroups(runtime: ConnectionRuntime) =
+        ConnectionRuntime::class.java.getDeclaredField("mutableGroups").apply { isAccessible = true }.get(runtime)
+            as MutableStateFlow<List<GroupRuntime>>
 
     private fun field(target: Any, name: String, value: Any) {
         target.javaClass.getDeclaredField(name).apply { isAccessible = true }.set(target, value)
