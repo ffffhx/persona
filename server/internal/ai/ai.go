@@ -44,8 +44,87 @@ type Client struct {
 	run          func(context.Context, Request) (Reply, error)
 	onResult     func(Reply, error)
 	onCallResult func(Reply, error, bool)
+	onTiming     func(Reply, Timing, error)
 	onPanic      func()
 	spendSource  string
+}
+
+// Timing holds passive streaming latency observations for an HTTP AI call.
+type Timing struct {
+	ttftMS               int // ms from HTTP request send to first non-empty streamed token/thinking chunk
+	ttfbMS               int // ms from HTTP request send to HTTP 200 headers received
+	genDurationMS        int // ms from first non-empty streamed output chunk to last non-empty streamed output chunk
+	hiddenThinkingTokens int // provider-reported reasoning tokens when no reasoning deltas were streamed
+}
+
+// TTFTMS returns ms from HTTP request send to first non-empty streamed output chunk.
+func (t Timing) TTFTMS() int { return t.ttftMS }
+
+// TTFBMS returns ms from HTTP request send to HTTP 200 response headers.
+func (t Timing) TTFBMS() int { return t.ttfbMS }
+
+// GenDurationMS returns ms from first to last non-empty streamed output chunk.
+func (t Timing) GenDurationMS() int { return t.genDurationMS }
+
+// HiddenThinkingTokens returns billed reasoning tokens that were NOT streamed as reasoning deltas.
+func (t Timing) HiddenThinkingTokens() int { return t.hiddenThinkingTokens }
+
+type streamTimer struct {
+	reqStart             time.Time
+	firstOutputAt        time.Time
+	lastOutputAt         time.Time
+	ttfbMS               int
+	hiddenThinkingTokens int
+}
+
+var timingNow = time.Now
+
+func (st *streamTimer) start() {
+	if st == nil {
+		return
+	}
+	*st = streamTimer{reqStart: timingNow()}
+}
+
+func (st *streamTimer) noteTTFB() {
+	if st == nil || st.reqStart.IsZero() || st.ttfbMS != 0 {
+		return
+	}
+	st.ttfbMS = max(1, int(timingNow().Sub(st.reqStart).Milliseconds()))
+}
+
+func (st *streamTimer) noteChunk() {
+	if st == nil || st.reqStart.IsZero() {
+		return
+	}
+	now := timingNow()
+	if st.firstOutputAt.IsZero() {
+		st.firstOutputAt = now
+	}
+	st.lastOutputAt = now
+}
+
+func (st *streamTimer) noteHiddenThinking(reportedThinking, thinkingRunes int) {
+	if st == nil || reportedThinking <= 0 || thinkingRunes > 0 {
+		return
+	}
+	st.hiddenThinkingTokens = reportedThinking
+}
+
+func (st *streamTimer) timing() Timing {
+	if st == nil {
+		return Timing{}
+	}
+	var t Timing
+	t.ttfbMS = st.ttfbMS
+	t.hiddenThinkingTokens = st.hiddenThinkingTokens
+	if !st.reqStart.IsZero() && !st.firstOutputAt.IsZero() {
+		t.ttftMS = max(1, int(st.firstOutputAt.Sub(st.reqStart).Milliseconds()))
+		if st.lastOutputAt.After(st.firstOutputAt) {
+			t.genDurationMS = int(st.lastOutputAt.Sub(st.firstOutputAt).Milliseconds())
+		}
+	}
+	return t
 }
 
 // NewResolved resolves the execution configuration at the start of every request.
@@ -76,6 +155,13 @@ func (c *Client) WithResult(report func(Reply, error)) *Client {
 func (c *Client) WithCallResult(report func(reply Reply, err error, shortBudget bool)) *Client {
 	copied := *c
 	copied.onCallResult = report
+	return &copied
+}
+
+// WithTiming returns a client that reports passive streaming timing alongside each completed Chat call.
+func (c *Client) WithTiming(report func(Reply, Timing, error)) *Client {
+	copied := *c
+	copied.onTiming = report
 	return &copied
 }
 
@@ -449,6 +535,11 @@ func (r Reply) TruncatedWithoutText() bool {
 // Chat sends a conversation and returns the reply. A context with a deadline bounds the request by it instead of the
 // client's 60 seconds (a long answer).
 func (c *Client) Chat(ctx context.Context, r Request) (Reply, error) {
+	reply, _, err := c.chatWithTiming(ctx, r)
+	return reply, err
+}
+
+func (c *Client) chatWithTiming(ctx context.Context, r Request) (Reply, Timing, error) {
 	completed := false
 	if c.onPanic != nil {
 		defer func() {
@@ -458,7 +549,7 @@ func (c *Client) Chat(ctx context.Context, r Request) (Reply, error) {
 		}()
 	}
 	shortBudget := ShortTimeoutBudget(ctx)
-	reply, err := c.chat(ctx, r)
+	reply, timing, err := c.chat(ctx, r)
 	completed = true
 	if c.onResult != nil {
 		c.onResult(reply, err)
@@ -466,16 +557,19 @@ func (c *Client) Chat(ctx context.Context, r Request) (Reply, error) {
 	if c.onCallResult != nil {
 		c.onCallResult(reply, err, shortBudget)
 	}
-	return reply, err
+	if c.onTiming != nil {
+		c.onTiming(reply, timing, err)
+	}
+	return reply, timing, err
 }
 
-func (c *Client) chat(ctx context.Context, r Request) (Reply, error) {
+func (c *Client) chat(ctx context.Context, r Request) (Reply, Timing, error) {
 	if c.resolve != nil {
 		resolved, err := c.resolve(ctx)
 		if err != nil {
-			return Reply{}, err
+			return Reply{}, Timing{}, err
 		}
-		return resolved.Chat(ctx, r)
+		return resolved.chatWithTiming(ctx, r)
 	}
 	if c.spendSource != "" {
 		if class, existing := spendcap.CallerFromContext(ctx); existing == "" {
@@ -483,7 +577,8 @@ func (c *Client) chat(ctx context.Context, r Request) (Reply, error) {
 		}
 	}
 	if c.delegate != nil {
-		return c.delegate(ctx, r)
+		reply, err := c.delegate(ctx, r)
+		return reply, Timing{}, err
 	}
 	if r.OnConfig != nil {
 		r.OnConfig(c.cfg)
@@ -491,17 +586,17 @@ func (c *Client) chat(ctx context.Context, r Request) (Reply, error) {
 	if c.run != nil {
 		finishCap, capErr := spendcap.BeginModelCall(ctx, c.cfg.Model, "model_cli")
 		if capErr != nil {
-			return Reply{}, capErr
+			return Reply{}, Timing{}, capErr
 		}
 		defer finishCap("", Usage{}, false, false)
 		reply, err := c.run(ctx, r)
 		reply.Model = cmp.Or(reply.Model, c.cfg.Model)
 		ran := reply.Usage != (Usage{}) || (!IsPaused(err) && !IsNotConfigured(err) && !errors.Is(err, context.Canceled))
 		finishCap(reply.Model, reply.Usage, ran, err != nil)
-		return reply, err
+		return reply, Timing{}, err
 	}
 	if !c.cfg.Configured() {
-		return Reply{}, errNotConfigured
+		return Reply{}, Timing{}, errNotConfigured
 	}
 	route := "model_api"
 	if c.cfg.ViaMachine != "" {
@@ -509,19 +604,19 @@ func (c *Client) chat(ctx context.Context, r Request) (Reply, error) {
 	}
 	finishCap, capErr := spendcap.BeginModelCall(ctx, c.cfg.Model, route)
 	if capErr != nil {
-		return Reply{}, capErr
+		return Reply{}, Timing{}, capErr
 	}
 	defer finishCap("", Usage{}, false, false)
 	key, err := c.key()
 	if err != nil {
-		return Reply{}, err
+		return Reply{}, Timing{}, err
 	}
 	// Admit on the per-model gate first, then enforce any credential-wide hold (org/project/spend limits) with
 	// single-probe recovery across sibling models sharing this credential (limit.go).
 	g := gateForAPIModel(c.cfg.API, c.cfg.BaseURL, key, c.cfg.Model)
 	t, err := g.admit(ctx)
 	if err != nil {
-		return Reply{}, err
+		return Reply{}, Timing{}, err
 	}
 	var (
 		sharedGateConn *gate
@@ -533,7 +628,7 @@ func (c *Client) chat(ctx context.Context, r Request) (Reply, error) {
 	sharedProbe, err = sharedGateConn.admitShared(ctx)
 	if err != nil {
 		_ = g.done(t, t.probe, false, context.Canceled)
-		return Reply{}, err
+		return Reply{}, Timing{}, err
 	}
 	hc := c.http
 	if _, ok := ctx.Deadline(); ok && hc != nil && hc.Timeout != 0 {
@@ -573,16 +668,18 @@ func (c *Client) chat(ctx context.Context, r Request) (Reply, error) {
 	var reply Reply
 	var breakdown outputBreakdown
 	var answered bool
+	var st streamTimer
 	switch c.cfg.API {
 	case "responses":
-		reply, answered, err = c.respond(ctx, hc, key, r)
+		reply, answered, err = c.respondTimed(ctx, hc, key, r, &st)
 	case "chat":
-		reply, breakdown, answered, err = c.chatCompletionsWithBreakdown(ctx, hc, key, r)
+		reply, breakdown, answered, err = c.chatCompletionsWithBreakdownTimed(ctx, hc, key, r, &st)
 	case "gemini":
-		reply, breakdown, answered, err = c.geminiGenerateContentWithBreakdown(ctx, hc, key, r)
+		reply, breakdown, answered, err = c.geminiGenerateContentWithBreakdownTimed(ctx, hc, key, r, &st)
 	default:
-		reply, breakdown, answered, err = c.messagesWithBreakdown(ctx, hc, key, r)
+		reply, breakdown, answered, err = c.messagesWithBreakdownTimed(ctx, hc, key, r, &st)
 	}
+	st.noteHiddenThinking(breakdown.reportedThinking, breakdown.thinkingRunes)
 	err = c.redactError(err, key)
 	returned = true
 	if reply.Model == "" {
@@ -604,7 +701,7 @@ func (c *Client) chat(ctx context.Context, r Request) (Reply, error) {
 	}
 	ran := reply.Usage != (Usage{}) || (!IsPaused(err) && !errors.Is(err, context.Canceled))
 	finishCap(reply.Model, reply.Usage, ran, err != nil)
-	return reply, err
+	return reply, st.timing(), err
 }
 
 // errUnwound is what the gate is told of a request a panic unwound through: it ended, with no answer to read.
@@ -696,6 +793,10 @@ func (c *Client) messages(ctx context.Context, hc *http.Client, key string, r Re
 }
 
 func (c *Client) messagesWithBreakdown(ctx context.Context, hc *http.Client, key string, r Request) (reply Reply, breakdown outputBreakdown, answered bool, err error) {
+	return c.messagesWithBreakdownTimed(ctx, hc, key, r, nil)
+}
+
+func (c *Client) messagesWithBreakdownTimed(ctx context.Context, hc *http.Client, key string, r Request, st *streamTimer) (reply Reply, breakdown outputBreakdown, answered bool, err error) {
 	turns := make([]any, 0, len(r.Messages))
 	for i, m := range r.Messages {
 		turns = append(turns, map[string]any{"role": m.Role, "content": encodeMessagesContent(m, r.turnParts(i))})
@@ -739,6 +840,7 @@ func (c *Client) messagesWithBreakdown(ctx context.Context, hc *http.Client, key
 		req.Header.Set("anthropic-version", "2023-06-01")
 		c.setGatewayHeaders(ctx, req, r)
 		r.reportEffort(effective)
+		st.start()
 		resp, err := hc.Do(req)
 		if err != nil {
 			return reply, breakdown, false, fmt.Errorf("ai: %w", err)
@@ -788,11 +890,12 @@ func (c *Client) messagesWithBreakdown(ctx context.Context, hc *http.Client, key
 			return reply, breakdown, false, c.newHTTPError(resp, raw, key)
 		}
 		defer resp.Body.Close()
+		st.noteTTFB()
 		in := bufio.NewReader(resp.Body)
 		if wholeMessage(in) {
 			return readMessageWithBreakdown(in)
 		}
-		return readMessageStreamWithBreakdown(in, r.OnText)
+		return readMessageStreamWithBreakdownTimed(in, r.OnText, st)
 	}
 }
 
@@ -1063,6 +1166,10 @@ func readMessageStreamTo(body io.Reader, onText func(string)) (Reply, bool, erro
 }
 
 func readMessageStreamWithBreakdown(body io.Reader, onText func(string)) (Reply, outputBreakdown, bool, error) {
+	return readMessageStreamWithBreakdownTimed(body, onText, nil)
+}
+
+func readMessageStreamWithBreakdownTimed(body io.Reader, onText func(string), st *streamTimer) (Reply, outputBreakdown, bool, error) {
 	tell := func(text string) {
 		if onText != nil && text != "" {
 			onText(text)
@@ -1123,19 +1230,31 @@ func readMessageStreamWithBreakdown(body io.Reader, onText func(string)) (Reply,
 		case "content_block_start":
 			switch ev.ContentBlock.Type {
 			case "text":
+				if ev.ContentBlock.Text != "" {
+					st.noteChunk()
+				}
 				b.WriteString(ev.ContentBlock.Text)
 				bd.answerRunes += utf8.RuneCountInString(ev.ContentBlock.Text)
 				tell(ev.ContentBlock.Text)
 			case "thinking":
+				if ev.ContentBlock.Thinking != "" || ev.ContentBlock.Text != "" {
+					st.noteChunk()
+				}
 				bd.thinkingRunes += utf8.RuneCountInString(ev.ContentBlock.Thinking) + utf8.RuneCountInString(ev.ContentBlock.Text)
 			}
 		case "content_block_delta":
 			switch ev.Delta.Type {
 			case "text_delta":
+				if ev.Delta.Text != "" {
+					st.noteChunk()
+				}
 				b.WriteString(ev.Delta.Text)
 				bd.answerRunes += utf8.RuneCountInString(ev.Delta.Text)
 				tell(ev.Delta.Text)
 			case "thinking_delta":
+				if ev.Delta.Thinking != "" || ev.Delta.Text != "" {
+					st.noteChunk()
+				}
 				bd.thinkingRunes += utf8.RuneCountInString(ev.Delta.Thinking) + utf8.RuneCountInString(ev.Delta.Text)
 			}
 		case "message_delta":
@@ -1246,6 +1365,10 @@ func encodeReasoningEffort(body map[string]any, api, model, effort string) strin
 // (SSEEvents), and a stream that ends before its terminal event (completed, incomplete or failed) was cut: an error
 // wrapping io.ErrUnexpectedEOF, not a short reply.
 func (c *Client) respond(ctx context.Context, hc *http.Client, key string, r Request) (reply Reply, answered bool, err error) {
+	return c.respondTimed(ctx, hc, key, r, nil)
+}
+
+func (c *Client) respondTimed(ctx context.Context, hc *http.Client, key string, r Request, st *streamTimer) (reply Reply, answered bool, err error) {
 	input := []any{map[string]any{"role": "developer", "content": r.System}}
 	for i, m := range r.Messages {
 		input = append(input, map[string]any{"role": m.Role, "content": encodeResponsesContent(m, r.turnParts(i))})
@@ -1268,7 +1391,7 @@ func (c *Client) respond(ctx context.Context, hc *http.Client, key string, r Req
 		defer func() { reply.Unstructured = unstructured }()
 	}
 	for {
-		got, answered, retryWithoutOff, err := c.responsesAttempt(ctx, hc, key, r, req, &effort, &unstructured)
+		got, answered, retryWithoutOff, err := c.responsesAttempt(ctx, hc, key, r, req, &effort, &unstructured, st)
 		if retryWithoutOff {
 			delete(req, "reasoning")
 			delete(req, "temperature")
@@ -1282,7 +1405,7 @@ func (c *Client) respond(ctx context.Context, hc *http.Client, key string, r Req
 	}
 }
 
-func (c *Client) responsesAttempt(ctx context.Context, hc *http.Client, key string, r Request, req map[string]any, effort *string, unstructured *bool) (reply Reply, answered bool, retryWithoutOff bool, err error) {
+func (c *Client) responsesAttempt(ctx context.Context, hc *http.Client, key string, r Request, req map[string]any, effort *string, unstructured *bool, st *streamTimer) (reply Reply, answered bool, retryWithoutOff bool, err error) {
 	body, _ := json.Marshal(req)
 	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, apiEndpoint(c.cfg.BaseURL, "responses"), bytes.NewReader(body))
 	if err != nil {
@@ -1294,6 +1417,7 @@ func (c *Client) responsesAttempt(ctx context.Context, hc *http.Client, key stri
 	hreq.Header.Set("authorization", "Bearer "+key)
 	c.setGatewayHeaders(ctx, hreq, r)
 	r.reportEffort(*effort)
+	st.start()
 	resp, err := hc.Do(hreq)
 	if err != nil {
 		return reply, false, false, fmt.Errorf("ai: %w", err)
@@ -1309,10 +1433,11 @@ func (c *Client) responsesAttempt(ctx context.Context, hc *http.Client, key stri
 			delete(req, "text")
 			*unstructured = true // a second rejection is final
 			logf("ai: responses: the upstream refused text.format (structured output); asking once more without it")
-			return c.responsesAttempt(ctx, hc, key, r, req, effort, unstructured)
+			return c.responsesAttempt(ctx, hc, key, r, req, effort, unstructured, st)
 		}
 		return reply, false, false, c.newHTTPError(resp, raw, key)
 	}
+	st.noteTTFB()
 
 	var b strings.Builder
 	var bd outputBreakdown
@@ -1387,12 +1512,18 @@ func (c *Client) responsesAttempt(ctx context.Context, hc *http.Client, key stri
 		eventType := decodeErrorString(ev.Type)
 		switch eventType {
 		case "response.output_text.delta":
+			if ev.Delta != "" {
+				st.noteChunk()
+			}
 			b.WriteString(ev.Delta)
 			bd.answerRunes += utf8.RuneCountInString(ev.Delta)
 			if r.OnText != nil && ev.Delta != "" {
 				r.OnText(ev.Delta)
 			}
 		case "response.reasoning_text.delta", "response.reasoning_summary_text.delta", "response.reasoning.delta":
+			if ev.Delta != "" {
+				st.noteChunk()
+			}
 			bd.thinkingRunes += utf8.RuneCountInString(ev.Delta)
 		case "response.refusal.delta", "response.refusal.done":
 			refused = true
@@ -1401,6 +1532,7 @@ func (c *Client) responsesAttempt(ctx context.Context, hc *http.Client, key stri
 				refused = true
 			}
 		case "response.completed":
+			st.noteHiddenThinking(bd.reportedThinking, bd.thinkingRunes)
 			reply = finished()
 			if refused { // a refusal part, whatever text came with it: the same as the Messages API's stop_reason
 				return Reply{Model: reply.Model, Usage: reply.Usage}, true, &RefusalError{StopReason: "refusal"}

@@ -7,6 +7,8 @@ export interface LiveStepLike {
   status?: string;
   error?: unknown;
   content?: unknown;
+  thinking?: unknown;
+  tool_calls?: readonly unknown[];
   output_tokens?: number | string;
   usage?: {
     output_tokens?: number | string;
@@ -333,4 +335,345 @@ export function createTurnLiveTracker({
       }
     },
   };
+}
+
+import { randomBytes } from "node:crypto";
+import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
+import { dirname } from "node:path";
+
+export const AGY_TPS_MIN_GEN_MS = 1_500;
+export const AGY_TPS_THINKING_MIN_GEN_MS = 6_000;
+const AGY_TPS_MAX_GEN_MS = 3_600_000;
+const AGY_TPS_MAX_VALUE = 10_000;
+const DEFAULT_TIMING_SPOOL_MAX_BYTES = 4 * 1024 * 1024;
+
+export interface AgyTtftStep {
+  step: number;
+  sampleKey: string;
+  model: string;
+  ttftMs: number;
+  ts: number;
+  firstOutputAt: number;
+  lastOutputAt: number;
+  outputSealed: boolean;
+  hasThought: boolean;
+}
+
+export interface AgyStepTpsMetric {
+  outputTokens: number;
+  genMs: number;
+  tps: number;
+}
+
+/**
+ * Align AGY's PLANNER_RESPONSE.output_tokens with the observed ACP streaming window (firstOutputAt -> lastOutputAt,
+ * including agent_thought_chunk). Tool-containing responses are excluded from TPS enrichment because tool-call JSON
+ * arguments are not streamed through ACP text/thought chunks; hidden-thinking burst bias is also filtered out.
+ */
+export function computeAgyStepTps(
+  st: Partial<AgyTtftStep> | null | undefined,
+  ps: LiveStepLike | null | undefined,
+): AgyStepTpsMetric | null {
+  if (
+    st?.outputSealed ||
+    (Array.isArray(ps?.tool_calls) && ps.tool_calls.length > 0) ||
+    failedStatus(ps?.status) ||
+    Boolean(ps?.error)
+  ) {
+    return null;
+  }
+  const outTokens = Number(ps?.output_tokens ?? ps?.usage?.output_tokens);
+  const genMs = Number(st?.lastOutputAt) - Number(st?.firstOutputAt);
+  const ttftMs = Number(st?.ttftMs);
+  if (!Number.isFinite(outTokens) || outTokens <= 0) return null;
+  if (!Number.isFinite(genMs) || !Number.isFinite(ttftMs) || ttftMs <= 0) return null;
+  if (genMs < AGY_TPS_MIN_GEN_MS || genMs > AGY_TPS_MAX_GEN_MS) return null;
+  const streamingDominatesTtft = genMs >= ttftMs * 2;
+  const alignedThinkingStream =
+    Boolean(st?.hasThought) && genMs >= AGY_TPS_THINKING_MIN_GEN_MS && genMs * 2 >= ttftMs;
+  if (!streamingDominatesTtft && !alignedThinkingStream) return null;
+  const tps = Math.round((outTokens / (genMs / 1000)) * 100) / 100;
+  if (!Number.isFinite(tps) || tps <= 0 || tps > AGY_TPS_MAX_VALUE) return null;
+  return { outputTokens: Math.trunc(outTokens), genMs, tps };
+}
+
+export interface TtftSamplePayload {
+  session_id: string;
+  ts: number;
+  agent: string;
+  launcher?: string;
+  provider?: string;
+  account?: string;
+  endpoint?: string;
+  model: string;
+  ttft_ms: number;
+  precision: string;
+  sample_key: string;
+  output_tokens?: number;
+  gen_duration_ms?: number;
+  tps?: number;
+}
+
+export interface TurnTtftTrackerOptions {
+  rawId: string;
+  pid: string;
+  seq: number;
+  runNonce?: string;
+  getModel: () => string;
+  getMeta?: () => { launcher?: string; provider?: string; account?: string; endpoint?: string };
+  now?: () => number;
+  onEmit?: (sample: TtftSamplePayload) => void;
+}
+
+export interface TurnTtftTracker {
+  armInitial(): void;
+  onChunk(kind: "thought" | "message"): void;
+  onToolCall(toolCallId?: string, done?: boolean): void;
+  onToolDone(toolCallId?: string): void;
+  reportTps(steps: readonly LiveStepLike[] | undefined | null, baseMax?: number): boolean;
+}
+
+const SAME_RESPONSE_TOOL_BURST_MS = 100;
+
+export function createTurnTtftTracker({
+  rawId,
+  pid,
+  seq,
+  runNonce,
+  getModel,
+  getMeta,
+  now = Date.now,
+  onEmit = () => {},
+}: TurnTtftTrackerOptions): TurnTtftTracker {
+  const turnNonce = (typeof runNonce === "string" && runNonce.trim()) || randomBytes(4).toString("hex");
+  let pendingSince = 0;
+  let rearmedByImmediateTool = false;
+  let rearmedAt = 0;
+  let stepNum = 1;
+  let tpsReported = false;
+  const steps: AgyTtftStep[] = [];
+  const tools = new Map<string, boolean>();
+  let toolAnonSeq = 0;
+
+  function metaFields(): { launcher?: string; provider?: string; account?: string; endpoint?: string } {
+    try {
+      const m = getMeta?.();
+      if (!m) return {};
+      const out: { launcher?: string; provider?: string; account?: string; endpoint?: string } = {};
+      if (m.launcher) out.launcher = m.launcher;
+      if (m.provider) out.provider = m.provider;
+      if (m.account) out.account = m.account;
+      if (m.endpoint) out.endpoint = m.endpoint;
+      return out;
+    } catch {
+      return {};
+    }
+  }
+
+  function record(seal: boolean, thought: boolean): void {
+    const tNow = now();
+    if (!pendingSince) {
+      const cur = steps[steps.length - 1];
+      if (cur && !cur.outputSealed) {
+        cur.lastOutputAt = tNow;
+        if (thought) cur.hasThought = true;
+        if (seal) cur.outputSealed = true;
+      }
+      return;
+    }
+    const ttftMs = Math.max(1, tNow - pendingSince);
+    pendingSince = 0;
+    rearmedByImmediateTool = false;
+    rearmedAt = 0;
+    const step = stepNum || 1;
+    stepNum = step + 1;
+    if (ttftMs > 300_000) return;
+    const model = getModel() || "agy";
+    const sampleKey = `agy:${rawId}:${turnNonce}:${seq}:${step}`;
+    steps.push({
+      step,
+      sampleKey,
+      model,
+      ttftMs,
+      ts: tNow,
+      firstOutputAt: tNow,
+      lastOutputAt: tNow,
+      outputSealed: seal,
+      hasThought: thought,
+    });
+    try {
+      onEmit({
+        session_id: pid,
+        ts: tNow,
+        agent: "agy",
+        ...metaFields(),
+        model,
+        ttft_ms: ttftMs,
+        precision: "stream_ttft",
+        sample_key: sampleKey,
+      });
+    } catch {}
+  }
+
+  function maybeRearmAfterTools(fromImmediateTool = false): void {
+    if (tools.size > 0) {
+      for (const done of tools.values()) {
+        if (!done) return;
+      }
+      const tNow = now();
+      pendingSince = tNow;
+      rearmedByImmediateTool = fromImmediateTool;
+      rearmedAt = fromImmediateTool ? tNow : 0;
+      if (stepNum < 2) stepNum = 2;
+    }
+  }
+
+  function isUnsettledPlannerStatus(status: unknown): boolean {
+    if (typeof status !== "string" || !status.trim()) return false;
+    const norm = status.trim().toUpperCase().replace(/^CORTEX_STEP_STATUS_/, "");
+    return norm === "RUNNING" || norm === "PENDING" || norm === "GENERATING" || norm === "UNSPECIFIED";
+  }
+
+  function isFailedEmptyPlannerStep(s: LiveStepLike): boolean {
+    if (!failedStatus(s.status) && !s.error) return false;
+    const hasText = typeof s.content === "string" && s.content.trim().length > 0;
+    const hasThinking = typeof s.thinking === "string" && s.thinking.trim().length > 0;
+    const hasTools = Array.isArray(s.tool_calls) && s.tool_calls.length > 0;
+    return !hasText && !hasThinking && !hasTools;
+  }
+
+  function stepWindowEligibleForTps(st: AgyTtftStep, ps: LiveStepLike): boolean {
+    if (
+      st.outputSealed ||
+      (Array.isArray(ps.tool_calls) && ps.tool_calls.length > 0) ||
+      failedStatus(ps.status) ||
+      Boolean(ps.error)
+    ) {
+      return false;
+    }
+    const genMs = st.lastOutputAt - st.firstOutputAt;
+    if (!Number.isFinite(genMs) || !Number.isFinite(st.ttftMs) || st.ttftMs <= 0) return false;
+    if (genMs < AGY_TPS_MIN_GEN_MS || genMs > AGY_TPS_MAX_GEN_MS) return false;
+    const streamingDominatesTtft = genMs >= st.ttftMs * 2;
+    const alignedThinkingStream =
+      st.hasThought && genMs >= AGY_TPS_THINKING_MIN_GEN_MS && genMs * 2 >= st.ttftMs;
+    return streamingDominatesTtft || alignedThinkingStream;
+  }
+
+  return {
+    armInitial(): void {
+      pendingSince = now();
+      rearmedByImmediateTool = false;
+      rearmedAt = 0;
+      stepNum = 1;
+    },
+    onChunk(kind: "thought" | "message"): void {
+      rearmedByImmediateTool = false;
+      rearmedAt = 0;
+      record(false, kind === "thought");
+    },
+    onToolCall(toolCallId?: string, done = false): void {
+      if (toolCallId && tools.has(toolCallId)) {
+        if (done && tools.get(toolCallId) !== true) {
+          tools.set(toolCallId, true);
+          maybeRearmAfterTools(false);
+        }
+        return;
+      }
+      const tNow = now();
+      const sameResponseImmediateSibling =
+        rearmedByImmediateTool && tNow - rearmedAt < SAME_RESPONSE_TOOL_BURST_MS;
+      if (!sameResponseImmediateSibling) {
+        rearmedByImmediateTool = false;
+        rearmedAt = 0;
+        record(true, false);
+      }
+      const id = toolCallId || `live-${toolAnonSeq++}`;
+      tools.set(id, Boolean(done));
+      if (done) {
+        maybeRearmAfterTools(true);
+      } else if (sameResponseImmediateSibling) {
+        pendingSince = 0;
+        rearmedByImmediateTool = false;
+        rearmedAt = 0;
+      }
+    },
+    onToolDone(toolCallId?: string): void {
+      if (!toolCallId) return;
+      if (tools.get(toolCallId) === true) return;
+      tools.set(toolCallId, true);
+      maybeRearmAfterTools(false);
+    },
+    reportTps(exportedSteps: readonly LiveStepLike[] | undefined | null, baseMax = -1): boolean {
+      if (tpsReported || !steps.length || !Array.isArray(exportedSteps)) return false;
+      const planner = exportedSteps.filter((s, i) => {
+        if (!s || s.type !== "PLANNER_RESPONSE") return false;
+        if (isFailedEmptyPlannerStep(s)) return false;
+        const idx = typeof s.step_index === "number" && Number.isInteger(s.step_index) ? s.step_index : i;
+        return idx > baseMax;
+      });
+      if (planner.length !== steps.length) return false;
+      // Keep reporting retryable until exported planner steps are no longer running and
+      // TPS-eligible steps have final output_tokens populated.
+      for (let i = 0; i < steps.length; i++) {
+        const st = steps[i]!;
+        const ps = planner[i]!;
+        if (isUnsettledPlannerStatus(ps.status)) return false;
+        if (stepWindowEligibleForTps(st, ps)) {
+          const outTokens = Number(ps.output_tokens ?? ps.usage?.output_tokens);
+          if (!Number.isFinite(outTokens) || outTokens <= 0) return false;
+        }
+      }
+      tpsReported = true;
+      const meta = metaFields();
+      for (let i = 0; i < steps.length; i++) {
+        const st = steps[i]!;
+        const ps = planner[i]!;
+        const metric = computeAgyStepTps(st, ps);
+        if (!metric) continue;
+        try {
+          onEmit({
+            session_id: pid,
+            ts: st.ts,
+            agent: "agy",
+            ...meta,
+            model: st.model,
+            ttft_ms: st.ttftMs,
+            precision: "stream_ttft",
+            sample_key: st.sampleKey,
+            output_tokens: metric.outputTokens,
+            gen_duration_ms: metric.genMs,
+            tps: metric.tps,
+          });
+        } catch {}
+      }
+      return true;
+    },
+  };
+}
+
+/**
+ * Append one passive timing JSONL record to a bounded local spool file (rotated once at maxBytes).
+ * Non-blocking best-effort: silently ignores filesystem errors so it never disrupts agent turns.
+ */
+export function appendTimingSpoolLine(
+  filePath: string | null | undefined,
+  record: TtftSamplePayload,
+  maxBytes = DEFAULT_TIMING_SPOOL_MAX_BYTES,
+): boolean {
+  const target = typeof filePath === "string" ? filePath.trim() : "";
+  if (!target) return false;
+  try {
+    mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+    try {
+      const st = statSync(target);
+      if (st.size >= maxBytes) {
+        renameSync(target, `${target}.1`);
+      }
+    } catch {}
+    appendFileSync(target, `${JSON.stringify(record)}\n`, { encoding: "utf8", mode: 0o600 });
+    return true;
+  } catch {
+    return false;
+  }
 }
