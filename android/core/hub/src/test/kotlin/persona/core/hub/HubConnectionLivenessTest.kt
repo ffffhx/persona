@@ -2,6 +2,7 @@ package persona.core.hub
 
 import persona.core.contracts.Endpoint
 import persona.core.contracts.JsonCodec
+import persona.core.contracts.api.ConnectionDropCause
 import persona.core.contracts.api.ConnectionState
 import java.net.InetAddress
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -281,6 +282,59 @@ class HubConnectionLivenessTest {
         }
     }
 
+    /**
+     * The hub records every connection the app ends itself as a plain error. The app keeps what it knew: here it
+     * chose to reconnect because the system's network changed, once with the same kind of network and once not.
+     */
+    @Test fun aChangedNetworkIsKeptAsTheAppsOwnReconnectWithWhetherItsKindChanged() = runBlocking {
+        Fixture().use { fixture ->
+            fixture.start()
+            assertTrue(fixture.connection.diagnostics.value.drops.isEmpty())
+            fixture.connection.updateNetwork(HubNetwork("another-wifi", transport = HubNetworkTransport.Wifi))
+            fixture.scheduler.runCurrent()
+            fixture.awaitSocket(2)
+            fixture.connection.setForeground(false)
+            fixture.scheduler.runCurrent()
+            fixture.connection.updateNetwork(HubNetwork("cellular", transport = HubNetworkTransport.Cellular))
+            fixture.scheduler.runCurrent()
+            fixture.awaitSocket(3)
+            val drops = fixture.connection.diagnostics.value.drops // newest first
+            assertEquals(listOf(ConnectionDropCause.NetworkChanged, ConnectionDropCause.NetworkChanged), drops.map { it.cause })
+            assertEquals(listOf(true, false), drops.map { it.networkTypeChanged })
+            assertEquals(listOf(false, true), drops.map { it.foreground })
+            drops.forEach { java.time.Instant.parse(it.at) }
+        }
+    }
+
+    @Test fun silenceIsKeptAsNoAnswerAndABrokenLinkAsLost() = runBlocking {
+        Fixture().use { fixture ->
+            val silent = fixture.start()
+            fixture.advance(45_000)
+            assertTrue(silent.cancelled)
+            assertEquals(listOf(ConnectionDropCause.NoAnswer), fixture.connection.diagnostics.value.drops.map { it.cause })
+            fixture.advance(1000)
+            val broken = fixture.awaitSocket(2)
+            broken.fail(java.io.IOException("Connection reset"))
+            fixture.scheduler.runCurrent()
+            val drops = fixture.connection.diagnostics.value.drops
+            assertEquals(listOf(ConnectionDropCause.LinkLost, ConnectionDropCause.NoAnswer), drops.map { it.cause })
+            assertTrue(drops.none { it.networkTypeChanged })
+            assertTrue(drops.all { it.foreground })
+        }
+    }
+
+    @Test fun aCloseFromTheHubIsKeptAsTheHubsAndOneConnectionIsCountedOnce() = runBlocking {
+        Fixture().use { fixture ->
+            val socket = fixture.start()
+            socket.closeFromHub(1001)
+            fixture.scheduler.runCurrent()
+            // The network changes while nothing is connected: the connection that already ended is not counted again.
+            fixture.connection.updateNetwork(HubNetwork("cellular", transport = HubNetworkTransport.Cellular))
+            fixture.scheduler.runCurrent()
+            assertEquals(listOf(ConnectionDropCause.ClosedByHub), fixture.connection.diagnostics.value.drops.map { it.cause })
+        }
+    }
+
     private class Fixture(private val appPing: Boolean = false, policy: HeartbeatPolicy = HeartbeatPolicy()) : AutoCloseable {
         val scheduler = TestCoroutineScheduler()
         private val sockets = mutableListOf<FakeSocket>()
@@ -336,6 +390,8 @@ class HubConnectionLivenessTest {
         var cancelled = false
         var onCancel: (() -> Unit)? = null
         fun receive(text: String) = listener.onMessage(this, text)
+        fun fail(error: Throwable) = listener.onFailure(this, error, null)
+        fun closeFromHub(code: Int) = listener.onClosing(this, code, "")
         override fun request() = request
         override fun queueSize() = 0L
         override fun send(text: String): Boolean { sent += JsonCodec.parseToJsonElement(text).jsonObject; return true }

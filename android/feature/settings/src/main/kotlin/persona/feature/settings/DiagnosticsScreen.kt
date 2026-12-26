@@ -118,6 +118,8 @@ internal fun DiagnosticsScreen(services: SettingsServices, onBack: (() -> Unit)?
             resources.getString(R.string.settings_diag_heartbeat_background) to seconds(data.backgroundHeartbeatSeconds),
             resources.getString(R.string.settings_diag_pong_timeout) to seconds(data.pongTimeoutSeconds),
         ), note = resources.getString(R.string.settings_diag_heartbeat_note))
+        diagnosticGroup(resources.getString(R.string.settings_diag_drops), connectionDropRows(data.drops, resources),
+            note = resources.getString(if (data.drops.isEmpty()) R.string.settings_diag_drops_none else R.string.settings_diag_drops_note))
         item {
             JSectionHeader(stringResource(R.string.settings_diag_records))
             SettingsCaption(summaryText ?: stringResource(R.string.settings_diag_no_summary))
@@ -176,6 +178,25 @@ private fun LazyListScope.pairingAttempt(attempt: PairingAttempt, resources: Res
             resources.getString(R.string.settings_diag_probed_at) to localTime(candidate.checkedAt, resources.textLocale),
         ))
     }
+}
+
+/**
+ * The connections this device saw end, newest first: when, and why with where the app was. The hub's records below
+ * cannot tell an end the app chose (a changed network) from a broken link, so this is what a report needs.
+ */
+internal fun connectionDropRows(drops: List<ConnectionDrop>, resources: Resources): List<Pair<String, String?>> = drops.map { drop ->
+    val cause = resources.getString(when (drop.cause) {
+        ConnectionDropCause.NetworkChanged ->
+            if (drop.networkTypeChanged) R.string.settings_diag_drop_network_type else R.string.settings_diag_drop_network
+        ConnectionDropCause.AddressChanged -> R.string.settings_diag_drop_address
+        ConnectionDropCause.Restarted -> R.string.settings_diag_drop_restarted
+        ConnectionDropCause.NoAnswer -> R.string.settings_diag_drop_no_answer
+        ConnectionDropCause.ClosedByHub -> R.string.settings_diag_drop_closed_by_hub
+        ConnectionDropCause.LinkLost -> R.string.settings_diag_drop_link_lost
+        ConnectionDropCause.Other -> R.string.settings_diag_drop_other
+    })
+    val place = resources.getString(if (drop.foreground) R.string.settings_diag_drop_front else R.string.settings_diag_drop_back)
+    (localTime(drop.at, resources.textLocale) ?: drop.at) to resources.getString(R.string.settings_diag_drop_value, cause, place)
 }
 
 private fun LazyListScope.diagnosticGroup(title: String, values: List<Pair<String, String?>>, note: String? = null) {

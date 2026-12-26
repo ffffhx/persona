@@ -497,8 +497,13 @@ class OkHttpHubConnection(
         restartConnection()
     }
 
-    private fun restartConnection(promotion: RoutePromotion? = null): Boolean {
+    private fun restartConnection(
+        promotion: RoutePromotion? = null,
+        cause: ConnectionDropCause = if (promotion != null) ConnectionDropCause.AddressChanged else ConnectionDropCause.Restarted,
+        networkTypeChanged: Boolean = false,
+    ): Boolean {
         val toCancel: WebSocket?
+        val live: Boolean
         synchronized(lock) {
             if (closed || revoked) return false
             if (promotion != null) {
@@ -508,6 +513,8 @@ class OkHttpHubConnection(
             }
             runner?.cancel()
             toCancel = socket
+            // A socket still waiting for its hello, or one that already failed, is not a connection this ends.
+            live = toCancel != null && _currentHello.value != null
             socket = null
             if (promotion == null) {
                 _compatibility.value = HubCompat.Ok
@@ -518,13 +525,16 @@ class OkHttpHubConnection(
                 dialLock.withLock { connectLoop(promotion?.takeIf { it.preferred != null }) }
             }
         }
+        if (live) noteDrop(cause, networkTypeChanged)
         toCancel?.cancel()
         return true
     }
 
     fun updateNetwork(value: HubNetwork) {
+        val typeChanged: Boolean
         val skipReconnect = synchronized(lock) {
             if (network == value) return
+            typeChanged = network.transport != value.transport
             network = value
             _networkAvailable.value = value.available
             recoveryTarget = null
@@ -539,7 +549,7 @@ class OkHttpHubConnection(
         // A tunnel's connection was made on the network before: it is made again on this one.
         closeTunnels(forget = false)
         http.evictConnections()
-        if (!skipReconnect) reconnect()
+        if (!skipReconnect) restartConnection(cause = ConnectionDropCause.NetworkChanged, networkTypeChanged = typeChanged)
     }
 
     /**
@@ -1071,6 +1081,7 @@ class OkHttpHubConnection(
                 }
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                     recordSocketDrop(state)
+                    state.closedByHub = true
                     synchronized(lock) {
                         state.ended = true
                         if (socket === webSocket) _currentHello.value = null
@@ -1139,6 +1150,10 @@ class OkHttpHubConnection(
         val recheck = launch { recheckRoutes(state, selected, attemptNetwork) }
         try {
             dispatchSocketSignals(state, ready)
+        } catch (error: Exception) {
+            // A run this connection cancelled itself is recorded where it was restarted, with the reason it had.
+            if (isActive) noteSocketFailure(state, error)
+            throw error
         } finally {
             languageWatch.cancel()
             inactivity.cancel()
@@ -1516,6 +1531,28 @@ class OkHttpHubConnection(
     }
 
     /**
+     * Keeps why a connection that had reached the hub ended, for Settings › Connection. Only the time, a cause from
+     * a closed set, whether the kind of network changed and whether the app was in front: nothing that names the
+     * hub, the device or what was said.
+     */
+    private fun noteDrop(cause: ConnectionDropCause, networkTypeChanged: Boolean = false) {
+        val drop = ConnectionDrop(Instant.now().toString(), cause, networkTypeChanged, foreground)
+        updateDiagnostics { it.copy(drops = (listOf(drop) + it.drops).take(ConnectionDiagnostics.MaxDrops)) }
+    }
+
+    /** A socket that never got its hello was an attempt that failed, not a connection that ended. */
+    private fun noteSocketFailure(state: SocketRunState, error: Exception) {
+        if (error is CancellationException || !state.receivedHello) return
+        val cause = if (state.closedByHub) ConnectionDropCause.ClosedByHub else when (HubFailure.from(error).kind) {
+            HubError.Timeout -> ConnectionDropCause.NoAnswer
+            HubError.Transport, HubError.Unreachable, HubError.ConnectionRefused, HubError.AddressNotFound,
+            HubError.NoNetwork -> ConnectionDropCause.LinkLost
+            else -> ConnectionDropCause.Other
+        }
+        noteDrop(cause)
+    }
+
+    /**
      * Backpressure or an overloaded mailbox retires this socket: mark it draining, fail the loop with a timeout and
      * cancel the reader lifetime so the in-flight frame admission stops waiting.
      */
@@ -1659,6 +1696,8 @@ class OkHttpHubConnection(
         var queuedDelivery = false
         /** Under [OkHttpHubConnection.lock]: a queued hello must not revive proof after an OkHttp failure callback. */
         var ended = false
+        /** The hub sent a close frame: what ends this socket is the hub's doing, whatever error follows. */
+        @Volatile var closedByHub = false
         var ws: WebSocket? = null
         var features: Set<String> = emptySet()
         var receivedHello = false
