@@ -334,3 +334,267 @@ export function createTurnLiveTracker({
     },
   };
 }
+
+import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
+import { dirname } from "node:path";
+
+export const AGY_TPS_MIN_GEN_MS = 1_500;
+export const AGY_TPS_THINKING_MIN_GEN_MS = 6_000;
+const AGY_TPS_MAX_GEN_MS = 3_600_000;
+const AGY_TPS_MAX_VALUE = 10_000;
+const DEFAULT_TIMING_SPOOL_MAX_BYTES = 4 * 1024 * 1024;
+
+export interface AgyTtftStep {
+  step: number;
+  sampleKey: string;
+  model: string;
+  ttftMs: number;
+  ts: number;
+  firstOutputAt: number;
+  lastOutputAt: number;
+  outputSealed: boolean;
+  hasThought: boolean;
+}
+
+export interface AgyStepTpsMetric {
+  outputTokens: number;
+  genMs: number;
+  tps: number;
+}
+
+/**
+ * Align AGY's combined PLANNER_RESPONSE.output_tokens (which includes hidden thinking tokens, thought summaries,
+ * visible text, and tool call JSON) with the observed ACP streaming window (firstOutputAt -> lastOutputAt,
+ * including agent_thought_chunk), filtering out hidden-thinking burst bias.
+ */
+export function computeAgyStepTps(
+  st: Partial<AgyTtftStep> | null | undefined,
+  ps: LiveStepLike | null | undefined,
+): AgyStepTpsMetric | null {
+  const outTokens = Number(ps?.output_tokens ?? ps?.usage?.output_tokens);
+  const genMs = Number(st?.lastOutputAt) - Number(st?.firstOutputAt);
+  const ttftMs = Number(st?.ttftMs);
+  if (!Number.isFinite(outTokens) || outTokens <= 0) return null;
+  if (!Number.isFinite(genMs) || !Number.isFinite(ttftMs) || ttftMs <= 0) return null;
+  if (genMs < AGY_TPS_MIN_GEN_MS || genMs > AGY_TPS_MAX_GEN_MS) return null;
+  const streamingDominatesTtft = genMs >= ttftMs * 2;
+  const alignedThinkingStream =
+    Boolean(st?.hasThought) && genMs >= AGY_TPS_THINKING_MIN_GEN_MS && genMs * 2 >= ttftMs;
+  if (!streamingDominatesTtft && !alignedThinkingStream) return null;
+  const tps = Math.round((outTokens / (genMs / 1000)) * 100) / 100;
+  if (!Number.isFinite(tps) || tps <= 0 || tps > AGY_TPS_MAX_VALUE) return null;
+  return { outputTokens: Math.trunc(outTokens), genMs, tps };
+}
+
+export interface TtftSamplePayload {
+  session_id: string;
+  ts: number;
+  agent: string;
+  launcher?: string;
+  provider?: string;
+  account?: string;
+  endpoint?: string;
+  model: string;
+  ttft_ms: number;
+  precision: string;
+  sample_key: string;
+  output_tokens?: number;
+  gen_duration_ms?: number;
+  tps?: number;
+}
+
+export interface TurnTtftTrackerOptions {
+  rawId: string;
+  pid: string;
+  seq: number;
+  getModel: () => string;
+  getMeta?: () => { launcher?: string; provider?: string; account?: string; endpoint?: string };
+  now?: () => number;
+  onEmit?: (sample: TtftSamplePayload) => void;
+}
+
+export interface TurnTtftTracker {
+  armInitial(): void;
+  onChunk(kind: "thought" | "message"): void;
+  onToolCall(toolCallId?: string, done?: boolean): void;
+  onToolDone(toolCallId?: string): void;
+  reportTps(steps: readonly LiveStepLike[] | undefined | null, baseMax?: number): void;
+}
+
+export function createTurnTtftTracker({
+  rawId,
+  pid,
+  seq,
+  getModel,
+  getMeta,
+  now = Date.now,
+  onEmit = () => {},
+}: TurnTtftTrackerOptions): TurnTtftTracker {
+  let pendingSince = 0;
+  let stepNum = 1;
+  let fromTool = false;
+  let tpsReported = false;
+  const steps: AgyTtftStep[] = [];
+  const tools = new Map<string, boolean>();
+  let toolAnonSeq = 0;
+
+  function metaFields(): { launcher?: string; provider?: string; account?: string; endpoint?: string } {
+    try {
+      const m = getMeta?.();
+      if (!m) return {};
+      const out: { launcher?: string; provider?: string; account?: string; endpoint?: string } = {};
+      if (m.launcher) out.launcher = m.launcher;
+      if (m.provider) out.provider = m.provider;
+      if (m.account) out.account = m.account;
+      if (m.endpoint) out.endpoint = m.endpoint;
+      return out;
+    } catch {
+      return {};
+    }
+  }
+
+  function record(seal: boolean, thought: boolean): void {
+    const tNow = now();
+    if (!pendingSince) {
+      const cur = steps[steps.length - 1];
+      if (cur && !cur.outputSealed) {
+        cur.lastOutputAt = tNow;
+        if (thought) cur.hasThought = true;
+        if (seal) cur.outputSealed = true;
+      }
+      return;
+    }
+    const ttftMs = Math.max(1, tNow - pendingSince);
+    pendingSince = 0;
+    const step = stepNum || 1;
+    stepNum = step + 1;
+    fromTool = false;
+    if (ttftMs > 300_000) return;
+    const model = getModel() || "agy";
+    const sampleKey = `agy:${rawId}:${seq}:${step}`;
+    steps.push({
+      step,
+      sampleKey,
+      model,
+      ttftMs,
+      ts: tNow,
+      firstOutputAt: tNow,
+      lastOutputAt: tNow,
+      outputSealed: seal,
+      hasThought: thought,
+    });
+    try {
+      onEmit({
+        session_id: pid,
+        ts: tNow,
+        agent: "agy",
+        ...metaFields(),
+        model,
+        ttft_ms: ttftMs,
+        precision: "stream_ttft",
+        sample_key: sampleKey,
+      });
+    } catch {}
+  }
+
+  function maybeRearmAfterTools(): void {
+    if (tools.size > 0) {
+      for (const done of tools.values()) {
+        if (!done) return;
+      }
+      pendingSince = now();
+      fromTool = true;
+      if (stepNum < 2) stepNum = 2;
+    }
+  }
+
+  return {
+    armInitial(): void {
+      pendingSince = now();
+      stepNum = 1;
+      fromTool = false;
+    },
+    onChunk(kind: "thought" | "message"): void {
+      record(false, kind === "thought");
+    },
+    onToolCall(toolCallId?: string, done = false): void {
+      if (!fromTool && (stepNum || 1) === 1) {
+        record(true, false);
+      } else {
+        pendingSince = 0;
+        const cur = steps[steps.length - 1];
+        if (cur && !cur.outputSealed) {
+          cur.lastOutputAt = now();
+          cur.outputSealed = true;
+        }
+      }
+      const id = toolCallId || `live-${toolAnonSeq++}`;
+      tools.set(id, Boolean(done));
+      if (done) maybeRearmAfterTools();
+    },
+    onToolDone(toolCallId?: string): void {
+      if (!toolCallId) return;
+      if (tools.get(toolCallId) === true) return;
+      tools.set(toolCallId, true);
+      maybeRearmAfterTools();
+    },
+    reportTps(exportedSteps: readonly LiveStepLike[] | undefined | null, baseMax = -1): void {
+      if (tpsReported || !steps.length || !Array.isArray(exportedSteps)) return;
+      tpsReported = true;
+      const planner = exportedSteps.filter((s, i) => {
+        if (!s || s.type !== "PLANNER_RESPONSE") return false;
+        const idx = typeof s.step_index === "number" && Number.isInteger(s.step_index) ? s.step_index : i;
+        return idx > baseMax;
+      });
+      if (planner.length !== steps.length) return;
+      const meta = metaFields();
+      for (let i = 0; i < steps.length; i++) {
+        const st = steps[i]!;
+        const ps = planner[i]!;
+        const metric = computeAgyStepTps(st, ps);
+        if (!metric) continue;
+        try {
+          onEmit({
+            session_id: pid,
+            ts: st.ts,
+            agent: "agy",
+            ...meta,
+            model: st.model,
+            ttft_ms: st.ttftMs,
+            precision: "stream_ttft",
+            sample_key: st.sampleKey,
+            output_tokens: metric.outputTokens,
+            gen_duration_ms: metric.genMs,
+            tps: metric.tps,
+          });
+        } catch {}
+      }
+    },
+  };
+}
+
+/**
+ * Append one passive timing JSONL record to a bounded local spool file (rotated once at maxBytes).
+ * Non-blocking best-effort: silently ignores filesystem errors so it never disrupts agent turns.
+ */
+export function appendTimingSpoolLine(
+  filePath: string | null | undefined,
+  record: TtftSamplePayload,
+  maxBytes = DEFAULT_TIMING_SPOOL_MAX_BYTES,
+): boolean {
+  const target = typeof filePath === "string" ? filePath.trim() : "";
+  if (!target) return false;
+  try {
+    mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+    try {
+      const st = statSync(target);
+      if (st.size >= maxBytes) {
+        renameSync(target, `${target}.1`);
+      }
+    } catch {}
+    appendFileSync(target, `${JSON.stringify(record)}\n`, { encoding: "utf8", mode: 0o600 });
+    return true;
+  } catch {
+    return false;
+  }
+}
