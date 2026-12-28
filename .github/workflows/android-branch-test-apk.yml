@@ -1,0 +1,117 @@
+name: Android branch test APK
+# Branch-only, not for main: remove this file before the branch is proposed for merge.
+#
+# Runs the unit tests this branch's connection changes touch, then builds a debug APK that installs beside the
+# released app (its own application id and label) and uploads it as a short-lived artifact. It is not the Android
+# check (android-test.yml): no lint, no module guard, no other module's tests, and its result proves none of them.
+# The APK is signed with the runner's throwaway debug key, so a later build does not install over an earlier one.
+on:
+  push:
+    branches: ['fix/hub-tailscale-reconnect']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: android-branch-test-apk-${{ github.ref_name }}
+  cancel-in-progress: true
+env:
+  TEST_APPLICATION_ID: com.example.persona.linktest
+  TEST_APP_LABEL: Persona Test
+jobs:
+  test-apk:
+    name: Targeted tests and debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          # The default also installs the legacy `tools` package, which the SDK repository no longer has.
+          packages: platform-tools
+      - name: Install Android SDK
+        run: sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;29.0.14206865'
+      - name: Pin the reviewed NDK for native builds
+        run: |
+          set -euo pipefail
+          NDK_ROOT="$ANDROID_HOME/ndk/29.0.14206865"
+          test -f "$NDK_ROOT/source.properties"
+          printf 'ANDROID_NDK_HOME=%s\n' "$NDK_ROOT" >> "$GITHUB_ENV"
+          printf 'ANDROID_NDK_ROOT=%s\n' "$NDK_ROOT" >> "$GITHUB_ENV"
+      - name: Install Rust Android targets
+        run: rustup target add --toolchain 1.98.0 aarch64-linux-android x86_64-linux-android
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: true
+      - name: Restore public Robolectric runtime dependencies
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.m2/repository/org/robolectric/android-all
+            ~/.m2/repository/org/robolectric/android-all-instrumented
+            ~/.m2/repository/org/robolectric/nativeruntime-dist-compat
+          key: ${{ runner.os }}-robolectric-v1-branch-test-apk-${{ hashFiles('android/**/*.gradle.kts', 'android/gradle/libs.versions.toml', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-robolectric-v1-
+      # All of core:hub (the connection lives there), and by name the suites the branch added or changed elsewhere.
+      - name: Targeted unit tests
+        working-directory: android
+        run: |
+          set -euo pipefail
+          bash ./gradlew --no-daemon --no-watch-fs --console=plain --stacktrace --continue --max-workers=2 \
+            -PpersonaApplicationId="$TEST_APPLICATION_ID" \
+            -PpersonaAppLabel="$TEST_APP_LABEL" \
+            -PpersonaGoogleOAuthScheme=persona.oauth.unset \
+            -PpersonaRepoRoot="$GITHUB_WORKSPACE" \
+            -PpersonaBuildCommit="$GITHUB_SHA" \
+            :core:hub:test \
+            :core:data:testDebugUnitTest --tests 'persona.core.data.ManagerRosterReadsTest' \
+            :feature:settings:testDebugUnitTest \
+              --tests 'persona.feature.settings.ConnectionDropRowsTest' \
+              --tests 'persona.feature.settings.SwitcherHubUnreachableTest' \
+              --tests 'persona.feature.settings.EndpointEditorStateTest' \
+            :app:testDebugUnitTest \
+              --tests 'persona.android.data.HubKickTest' \
+              --tests 'persona.android.di.ConnectionRuntimeStartupTest'
+      - name: Upload the test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-branch-test-reports-${{ github.sha }}
+          retention-days: 3
+          if-no-files-found: warn
+          path: |
+            android/**/build/reports/tests/
+            android/**/build/test-results/
+      # Only after the tests above pass: an APK from code that failed them is not handed out.
+      - name: Build the side-by-side debug APK
+        working-directory: android
+        run: |
+          set -euo pipefail
+          bash ./gradlew --no-daemon --no-watch-fs --console=plain --stacktrace --max-workers=2 \
+            -PpersonaApplicationId="$TEST_APPLICATION_ID" \
+            -PpersonaAppLabel="$TEST_APP_LABEL" \
+            -PpersonaGoogleOAuthScheme=persona.oauth.unset \
+            -PpersonaRepoRoot="$GITHUB_WORKSPACE" \
+            -PpersonaBuildCommit="$GITHUB_SHA" \
+            :app:assembleDebug
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          test -f "$APK"
+          {
+            printf 'Application id: `%s`\n\n' "$TEST_APPLICATION_ID"
+            printf 'Label: %s\n\n' "$TEST_APP_LABEL"
+            printf 'Commit: `%s`\n\n' "$GITHUB_SHA"
+            printf 'SHA-256: `%s`\n' "$(sha256sum "$APK" | cut -d' ' -f1)"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: persona-test-debug-apk-${{ github.sha }}
+          retention-days: 3
+          if-no-files-found: error
+          path: android/app/build/outputs/apk/debug/app-debug.apk
