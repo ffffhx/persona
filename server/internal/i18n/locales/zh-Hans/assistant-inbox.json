@@ -1,5 +1,6 @@
 {
   "reply_target_changed": "会话有新消息，原回复建议已过期，请先查看或重新起草。",
+  "reply_target_changed_latest": "会话有新消息（最新一条：{latest}），原回复建议已过期，请先查看或重新起草。",
   "by_rules": "按规则",
   "muted": "已静音：{name}",
   "source_lark": "飞书",

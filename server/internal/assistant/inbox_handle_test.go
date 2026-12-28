@@ -337,6 +337,66 @@ func TestInboxChatSuggestionTargetChanged(t *testing.T) {
 	}
 }
 
+// A confirm refused because the chat moved on names the messages that came in since the draft, where the item's
+// chain holds them; a moved target with no received batch behind it keeps the plain sentence and names nothing.
+func TestInboxChatSuggestionTargetChangedNamesNewerMessages(t *testing.T) {
+	h, lark, it := handledHub(t)
+	if _, err := suggestTool(t, h, `{"kind":"reply","text":"I can send the estimate Thursday."}`); err != nil {
+		t.Fatal(err)
+	}
+	h.Service.inbox.mu.Lock()
+	prev := seenOf(it)
+	it.Last = "101"
+	h.Service.inbox.mu.Unlock()
+	code, out := suggestionCall(t, h, it.ID, `{"version":1,"action":"confirm"}`)
+	if _, named := out["newer_messages"]; code != 409 || out["code"] != "reply_target_changed" || named {
+		t.Fatalf("a moved target the chain holds no message of: HTTP %d %v", code, out)
+	}
+	plain, _ := out["error"].(string)
+
+	const first, latest = "Can it be Wednesday instead?", "Wednesday noon at the latest."
+	h.Service.inbox.mu.Lock()
+	it.Count = 3
+	h.Service.inbox.noteReceived(it, prev, []InboxChainMessage{{Sender: "张三", Text: first}, {Sender: "张三", Text: latest}})
+	h.Service.inbox.mu.Unlock()
+	for range 2 { // the refusal changes nothing, so asking again names the same messages
+		code, out = suggestionCall(t, h, it.ID, `{"version":1,"action":"confirm"}`)
+		if code != 409 || out["code"] != "reply_target_changed" || out["delivered"] != "none" {
+			t.Fatalf("confirm after two new chat messages: HTTP %d %v", code, out)
+		}
+		newer, _ := out["newer_messages"].([]any)
+		if len(newer) != 2 {
+			t.Fatalf("newer messages: %v", out["newer_messages"])
+		}
+		for i, want := range []string{first, latest} {
+			if m, _ := newer[i].(map[string]any); m["sender"] != "张三" || m["text"] != want || m["at"] == nil {
+				t.Errorf("newer message %d: %v, want %q", i, newer[i], want)
+			}
+		}
+		if said, _ := out["error"].(string); said == plain || !strings.Contains(said, "张三: "+latest) || strings.Contains(said, first) {
+			t.Errorf("the refusal does not name the latest message: %q", said)
+		}
+	}
+	if len(lark.got) != 0 {
+		t.Fatalf("refused confirmations called the connector: %+v", lark.got)
+	}
+
+	// A redraft answers what came in before it: its own refusal, after one more message, names only that one.
+	if _, err := suggestTool(t, h, `{"kind":"reply","text":"Wednesday noon works."}`); err != nil {
+		t.Fatal(err)
+	}
+	h.Service.inbox.mu.Lock()
+	prev = seenOf(it)
+	it.Last, it.Count = "102", 4
+	h.Service.inbox.noteReceived(it, prev, []InboxChainMessage{{Sender: "张三", Text: "Thanks."}})
+	h.Service.inbox.mu.Unlock()
+	code, out = suggestionCall(t, h, it.ID, `{"version":2,"action":"confirm"}`)
+	if newer, _ := out["newer_messages"].([]any); code != 409 || out["code"] != "reply_target_changed" || len(newer) != 1 ||
+		newer[0].(map[string]any)["text"] != "Thanks." {
+		t.Fatalf("confirm of the redraft after one more message: HTTP %d %v", code, out)
+	}
+}
+
 func TestInboxChatSuggestionTargetChangesWhileConfirming(t *testing.T) {
 	h, lark, it := handledHub(t)
 	if _, err := suggestTool(t, h, `{"kind":"reply","text":"Thursday works for me."}`); err != nil {

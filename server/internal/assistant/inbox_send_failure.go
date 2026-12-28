@@ -1,13 +1,16 @@
 package assistant
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/inboxsend"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -82,8 +85,51 @@ func (s *Service) writeInboxSendError(w http.ResponseWriter, r *http.Request, wh
 			}
 		}
 	}
+	if code == inboxsend.CodeReplyTargetChanged && len(items) > 0 {
+		// Which message it was: the refusal names what came in since the draft, where the item's chain can tell.
+		if newer, latest := newerInboxMessages(&items[0]); len(newer) > 0 {
+			body["newer_messages"] = newer
+			if latest != "" {
+				body["error"] = i18n.T(l, "assistant-inbox.reply_target_changed_latest", i18n.Args{"latest": latest})
+			}
+		}
+	}
 	apierr.WriteBody(w, f.Status(), withItem(body))
 	return true
+}
+
+// inboxNewerMessagesMax is how many of the messages that came in after a draft a refusal names, the newest.
+const inboxNewerMessagesMax = 10
+
+// newerInboxMessages lists what came into it after its current reply suggestion was drafted, oldest first: who
+// wrote, the text as the chain keeps it (clipped there) and when; a batch the chain holds no messages of is one row
+// with its count. latest is the newest one in words ("sender: text"), "" when it has no text. Nothing when the
+// chain cannot tell which messages are newer (inboxcontext.ReceivedAfterDraft): the refusal then says only that
+// there are some, as before.
+func newerInboxMessages(it *InboxItem) (newer []map[string]any, latest string) {
+	g := currentSuggestion(it)
+	if g == nil {
+		return nil, ""
+	}
+	received := inboxcontext.ReceivedAfterDraft(it.Chain, g.At, func(e InboxChainEntry) string { return e.Kind },
+		func(e InboxChainEntry) time.Time { return e.At }, ChainReceived, ChainHandling)
+	for _, e := range received {
+		if len(e.Messages) == 0 {
+			newer, latest = append(newer, map[string]any{"sender": e.Sender, "count": max(e.Count, 1), "at": e.At.UTC()}), ""
+			continue
+		}
+		for _, m := range e.Messages {
+			at, sender := e.At, cmp.Or(m.Sender, e.Sender)
+			if m.At != nil {
+				at = *m.At
+			}
+			newer = append(newer, map[string]any{"sender": sender, "text": m.Text, "at": at.UTC()})
+			if latest = m.Text; sender != "" && latest != "" {
+				latest = sender + ": " + latest
+			}
+		}
+	}
+	return inboxcontext.TailSlice(newer, inboxNewerMessagesMax), latest
 }
 
 // inboxRequestID is the request's id as the hub logs it (X-Request-Id, from the app's X-Client-Request-Id), for the
