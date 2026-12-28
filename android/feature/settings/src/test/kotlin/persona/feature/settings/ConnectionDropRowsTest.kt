@@ -16,7 +16,7 @@ import persona.core.contracts.api.ConnectionDropCause
 /**
  * Settings › Connection lists the connections this device saw end. Each row has to say what the hub's record
  * cannot: whether the app chose to reconnect (and whether the kind of network changed) or the link gave out, and
- * whether the app was in front.
+ * whether the app was in front. This module's tests run in Simplified Chinese, so the words expected are those.
  */
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35])
@@ -28,18 +28,18 @@ class ConnectionDropRowsTest {
         connectionDropRows(listOf(ConnectionDrop(at, cause, networkTypeChanged, foreground)), res).single().second
 
     @Test fun aNetworkChangeSaysWhetherTheKindOfNetworkChanged() {
-        assertEquals("The phone's network changed, so the app reconnected · app in front",
+        assertEquals("手机的网络变了，应用主动重连 · 应用在前台",
             value(ConnectionDropCause.NetworkChanged))
-        assertEquals("The phone switched between Wi-Fi and mobile data, so the app reconnected · app in the background",
+        assertEquals("手机在无线网络和移动数据之间切换，应用主动重连 · 应用在后台",
             value(ConnectionDropCause.NetworkChanged, networkTypeChanged = true, foreground = false))
     }
 
     @Test fun everyCauseHasItsOwnWords() {
         val shown = ConnectionDropCause.entries.map { value(it) }
         assertEquals(ConnectionDropCause.entries.size, shown.toSet().size)
-        assertEquals("No answer in time · app in front", value(ConnectionDropCause.NoAnswer))
-        assertEquals("The hub closed the connection · app in front", value(ConnectionDropCause.ClosedByHub))
-        assertEquals("The connection broke · app in the background", value(ConnectionDropCause.LinkLost, foreground = false))
+        assertEquals("等不到回应，超时 · 应用在前台", value(ConnectionDropCause.NoAnswer))
+        assertEquals("Hub 关闭了连接 · 应用在前台", value(ConnectionDropCause.ClosedByHub))
+        assertEquals("连接中途断了 · 应用在后台", value(ConnectionDropCause.LinkLost, foreground = false))
     }
 
     @Test fun rowsKeepTheOrderAndShowALocalTimeNotTheRawInstant() {
@@ -47,7 +47,7 @@ class ConnectionDropRowsTest {
             ConnectionDrop("2026-12-26T03:05:10Z", ConnectionDropCause.LinkLost, false, true),
             ConnectionDrop(at, ConnectionDropCause.NoAnswer, false, true),
         ), res)
-        assertEquals(listOf("The connection broke · app in front", "No answer in time · app in front"), rows.map { it.second })
+        assertEquals(listOf("连接中途断了 · 应用在前台", "等不到回应，超时 · 应用在前台"), rows.map { it.second })
         assertTrue(rows.all { it.first.isNotBlank() })
         assertNotEquals(at, rows.last().first)
     }
