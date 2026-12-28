@@ -38,7 +38,10 @@ export interface ConversationTrayEntries {
   running?: ConversationTrayEntry;
   /** To verify: finished tasks waiting for the owner's optional check (user_check). n counts its rows. */
   verify?: ConversationTrayEntry;
-  /** Parked: explicit holds and ready review or merge waits. n counts each group once. */
+  /**
+   * Parked: explicit holds and ready review or merge waits. n counts each group once, without the rows marked
+   * uncounted.
+   */
   parked?: ConversationTrayEntry;
   /**
    * Persona reviewing: tasks waiting for their supervisor's review with nothing of them running or asking. n counts
@@ -79,8 +82,9 @@ export interface ConversationTrayRow {
    */
   root?: ConversationTrayRowKey;
   /**
-   * Listed but not counted: a task nobody started, or one the To-dos page does not count open. Absent when the row
-   * counts.
+   * Listed but not counted: a task nobody started, one the To-dos page does not count open, or in Parked a to-do the
+   * assistant rechecks by itself at a set time (wait party assistant) and an idle step that waits with it. Absent
+   * when the row counts.
    */
   uncounted?: boolean;
   /** Finished only: nobody has opened it since it finished, so it is drawn as new. Absent when it was opened. */

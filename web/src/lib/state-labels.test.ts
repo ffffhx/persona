@@ -93,6 +93,10 @@ describe("waitSummary natural copy across locales", () => {
       expect(waitSummary({ kind: "date", waiting_on: "2026-12-08" }, NOW)).toBe("12月8日 自动复查");
       expect(waitSummary({ kind: "date", waiting_on: "下周二发布窗口" }, NOW)).toBe("下周二发布窗口 自动复查");
       expect(waitSummary({ kind: "date" }, NOW)).toBe("定时复查");
+      // A wait on the owner says so, whatever its kind: "等 X 回复" would read as waiting on someone else.
+      expect(waitSummary({ kind: "person_reply", party: "owner", waiting_on: "Trip preference", reason: "选哪家酒店？" }, NOW)).toBe("需要你：选哪家酒店？");
+      expect(waitSummary({ kind: "person_reply", party: "owner" }, NOW)).toBe("需要你");
+      expect(waitSummary({ kind: "person_reply", party: "someone_else", waiting_on: "Alex" }, NOW)).toBe("等 Alex 回复");
       expect(waitSummary({ kind: "external_event", waiting_on: "上游 noderunner 进展" }, NOW)).toBe("等 上游 noderunner 进展");
       expect(waitSummary({ kind: "external_event", waiting_on: "等待上游构建完成" }, NOW)).toBe("等待上游构建完成");
       expect(waitSummary({ kind: "external_event" }, NOW)).toBe("等外部进展");

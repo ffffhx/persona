@@ -73,6 +73,54 @@ public nonisolated enum TodoWaitKind: Codable, Hashable, Sendable {
     }
 }
 
+/// Whose move ends a wait: owner, the owner has to answer, decide or do something, so the to-do is filed under Needs
+/// you and not Waiting; assistant, nobody else has to act and the assistant looks again by itself at a set time, so
+/// the to-do is listed in Waiting without being counted; someone_else, another person has to reply, review or merge;
+/// event, no person is waited for: an outside event, a PR, another to-do, another Agent or a limit reset. Closed: a
+/// client decodes a newer value as unknown and counts it.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum TodoWaitParty: Codable, Hashable, Sendable {
+    case owner
+    case assistant
+    case someoneElse
+    case event
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [TodoWaitParty] = [.owner, .assistant, .someoneElse, .event]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "owner": self = .owner
+        case "assistant": self = .assistant
+        case "someone_else": self = .someoneElse
+        case "event": self = .event
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .owner: "owner"
+        case .assistant: "assistant"
+        case .someoneElse: "someone_else"
+        case .event: "event"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+        if case .unknown = self { TodoWaitWireDefects.unknownEnum?("TodoWaitParty", raw) }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
 /// Why an open pull request is not merged yet (when TodoWait.kind is pr_merge): review_required, waiting for an
 /// approving review; changes_requested, a reviewer requested changes; checks_pending, required checks are running;
 /// checks_failing, checks failed; conflicts, merge conflicts must be resolved. Closed: a client decodes a newer value
@@ -163,8 +211,9 @@ public nonisolated struct TodoWaitContact: Codable, Hashable, Sendable {
 }
 
 /// Strongly-typed waiting reason on a row of GET /api/v1/todos and GET /api/v1/todos/{id} (`wait`), emitted by the
-/// server whenever the to-do is projected into Waiting and absent otherwise. Every timestamp is an absolute RFC 3339
-/// UTC time so responses remain ETag-stable while time passes.
+/// server whenever the to-do is projected into Waiting, or waits on the owner and is filed under Needs you for it
+/// (party owner), and absent otherwise. Every timestamp is an absolute RFC 3339 UTC time so responses remain
+/// ETag-stable while time passes.
 public nonisolated struct TodoWait: Codable, Hashable, Sendable {
     /// What kind of wait holds the to-do.
     public var kind: TodoWaitKind
@@ -195,8 +244,11 @@ public nonisolated struct TodoWait: Codable, Hashable, Sendable {
     public var step: String?
     /// Current parked watch, absent for other waits or older peers.
     public var watch: TodoWaitWatch?
+    /// Whose move ends the wait; absent for a legacy or generic park (kind parked), which does not say what it waits
+    /// for, and from a hub that does not say.
+    public var party: TodoWaitParty?
 
-    public init(kind: TodoWaitKind = .unknown(""), waitingOn: String? = nil, reason: String? = nil, wakeCondition: String? = nil, wakeAt: String? = nil, until: String? = nil, since: String? = nil, url: String? = nil, handoffTodoId: TodoID? = nil, contact: TodoWaitContact? = nil, prBlockers: [TodoWaitPRBlocker]? = nil, step: String? = nil, watch: TodoWaitWatch? = nil) {
+    public init(kind: TodoWaitKind = .unknown(""), waitingOn: String? = nil, reason: String? = nil, wakeCondition: String? = nil, wakeAt: String? = nil, until: String? = nil, since: String? = nil, url: String? = nil, handoffTodoId: TodoID? = nil, contact: TodoWaitContact? = nil, prBlockers: [TodoWaitPRBlocker]? = nil, step: String? = nil, watch: TodoWaitWatch? = nil, party: TodoWaitParty? = nil) {
         self.kind = kind
         self.waitingOn = waitingOn
         self.reason = reason
@@ -210,6 +262,7 @@ public nonisolated struct TodoWait: Codable, Hashable, Sendable {
         self.prBlockers = prBlockers
         self.step = step
         self.watch = watch
+        self.party = party
     }
 
     enum CodingKeys: String, CodingKey {
@@ -226,6 +279,7 @@ public nonisolated struct TodoWait: Codable, Hashable, Sendable {
         case prBlockers = "pr_blockers"
         case step
         case watch
+        case party
     }
 
     public init(from decoder: Decoder) throws {
@@ -243,6 +297,7 @@ public nonisolated struct TodoWait: Codable, Hashable, Sendable {
         self.prBlockers = try c.decodeIfPresent([TodoWaitPRBlocker].self, forKey: .prBlockers)
         self.step = try c.decodeIfPresent(String.self, forKey: .step)
         self.watch = try c.decodeIfPresent(TodoWaitWatch.self, forKey: .watch)
+        self.party = try c.decodeIfPresent(TodoWaitParty.self, forKey: .party)
     }
 }
 
@@ -371,6 +426,9 @@ public nonisolated struct TodoPrimaryWait: Codable, Hashable, Sendable {
     public var step: String?
     /// Current parked watch, absent for other waits or older peers.
     public var watch: TodoWaitWatch?
+    /// Whose move ends the wait; absent for a legacy or generic park (kind parked), which does not say what it waits
+    /// for, and from a hub that does not say.
+    public var party: TodoWaitParty?
     public var targetKind: TodoWaitTargetKind
     public var repoId: TodoRepositoryID?
     public var repoKey: String?
@@ -378,7 +436,7 @@ public nonisolated struct TodoPrimaryWait: Codable, Hashable, Sendable {
     public var todoId: TodoID?
     public var blockerId: TodoBlockerID?
 
-    public init(kind: TodoWaitKind = .unknown(""), waitingOn: String? = nil, reason: String? = nil, wakeCondition: String? = nil, wakeAt: String? = nil, until: String? = nil, since: String? = nil, url: String? = nil, handoffTodoId: TodoID? = nil, contact: TodoWaitContact? = nil, prBlockers: [TodoWaitPRBlocker]? = nil, step: String? = nil, watch: TodoWaitWatch? = nil, targetKind: TodoWaitTargetKind = .unknown(""), repoId: TodoRepositoryID? = nil, repoKey: String? = nil, prNumber: Int? = nil, todoId: TodoID? = nil, blockerId: TodoBlockerID? = nil) {
+    public init(kind: TodoWaitKind = .unknown(""), waitingOn: String? = nil, reason: String? = nil, wakeCondition: String? = nil, wakeAt: String? = nil, until: String? = nil, since: String? = nil, url: String? = nil, handoffTodoId: TodoID? = nil, contact: TodoWaitContact? = nil, prBlockers: [TodoWaitPRBlocker]? = nil, step: String? = nil, watch: TodoWaitWatch? = nil, party: TodoWaitParty? = nil, targetKind: TodoWaitTargetKind = .unknown(""), repoId: TodoRepositoryID? = nil, repoKey: String? = nil, prNumber: Int? = nil, todoId: TodoID? = nil, blockerId: TodoBlockerID? = nil) {
         self.kind = kind
         self.waitingOn = waitingOn
         self.reason = reason
@@ -392,6 +450,7 @@ public nonisolated struct TodoPrimaryWait: Codable, Hashable, Sendable {
         self.prBlockers = prBlockers
         self.step = step
         self.watch = watch
+        self.party = party
         self.targetKind = targetKind
         self.repoId = repoId
         self.repoKey = repoKey
@@ -414,6 +473,7 @@ public nonisolated struct TodoPrimaryWait: Codable, Hashable, Sendable {
         case prBlockers = "pr_blockers"
         case step
         case watch
+        case party
         case targetKind = "target_kind"
         case repoId = "repo_id"
         case repoKey = "repo_key"
@@ -437,6 +497,7 @@ public nonisolated struct TodoPrimaryWait: Codable, Hashable, Sendable {
         self.prBlockers = try? c.decodeIfPresent([TodoWaitPRBlocker].self, forKey: .prBlockers)
         self.step = try? c.decodeIfPresent(String.self, forKey: .step)
         self.watch = try? c.decodeIfPresent(TodoWaitWatch.self, forKey: .watch)
+        self.party = try? c.decodeIfPresent(TodoWaitParty.self, forKey: .party)
         self.targetKind = (try? c.decodeIfPresent(TodoWaitTargetKind.self, forKey: .targetKind)) ?? .unknown("")
         self.repoId = try? c.decodeIfPresent(TodoRepositoryID.self, forKey: .repoId)
         self.repoKey = try? c.decodeIfPresent(String.self, forKey: .repoKey)

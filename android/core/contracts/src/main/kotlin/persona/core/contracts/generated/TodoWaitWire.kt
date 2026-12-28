@@ -81,6 +81,54 @@ object TodoWaitKindSerializer : KSerializer<TodoWaitKind> {
 }
 
 /**
+ * Whose move ends a wait: owner, the owner has to answer, decide or do something, so the to-do is filed under Needs
+ * you and not Waiting; assistant, nobody else has to act and the assistant looks again by itself at a set time, so
+ * the to-do is listed in Waiting without being counted; someone_else, another person has to reply, review or merge;
+ * event, no person is waited for: an outside event, a PR, another to-do, another Agent or a limit reset. Closed: a
+ * client decodes a newer value as unknown and counts it. A value this app does not know decodes to Unknown with the
+ * raw value, and encodes back as it came.
+ */
+@Serializable(with = TodoWaitPartySerializer::class)
+sealed interface TodoWaitParty {
+    val raw: String
+
+    data object Owner : TodoWaitParty { override val raw: String = "owner" }
+    data object Assistant : TodoWaitParty { override val raw: String = "assistant" }
+    data object SomeoneElse : TodoWaitParty { override val raw: String = "someone_else" }
+    data object Event : TodoWaitParty { override val raw: String = "event" }
+
+    /** A value this app does not know, kept as it came. */
+    data class Unknown(override val raw: String) : TodoWaitParty
+
+    companion object {
+        val ALL: List<TodoWaitParty> = listOf(TodoWaitParty.Owner, TodoWaitParty.Assistant, TodoWaitParty.SomeoneElse, TodoWaitParty.Event)
+
+        fun of(raw: String): TodoWaitParty = when (raw) {
+            "owner" -> TodoWaitParty.Owner
+            "assistant" -> TodoWaitParty.Assistant
+            "someone_else" -> TodoWaitParty.SomeoneElse
+            "event" -> TodoWaitParty.Event
+            else -> TodoWaitParty.Unknown(raw)
+        }
+    }
+}
+
+object TodoWaitPartySerializer : KSerializer<TodoWaitParty> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("persona.core.contracts.generated.TodoWaitParty", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): TodoWaitParty {
+        val raw = decoder.decodeString()
+        val value = TodoWaitParty.of(raw)
+        if (value is TodoWaitParty.Unknown) TodoWaitWireDefects.unknownEnum?.invoke("TodoWaitParty", raw)
+        return value
+    }
+
+    override fun serialize(encoder: Encoder, value: TodoWaitParty) {
+        encoder.encodeString(value.raw)
+    }
+}
+
+/**
  * Why an open pull request is not merged yet (when TodoWait.kind is pr_merge): review_required, waiting for an
  * approving review; changes_requested, a reviewer requested changes; checks_pending, required checks are running;
  * checks_failing, checks failed; conflicts, merge conflicts must be resolved. Closed: a client decodes a newer value
@@ -158,8 +206,9 @@ data class TodoWaitContact(
 
 /**
  * Strongly-typed waiting reason on a row of GET /api/v1/todos and GET /api/v1/todos/{id} (`wait`), emitted by the
- * server whenever the to-do is projected into Waiting and absent otherwise. Every timestamp is an absolute RFC 3339
- * UTC time so responses remain ETag-stable while time passes.
+ * server whenever the to-do is projected into Waiting, or waits on the owner and is filed under Needs you for it
+ * (party owner), and absent otherwise. Every timestamp is an absolute RFC 3339 UTC time so responses remain
+ * ETag-stable while time passes.
  */
 @Serializable
 data class TodoWait(
@@ -217,6 +266,11 @@ data class TodoWait(
      * Current parked watch, absent for other waits or older peers.
      */
     val watch: TodoWaitWatch? = null,
+    /**
+     * Whose move ends the wait; absent for a legacy or generic park (kind parked), which does not say what it waits
+     * for, and from a hub that does not say.
+     */
+    val party: TodoWaitParty? = null,
 )
 
 /**
@@ -340,6 +394,11 @@ data class TodoPrimaryWait(
      * Current parked watch, absent for other waits or older peers.
      */
     val watch: TodoWaitWatch? = null,
+    /**
+     * Whose move ends the wait; absent for a legacy or generic park (kind parked), which does not say what it waits
+     * for, and from a hub that does not say.
+     */
+    val party: TodoWaitParty? = null,
     @SerialName("target_kind") val targetKind: TodoWaitTargetKind = TodoWaitTargetKind.Unknown(""),
     @SerialName("repo_id") val repoId: TodoRepositoryID? = null,
     @SerialName("repo_key") val repoKey: String? = null,

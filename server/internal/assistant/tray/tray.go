@@ -82,24 +82,33 @@ func (b *book) sortWithAnalysis(in assistantwire.TrayInput, loc *time.Location, 
 		verify.Rows = append(verify.Rows, assistantwire.ConversationTrayRow{Key: assistantwire.ConversationTrayRowKey(r.key)})
 	}
 
+	// Parked counts the groups that wait on somebody or something: a row the assistant rechecks by itself, and an
+	// idle step that waits with such a root, is listed and marked uncounted.
 	parkedRoots := taskRootsByID(e.parked, nil, byID)
-	var parkedN int
-	if len(parkedRoots) <= 1 {
-		parkedN = len(parkedRoots)
-	} else {
-		groups := make(map[wireids.TodoID]bool, len(parkedRoots))
-		for _, root := range parkedRoots {
-			groups[root] = true
+	parkedTasks := make(map[wireids.TodoID]*todo, len(e.parked))
+	for _, r := range e.parked {
+		if r.task != nil {
+			parkedTasks[r.task.ID] = r.task
 		}
-		parkedN = len(groups)
 	}
-	parked := &assistantwire.ConversationTrayEntry{N: parkedN}
+	parked := &assistantwire.ConversationTrayEntry{}
 	if len(e.parked) > 0 {
 		parked.Rows = make([]assistantwire.ConversationTrayRow, 0, len(e.parked))
 	}
+	groups := make(map[wireids.TodoID]bool, len(parkedRoots))
 	for _, r := range e.parked {
-		parked.Rows = append(parked.Rows, rooted(r, parkedRoots))
+		w := rooted(r, parkedRoots)
+		if r.task != nil {
+			root := parkedRoots[r.task.ID]
+			if selfRecheck(r.task, parkedTasks[root]) {
+				w.Uncounted = true
+			} else {
+				groups[root] = true
+			}
+		}
+		parked.Rows = append(parked.Rows, w)
 	}
+	parked.N = len(groups)
 
 	review := &assistantwire.ConversationTrayEntry{}
 	if len(e.review) > 0 {
@@ -141,6 +150,16 @@ func pointers(list []proto.Session) []*proto.Session {
 		out[i] = &list[i]
 	}
 	return out
+}
+
+// selfRecheck says a Parked row waits for nobody: the assistant looks at it again by itself at a set time (wait party
+// assistant), or it has no wait of its own and waits with a root that does. Such a row is listed, never counted: the
+// number is what waits on other people and events (lib/parked-task-roots.ts parkedCount).
+func selfRecheck(t, root *todo) bool {
+	if t.Wait == nil {
+		t = root
+	}
+	return t != nil && t.Wait != nil && t.Wait.Party == assistantwire.TodoWaitPartyAssistant
 }
 
 // rooted is a row as the wire writes it, with the top-level task row it folds under.

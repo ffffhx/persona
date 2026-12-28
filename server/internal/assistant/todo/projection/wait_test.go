@@ -46,15 +46,16 @@ func TestProjectionStructuredWaitKinds(t *testing.T) {
 		handoff string
 		url     string
 		wake    time.Time
+		party   assistantwire.TodoWaitParty
 	}{
 		{on: assistantwire.WaitDependency, target: assistantwire.TaskWaitTarget{Kind: assistantwire.WaitTargetTodo, Ref: "todo_translation", Summary: "Translated copy"},
-			kind: assistantwire.TodoWaitKindTodoHandoff, label: "Translated copy", handoff: "todo_translation"},
+			kind: assistantwire.TodoWaitKindTodoHandoff, label: "Translated copy", handoff: "todo_translation", party: assistantwire.TodoWaitPartyEvent},
 		{on: assistantwire.WaitDate, target: assistantwire.TaskWaitTarget{Kind: assistantwire.WaitTargetTime, Ref: "Release day"},
-			kind: assistantwire.TodoWaitKindDate, label: "Release day", wake: until},
+			kind: assistantwire.TodoWaitKindDate, label: "Release day", wake: until, party: assistantwire.TodoWaitPartyAssistant},
 		{on: assistantwire.WaitExternal, target: assistantwire.TaskWaitTarget{Kind: assistantwire.WaitTargetIssue, Ref: "https://github.com/example/app/issues/6", Summary: "Provider response"},
-			kind: assistantwire.TodoWaitKindExternalEvent, label: "Provider response", url: "https://github.com/example/app/issues/6"},
+			kind: assistantwire.TodoWaitKindExternalEvent, label: "Provider response", url: "https://github.com/example/app/issues/6", party: assistantwire.TodoWaitPartyEvent},
 		{on: assistantwire.WaitUser, target: assistantwire.TaskWaitTarget{Ref: "Trip preference"},
-			kind: assistantwire.TodoWaitKindPersonReply, label: "Trip preference"},
+			kind: assistantwire.TodoWaitKindPersonReply, label: "Trip preference", party: assistantwire.TodoWaitPartyOwner},
 	} {
 		t.Run(string(tc.on), func(t *testing.T) {
 			f := Facts{Phase: assistantwire.TaskPhaseWaiting, RuntimeAt: at,
@@ -64,11 +65,14 @@ func TestProjectionStructuredWaitKinds(t *testing.T) {
 			}
 			views, waits := ViewsAndWaits([]Facts{f}, at)
 			v, w := views[0], waits[0]
-			if v.Phase != assistantwire.TodoPhaseWaiting || v.Section != assistantwire.TodoListSectionWaiting ||
-				v.Line == nil || !v.Line.HasKey(assistantwire.TodoLineKeyParked) || len(v.Asks) != 0 {
+			phase, section, lineKey := assistantwire.TodoPhaseWaiting, assistantwire.TodoListSectionWaiting, assistantwire.TodoLineKeyParked
+			if tc.party == assistantwire.TodoWaitPartyOwner { // the owner's to end: filed under Needs you, with its wait
+				phase, section, lineKey = assistantwire.TodoPhaseNeedsYou, assistantwire.TodoListSectionNeedsYou, assistantwire.TodoLineKeyDecision
+			}
+			if v.Phase != phase || v.Section != section || v.Line == nil || !v.Line.HasKey(lineKey) || len(v.Asks) != 0 {
 				t.Fatalf("unexpected view: %+v", v)
 			}
-			if w == nil || w.Kind != tc.kind || w.WaitingOn != tc.label || w.HandoffTodoID.String() != tc.handoff ||
+			if w == nil || w.Kind != tc.kind || w.Party != tc.party || w.WaitingOn != tc.label || w.HandoffTodoID.String() != tc.handoff ||
 				w.URL != tc.url || w.Reason != f.WaitState.Reason || !w.Since.Equal(at) || !w.Until.Equal(until) || !w.WakeAt.Equal(tc.wake) {
 				t.Fatalf("unexpected wait: %+v", w)
 			}
@@ -199,8 +203,8 @@ func TestProjectionFollowsTheWaitCases(t *testing.T) {
 	}
 }
 
-// Invariant: across every shared todo-view case, Wait is non-nil if and only if Phase is waiting, and every
-// emitted Wait holds to schema/wire/todo-wait.schema.json.
+// Invariant: across every shared todo-view case, Wait is non-nil if and only if Phase is waiting or the wait is on the
+// owner and the row is filed under Needs you for it, and every emitted Wait holds to schema/wire/todo-wait.schema.json.
 func TestProjectionWaitMatchesWaitingPhaseAcrossAllViewCases(t *testing.T) {
 	for _, c := range readCases[viewInput](t, "todo-view/todo_view.json") {
 		t.Run(c.Name, func(t *testing.T) {
@@ -221,7 +225,7 @@ func TestProjectionWaitMatchesWaitingPhaseAcrossAllViewCases(t *testing.T) {
 				if p := holdsToWait(t, raw); p != "" {
 					t.Fatalf("TodoWait schema violation: %s", p)
 				}
-			} else if w != nil {
+			} else if w != nil && !(v.Section == assistantwire.TodoListSectionNeedsYou && w.Party == assistantwire.TodoWaitPartyOwner) {
 				t.Fatalf("phase is %q but Wait is non-nil: %+v", v.Phase, w)
 			}
 		})
@@ -282,5 +286,71 @@ func TestProjectionWatchSnapshot(t *testing.T) {
 	got.Watch.Observation.Result.Summary = "changed"
 	if watch.Command != "check-build" || watch.Observation.Failure.Message != "unavailable" || watch.Observation.Result.Summary != "Still building" {
 		t.Fatal("watch snapshot aliases facts")
+	}
+}
+
+// A wait on the owner is the owner's to end. Whatever placed the row in Waiting (the task's runtime wait read
+// directly, or the stored state that points at it), it is filed under Needs you with a decision line, counts there
+// and not in Waiting, and keeps its wait so a client that files by the wait alone still lists it.
+func TestWaitOnTheOwnerIsFiledUnderNeedsYou(t *testing.T) {
+	at := time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC)
+	wait := &assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitUser, Target: assistantwire.TaskWaitTarget{Ref: "Trip preference"},
+		Reason: "Which hotel do you prefer?"}
+	for name, f := range map[string]Facts{
+		"runtime wait": {ID: "todo_trip", Phase: assistantwire.TaskPhaseWaiting, RuntimeAt: at, WaitState: wait},
+		"stored state": {ID: "todo_trip", CreatedAt: at, UpdatedAt: at, Phase: assistantwire.TaskPhaseWaiting, RuntimeAt: at, WaitState: wait,
+			Canonical: &assistantwire.TodoDisplayState{Section: "waiting", Lifecycle: "open", ExecutionState: "waiting_external",
+				WaitSource: "task_runtime", WaitReference: "Trip preference"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			list := []Facts{f}
+			views, waits := ViewsAndWaits(list, at)
+			v, w := views[0], waits[0]
+			if v.Phase != assistantwire.TodoPhaseNeedsYou || v.Section != assistantwire.TodoListSectionNeedsYou ||
+				v.Reason != assistantwire.TodoReasonOwnerDecides || v.Line == nil || !v.Line.HasKey(assistantwire.TodoLineKeyDecision) {
+				t.Fatalf("a wait on the owner is not in Needs you: %+v", v)
+			}
+			if w == nil || w.Party != assistantwire.TodoWaitPartyOwner || w.Kind != assistantwire.TodoWaitKindPersonReply || w.Reason != wait.Reason {
+				t.Fatalf("the row lost its wait on the owner: %+v", w)
+			}
+			counts := Counts(list, views)
+			if counts.NeedsYou != 1 || counts.Sections.Of(assistantwire.TodoListSectionNeedsYou) != 1 || counts.Sections.Of(assistantwire.TodoListSectionWaiting) != 0 {
+				t.Fatalf("counts %+v, want one in Needs you and none in Waiting", counts)
+			}
+		})
+	}
+}
+
+// Every wait says whose move ends it, so a client groups and counts by that instead of guessing from the kind: a
+// person's reply or review is someone else's, a date is the assistant's own look, an event or another task is
+// nobody's, and a legacy park, which does not say what it waits for, names no party.
+func TestWaitNamesItsParty(t *testing.T) {
+	at := time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC)
+	parked := func(waitingOn, evidence string) Facts {
+		pk := &Parked{Reason: "Held", Until: at.Add(time.Hour), WaitingOn: waitingOn}
+		if evidence != "" {
+			pk.Evidence = &ParkEvidence{Kind: evidence, Target: "the target"}
+		}
+		return Facts{ID: "todo_park", Supervision: &Supervision{State: reviewParked, Parked: pk}}
+	}
+	for name, tc := range map[string]struct {
+		facts Facts
+		party assistantwire.TodoWaitParty
+	}{
+		"a person's reply":    {parked(parkSomeoneElse, parkEvidencePersonReply), assistantwire.TodoWaitPartySomeoneElse},
+		"a reviewer":          {parked(parkSomeoneElse, parkEvidenceMergeReview), assistantwire.TodoWaitPartySomeoneElse},
+		"the assistant's own": {parked(parkDate, parkEvidenceDate), assistantwire.TodoWaitPartyAssistant},
+		"an outside event":    {parked(parkExternalEvent, parkEvidenceExternalEvent), assistantwire.TodoWaitPartyEvent},
+		"a legacy park":       {parked("owner_priority", ""), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v, w := View(tc.facts, at), Wait(tc.facts, at)
+			if w == nil || w.Party != tc.party {
+				t.Fatalf("wait %+v, want party %q", w, tc.party)
+			}
+			if v.Section != assistantwire.TodoListSectionWaiting {
+				t.Fatalf("a wait on %q left Waiting: %+v", tc.party, v)
+			}
+		})
 	}
 }

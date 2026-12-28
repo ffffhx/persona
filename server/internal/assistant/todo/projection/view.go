@@ -83,6 +83,7 @@ func boardSectionForLegacy(p placement) string {
 func (r *reading) place() placement {
 	p := r.placeRow()
 	p.CloseGuard = closeGuard(r.f)
+	p.settleWait()
 	return p
 }
 

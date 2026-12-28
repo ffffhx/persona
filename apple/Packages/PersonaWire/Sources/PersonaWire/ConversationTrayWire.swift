@@ -70,7 +70,8 @@ public nonisolated struct ConversationTrayEntries: Codable, Hashable, Sendable {
     public var running: ConversationTrayEntry?
     /// To verify: finished tasks waiting for the owner's optional check (user_check). n counts its rows.
     public var verify: ConversationTrayEntry?
-    /// Parked: explicit holds and ready review or merge waits. n counts each group once.
+    /// Parked: explicit holds and ready review or merge waits. n counts each group once, without the rows marked
+    /// uncounted.
     public var parked: ConversationTrayEntry?
     /// Persona reviewing: tasks waiting for their supervisor's review with nothing of them running or asking. n
     /// counts its rows the To-dos page counts open.
@@ -145,8 +146,9 @@ public nonisolated struct ConversationTrayRow: Codable, Hashable, Sendable {
     public var key: ConversationTrayRowKey
     /// The top-level row this row folds under (a task's part_of ancestor the tray lists); absent for a top-level row.
     public var root: ConversationTrayRowKey?
-    /// Listed but not counted: a task nobody started, or one the To-dos page does not count open. Absent when the row
-    /// counts.
+    /// Listed but not counted: a task nobody started, one the To-dos page does not count open, or in Parked a to-do
+    /// the assistant rechecks by itself at a set time (wait party assistant) and an idle step that waits with it.
+    /// Absent when the row counts.
     public var uncounted: Bool?
     /// Finished only: nobody has opened it since it finished, so it is drawn as new. Absent when it was opened.
     public var fresh: Bool?

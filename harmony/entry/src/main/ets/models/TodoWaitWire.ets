@@ -40,6 +40,35 @@ export function parseTodoWaitKind(raw: string): TodoWaitKind | UnknownTodoWaitKi
 }
 
 /**
+ * Whose move ends a wait: owner, the owner has to answer, decide or do something, so the to-do is filed under Needs
+ * you and not Waiting; assistant, nobody else has to act and the assistant looks again by itself at a set time, so
+ * the to-do is listed in Waiting without being counted; someone_else, another person has to reply, review or merge;
+ * event, no person is waited for: an outside event, a PR, another to-do, another Agent or a limit reset. Closed: a
+ * client decodes a newer value as unknown and counts it.
+ */
+export type TodoWaitParty = "owner" | "assistant" | "someone_else" | "event";
+export const TODO_WAIT_PARTIES: readonly TodoWaitParty[] = ["owner", "assistant", "someone_else", "event"];
+
+/** A TodoWaitParty this app does not know, kept as it came. */
+export interface UnknownTodoWaitParty {
+  unknown: string;
+}
+
+/** A raw TodoWaitParty: one this app knows, or UnknownTodoWaitParty with the raw value. */
+export function parseTodoWaitParty(raw: string): TodoWaitParty | UnknownTodoWaitParty {
+  const known = TODO_WAIT_PARTIES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const hook = TodoWaitWireDefects.unknownEnum;
+  if (hook !== null) {
+    hook("TodoWaitParty", raw);
+  }
+  const unknown: UnknownTodoWaitParty = { unknown: raw };
+  return unknown;
+}
+
+/**
  * Why an open pull request is not merged yet (when TodoWait.kind is pr_merge): review_required, waiting for an
  * approving review; changes_requested, a reviewer requested changes; checks_pending, required checks are running;
  * checks_failing, checks failed; conflicts, merge conflicts must be resolved. Closed: a client decodes a newer value
@@ -85,8 +114,9 @@ export interface TodoWaitContact {
 
 /**
  * Strongly-typed waiting reason on a row of GET /api/v1/todos and GET /api/v1/todos/{id} (`wait`), emitted by the
- * server whenever the to-do is projected into Waiting and absent otherwise. Every timestamp is an absolute RFC 3339
- * UTC time so responses remain ETag-stable while time passes.
+ * server whenever the to-do is projected into Waiting, or waits on the owner and is filed under Needs you for it
+ * (party owner), and absent otherwise. Every timestamp is an absolute RFC 3339 UTC time so responses remain
+ * ETag-stable while time passes.
  */
 export interface TodoWait {
   /** What kind of wait holds the to-do. */
@@ -125,6 +155,11 @@ export interface TodoWait {
   step?: string;
   /** Current parked watch, absent for other waits or older peers. */
   watch?: TodoWaitWatch;
+  /**
+   * Whose move ends the wait; absent for a legacy or generic park (kind parked), which does not say what it waits
+   * for, and from a hub that does not say.
+   */
+  party?: TodoWaitParty;
 }
 
 /**
@@ -207,6 +242,11 @@ export interface TodoPrimaryWait {
   step?: string;
   /** Current parked watch, absent for other waits or older peers. */
   watch?: TodoWaitWatch;
+  /**
+   * Whose move ends the wait; absent for a legacy or generic park (kind parked), which does not say what it waits
+   * for, and from a hub that does not say.
+   */
+  party?: TodoWaitParty;
   target_kind: TodoWaitTargetKind;
   repo_id?: TodoRepositoryID;
   repo_key?: string;

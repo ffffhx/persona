@@ -61,6 +61,46 @@ func (v *TodoWaitKind) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// TodoWaitParty: whose move ends a wait: owner, the owner has to answer, decide or do something, so the to-do is
+// filed under Needs you and not Waiting; assistant, nobody else has to act and the assistant looks again by itself at
+// a set time, so the to-do is listed in Waiting without being counted; someone_else, another person has to reply,
+// review or merge; event, no person is waited for: an outside event, a PR, another to-do, another Agent or a limit
+// reset. Closed: a client decodes a newer value as unknown and counts it.
+// A value this side does not know keeps its raw string and is not Valid.
+type TodoWaitParty string
+
+const (
+	TodoWaitPartyOwner       TodoWaitParty = "owner"
+	TodoWaitPartyAssistant   TodoWaitParty = "assistant"
+	TodoWaitPartySomeoneElse TodoWaitParty = "someone_else"
+	TodoWaitPartyEvent       TodoWaitParty = "event"
+)
+
+// TodoWaitParties are the values of TodoWaitParty, in order.
+var TodoWaitParties = []TodoWaitParty{TodoWaitPartyOwner, TodoWaitPartyAssistant, TodoWaitPartySomeoneElse, TodoWaitPartyEvent}
+
+// Valid reports whether v is one of TodoWaitParties.
+func (v TodoWaitParty) Valid() bool {
+	switch v {
+	case TodoWaitPartyOwner, TodoWaitPartyAssistant, TodoWaitPartySomeoneElse, TodoWaitPartyEvent:
+		return true
+	}
+	return false
+}
+
+// UnmarshalJSON keeps any string; one that is not Valid is reported to TodoWaitWireUnknownEnum.
+func (v *TodoWaitParty) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*v = TodoWaitParty(raw)
+	if !v.Valid() && TodoWaitWireUnknownEnum != nil {
+		TodoWaitWireUnknownEnum("TodoWaitParty", raw)
+	}
+	return nil
+}
+
 // TodoWaitPRBlocker: why an open pull request is not merged yet (when TodoWait.kind is pr_merge): review_required,
 // waiting for an approving review; changes_requested, a reviewer requested changes; checks_pending, required checks
 // are running; checks_failing, checks failed; conflicts, merge conflicts must be resolved. Closed: a client decodes a
@@ -117,8 +157,9 @@ type TodoWaitContact struct {
 }
 
 // TodoWait: strongly-typed waiting reason on a row of GET /api/v1/todos and GET /api/v1/todos/{id} (`wait`), emitted
-// by the server whenever the to-do is projected into Waiting and absent otherwise. Every timestamp is an absolute RFC
-// 3339 UTC time so responses remain ETag-stable while time passes.
+// by the server whenever the to-do is projected into Waiting, or waits on the owner and is filed under Needs you for
+// it (party owner), and absent otherwise. Every timestamp is an absolute RFC 3339 UTC time so responses remain
+// ETag-stable while time passes.
 type TodoWait struct {
 	// What kind of wait holds the to-do.
 	Kind TodoWaitKind `json:"kind"`
@@ -148,6 +189,9 @@ type TodoWait struct {
 	Step string `json:"step,omitempty"`
 	// Current parked watch, absent for other waits or older peers.
 	Watch *TodoWaitWatch `json:"watch,omitempty"`
+	// Whose move ends the wait; absent for a legacy or generic park (kind parked), which does not say what it waits for,
+	// and from a hub that does not say.
+	Party TodoWaitParty `json:"party,omitempty"`
 }
 
 // TodoRepositoryID: A bound repository ID, or the canonical host and path of an unbound repository.
