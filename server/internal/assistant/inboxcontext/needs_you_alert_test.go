@@ -22,26 +22,26 @@ func TestNeedsYouAlertScope(t *testing.T) {
 		alert            bool
 		reason           string
 	}{
-		"larkx direct chat":            {source: "larkx", kind: "dm", alert: true, reason: NeedsYouAlertDM},
-		"larkx mention":                {source: "larkx", kind: "mention", alert: true, reason: NeedsYouAlertMention},
-		"larkx group without mention":  {source: "larkx", kind: "group", reason: NeedsYouAlertGroupNoMention},
+		"larkx direct chat":           {source: "larkx", kind: "dm", alert: true, reason: NeedsYouAlertDM},
+		"larkx mention":               {source: "larkx", kind: "mention", alert: true, reason: NeedsYouAlertMention},
+		"larkx group without mention": {source: "larkx", kind: "group", reason: NeedsYouAlertGroupNoMention},
 		// Known limit: larkx writes every one-to-one chat as dm, a bot's too, so a bot's chat is in scope here. Only
 		// the do-not-alert list keeps it quiet (TestNeedsYouAlertBlock; the inbox's TestNeedsYouAlertQuietList).
-		"larkx bot chat, as it comes":  {source: "larkx", kind: "dm", alert: true, reason: NeedsYouAlertDM},
-		"a connector that names bots":  {source: "larkcli", kind: "bot", reason: NeedsYouAlertBot},
-		"another connector's mention":  {source: "larkcli", kind: "mention", reason: NeedsYouAlertMentionUnverified},
-		"another connector's dm":       {source: "imessage", kind: "dm", alert: true, reason: NeedsYouAlertDM},
-		"a connector's bot hand-off":   {source: "larkcli", kind: "bot_handoff", reason: NeedsYouAlertBot},
-		"a connector's review request": {source: "github", kind: "review", reason: NeedsYouAlertNotChat},
-		"lark direct chat":             {source: "lark", kind: "dm", lark: &assistantwire.InboxLark{FeedID: "chat-2"}, alert: true, reason: NeedsYouAlertDM},
-		"lark group, mentioned":        {source: "lark", kind: "mention", lark: group(true, false), alert: true, reason: NeedsYouAlertMention},
+		"larkx bot chat, as it comes":   {source: "larkx", kind: "dm", alert: true, reason: NeedsYouAlertDM},
+		"a connector that names bots":   {source: "larkcli", kind: "bot", reason: NeedsYouAlertBot},
+		"another connector's mention":   {source: "larkcli", kind: "mention", reason: NeedsYouAlertMentionUnverified},
+		"another connector's dm":        {source: "imessage", kind: "dm", alert: true, reason: NeedsYouAlertDM},
+		"a connector's bot hand-off":    {source: "larkcli", kind: "bot_handoff", reason: NeedsYouAlertBot},
+		"a connector's review request":  {source: "github", kind: "review", reason: NeedsYouAlertNotChat},
+		"lark direct chat":              {source: "lark", kind: "dm", lark: &assistantwire.InboxLark{FeedID: "chat-2"}, alert: true, reason: NeedsYouAlertDM},
+		"lark group, mentioned":         {source: "lark", kind: "mention", lark: group(true, false), alert: true, reason: NeedsYouAlertMention},
 		"lark group, mentioned and all": {source: "lark", kind: "mention", lark: group(true, true), alert: true, reason: NeedsYouAlertMention},
-		"lark group, at-all only":      {source: "lark", kind: "mention", lark: group(false, true), reason: NeedsYouAlertAtAll},
-		"lark group, no mention":       {source: "lark", kind: "group", lark: group(false, false), reason: NeedsYouAlertGroupNoMention},
-		"lark bot chat":                {source: "lark", kind: "bot", lark: &assistantwire.InboxLark{FeedID: "chat-3"}, reason: NeedsYouAlertBot},
-		"lark document comment":        {source: "lark", kind: "mention", lark: &assistantwire.InboxLark{FeedID: "chat-4"}, otherBlock: true, reason: NeedsYouAlertNotChat},
-		"mail to me":                   {source: "mail", kind: "mail", mail: true, reason: NeedsYouAlertMail},
-		"mail, kind only":              {source: "mail", kind: "mail", reason: NeedsYouAlertMail},
+		"lark group, at-all only":       {source: "lark", kind: "mention", lark: group(false, true), reason: NeedsYouAlertAtAll},
+		"lark group, no mention":        {source: "lark", kind: "group", lark: group(false, false), reason: NeedsYouAlertGroupNoMention},
+		"lark bot chat":                 {source: "lark", kind: "bot", lark: &assistantwire.InboxLark{FeedID: "chat-3"}, reason: NeedsYouAlertBot},
+		"lark document comment":         {source: "lark", kind: "mention", lark: &assistantwire.InboxLark{FeedID: "chat-4"}, otherBlock: true, reason: NeedsYouAlertNotChat},
+		"mail to me":                    {source: "mail", kind: "mail", mail: true, reason: NeedsYouAlertMail},
+		"mail, kind only":               {source: "mail", kind: "mail", reason: NeedsYouAlertMail},
 	} {
 		alert, reason := NeedsYouAlertScope(c.source, c.kind, c.lark, c.mail, c.otherBlock)
 		if alert != c.alert || reason != c.reason {
@@ -83,13 +83,13 @@ func TestNeedsYouAlertIsRecent(t *testing.T) {
 		handled   bool
 		want      bool
 	}{
-		"never alerted":                   {time.Time{}, false, false},
-		"alerted a minute ago":            {now.Add(-time.Minute), false, true},
-		"just inside the quiet time":      {now.Add(-NeedsYouAlertCooldown + time.Second), false, true},
-		"at the end of the quiet time":    {now.Add(-NeedsYouAlertCooldown), false, false},
-		"long after":                      {now.Add(-time.Hour), false, false},
-		"a minute ago, but dealt with":    {now.Add(-time.Minute), true, false},
-		"never alerted, dealt with":       {time.Time{}, true, false},
+		"never alerted":                {time.Time{}, false, false},
+		"alerted a minute ago":         {now.Add(-time.Minute), false, true},
+		"just inside the quiet time":   {now.Add(-NeedsYouAlertCooldown + time.Second), false, true},
+		"at the end of the quiet time": {now.Add(-NeedsYouAlertCooldown), false, false},
+		"long after":                   {now.Add(-time.Hour), false, false},
+		"a minute ago, but dealt with": {now.Add(-time.Minute), true, false},
+		"never alerted, dealt with":    {time.Time{}, true, false},
 	} {
 		if got := NeedsYouAlertIsRecent(now, c.alertedAt, c.handled); got != c.want {
 			t.Errorf("%s: %v, want %v", name, got, c.want)
@@ -114,12 +114,12 @@ func TestNeedsYouAlertQuietList(t *testing.T) {
 		ids  []string
 		want bool
 	}{
-		"the sender is listed":   {[]string{"sender-2", "chat-1"}, true},
-		"the chat is listed":     {[]string{"sender-7", " chat-9 "}, true},
-		"neither is listed":      {[]string{"sender-7", "chat-1"}, false},
+		"the sender is listed":    {[]string{"sender-2", "chat-1"}, true},
+		"the chat is listed":      {[]string{"sender-7", " chat-9 "}, true},
+		"neither is listed":       {[]string{"sender-7", "chat-1"}, false},
 		"a prefix is not a match": {[]string{"sender-", "chat"}, false},
-		"no ids":                 {nil, false},
-		"empty ids":              {[]string{"", " "}, false},
+		"no ids":                  {nil, false},
+		"empty ids":               {[]string{"", " "}, false},
 	} {
 		if got := NeedsYouAlertOnQuietList(list, c.ids...); got != c.want {
 			t.Errorf("%s: %v, want %v", name, got, c.want)
