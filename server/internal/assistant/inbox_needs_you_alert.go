@@ -257,8 +257,8 @@ type inboxNeedsYouSend struct {
 	n    Notification
 }
 
-// inboxNeedsYouAlertSource names the alert in the notifications log.
-const inboxNeedsYouAlertSource = "inbox_needs_you"
+// inboxNeedsYouAlertSource names the alert in the notifications log: its card source (card_layers.go).
+const inboxNeedsYouAlertSource = cardInboxNeedsYou
 
 // needsYouAlertNotification is the push for it: the chat's name, who wrote and the newest message's preview. It is
 // the owner's to decide (the decision gate lets it through when push grading is off), keyed by its own id so the
@@ -305,7 +305,7 @@ func (s *Service) sendInboxNeedsYouAlert(ctx context.Context, itemID string, n N
 	if _, quiet := autopullInQuietHours(s.settings(ctx), time.Now()); !quiet {
 		n.Level = assistantwire.LevelP0
 	}
-	res, err := s.pushResult(ctx, n)
+	res, err := s.pushResult(withCard(ctx, cardInboxNeedsYou), n) // the card ledger counts it as an alert the owner subscribed to
 	// The record carries the item's id and the item's chain entry carries the record's: each is found from the other.
 	entry := notificationEntry{id: n.ID, kind: assistantwire.NotificationKindNotifyUser, source: inboxNeedsYouAlertSource,
 		title: n.Title, body: n.Body, pushLevel: n.Level, inboxItemID: itemID}
