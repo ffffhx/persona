@@ -798,7 +798,7 @@ func (s *Service) toolTodoUpdate(ctx context.Context, machine, self string, args
 		}
 		out, _ = s.todoNow(t.ID)
 	}
-	out = s.reconcileUndispatchedWait(ctx, out, now)
+	out = s.registerUndispatchedWait(ctx, out, now, e.WaitingKind != nil || e.WaitingOn != nil)
 	receipt := "Updated: " + todoLine(out, now, loc) + tododir.SavedReceipt(s.savedStatus(ctx, out.ID), tododir.UnknownArgs(args, a))
 	if notMoved != "" {
 		receipt += "\n" + notMoved

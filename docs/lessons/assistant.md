@@ -2201,3 +2201,13 @@ The Today card is stored on first open. A date-only row used to turn a slow cale
 nothing was scheduled. Preserve an explicit empty meeting list across JSON, keep a missing list unknown, and
 complete the existing feed row under its date lock. Test a second open during the read and a reload from Postgres.
 Personal deadlines also need their own selection because a manually created to-do has no task origin.
+
+## A wait stored on the row comes back whenever the ledger state empties (2026-12-23)
+
+- **A reconciler that derives a park from a row field re-derives it on every pass.** A to-do with no Agent keeps its
+  outside wait in `waiting_kind` / `waiting_on`, and `reconcileUndispatchedWait` parks it from those fields whenever the
+  ledger state is empty. A supervisor's later review (it asked the owner instead) replaced the park but not the fields,
+  so the owner's answer emptied the state and the next look parked the to-do on the old wait again.
+- **End the source, not only the projection.** The replaced wait is now cleared from the row, and the replaced park is
+  marked (`wait_replaced_at`) so the same words saved afterwards read as a new wait. When a second store holds what a
+  ledger entry was derived from, every writer that supersedes the entry has to say what happens to that source.

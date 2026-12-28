@@ -440,6 +440,15 @@ func (s *Service) reconcileUndispatchedWait(ctx context.Context, t Todo, now tim
 	if !eligible && !ownPark {
 		return t
 	}
+	if eligible && !ownPark && t.Supervision != nil && t.Supervision.State == "" {
+		if at, replaced := replacedWaitPark(t); replaced {
+			cleared := parkwatch.ClearReplacedWait(ctx, s.markWaitReplaced, s.clearExternalWait, s.logf, t.ID, t.WaitingOn, at, now)
+			if cur, ok := s.todoNow(t.ID); cleared && ok {
+				return cur
+			}
+			return t
+		}
+	}
 	deadline, explicit := t.dueBy(s.location(ctx))
 	if ownPark && eligible && old.Reason == t.WaitingOn && (!explicit || old.Until.Equal(deadline)) && (t.ReopenedAt == nil || !old.At.Before(*t.ReopenedAt)) {
 		return t
@@ -484,6 +493,52 @@ func (s *Service) reconcileUndispatchedWait(ctx context.Context, t Todo, now tim
 		}
 	}
 	return t
+}
+
+// replacedWaitPark is the time of t's latest automatic outside-wait park (todo_wait) and whether the wait still on
+// t is the one a later review replaced (parkwatch.ReplacedWait).
+func replacedWaitPark(t Todo) (time.Time, bool) {
+	if t.Supervision == nil {
+		return time.Time{}, false
+	}
+	reviews := t.Supervision.Reviews
+	for i := len(reviews) - 1; i >= 0; i-- {
+		if r := reviews[i]; r.Verdict == reviewParked && r.By == todoWaitReviewBy {
+			return r.At, parkwatch.ReplacedWait(t.WaitingOn, r.Reason, i < len(reviews)-1, r.WaitReplacedAt)
+		}
+	}
+	return time.Time{}, false
+}
+
+// markWaitReplaced is parkwatch.MarkWaitReplaced on the supervision ledger.
+func (s *Service) markWaitReplaced(ctx context.Context, id string, at, now time.Time) (bool, error) {
+	_, changed, err := s.updateSupervisionAt(ctx, id, now, func(v *Supervision) bool {
+		i := slices.IndexFunc(v.Reviews, func(r TaskReview) bool {
+			return r.Verdict == reviewParked && r.By == todoWaitReviewBy && r.At.Equal(at) && r.WaitReplacedAt.IsZero()
+		})
+		if i >= 0 {
+			v.Reviews[i].WaitReplacedAt = now.UTC()
+		}
+		return i >= 0
+	})
+	return changed, err
+}
+
+func (s *Service) clearExternalWait(ctx context.Context, id string) error {
+	var kind, on string
+	_, err := s.editTodo(ctx, id, db.TodoEdit{WaitingKind: &kind, WaitingOn: &on})
+	return err
+}
+
+// registerUndispatchedWait is reconcileUndispatchedWait for todo_update and task_update. saved: the caller just saved
+// t's outside wait on purpose, so it is the one meant now, the same words as a replaced one included.
+func (s *Service) registerUndispatchedWait(ctx context.Context, t Todo, now time.Time, saved bool) Todo {
+	if at, replaced := replacedWaitPark(t); saved && replaced && parkwatch.KeepReplacedWait(ctx, s.markWaitReplaced, s.logf, t.ID, at, now) {
+		if cur, ok := s.todoNow(t.ID); ok {
+			t = cur
+		}
+	}
+	return s.reconcileUndispatchedWait(ctx, t, now)
 }
 
 func currentUndispatchedPark(t Todo, r *TaskReview) bool {
