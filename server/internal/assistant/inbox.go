@@ -240,6 +240,9 @@ type InboxItem struct {
 	// a clipped body from formatted headers for the reply policy. Persisted; the list leaves it out, and the item's
 	// own page carries what shownMailBodyTruncated makes of it, beside the context it describes.
 	MailBodyTruncated *bool `json:"mail_body_truncated,omitempty"`
+	// NeedsYouAlert is the alert decision made when the item entered "Needs you" with the messages it names
+	// (inbox_needs_you_alert.go). Persisted, never listed: the chain carries what the owner reads.
+	NeedsYouAlert *inboxNeedsYouAlert `json:"needs_you_alert,omitempty"`
 }
 
 type inboxTaskEventMark struct {
@@ -359,6 +362,7 @@ func (it *InboxItem) listed() InboxItem {
 	c.ChainSeq, c.SuggestSeq = 0, 0
 	c.ReplyApproval = nil
 	c.ReplyPolicy = nil
+	c.NeedsYouAlert = nil
 	c.ReplyContentSources, c.ReplyContextTruncated, c.MailBodyTruncated = nil, false, nil
 	c.ReplyInstruction, c.RejectedReplyDraft, c.RejectedReplyDrafts, c.HandedDrafts, c.HandedCards = nil, "", nil, nil, nil
 	c.Status = it.status()

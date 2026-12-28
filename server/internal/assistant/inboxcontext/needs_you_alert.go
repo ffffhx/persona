@@ -1,0 +1,272 @@
+package inboxcontext
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/i18n"
+)
+
+// Needs-you alerts: when an inbox item enters "Needs you" the inbox decides once, for the messages the item holds
+// then, whether the owner's devices are alerted, and writes that decision and its reason on the item's handling chain.
+// This file holds the rules and the copy; the inbox (inbox_needs_you_alert.go in the root) holds the state.
+//
+// Scope, first version: a direct chat with a person, and a group message that mentions the owner by name. Everything
+// else is recorded with the reason it stayed quiet.
+//
+// What the stored item cannot tell, and what follows from it:
+//   - No field says whether the other side belongs to the owner's organization, on the item or in what a connector
+//     hands over; and a chat connector may write every one-to-one chat as a direct message, a bot's too (larkx does:
+//     only its group readers know a member is a bot). The owner therefore keeps a do-not-alert list of sender and
+//     chat ids (ParseNeedsYouAlertQuietList, read by the inbox from its configuration, empty by default): a listed
+//     one stays quiet with NeedsYouAlertListed. An external contact or a bot that is not listed is alerted like a
+//     colleague; record mode shows which chats belong on the list before anything rings.
+//   - A personal mention is known from the Lark block (AtMe; AtAll is the at-all), or from a connector whose
+//     "mention" kind is the owner's own mention and never an at-all (needsYouMentionSources). Any other item whose
+//     connector calls it a mention may be an at-all, so it stays quiet (NeedsYouAlertMentionUnverified).
+//   - A mention is kept while the item is open: once the owner was mentioned, later messages of the same open item
+//     alert too, whether or not they mention the owner.
+//   - A bot that posts in a group is not told apart from a person either: only a direct bot chat of a connector
+//     that says so has the bot kind.
+
+// Modes of the alert (the inbox reads its mode from its environment).
+const (
+	NeedsYouAlertModeOff    = ""       // nothing is decided or written
+	NeedsYouAlertModeRecord = "record" // the decision is written on the chain, no device is alerted
+	NeedsYouAlertModeOn     = "on"     // the decision is written and the devices are alerted
+)
+
+// ParseNeedsYouAlertMode reads a mode as configured; anything unknown is off.
+func ParseNeedsYouAlertMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case NeedsYouAlertModeRecord:
+		return NeedsYouAlertModeRecord
+	case NeedsYouAlertModeOn, "1", "true":
+		return NeedsYouAlertModeOn
+	}
+	return NeedsYouAlertModeOff
+}
+
+// Why an item is alerted, or stays quiet (the marker's and the chain entry's reason).
+const (
+	NeedsYouAlertDM      = "dm"      // alerted: a direct chat with a person
+	NeedsYouAlertMention = "mention" // alerted: a group message that mentions the owner by name
+
+	NeedsYouAlertBot               = "bot"
+	NeedsYouAlertMail              = "mail"
+	NeedsYouAlertNotChat           = "not_chat"
+	NeedsYouAlertAtAll             = "at_all"
+	NeedsYouAlertGroupNoMention    = "group_no_mention"
+	NeedsYouAlertMentionUnverified = "mention_unverified"
+	NeedsYouAlertExcluded          = "excluded"
+	NeedsYouAlertListed            = "listed"
+	NeedsYouAlertOwn               = "own"
+	NeedsYouAlertOld               = "old"
+	NeedsYouAlertRead              = "read"
+	NeedsYouAlertMuted             = "muted"
+	NeedsYouAlertAutoAgent         = "auto_agent"
+	NeedsYouAlertRecent            = "recent"
+	NeedsYouAlertDuplicate         = "duplicate"
+)
+
+// NeedsYouAlertCooldown is how long an item that alerted the owner stays quiet for further messages while the owner
+// has not dealt with it (no reply, not read, not filed): someone who sends three messages in a row rings once. After
+// it, a new message of a still untouched item may alert again; once the owner dealt with the item, the next message
+// is a new occasion and alerts whatever the time.
+const NeedsYouAlertCooldown = 10 * time.Minute
+
+// NeedsYouAlertIsRecent says whether an alert at alertedAt (zero for none) still keeps the item quiet at now.
+func NeedsYouAlertIsRecent(now, alertedAt time.Time, handledSince bool) bool {
+	return !alertedAt.IsZero() && !handledSince && now.Sub(alertedAt) < NeedsYouAlertCooldown
+}
+
+// What became of one decision (the marker's outcome).
+const (
+	NeedsYouAlertSkipped  = "skipped"  // out of scope or kept quiet by the item's state
+	NeedsYouAlertRecorded = "recorded" // in scope, record-only mode
+	NeedsYouAlertPending  = "pending"  // in scope, the push is on its way
+	NeedsYouAlertSent     = "sent"
+	NeedsYouAlertHeld     = "held"
+	NeedsYouAlertFailed   = "failed"
+)
+
+// The item kinds the scope reads, as the inbox and its connectors write them.
+const (
+	needsYouKindDM      = "dm"
+	needsYouKindMention = "mention"
+	needsYouKindGroup   = "group"
+	needsYouKindMail    = "mail"
+)
+
+// needsYouMentionSources are the connectors whose "mention" kind attests the owner's own mention: the larkx chat
+// connector writes a group thing as a mention only while an unanswered message in it mentions the owner, and does not
+// count an at-all as one. Another connector's "mention" may include an at-all (the hub copies the kind as it comes).
+var needsYouMentionSources = map[string]bool{"larkx": true}
+
+// NeedsYouAlertScope says whether an item of this shape is one the owner is alerted for, and why (or why not).
+// source is the item's source (its connector's id), mail an item with a mail block, otherBlock one with a document
+// or feed block. A connector's own block is not one: a chat connector's items carry it too, and their kind decides.
+func NeedsYouAlertScope(source, kind string, lark *assistantwire.InboxLark, mail, otherBlock bool) (alert bool, reason string) {
+	switch {
+	case strings.HasPrefix(kind, "bot"): // "bot", and a connector's bot hand-off
+		return false, NeedsYouAlertBot
+	case mail || kind == needsYouKindMail:
+		return false, NeedsYouAlertMail
+	case otherBlock:
+		return false, NeedsYouAlertNotChat
+	}
+	if lark != nil {
+		switch {
+		case lark.IsGroup && lark.AtMe:
+			return true, NeedsYouAlertMention
+		case lark.IsGroup && lark.AtAll:
+			return false, NeedsYouAlertAtAll
+		case lark.IsGroup:
+			return false, NeedsYouAlertGroupNoMention
+		case kind == needsYouKindDM:
+			return true, NeedsYouAlertDM
+		}
+		return false, NeedsYouAlertNotChat
+	}
+	switch kind {
+	case needsYouKindDM:
+		return true, NeedsYouAlertDM
+	case needsYouKindMention:
+		if needsYouMentionSources[source] {
+			return true, NeedsYouAlertMention
+		}
+		return false, NeedsYouAlertMentionUnverified
+	case needsYouKindGroup:
+		return false, NeedsYouAlertGroupNoMention
+	}
+	return false, NeedsYouAlertNotChat
+}
+
+// ParseNeedsYouAlertQuietList reads the owner's do-not-alert list as configured: the ids of senders and chats
+// (external contacts, bots that a connector hands over as direct chats) separated by commas or white space,
+// compared exactly. It is empty by default; the ids are the source's own (a sender's id as the item's sender tag
+// has it, a chat's as its chat tag or thread has it), never names.
+func ParseNeedsYouAlertQuietList(raw string) map[string]bool {
+	ids := strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ';' || r == ' ' || r == '\n' || r == '\t' || r == '\r' })
+	if len(ids) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out
+}
+
+// NeedsYouAlertOnQuietList says whether one of an item's ids (its sender's, its chat's) is on the list.
+func NeedsYouAlertOnQuietList(list map[string]bool, ids ...string) bool {
+	if len(list) == 0 {
+		return false
+	}
+	for _, id := range ids {
+		if id = strings.TrimSpace(id); id != "" && list[id] {
+			return true
+		}
+	}
+	return false
+}
+
+// NeedsYouAlertBlock is the first state that keeps an in-scope item quiet, "" when none does: the source's visibility
+// boundary excludes it, its newest content is the owner's or Persona's own, its sender or chat is on the owner's
+// do-not-alert list, it waited since before this process started (a restart or the first rollout never
+// alerts for what was already there), it was read elsewhere, it is muted, the alert of an auto-started Agent's
+// result covers it, or it alerted moments ago and the owner has not dealt with it yet (NeedsYouAlertIsRecent).
+func NeedsYouAlertBlock(excluded, own, listed, old, read, muted, autoAgent, recent bool) string {
+	switch {
+	case excluded:
+		return NeedsYouAlertExcluded
+	case own:
+		return NeedsYouAlertOwn
+	case listed:
+		return NeedsYouAlertListed
+	case old:
+		return NeedsYouAlertOld
+	case read:
+		return NeedsYouAlertRead
+	case muted:
+		return NeedsYouAlertMuted
+	case autoAgent:
+		return NeedsYouAlertAutoAgent
+	case recent:
+		return NeedsYouAlertRecent
+	}
+	return ""
+}
+
+// NeedsYouAlertID is the alert's notification id for an item holding the messages up to last: the same item and
+// messages always give the same id, so a repeat replaces the notice on the phone and is refused by the log's claim.
+// The log's records carry the item's id beside it, and the chain entry carries this id: each is found from the other.
+func NeedsYouAlertID(itemID, last string) string {
+	sum := sha256.Sum256([]byte(last))
+	return "inbox-needs-you-" + itemID + "-" + hex.EncodeToString(sum[:6])
+}
+
+// NeedsYouAlertChainCopy is the chain entry of one decision: text says what happened, detail why, with what the hub
+// answered (a hold's reason, a failure) and the notification's id when a push was asked for.
+func NeedsYouAlertChainCopy(l i18n.Lang, outcome, reason, hubSaid, notificationID string) (text, detail string) {
+	switch outcome {
+	case NeedsYouAlertSent:
+		text = i18n.T(l, "assistant-inbox_chain.alert_sent")
+	case NeedsYouAlertRecorded:
+		text = i18n.T(l, "assistant-inbox_chain.alert_recorded")
+	case NeedsYouAlertHeld:
+		text = i18n.T(l, "assistant-inbox_chain.alert_held")
+	case NeedsYouAlertFailed:
+		text = i18n.T(l, "assistant-inbox_chain.alert_failed")
+	default:
+		text = i18n.T(l, "assistant-inbox_chain.alert_skipped")
+	}
+	parts := []string{needsYouAlertWhy(l, reason)}
+	for _, p := range []string{hubSaid, notificationID} {
+		if p = strings.TrimSpace(p); p != "" {
+			parts = append(parts, p)
+		}
+	}
+	return text, strings.Join(parts, " · ")
+}
+
+func needsYouAlertWhy(l i18n.Lang, reason string) string {
+	switch reason {
+	case NeedsYouAlertDM:
+		return i18n.T(l, "assistant-inbox_chain.alert_why_dm")
+	case NeedsYouAlertMention:
+		return i18n.T(l, "assistant-inbox_chain.alert_why_mention")
+	case NeedsYouAlertBot:
+		return i18n.T(l, "assistant-inbox_chain.alert_why_bot")
+	case NeedsYouAlertMail:
+		return i18n.T(l, "assistant-inbox_chain.alert_why_mail")
+	case NeedsYouAlertAtAll:
+		return i18n.T(l, "assistant-inbox_chain.alert_why_at_all")
+	case NeedsYouAlertGroupNoMention:
+		return i18n.T(l, "assistant-inbox_chain.alert_why_group_no_mention")
+	case NeedsYouAlertMentionUnverified:
+		return i18n.T(l, "assistant-inbox_chain.alert_why_mention_unverified")
+	case NeedsYouAlertExcluded:
+		return i18n.T(l, "assistant-inbox_chain.alert_why_excluded")
+	case NeedsYouAlertListed:
+		return i18n.T(l, "assistant-inbox_chain.alert_why_listed")
+	case NeedsYouAlertOwn:
+		return i18n.T(l, "assistant-inbox_chain.alert_why_own")
+	case NeedsYouAlertOld:
+		return i18n.T(l, "assistant-inbox_chain.alert_why_old")
+	case NeedsYouAlertRead:
+		return i18n.T(l, "assistant-inbox_chain.alert_why_read")
+	case NeedsYouAlertMuted:
+		return i18n.T(l, "assistant-inbox_chain.alert_why_muted")
+	case NeedsYouAlertAutoAgent:
+		return i18n.T(l, "assistant-inbox_chain.alert_why_auto_agent")
+	case NeedsYouAlertRecent:
+		return i18n.T(l, "assistant-inbox_chain.alert_why_recent")
+	case NeedsYouAlertDuplicate:
+		return i18n.T(l, "assistant-inbox_chain.alert_why_duplicate")
+	}
+	return i18n.T(l, "assistant-inbox_chain.alert_why_not_chat")
+}

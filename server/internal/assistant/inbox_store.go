@@ -328,6 +328,7 @@ func (s *Service) inboxChanged(ctx context.Context, items []assistantwire.InboxC
 	}
 	s.hub.InboxChanged(ctx, assistantwire.InboxChanged{Items: items})
 	s.tellInboxNeedsYou()
+	s.alertInboxNeedsYou(ctx) // inbox_needs_you_alert.go
 }
 
 // inboxTeller is tellInboxNeedsYou's state, under inboxBook.needsYouMu: a teller runs (telling), and the inbox changed

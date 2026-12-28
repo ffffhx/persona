@@ -1,0 +1,301 @@
+//go:build !assistant_shard || assistant_inbox
+
+package assistant
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
+	"github.com/nwverse/persona/server/internal/connectorwire"
+)
+
+// newAlertService is a Service with an empty, read inbox whose needs-you alert runs in mode, with quiet as the
+// owner's do-not-alert list.
+func newAlertService(t *testing.T, mode, quiet string) (*Service, *fakeHub) {
+	t.Helper()
+	t.Setenv(inboxNeedsYouAlertEnv, mode)
+	t.Setenv(inboxNeedsYouAlertQuietEnv, quiet)
+	f := newFakeHub().withMachine()
+	f.inbox = newFakeInbox()
+	st := newInboxMemStore()
+	s := New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)})
+	s.inbox.init()
+	waitNeedsYouIdle(t, s)
+	if err := s.inboxReady(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(inboxNeedsYouAlertPasses.Wait) // a pass saves and logs: none outlives its test
+	return s, f
+}
+
+// alertChatItem is a sorted "Needs you" item as a chat connector hands it over: no Lark block, the kind as the
+// connector wrote it, and the sender's and the chat's ids in its tags ("sender-<id>", "chat-<id>").
+func alertChatItem(id, source, kind string, change func(*InboxItem)) *InboxItem {
+	now := time.Now()
+	it := &InboxItem{ID: id, Source: source, Kind: kind, Title: "Example chat", Sender: "Example Sender", Preview: "hello",
+		Count: 1, StartedAt: now, UpdatedAt: now, Tier: TierAction, Last: "100", TriagedAt: "100",
+		Connector: &InboxConnector{Thread: "chat-" + id, Tags: []connectorwire.Tag{
+			{Key: connectorwire.TagSender, Value: "sender-" + id}, {Key: connectorwire.TagChat, Value: "chat-" + id}}}}
+	if change != nil {
+		change(it)
+	}
+	return it
+}
+
+// alertPut puts items into the inbox and saves them, as a collection that brought them in does.
+func alertPut(s *Service, items ...*InboxItem) {
+	s.inbox.mu.Lock()
+	for _, it := range items {
+		s.inbox.items[it.ID] = it
+	}
+	s.inbox.mu.Unlock()
+	s.saveInbox(context.Background(), items)
+}
+
+// alertNextMessage moves the item to a new, sorted, unread newest message and saves it.
+func alertNextMessage(s *Service, id, last string) {
+	s.inbox.mu.Lock()
+	it := s.inbox.items[id]
+	it.Last, it.TriagedAt, it.Read, it.Count = last, last, false, it.Count+1
+	s.inbox.mu.Unlock()
+	s.saveInbox(context.Background(), []*InboxItem{it})
+}
+
+// waitAlertMarker waits for the settled decision made for the item's messages up to of, and returns it.
+func waitAlertMarker(t *testing.T, s *Service, id, of string) inboxNeedsYouAlert {
+	t.Helper()
+	var got inboxNeedsYouAlert
+	waitFor(t, "the alert decision for "+id+" at "+of, func() bool {
+		s.inbox.mu.Lock()
+		defer s.inbox.mu.Unlock()
+		it := s.inbox.items[id]
+		if it == nil || it.NeedsYouAlert == nil || it.NeedsYouAlert.Of != of || it.NeedsYouAlert.Outcome == inboxcontext.NeedsYouAlertPending {
+			return false
+		}
+		got = *it.NeedsYouAlert
+		return true
+	})
+	inboxNeedsYouAlertPasses.Wait() // and for its chain entry and save
+	return got
+}
+
+// alertEntries are the item's alert chain entries, oldest first.
+func alertEntries(s *Service, id string) []InboxChainEntry {
+	s.inbox.mu.Lock()
+	defer s.inbox.mu.Unlock()
+	var out []InboxChainEntry
+	if it := s.inbox.items[id]; it != nil {
+		for _, e := range it.Chain {
+			if e.Kind == ChainAlert {
+				out = append(out, e)
+			}
+		}
+	}
+	return out
+}
+
+// alertPushes are the needs-you alerts the hub was asked to push.
+func alertPushes(f *fakeHub) []Notification {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []Notification
+	for _, n := range f.pushes {
+		if strings.HasPrefix(n.ID, "inbox-needs-you-") {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// In record mode every item that enters "Needs you" gets its decision and the reason on its chain, once, and no
+// device is alerted: a person's direct chat and a personal mention would have alerted, the rest says why not.
+func TestNeedsYouAlertRecordsDecisions(t *testing.T) {
+	s, f := newAlertService(t, "record", "")
+	mail := mailItem("mail", "shop@example.com", "Shop")
+	mail.Tier = TierAction
+	alertPut(s,
+		alertChatItem("dm", "larkx", "dm", nil),
+		alertChatItem("mention", "larkx", "mention", nil),
+		alertChatItem("group", "larkx", "group", nil),
+		alertChatItem("other-mention", "larkcli", "mention", nil),
+		alertChatItem("read", "larkx", "dm", func(it *InboxItem) { it.Read = true }),
+		alertChatItem("own", "larkx", "dm", func(it *InboxItem) {
+			it.Connector.Tags = append(it.Connector.Tags, connectorwire.Tag{Key: "self", Value: "true"})
+		}),
+		alertChatItem("excluded", "larkx", "dm", func(it *InboxItem) { it.VisibilityExcluded = true }),
+		alertChatItem("auto-agent", "larkx", "dm", func(it *InboxItem) {
+			it.Agent = &InboxAgent{AutoAgentNotify: &inboxAutoAgentNotify{}}
+		}),
+		mail,
+	)
+	for id, want := range map[string]struct{ outcome, reason string }{
+		"dm":            {inboxcontext.NeedsYouAlertRecorded, inboxcontext.NeedsYouAlertDM},
+		"mention":       {inboxcontext.NeedsYouAlertRecorded, inboxcontext.NeedsYouAlertMention},
+		"group":         {inboxcontext.NeedsYouAlertSkipped, inboxcontext.NeedsYouAlertGroupNoMention},
+		"other-mention": {inboxcontext.NeedsYouAlertSkipped, inboxcontext.NeedsYouAlertMentionUnverified},
+		"read":          {inboxcontext.NeedsYouAlertSkipped, inboxcontext.NeedsYouAlertRead},
+		"own":           {inboxcontext.NeedsYouAlertSkipped, inboxcontext.NeedsYouAlertOwn},
+		"excluded":      {inboxcontext.NeedsYouAlertSkipped, inboxcontext.NeedsYouAlertExcluded},
+		"auto-agent":    {inboxcontext.NeedsYouAlertSkipped, inboxcontext.NeedsYouAlertAutoAgent},
+		"mail":          {inboxcontext.NeedsYouAlertSkipped, inboxcontext.NeedsYouAlertMail},
+	} {
+		of := "100"
+		if id == "mail" {
+			of = "-"
+		}
+		mark := waitAlertMarker(t, s, id, of)
+		if mark.Outcome != want.outcome || mark.Reason != want.reason {
+			t.Errorf("%s: decided %s/%s, want %s/%s", id, mark.Outcome, mark.Reason, want.outcome, want.reason)
+		}
+		if (mark.Outcome == inboxcontext.NeedsYouAlertRecorded) == mark.AlertedAt.IsZero() {
+			t.Errorf("%s: outcome %s with alerted_at %v", id, mark.Outcome, mark.AlertedAt)
+		}
+		entries := alertEntries(s, id)
+		if len(entries) != 1 || entries[0].Text == "" || entries[0].Detail == "" || entries[0].Via != ViaAssistant {
+			t.Errorf("%s: chain entries %+v, want one with text and reason", id, entries)
+		}
+	}
+	if pushes := alertPushes(f); len(pushes) != 0 {
+		t.Fatalf("record mode pushed %+v", pushes)
+	}
+
+	// Another save of the same messages decides nothing again.
+	s.inbox.mu.Lock()
+	dm := s.inbox.items["dm"]
+	dm.Title = "Example chat, renamed"
+	s.inbox.mu.Unlock()
+	s.saveInbox(context.Background(), []*InboxItem{dm})
+	inboxNeedsYouAlertPasses.Wait()
+	if entries := alertEntries(s, "dm"); len(entries) != 1 {
+		t.Fatalf("the same messages were decided again: %+v", entries)
+	}
+	// The marker is the inbox's bookkeeping: the list never carries it.
+	s.inbox.mu.Lock()
+	listed := dm.listed()
+	s.inbox.mu.Unlock()
+	if listed.NeedsYouAlert != nil {
+		t.Fatal("the marker is listed")
+	}
+}
+
+// Off (the default) decides nothing and writes nothing.
+func TestNeedsYouAlertOffByDefault(t *testing.T) {
+	s, f := newAlertService(t, "", "")
+	alertPut(s, alertChatItem("dm", "larkx", "dm", nil))
+	inboxNeedsYouAlertPasses.Wait()
+	s.inbox.mu.Lock()
+	mark := s.inbox.items["dm"].NeedsYouAlert
+	s.inbox.mu.Unlock()
+	if mark != nil || len(alertEntries(s, "dm")) != 0 || len(alertPushes(f)) != 0 {
+		t.Fatalf("off decided %+v, wrote %+v, pushed %+v", mark, alertEntries(s, "dm"), alertPushes(f))
+	}
+}
+
+// What was already in "Needs you" when the process started never alerts: a restart or the first rollout does not
+// ring for the backlog. It is written down as such.
+func TestNeedsYouAlertSkipsWhatWaitedBeforeStart(t *testing.T) {
+	s, _ := newAlertService(t, "record", "")
+	s.born = time.Now().Add(time.Hour)
+	alertPut(s, alertChatItem("dm", "larkx", "dm", nil))
+	if mark := waitAlertMarker(t, s, "dm", "100"); mark.Outcome != inboxcontext.NeedsYouAlertSkipped || mark.Reason != inboxcontext.NeedsYouAlertOld {
+		t.Fatalf("decided %s/%s, want skipped/old", mark.Outcome, mark.Reason)
+	}
+}
+
+// The do-not-alert list keeps a sender or a chat quiet by its id. It is the only thing that does for an external
+// contact or a bot: larkx hands a bot's one-to-one chat over as a direct message like a person's, so a bot or an
+// external contact that is not listed alerts (a known limit; record mode shows which chats to list).
+func TestNeedsYouAlertQuietList(t *testing.T) {
+	s, _ := newAlertService(t, "record", "chat-bot, sender-ext")
+	alertPut(s,
+		alertChatItem("bot", "larkx", "dm", nil),          // a bot's chat as larkx writes it; its chat is listed
+		alertChatItem("ext", "larkx", "dm", nil),          // an external contact; the sender is listed
+		alertChatItem("unlisted-bot", "larkx", "dm", nil), // the same shape, not listed: alerts
+	)
+	for id, want := range map[string]struct{ outcome, reason string }{
+		"bot":          {inboxcontext.NeedsYouAlertSkipped, inboxcontext.NeedsYouAlertListed},
+		"ext":          {inboxcontext.NeedsYouAlertSkipped, inboxcontext.NeedsYouAlertListed},
+		"unlisted-bot": {inboxcontext.NeedsYouAlertRecorded, inboxcontext.NeedsYouAlertDM},
+	} {
+		if mark := waitAlertMarker(t, s, id, "100"); mark.Outcome != want.outcome || mark.Reason != want.reason {
+			t.Errorf("%s: decided %s/%s, want %s/%s", id, mark.Outcome, mark.Reason, want.outcome, want.reason)
+		}
+	}
+}
+
+// An item that alerted stays quiet for further messages while the owner has not dealt with it, for
+// inboxcontext.NeedsYouAlertCooldown: three messages in a row are one alert.
+func TestNeedsYouAlertCooldown(t *testing.T) {
+	alerted := func(t *testing.T) (*Service, inboxNeedsYouAlert) {
+		s, _ := newAlertService(t, "record", "")
+		alertPut(s, alertChatItem("dm", "larkx", "dm", nil))
+		first := waitAlertMarker(t, s, "dm", "100")
+		if first.Outcome != inboxcontext.NeedsYouAlertRecorded || first.AlertedAt.IsZero() {
+			t.Fatalf("first decision %+v, want an alert", first)
+		}
+		return s, first
+	}
+
+	t.Run("a new message within the quiet time does not alert again", func(t *testing.T) {
+		s, first := alerted(t)
+		alertNextMessage(s, "dm", "101")
+		second := waitAlertMarker(t, s, "dm", "101")
+		if second.Outcome != inboxcontext.NeedsYouAlertSkipped || second.Reason != inboxcontext.NeedsYouAlertRecent {
+			t.Fatalf("decided %s/%s, want skipped/recent", second.Outcome, second.Reason)
+		}
+		if !second.AlertedAt.Equal(first.AlertedAt) {
+			t.Fatalf("the quiet time restarted: %v, want %v", second.AlertedAt, first.AlertedAt)
+		}
+		alertNextMessage(s, "dm", "102")
+		if third := waitAlertMarker(t, s, "dm", "102"); third.Reason != inboxcontext.NeedsYouAlertRecent {
+			t.Fatalf("the third message decided %s/%s, want skipped/recent", third.Outcome, third.Reason)
+		}
+		// Two quiet decisions in a row are one chain entry beside the alert's.
+		if entries := alertEntries(s, "dm"); len(entries) != 2 {
+			t.Fatalf("chain entries %+v, want the alert and one quiet entry", entries)
+		}
+	})
+
+	t.Run("a new message after the quiet time alerts again", func(t *testing.T) {
+		s, first := alerted(t)
+		s.inbox.mu.Lock()
+		s.inbox.items["dm"].NeedsYouAlert.AlertedAt = time.Now().Add(-inboxcontext.NeedsYouAlertCooldown - time.Minute)
+		s.inbox.mu.Unlock()
+		alertNextMessage(s, "dm", "101")
+		second := waitAlertMarker(t, s, "dm", "101")
+		if second.Outcome != inboxcontext.NeedsYouAlertRecorded || !second.AlertedAt.After(first.AlertedAt.Add(-time.Second)) {
+			t.Fatalf("decided %+v, want a new alert", second)
+		}
+	})
+
+	t.Run("a new message after the owner read it alerts again", func(t *testing.T) {
+		s, _ := alerted(t)
+		s.inbox.mu.Lock()
+		it := s.inbox.items["dm"]
+		it.Read = true
+		s.inbox.mu.Unlock()
+		s.saveInbox(context.Background(), []*InboxItem{it})
+		inboxNeedsYouAlertPasses.Wait()
+		alertNextMessage(s, "dm", "101") // unread again
+		if second := waitAlertMarker(t, s, "dm", "101"); second.Outcome != inboxcontext.NeedsYouAlertRecorded {
+			t.Fatalf("decided %s/%s, want a new alert", second.Outcome, second.Reason)
+		}
+	})
+
+	t.Run("a new message after the owner replied alerts again", func(t *testing.T) {
+		s, _ := alerted(t)
+		s.inbox.mu.Lock()
+		it := s.inbox.items["dm"]
+		s.inbox.noteSent(it, time.Now())
+		s.inbox.mu.Unlock()
+		s.saveInbox(context.Background(), []*InboxItem{it})
+		inboxNeedsYouAlertPasses.Wait()
+		alertNextMessage(s, "dm", "101")
+		if second := waitAlertMarker(t, s, "dm", "101"); second.Outcome != inboxcontext.NeedsYouAlertRecorded {
+			t.Fatalf("decided %s/%s, want a new alert", second.Outcome, second.Reason)
+		}
+	})
+}
