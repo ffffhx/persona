@@ -58,12 +58,33 @@ jobs:
           key: ${{ runner.os }}-robolectric-v1-branch-test-apk-${{ hashFiles('android/**/*.gradle.kts', 'android/gradle/libs.versions.toml', 'android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
             ${{ runner.os }}-robolectric-v1-
+      # With no cache to restore, Robolectric downloads its Android runtime when the first test starts, and Maven
+      # Central answered the runners 429 (two runs lost every Robolectric suite before a test ran). Fetch the runtime
+      # these suites use from Google's public mirror of Maven Central into the local repository Robolectric reads
+      # first, checked against the published SHA-512.
+      - name: Fetch the Robolectric runtime from the public mirror
+        env:
+          RUNTIME_VERSION: 15-robolectric-13954326-i7
+          MIRROR: https://maven-central.storage-download.googleapis.com/maven2
+        run: |
+          set -euo pipefail
+          name="android-all-instrumented-$RUNTIME_VERSION"
+          dir="$HOME/.m2/repository/org/robolectric/android-all-instrumented/$RUNTIME_VERSION"
+          mkdir -p "$dir"
+          for file in "$name.pom" "$name.pom.sha512" "$name.jar" "$name.jar.sha512"; do
+            curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors -o "$dir/$file" \
+              "$MIRROR/org/robolectric/android-all-instrumented/$RUNTIME_VERSION/$file"
+          done
+          printf '%s  %s\n' "$(tr -d '[:space:]' < "$dir/$name.jar.sha512")" "$dir/$name.jar" | sha512sum -c -
       # By name, the suites the branch added or changed. These decide whether an APK is built.
-      # Up to three attempts: the Robolectric runtime is downloaded from a public repository when no cache holds it,
-      # and one run lost every Robolectric suite to that download failing. A test that really fails fails each time;
-      # tasks that passed are up to date and are not run again.
+      # Any other runtime version a suite asks for also comes from the mirror (JAVA_TOOL_OPTIONS reaches the test
+      # JVMs). Up to three attempts: a test that really fails fails each time, and tasks that passed are not run again.
       - name: Targeted unit tests
         working-directory: android
+        env:
+          JAVA_TOOL_OPTIONS: >-
+            -Drobolectric.dependency.repo.id=maven-central-mirror
+            -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2
         run: |
           set -euo pipefail
           targeted() {
