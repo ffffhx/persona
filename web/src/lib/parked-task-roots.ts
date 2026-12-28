@@ -37,14 +37,9 @@ export { trayTaskRoots as parkedTaskRoots };
  *  so it is listed and never counted (tray.go selfRecheck). A wait that names no party counts as it always did. */
 export function parkedCount(items: readonly RunningItem[], todos: readonly Todo[] = []): number {
   const roots = trayTaskRoots(items, todos);
-  const byId = new Map<string, Todo>();
-  for (const item of items) if (item.kind === "task") byId.set(item.todo.id, item.todo);
+  const waits = new Map<string, Todo["wait"]>();
+  for (const item of items) if (item.kind === "task") waits.set(item.todo.id, item.todo.wait);
   const counted = new Set<string>();
-  for (const item of items) {
-    if (item.kind !== "task") continue;
-    const root = roots.get(item.todo.id) ?? item.todo.id;
-    const wait = item.todo.wait ?? byId.get(root)?.wait;
-    if (wait?.party !== "assistant") counted.add(root);
-  }
+  for (const [id, root] of roots) if ((waits.get(id) ?? waits.get(root))?.party !== "assistant") counted.add(root);
   return counted.size;
 }
