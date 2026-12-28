@@ -77,9 +77,10 @@ func (s *Service) similarDispatchFor(ctx context.Context, self string, task Plan
 	byID := make(map[string]Todo, len(todos))
 	var raw []dispatchmatch.SimilarityCandidate
 	for _, todo := range todos {
-		if todo.Cancelled() || todo.DoneAt != nil && now.Sub(*todo.DoneAt) > dispatchRecentClose || !slices.ContainsFunc(todo.Agents, func(agent TodoAgent) bool {
+		linked := slices.ContainsFunc(todo.Agents, func(agent TodoAgent) bool {
 			return agent.DismissedAt == nil && (agent.active() || todo.DoneAt != nil) && agent.SessionID != ""
-		}) {
+		})
+		if !dispatchmatch.JudgeCandidate(todo.Cancelled(), todo.DoneAt != nil, todo.DoneAt != nil && now.Sub(*todo.DoneAt) > dispatchRecentClose, linked, s.fromSameMessage(todo.ID, request)) {
 			continue
 		}
 		brief, _ := s.briefOfTodo(todo.ID)

@@ -139,32 +139,34 @@ func (s *Service) checkDispatchReuseAt(ctx context.Context, self, excludePlanID 
 				return todo.Agents[j].SessionID, todo.Agents[j].DismissedAt != nil
 			})
 		}
-		sameRequest := false
-		if todo.DoneAt == nil && request != nil && request.MessageID != "" && request.Conversation != "" {
-			if brief, ok := s.briefOfTodo(todo.ID); ok && brief.Request != nil {
-				sameRequest = brief.Request.Conversation == request.Conversation && brief.Request.MessageID == request.MessageID
-			}
-		}
+		// One owner message often asks for several things, so it identifies an existing task only together with the
+		// same title. Another title from that message goes to the overlap judge below, like any other candidate.
 		sameInbox := todo.DoneAt == nil && task.InboxItem != "" && todo.InboxItem == task.InboxItem
-		return explicit, sameRequest, sameInbox, sameRequest && dispatchmatch.SameTitle(task.Title, todo.Title)
+		sameTitle := dispatchmatch.SameTitle(task.Title, todo.Title)
+		sameRequest := todo.DoneAt == nil && dispatchmatch.MessageBinds(false, sameTitle, s.fromSameMessage(todo.ID, request))
+		return explicit, sameRequest, sameInbox, sameRequest && sameTitle
 	})
 	if index >= 0 {
 		return s.checkMatchedDispatchReuseAt(ctx, self, taskIndex, task, eligible[index], false, certainty, hardIdentity, strictReadonly, excludePlanID != "")
 	}
 	// Several IDs can be mentioned for context. Still check whether the proposed work overlaps a task.
-	// Exclude candidates already explicitly separated in distinct_from unless a strict read-only gate still applies.
-	simEligible := make([]Todo, 0, len(eligible))
-	for _, cand := range eligible {
-		if dispatchmatch.Covered(cand.ID, distinct) && !(strictReadonly && stages[cand.ID].Readonly && !task.Readonly) {
-			continue
-		}
-		simEligible = append(simEligible, cand)
-	}
+	// A candidate the caller declared distinct, with a reason, is left out: the judge's match is a guess, and the
+	// read-only gate holds only for a match the server identified itself (dispatchmatch.JudgeCandidate).
+	simEligible := slices.DeleteFunc(slices.Clone(eligible), func(cand Todo) bool { return dispatchmatch.Covered(cand.ID, distinct) })
 	todo, found := s.similarDispatchFor(ctx, self, task, request, simEligible, background)
 	if !found {
 		return nil
 	}
 	return s.checkMatchedDispatchReuseAt(ctx, self, taskIndex, task, todo, true, assistantwire.PlanOverlapCertaintySuspected, false, strictReadonly, excludePlanID != "")
+}
+
+// fromSameMessage reports whether the to-do was dispatched from the owner message that request names.
+func (s *Service) fromSameMessage(todoID string, request *BriefRequest) bool {
+	if request == nil || request.MessageID == "" || request.Conversation == "" {
+		return false
+	}
+	brief, ok := s.briefOfTodo(todoID)
+	return ok && brief.Request != nil && brief.Request.Conversation == request.Conversation && brief.Request.MessageID == request.MessageID
 }
 
 func distinctReasonMap(task PlanTask) map[string]string {

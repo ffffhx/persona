@@ -1755,6 +1755,13 @@ the original checkout and operation available.
 - Dispatch background notes can include a whole release checklist (#21175). A shared review reference there is not
   evidence of shared functional scope: ground the existing-task quote in its title or goal. A `distinct_from`
   declaration explains separation; its presence alone must not manufacture a duplicate match.
+- One owner message often asks for several things. Bound to the first task by the message alone, the second ask
+  was refused as that task's duplicate, with nothing compared. The message identifies a task only together with
+  the same title; another title from it goes to the overlap judge, which sees the open to-do even before it has an
+  Agent.
+- A gate that no declaration can clear must rest on a match the server identified itself. The read-only gate at
+  start also fired on the overlap judge's guesses, so one wrong guess against a read-only investigation refused
+  unrelated writable work with no way through. A guessed match stays advisory once it is declared separate.
 
 ## A section needs a way out that its rows can use (#20161)
 

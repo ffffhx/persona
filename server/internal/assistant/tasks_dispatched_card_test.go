@@ -294,15 +294,8 @@ func TestAutomaticAdmissionFailureAndRetrySharePlanCard(t *testing.T) {
 		t.Fatalf("failed admission should not ask for Start: %+v", pending)
 	}
 
+	// Only the judge connects the two, so its read-only stage does not gate a retry that declares them separate.
 	s.restage(ctx, old.ID, func(stage *todoStage) { stage.Readonly = true })
-	args["distinct_from"] = []TaskDistinctFrom{{TodoID: old.ID, Reason: distinctEvidence}}
-	if msg, refused := tool(t, s, "task_plan", briefTask(args)); !refused || !strings.Contains(msg, "needs_user") || !strings.Contains(msg, old.ID) {
-		t.Fatalf("retry did not enforce the read-only gate: %s", msg)
-	}
-	if items, err := s.rawFeed(ctx, "conv1", time.Time{}); err != nil || len(items) != 0 || todoCount(s) != 1 || len(startsOf(f)) != 0 {
-		t.Fatalf("refused readonly overlap retry should still leave zero feed cards: %+v %v", items, err)
-	}
-	s.restage(ctx, old.ID, func(stage *todoStage) { stage.Readonly = false })
 	args["distinct_from"] = []TaskDistinctFrom{{TodoID: old.ID, Reason: distinctEvidence + " keeps the compiler changes isolated."}}
 	args["out_of_bounds"] = []string{"Leave all existing checkouts alone."}
 	started, refused := tool(t, s, "task_plan", briefTask(args))

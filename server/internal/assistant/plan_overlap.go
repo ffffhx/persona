@@ -375,12 +375,7 @@ func (s *Service) deterministicTaskOverlap(ctx context.Context, self, excludePla
 		// 4. Same originating user message (conversation, message_id): only exact title matches
 		// overlap deterministically so splitting one user request into distinct subtasks does not
 		// trigger suspected overlap or require distinct_from declarations.
-		sameReq := false
-		if req != nil && req.Conversation != "" && req.MessageID != "" && todo.DoneAt == nil {
-			if brief, ok := s.briefOfTodo(todo.ID); ok && brief.Request != nil {
-				sameReq = brief.Request.Conversation == req.Conversation && brief.Request.MessageID == req.MessageID
-			}
-		}
+		sameReq := todo.DoneAt == nil && s.fromSameMessage(todo.ID, req)
 		sameTitle := dispatchmatch.SameTitle(task.Title, todo.Title)
 		if sameReq && sameTitle {
 			if task.Readonly || !s.todoStages(ctx)[todo.ID].Readonly {
