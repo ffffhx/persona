@@ -100,6 +100,7 @@
   "alert_held": "Alert held back",
   "alert_failed": "Alert could not be sent",
   "alert_skipped": "No alert",
+  "alert_push_title": "Needs you: {title}",
   "alert_why_dm": "Direct message from a person",
   "alert_why_mention": "You were mentioned in a group",
   "alert_why_bot": "From a bot or app",

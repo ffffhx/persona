@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 )
 
@@ -108,6 +109,211 @@ func alertPushes(f *fakeHub) []Notification {
 		}
 	}
 	return out
+}
+
+// alertRecords are the notifications log's records of needs-you alerts.
+func alertRecords(s *Service) []assistantwire.NotificationRecord {
+	s.notifs.mu.Lock()
+	defer s.notifs.mu.Unlock()
+	var out []assistantwire.NotificationRecord
+	for _, rec := range s.notifs.items {
+		if rec.Source == inboxNeedsYouAlertSource {
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
+// alertWhy is the chain detail's first part for reason, in the inbox's language: why the item alerted or stayed quiet.
+func alertWhy(s *Service, reason string) string {
+	s.inbox.mu.Lock()
+	defer s.inbox.mu.Unlock()
+	_, detail := inboxcontext.NeedsYouAlertChainCopy(s.inbox.userLang(), inboxcontext.NeedsYouAlertSkipped, reason, "", "")
+	return detail
+}
+
+// When the alert is on, an item that enters "Needs you" in scope is pushed once through the assistant's push entry:
+// a decision-class P0 with its own id as the related key, opening the item where the path is one the hub takes. The
+// marker and the chain keep the decision's reason (direct chat, mention) whatever the hub did with the push, the
+// chain names the notification, and the notifications log holds a record under the same id.
+func TestNeedsYouAlertPushes(t *testing.T) {
+	s, f := newAlertService(t, "on", "")
+	alertPut(s,
+		alertChatItem("dm", "larkx", "dm", nil),
+		alertChatItem("mention", "larkx", "mention", nil),
+		alertChatItem("group", "larkx", "group", nil),
+	)
+	for id, reason := range map[string]string{"dm": inboxcontext.NeedsYouAlertDM, "mention": inboxcontext.NeedsYouAlertMention} {
+		mark := waitAlertMarker(t, s, id, "100")
+		wantID := inboxcontext.NeedsYouAlertID(id, "100")
+		if mark.Outcome != inboxcontext.NeedsYouAlertSent || mark.Reason != reason || mark.NotificationID != wantID || mark.AlertedAt.IsZero() {
+			t.Errorf("%s: marker %+v, want sent/%s with notification %s", id, mark, reason, wantID)
+		}
+		entries := alertEntries(s, id)
+		if len(entries) != 1 || entries[0].Detail != alertWhy(s, reason)+" · "+wantID {
+			t.Errorf("%s: chain entries %+v, want one saying %q and naming %s", id, entries, alertWhy(s, reason), wantID)
+		}
+	}
+	if mark := waitAlertMarker(t, s, "group", "100"); mark.Outcome != inboxcontext.NeedsYouAlertSkipped || mark.NotificationID != "" {
+		t.Errorf("group: marker %+v, want skipped without a notification", mark)
+	}
+	pushes := alertPushes(f)
+	if len(pushes) != 2 {
+		t.Fatalf("pushed %+v, want the direct chat and the mention", pushes)
+	}
+	for _, n := range pushes {
+		if n.Kind != NotifyPush || n.GateClass != assistantwire.PushGateDecision || n.Level != assistantwire.LevelP0 ||
+			n.RelatedKey != n.ID || n.Title == "" || !strings.Contains(n.Body, "hello") {
+			t.Errorf("push %+v: want a decision-class P0 keyed by its own id, with the chat's name and the preview", n)
+		}
+		if n.Link != "" && !assistantwire.PushLinkOK(n.Link) {
+			t.Errorf("push %s carries a link the hub refuses: %q", n.ID, n.Link)
+		}
+	}
+	if recs := alertRecords(s); len(recs) != 2 {
+		t.Fatalf("notification records %+v, want one for each push", recs)
+	}
+
+	// The same messages saved again push nothing more.
+	s.inbox.mu.Lock()
+	dm := s.inbox.items["dm"]
+	dm.Title = "Example chat, renamed"
+	s.inbox.mu.Unlock()
+	s.saveInbox(context.Background(), []*InboxItem{dm})
+	inboxNeedsYouAlertPasses.Wait()
+	if again := alertPushes(f); len(again) != 2 {
+		t.Fatalf("the same messages pushed again: %+v", again)
+	}
+	// Further messages inside the quiet time push nothing either; the chain says the item alerted moments ago.
+	alertNextMessage(s, "dm", "101")
+	if mark := waitAlertMarker(t, s, "dm", "101"); mark.Reason != inboxcontext.NeedsYouAlertRecent {
+		t.Fatalf("the next message decided %s/%s, want skipped/recent", mark.Outcome, mark.Reason)
+	}
+	if again := alertPushes(f); len(again) != 2 {
+		t.Fatalf("a message inside the quiet time pushed: %+v", again)
+	}
+}
+
+// A push the hub holds back, a request that fails and an alert the log already holds are each written down as what
+// they are, with the decision's reason kept (only a duplicate replaces it). None of them rang, so none keeps the
+// item's next message quiet: that one alerts.
+func TestNeedsYouAlertOutcomes(t *testing.T) {
+	type outcome struct {
+		prepare        func(s *Service, f *fakeHub)
+		recover        func(f *fakeHub)
+		outcome        string
+		reason         string
+		hubSaid        string
+		record         bool // the notifications log holds this alert's record
+		held, failed   bool
+		wantPushesThen int // pushes the hub took once the next message alerted
+	}
+	for name, c := range map[string]outcome{
+		"sent": {
+			prepare: func(*Service, *fakeHub) {}, outcome: inboxcontext.NeedsYouAlertSent, reason: inboxcontext.NeedsYouAlertDM,
+			record: true, wantPushesThen: 1,
+		},
+		"held by the hub": {
+			prepare: func(_ *Service, f *fakeHub) {
+				f.mu.Lock()
+				f.notifyResult = NotifyResult{Held: true, Reason: "ln_p1"}
+				f.mu.Unlock()
+			},
+			recover: func(f *fakeHub) {
+				f.mu.Lock()
+				f.notifyResult = NotifyResult{}
+				f.mu.Unlock()
+			},
+			outcome: inboxcontext.NeedsYouAlertHeld, reason: inboxcontext.NeedsYouAlertDM, hubSaid: "ln_p1",
+			record: true, held: true, wantPushesThen: 2, // the fake hub lists a held push too
+		},
+		"request failed": {
+			prepare: func(_ *Service, f *fakeHub) {
+				f.mu.Lock()
+				f.failNotify = 1
+				f.mu.Unlock()
+			},
+			outcome: inboxcontext.NeedsYouAlertFailed, reason: inboxcontext.NeedsYouAlertDM, hubSaid: "request_failed",
+			record: true, failed: true, wantPushesThen: 1,
+		},
+		"duplicate": {
+			prepare: func(s *Service, _ *fakeHub) {
+				s.notifyLog().ClaimOnce(context.Background(), inboxcontext.NeedsYouAlertID("dm", "100"))
+			},
+			outcome: inboxcontext.NeedsYouAlertSkipped, reason: inboxcontext.NeedsYouAlertDuplicate, wantPushesThen: 1,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, f := newAlertService(t, "on", "")
+			c.prepare(s, f)
+			alertPut(s, alertChatItem("dm", "larkx", "dm", nil))
+			mark := waitAlertMarker(t, s, "dm", "100")
+			wantID := inboxcontext.NeedsYouAlertID("dm", "100")
+			if mark.Outcome != c.outcome || mark.Reason != c.reason || mark.NotificationID != wantID {
+				t.Fatalf("marker %+v, want %s/%s with notification %s", mark, c.outcome, c.reason, wantID)
+			}
+			if (c.outcome == inboxcontext.NeedsYouAlertSent) == mark.AlertedAt.IsZero() {
+				t.Fatalf("outcome %s with alerted_at %v: only an alert that rang starts the quiet time", c.outcome, mark.AlertedAt)
+			}
+			wantDetail := alertWhy(s, c.reason)
+			if c.hubSaid != "" {
+				wantDetail += " · " + c.hubSaid
+			}
+			wantDetail += " · " + wantID
+			entries := alertEntries(s, "dm")
+			if len(entries) != 1 || entries[0].Detail != wantDetail {
+				t.Fatalf("chain entries %+v, want one with detail %q", entries, wantDetail)
+			}
+			s.inbox.mu.Lock()
+			wantText, _ := inboxcontext.NeedsYouAlertChainCopy(s.inbox.userLang(), c.outcome, c.reason, "", "")
+			s.inbox.mu.Unlock()
+			if entries[0].Text != wantText {
+				t.Fatalf("chain text %q, want %q", entries[0].Text, wantText)
+			}
+			recs := alertRecords(s)
+			if c.record != (len(recs) == 1) {
+				t.Fatalf("notification records %+v, want a record: %v", recs, c.record)
+			}
+			if c.record {
+				if string(recs[0].ID) != wantID || recs[0].Held != c.held || recs[0].DeliveryFailed != c.failed ||
+					(c.held && recs[0].HeldReason != c.hubSaid) {
+					t.Fatalf("notification record %+v, want id %s held %v failed %v", recs[0], wantID, c.held, c.failed)
+				}
+			}
+
+			// The next message: quiet after an alert that rang, alerted after one that did not.
+			if c.recover != nil {
+				c.recover(f)
+			}
+			alertNextMessage(s, "dm", "101")
+			next := waitAlertMarker(t, s, "dm", "101")
+			if c.outcome == inboxcontext.NeedsYouAlertSent {
+				if next.Outcome != inboxcontext.NeedsYouAlertSkipped || next.Reason != inboxcontext.NeedsYouAlertRecent {
+					t.Fatalf("after an alert that rang, the next message decided %s/%s, want skipped/recent", next.Outcome, next.Reason)
+				}
+			} else if next.Outcome != inboxcontext.NeedsYouAlertSent || next.Reason != inboxcontext.NeedsYouAlertDM {
+				t.Fatalf("after an alert that did not ring (%s), the next message decided %s/%s, want sent/dm", name, next.Outcome, next.Reason)
+			}
+			if pushes := alertPushes(f); len(pushes) != c.wantPushesThen {
+				t.Fatalf("the hub took %d pushes in all, want %d: %+v", len(pushes), c.wantPushesThen, pushes)
+			}
+		})
+	}
+}
+
+// Inside the owner's quiet hours the alert names no level, so the rules every other push follows there decide;
+// outside them it is P0 (TestNeedsYouAlertPushes).
+func TestNeedsYouAlertLevelInQuietHours(t *testing.T) {
+	s, f := newAlertService(t, "on", "")
+	if _, err := s.updateSettings(context.Background(), func(v *Settings) error { v.TodosV2QuietHours = "00:00-23:59"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	alertPut(s, alertChatItem("dm", "larkx", "dm", nil))
+	waitAlertMarker(t, s, "dm", "100")
+	pushes := alertPushes(f)
+	if len(pushes) != 1 || pushes[0].Level == assistantwire.LevelP0 {
+		t.Fatalf("pushes %+v, want one that is not P0 inside quiet hours", pushes)
+	}
 }
 
 // In record mode every item that enters "Needs you" gets its decision and the reason on its chain, once, and no

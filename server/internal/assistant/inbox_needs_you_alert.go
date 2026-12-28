@@ -1,13 +1,17 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
+	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
+	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 // Needs-you alerts (rules and copy: inboxcontext/needs_you_alert.go). After every inbox change the items that entered
@@ -15,7 +19,8 @@ import (
 // chain (ChainAlert) and into its marker, so the same item and messages are never decided twice, across restarts too.
 //
 // The mode comes from the assistant's environment, off unless set, so that a rollout can record for a while before
-// it alerts anybody: PERSONA_INBOX_NEEDS_YOU_ALERT is "record" (decide and write the chain, alert nobody) or "on".
+// it alerts anybody: PERSONA_INBOX_NEEDS_YOU_ALERT is "record" (decide and write the chain, alert nobody) or "on"
+// (also push, through the assistant's one push entry, and write the push to the notifications log).
 // PERSONA_INBOX_NEEDS_YOU_ALERT_QUIET is the owner's do-not-alert list: the ids of the senders and chats that never
 // alert (external contacts, bots a connector hands over as direct chats; inboxcontext.ParseNeedsYouAlertQuietList).
 // They are recorded and stay quiet.
@@ -172,7 +177,8 @@ func (b *inboxBook) noteNeedsYouAlert(it *InboxItem, at time.Time, outcome, reas
 }
 
 // decideInboxNeedsYouAlerts is one pass: every due item gets its decision, its marker and its chain entry, and what
-// changed is saved. In record mode an item in scope is written down as one that would have been alerted.
+// changed is saved. In record mode an item in scope is written down as one that would have been alerted; when the
+// alert is on, its push is asked for after the pass let go of the book, and its chain entry says what the hub did.
 func (s *Service) decideInboxNeedsYouAlerts(ctx context.Context, mode string) {
 	b := &s.inbox
 	b.mu.Lock()
@@ -189,6 +195,7 @@ func (s *Service) decideInboxNeedsYouAlerts(ctx context.Context, mode string) {
 	quiet := inboxcontext.ParseNeedsYouAlertQuietList(os.Getenv(inboxNeedsYouAlertQuietEnv))
 	now := time.Now().UTC()
 	var decided []*InboxItem
+	var sends []inboxNeedsYouSend
 	b.mu.Lock()
 	cutoff := now.Add(-inboxKeepDone)
 	hidden := b.larkDuplicates(cutoff, b.listedDoneCut(cutoff, true), true).hidden
@@ -199,19 +206,118 @@ func (s *Service) decideInboxNeedsYouAlerts(ctx context.Context, mode string) {
 		alert, reason := b.decideNeedsYouAlert(it, owner, quiet, s.born, now)
 		prev := it.NeedsYouAlert
 		mark := &inboxNeedsYouAlert{Of: needsYouAlertOf(it), Reason: reason, Outcome: inboxcontext.NeedsYouAlertSkipped, At: now}
+		it.NeedsYouAlert = mark
 		switch {
+		case alert && mode == inboxcontext.NeedsYouAlertModeOn:
+			// Claimed here, under the lock, so no other pass alerts for these messages; settled when the hub answered.
+			mark.Outcome, mark.AlertedAt = inboxcontext.NeedsYouAlertPending, now
+			mark.NotificationID = inboxcontext.NeedsYouAlertID(it.ID, mark.Of)
+			sends = append(sends, inboxNeedsYouSend{item: it, mark: mark, n: b.needsYouAlertNotification(it, mark.NotificationID)})
+			continue
 		case alert:
 			mark.Outcome, mark.AlertedAt = inboxcontext.NeedsYouAlertRecorded, now
 		case prev != nil && !prev.AlertedAt.IsZero():
 			// A quiet decision keeps the last alert: the quiet time runs from it, not from each new message.
 			mark.AlertedAt, mark.Handled = prev.AlertedAt, needsYouAlertHandledSince(it, prev)
 		}
-		it.NeedsYouAlert = mark
 		b.noteNeedsYouAlert(it, now, mark.Outcome, reason, "", "")
 		decided = append(decided, it)
 	}
 	b.mu.Unlock()
+	for _, send := range sends {
+		outcome, duplicate, hubSaid := s.sendInboxNeedsYouAlert(ctx, send.n)
+		b.mu.Lock()
+		send.mark.Outcome = outcome
+		if duplicate { // the only outcome that changes why: sent, held and failed keep the decision's reason
+			send.mark.Reason = inboxcontext.NeedsYouAlertDuplicate
+		}
+		if outcome != inboxcontext.NeedsYouAlertSent {
+			// Nothing rang: the next message is not kept quiet by an alert that never reached the owner, whether
+			// this marker still stands or a newer one already took the claim's time over.
+			if cur := send.item.NeedsYouAlert; cur != nil && cur.AlertedAt.Equal(send.mark.AlertedAt) {
+				cur.AlertedAt = time.Time{}
+			}
+			send.mark.AlertedAt = time.Time{}
+		}
+		if b.items[send.item.ID] == send.item {
+			b.noteNeedsYouAlert(send.item, time.Now(), outcome, send.mark.Reason, hubSaid, send.n.ID)
+			decided = append(decided, send.item)
+		}
+		b.mu.Unlock()
+	}
 	if len(decided) > 0 {
 		s.saveInbox(ctx, decided)
 	}
+}
+
+// inboxNeedsYouSend is an alert a pass claimed: the item, its marker and the push to ask the hub for.
+type inboxNeedsYouSend struct {
+	item *InboxItem
+	mark *inboxNeedsYouAlert
+	n    Notification
+}
+
+// inboxNeedsYouAlertSource names the alert in the notifications log.
+const inboxNeedsYouAlertSource = "inbox_needs_you"
+
+// needsYouAlertNotification is the push for it: the chat's name, who wrote and the newest message's preview. It is
+// the owner's to decide (the decision gate lets it through when push grading is off), keyed by its own id so the
+// hub's same-subject rules never fold two batches of messages into one, and it opens the item where the hub and the
+// app take the path (assistantwire.PushLinkOK). Its level is chosen when it is sent. Under b.mu.
+func (b *inboxBook) needsYouAlertNotification(it *InboxItem, id string) Notification {
+	title := clip(oneLine(it.Title), 60)
+	sender := clip(oneLine(it.Sender), 40)
+	if title == "" {
+		title, sender = sender, ""
+	}
+	body := clip(oneLine(it.Preview), 140)
+	if body == "" {
+		body = clip(oneLine(it.Summary), 140)
+	}
+	if sender != "" && sender != title && body != "" {
+		body = sender + ": " + body
+	}
+	n := Notification{ID: id, Title: i18n.T(b.userLang(), "assistant-inbox_chain.alert_push_title", i18n.Args{"title": title}),
+		Body: body, Subtitle: b.sourceName(it.Source), RelatedKey: id, GateClass: assistantwire.PushGateDecision}
+	if link := "/inbox/" + it.ID; assistantwire.PushLinkOK(link) {
+		n.Link = link
+	}
+	return n
+}
+
+// sendInboxNeedsYouAlert asks the hub for the push through the one entry every push of the assistant's takes
+// (pushResult), writes it to the notifications log whatever became of it, and says what did: sent, held (with the
+// hub's reason: push grading, an attention mode, a mute, no device), failed, or skipped as a duplicate when the log
+// already holds this alert (duplicate: the one outcome that replaces the decision's reason).
+//
+// The level: P0. With push grading on, the hub holds a P1 for the briefing and silences a P2, so only P0 rings; with
+// it off, the decision gate lets the alert through at any level. Inside the owner's quiet hours
+// (assistant.todos_v2_quiet_hours) no level is named instead: the existing rules then cap the push as they cap every
+// other one that is not P0 (applyTodosV2PushAttention), and the devices' own quiet hours and the owner's attention
+// mode apply in the hub as they always do.
+func (s *Service) sendInboxNeedsYouAlert(ctx context.Context, n Notification) (outcome string, duplicate bool, hubSaid string) {
+	if s.hub == nil {
+		return inboxcontext.NeedsYouAlertFailed, false, "no_hub"
+	}
+	if !s.notifyLog().ClaimOnce(ctx, n.ID) {
+		return inboxcontext.NeedsYouAlertSkipped, true, ""
+	}
+	if _, quiet := autopullInQuietHours(s.settings(ctx), time.Now()); !quiet {
+		n.Level = assistantwire.LevelP0
+	}
+	res, err := s.pushResult(ctx, n)
+	entry := notificationEntry{id: n.ID, kind: assistantwire.NotificationKindNotifyUser, source: inboxNeedsYouAlertSource,
+		title: n.Title, body: n.Body, pushLevel: n.Level}
+	switch missed := pushgrade.Missed(res); {
+	case err != nil:
+		outcome, hubSaid = inboxcontext.NeedsYouAlertFailed, "request_failed"
+		entry.deliveryFailed, entry.deliveryReason = true, err.Error()
+	case missed != "":
+		outcome, hubSaid = inboxcontext.NeedsYouAlertHeld, cmp.Or(res.Reason, missed)
+		entry.held, entry.heldReason = res.Held, res.Reason
+	default:
+		outcome = inboxcontext.NeedsYouAlertSent
+	}
+	s.recordNotification(ctx, entry)
+	return outcome, false, hubSaid
 }

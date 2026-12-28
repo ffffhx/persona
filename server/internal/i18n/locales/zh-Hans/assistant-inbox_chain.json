@@ -96,6 +96,7 @@
   "alert_held": "提醒被压住",
   "alert_failed": "提醒没发出去",
   "alert_skipped": "没有提醒",
+  "alert_push_title": "需要你：{title}",
   "alert_why_dm": "对方私聊你",
   "alert_why_mention": "群里点名了你",
   "alert_why_bot": "机器人或应用的消息",

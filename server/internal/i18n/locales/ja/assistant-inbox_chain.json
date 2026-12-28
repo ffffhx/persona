@@ -96,6 +96,7 @@
   "alert_held": "通知は保留されました",
   "alert_failed": "通知を送れませんでした",
   "alert_skipped": "通知なし",
+  "alert_push_title": "要対応：{title}",
   "alert_why_dm": "相手からのダイレクトメッセージ",
   "alert_why_mention": "グループであなたがメンションされました",
   "alert_why_bot": "ボットまたはアプリからのメッセージ",
