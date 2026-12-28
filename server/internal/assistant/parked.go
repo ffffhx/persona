@@ -441,8 +441,12 @@ func (s *Service) reconcileUndispatchedWait(ctx context.Context, t Todo, now tim
 		return t
 	}
 	if eligible && !ownPark && t.Supervision != nil && t.Supervision.State == "" {
-		if at, replaced := supersededUndispatchedWait(t); replaced {
-			return s.clearSupersededUndispatchedWait(ctx, t, at, now)
+		if at, replaced := replacedWaitPark(t); replaced {
+			cleared := parkwatch.ClearReplacedWait(ctx, s.markWaitReplaced, s.clearExternalWait, s.logf, t.ID, t.WaitingOn, at, now)
+			if cur, ok := s.todoNow(t.ID); cleared && ok {
+				return cur
+			}
+			return t
 		}
 	}
 	deadline, explicit := t.dueBy(s.location(ctx))
@@ -494,68 +498,46 @@ func (s *Service) reconcileUndispatchedWait(ctx context.Context, t Todo, now tim
 	return t
 }
 
-// supersededUndispatchedWait: t's ledger already parked it on this same outside wait (the automatic todo_wait park)
-// and a later review replaced that park since: its supervisor asked the owner, parked it on something else or sent it
-// back. The wait still on the to-do is then the one that review replaced, not one to park on again once the review's
-// own wait ends (the owner answered the card): the time of the replaced park. A replaced park that was dealt with
-// (WaitReplacedAt) no longer counts, so the same words saved afterwards are a new wait.
-func supersededUndispatchedWait(t Todo) (time.Time, bool) {
-	v := t.Supervision
-	if v == nil || t.WaitingOn == "" {
+// replacedWaitPark is the time of t's latest automatic outside-wait park (todo_wait) and whether the wait still on
+// t is the one a later review replaced (parkwatch.ReplacedWait).
+func replacedWaitPark(t Todo) (time.Time, bool) {
+	if t.Supervision == nil {
 		return time.Time{}, false
 	}
-	for i := len(v.Reviews) - 1; i >= 0; i-- {
-		if r := v.Reviews[i]; r.Verdict == reviewParked && r.By == todoWaitReviewBy {
-			return r.At, i < len(v.Reviews)-1 && r.Reason == t.WaitingOn && r.WaitReplacedAt.IsZero()
+	reviews := t.Supervision.Reviews
+	for i := len(reviews) - 1; i >= 0; i-- {
+		if r := reviews[i]; r.Verdict == reviewParked && r.By == todoWaitReviewBy {
+			return r.At, parkwatch.ReplacedWait(t.WaitingOn, r.Reason, i < len(reviews)-1, r.WaitReplacedAt)
 		}
 	}
 	return time.Time{}, false
 }
 
-// markUndispatchedWaitReplaced records on the automatic park of at that its replaced wait was dealt with.
-func (s *Service) markUndispatchedWaitReplaced(ctx context.Context, id string, at, now time.Time) (bool, error) {
+// markWaitReplaced is parkwatch.MarkWaitReplaced on the supervision ledger.
+func (s *Service) markWaitReplaced(ctx context.Context, id string, at, now time.Time) (bool, error) {
 	_, changed, err := s.updateSupervisionAt(ctx, id, now, func(v *Supervision) bool {
-		for i := len(v.Reviews) - 1; i >= 0; i-- {
-			if r := &v.Reviews[i]; r.Verdict == reviewParked && r.By == todoWaitReviewBy && r.At.Equal(at) {
-				if !r.WaitReplacedAt.IsZero() {
-					return false
-				}
-				r.WaitReplacedAt = now.UTC()
-				return true
-			}
+		i := slices.IndexFunc(v.Reviews, func(r TaskReview) bool {
+			return r.Verdict == reviewParked && r.By == todoWaitReviewBy && r.At.Equal(at) && r.WaitReplacedAt.IsZero()
+		})
+		if i >= 0 {
+			v.Reviews[i].WaitReplacedAt = now.UTC()
 		}
-		return false
+		return i >= 0
 	})
 	return changed, err
 }
 
-// clearSupersededUndispatchedWait takes the wait a later review replaced (supersededUndispatchedWait) off to-do t
-// instead of parking t on it again. The ledger is marked first: when the to-do's edit then fails, the wait is parked
-// once more as it was before, rather than a wait saved later being taken for the replaced one.
-func (s *Service) clearSupersededUndispatchedWait(ctx context.Context, t Todo, at, now time.Time) Todo {
-	if marked, err := s.markUndispatchedWaitReplaced(ctx, t.ID, at, now); err != nil || !marked {
-		if err != nil {
-			s.logf("task %s: mark the replaced external wait: %v", t.ID, err)
-		}
-		return t
-	}
+func (s *Service) clearExternalWait(ctx context.Context, id string) error {
 	var kind, on string
-	cur, err := s.editTodo(ctx, t.ID, db.TodoEdit{WaitingKind: &kind, WaitingOn: &on})
-	if err != nil {
-		s.logf("task %s: clear the replaced external wait: %v", t.ID, err)
-		return t
-	}
-	s.logf("task %s: its external wait %q was replaced by a later review: cleared, not parked again", t.ID, clip(oneLine(t.WaitingOn), 80))
-	return cur
+	_, err := s.editTodo(ctx, id, db.TodoEdit{WaitingKind: &kind, WaitingOn: &on})
+	return err
 }
 
-// registerUndispatchedWait is reconcileUndispatchedWait for a caller that just saved t's outside wait on purpose
-// (todo_update, task_update with a wait): the wait is the one meant now, the same words as a replaced one included.
-func (s *Service) registerUndispatchedWait(ctx context.Context, t Todo, now time.Time) Todo {
-	if at, replaced := supersededUndispatchedWait(t); replaced {
-		if _, err := s.markUndispatchedWaitReplaced(ctx, t.ID, at, now); err != nil {
-			s.logf("task %s: keep the external wait saved again: %v", t.ID, err)
-		} else if cur, ok := s.todoNow(t.ID); ok {
+// registerUndispatchedWait is reconcileUndispatchedWait for todo_update and task_update. saved: the caller just saved
+// t's outside wait on purpose, so it is the one meant now, the same words as a replaced one included.
+func (s *Service) registerUndispatchedWait(ctx context.Context, t Todo, now time.Time, saved bool) Todo {
+	if at, replaced := replacedWaitPark(t); saved && replaced && parkwatch.KeepReplacedWait(ctx, s.markWaitReplaced, s.logf, t.ID, at, now) {
+		if cur, ok := s.todoNow(t.ID); ok {
 			t = cur
 		}
 	}

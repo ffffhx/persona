@@ -17,6 +17,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
+	"github.com/nwverse/persona/server/internal/assistant/supervisepure"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -810,38 +811,6 @@ func shouldTriggerDriftCheck(t Todo, brief *TaskBrief, g superviseSignal, now ti
 	return false, ""
 }
 
-// sanitizeDriftOutput hardens model-generated advisory text against prompt/markup injection
-// before inserting it into the Leader's supervision prompt: strips terminal escapes, control
-// and BiDi runes, plus angle brackets (<, >), pipe separators (|), and backticks (`).
-func sanitizeDriftOutput(raw string, maxRunes int) string {
-	base := outboundtext.SingleLine(raw, 0)
-	if base == "" {
-		return ""
-	}
-	var b strings.Builder
-	b.Grow(len(base))
-	for _, r := range base {
-		switch r {
-		case '<', '>', '|', '`':
-			b.WriteByte(' ')
-		default:
-			b.WriteRune(r)
-		}
-	}
-	clean := strings.Join(strings.Fields(b.String()), " ")
-	if maxRunes <= 0 || clean == "" {
-		return clean
-	}
-	runes := []rune(clean)
-	if len(runes) <= maxRunes {
-		return clean
-	}
-	if maxRunes == 1 {
-		return "…"
-	}
-	return string(runes[:maxRunes-1]) + "…"
-}
-
 func driftRecentReviews(t Todo) []driftCheckReviewNote {
 	v := t.Supervision
 	if v == nil || len(v.Reviews) == 0 {
@@ -1022,32 +991,6 @@ func driftProgressFingerprint(t Todo, e prompts.SuperviseEntry, g superviseSigna
 	return hex.EncodeToString(sum[:])
 }
 
-// unwrapSingleCodeFence removes at most one complete outer ```json ... ``` or ``` ... ```
-// markdown fence from an already whitespace-trimmed string. Rejects preamble/trailing junk,
-// unknown fence languages, and nested/multiple fenced blocks.
-func unwrapSingleCodeFence(s string) (string, error) {
-	if !strings.HasPrefix(s, "```") {
-		return s, nil
-	}
-	firstNL := strings.IndexByte(s, '\n')
-	if firstNL < 0 {
-		return "", errors.New("drift check: malformed code fence")
-	}
-	lang := strings.TrimSpace(s[3:firstNL])
-	if lang != "" && !strings.EqualFold(lang, "json") {
-		return "", fmt.Errorf("drift check: unexpected code fence language %q", lang)
-	}
-	rest := s[firstNL+1:]
-	if !strings.HasSuffix(rest, "```") {
-		return "", errors.New("drift check: unclosed code fence or trailing text")
-	}
-	inner := strings.TrimSpace(rest[:len(rest)-3])
-	if strings.Contains(inner, "```") {
-		return "", errors.New("drift check: nested or multiple code fences")
-	}
-	return inner, nil
-}
-
 // parseDriftCheckVerdict strictly decodes and validates a single JSON verdict object without
 // loose substring extraction (no FirstObject) or unknown fields.
 func parseDriftCheckVerdict(raw string) (driftCheckVerdict, error) {
@@ -1059,7 +1002,7 @@ func parseDriftCheckVerdict(raw string) (driftCheckVerdict, error) {
 		return driftCheckVerdict{}, errors.New("drift check: empty response")
 	}
 	var err error
-	body, err = unwrapSingleCodeFence(body)
+	body, err = supervisepure.UnwrapSingleCodeFence(body)
 	if err != nil {
 		return driftCheckVerdict{}, err
 	}
@@ -1096,11 +1039,11 @@ func parseDriftCheckVerdict(raw string) (driftCheckVerdict, error) {
 	}
 	v := driftCheckVerdict{
 		GoalDrift:   goal,
-		GoalNote:    sanitizeDriftOutput(parsed.GoalNote, driftOutputNoteMaxRunes),
+		GoalNote:    supervisepure.SanitizeDriftOutput(parsed.GoalNote, driftOutputNoteMaxRunes),
 		FailureLoop: *parsed.FailureLoop,
-		LoopNote:    sanitizeDriftOutput(parsed.LoopNote, driftOutputNoteMaxRunes),
+		LoopNote:    supervisepure.SanitizeDriftOutput(parsed.LoopNote, driftOutputNoteMaxRunes),
 		Action:      action,
-		Guidance:    sanitizeDriftOutput(parsed.Guidance, driftOutputGuidanceMaxRunes),
+		Guidance:    supervisepure.SanitizeDriftOutput(parsed.Guidance, driftOutputGuidanceMaxRunes),
 	}
 	if !v.FailureLoop {
 		v.LoopNote = ""
@@ -1135,9 +1078,9 @@ func formatDriftAdvisory(v driftCheckVerdict) string {
 	if !validDriftAction(v.Action) || !validDriftGoal(v.GoalDrift) || v.Action == driftActionContinue {
 		return ""
 	}
-	goalNote := sanitizeDriftOutput(v.GoalNote, driftOutputNoteMaxRunes)
-	loopNote := sanitizeDriftOutput(v.LoopNote, driftOutputNoteMaxRunes)
-	guidance := sanitizeDriftOutput(v.Guidance, driftOutputGuidanceMaxRunes)
+	goalNote := supervisepure.SanitizeDriftOutput(v.GoalNote, driftOutputNoteMaxRunes)
+	loopNote := supervisepure.SanitizeDriftOutput(v.LoopNote, driftOutputNoteMaxRunes)
+	guidance := supervisepure.SanitizeDriftOutput(v.Guidance, driftOutputGuidanceMaxRunes)
 	if guidance == "" {
 		return ""
 	}
