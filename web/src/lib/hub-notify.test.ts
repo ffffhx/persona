@@ -39,6 +39,10 @@ describe("hubNotice", () => {
     expect(hubNotice(review, nobody, [])?.path).toBe("/reviews/2026-W49");
     expect(hubNotice({ ...review, link: "https://evil.example/x" }, nobody, [])?.path).toBe("/s/server/main");
     expect(hubNotice({ ...review, link: "/a/../b" }, nobody, [])?.path).toBe("/s/server/main");
+    // an inbox item's page: its id carries a colon, as the hub's check allows
+    expect(hubNotice({ ...review, link: "/inbox/larkx:0123456789abcdef" }, nobody, [])?.path).toBe("/inbox/larkx:0123456789abcdef");
+    expect(hubNotice({ ...review, link: "/inbox/larkx:0123?x=1" }, nobody, [])?.path).toBe("/s/server/main");
+    expect(hubNotice({ ...review, link: "javascript:alert(1)" }, nobody, [])?.path).toBe("/s/server/main");
   });
 
   it("leaves a card of no session, a finished turn and unknown kinds alone", () => {

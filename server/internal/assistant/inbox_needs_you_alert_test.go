@@ -301,6 +301,26 @@ func TestNeedsYouAlertOutcomes(t *testing.T) {
 	}
 }
 
+// The alert opens its item: the push carries the item's page as its link, for an id with a colon too (a connector
+// item's "<source>:<hex>"), and never a link the hub would drop.
+func TestNeedsYouAlertOpensTheItem(t *testing.T) {
+	s, f := newAlertService(t, "on", "")
+	alertPut(s, alertChatItem("larkx:0123456789abcdef", "larkx", "dm", nil))
+	waitAlertMarker(t, s, "larkx:0123456789abcdef", "100")
+	pushes := alertPushes(f)
+	if len(pushes) != 1 || pushes[0].Link != "/inbox/larkx:0123456789abcdef" || !assistantwire.PushLinkOK(pushes[0].Link) {
+		t.Fatalf("pushes %+v, want one that opens /inbox/larkx:0123456789abcdef", pushes)
+	}
+	for link, want := range map[string]bool{
+		"/inbox/larkx:0123456789abcdef": true, "/reviews/2026-W49": true,
+		"inbox/x": false, "//example.com/x": false, "/inbox/a b": false, "/inbox/a?b=c": false, "/inbox/a%3Ab": false, "/inbox/../x": false,
+	} {
+		if got := assistantwire.PushLinkOK(link); got != want {
+			t.Errorf("PushLinkOK(%q) = %v, want %v", link, got, want)
+		}
+	}
+}
+
 // Inside the owner's quiet hours the alert names no level, so the rules every other push follows there decide;
 // outside them it is P0 (TestNeedsYouAlertPushes).
 func TestNeedsYouAlertLevelInQuietHours(t *testing.T) {
