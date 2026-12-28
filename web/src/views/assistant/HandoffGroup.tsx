@@ -14,6 +14,7 @@ import type { MissingTodoSync } from "../../lib/handoff-todo-sync";
 import { missingTodoState } from "../../lib/handoff-todo-missing";
 import { useStoreRows } from "../../lib/store-rows";
 import { lookUpTodo } from "../../lib/todo-lookup";
+import { isPreflightOverlapError } from "../../lib/start-failure";
 import { cx } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { t } from "../../i18n";
@@ -585,7 +586,17 @@ function retriedFailedStart(plan: TaskPlan, i: number, plans: Record<string, Tas
   return undefined;
 }
 
+/** Reports whether a started plan represents a zero-dispatched pre-flight overlap validation refusal
+ *  (no to-do was created and every task failed solely due to overlap validation). Real start failures return false. */
+export function isPreflightOverlapPlan(plan: TaskPlan | undefined): boolean {
+  if (!plan || plan.state !== "started" || plan.tasks.length === 0) return false;
+  return plan.tasks.every((task) =>
+    !task.todo_id && !task.skipped && !task.covered_by && isPreflightOverlapError(task.error),
+  );
+}
+
 function planHandoffs(plan: TaskPlan, plans: Record<string, TaskPlan>, state: State, since?: string, supersededTargets?: ReadonlyMap<string, SupersededTarget>): Handoff[] {
+  if (isPreflightOverlapPlan(plan)) return [];
   const targets = supersededTargets ?? supersededFailedStartTargets(state.todos, Date.now());
   return plan.tasks.flatMap((task, i) => {
     if (task.permission_deferred) return [];
@@ -704,7 +715,7 @@ function FeedHandoffsBatch({ groupKey, items, plans }: { groupKey: string; items
       }
       if (item.kind === "plan") {
         const plan = (item.ref ? plans[item.ref] : undefined) ?? itemPlan(item);
-        if (!plan || plan.state !== "started") continue;
+        if (!plan || plan.state !== "started" || isPreflightOverlapPlan(plan)) continue;
         for (const h of planHandoffs(plan, plans, s, item.at, supersededTargets)) {
           const key = seen.has(h.key) ? `${item.id}:${h.key}` : h.key;
           seen.add(key);
@@ -767,7 +778,7 @@ export const HandoffFeedRun = memo(function HandoffFeedRun({
       if (batch.length && isMainHandover(batch[0]!) !== isMainHandover(item)) flush();
       if (item.kind === "plan") {
         const shown = (item.ref ? plans[item.ref] : undefined) ?? itemPlan(item);
-        if (!shown) continue;
+        if (!shown || isPreflightOverlapPlan(shown)) continue;
         if (shown.state !== "started" || hasDeferredPlanTasks(shown)) {
           flush();
           out.push({ kind: "other", item });

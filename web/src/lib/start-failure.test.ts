@@ -2,7 +2,21 @@
 // raw error stays in the task's details.
 import { describe, expect, it } from "vitest";
 import { t } from "../i18n";
-import { startFailureCardLine, startFailureCause, startFailurePlain, startFailureRowLine } from "./start-failure";
+import { isPreflightOverlapError, startFailureCardLine, startFailureCause, startFailurePlain, startFailureRowLine } from "./start-failure";
+
+describe("isPreflightOverlapError", () => {
+  it("recognizes pre-flight overlap validation refusals across locales without matching real launch failures", () => {
+    expect(isPreflightOverlapError("This work overlaps an existing task. Ask Persona to continue that task or explain what should run separately.")).toBe(true);
+    expect(isPreflightOverlapError("这项工作与已有任务重叠。可以让 Persona 继续原任务，或说明哪些工作需要单独进行。")).toBe(true); // i18n-ignore: synthetic hub text
+    expect(isPreflightOverlapError("既存のタスクと作業が重複しています。Persona にそのタスクを続けるよう頼むか、別に進める作業を説明してください。")).toBe(true); // i18n-ignore: synthetic hub text
+    expect(isPreflightOverlapError("distinct_from needs a nonempty reason for todo_id(s) todo_1. Nothing was dispatched")).toBe(true);
+    expect(isPreflightOverlapError("launcher missing")).toBe(false);
+    expect(isPreflightOverlapError("Desk Mac is offline")).toBe(false);
+    expect(isPreflightOverlapError("rpc: connection closed")).toBe(false);
+    expect(isPreflightOverlapError("context deadline exceeded")).toBe(false);
+    expect(isPreflightOverlapError(undefined)).toBe(false);
+  });
+});
 
 describe("a failed start's reason", () => {
   it("names the known causes in a raw error", () => {

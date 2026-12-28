@@ -176,3 +176,58 @@ func TestSimilarDispatchUsesLauncherBudgetAndLogsFailureReason(t *testing.T) {
 		t.Fatalf("resolve failure matched=%v runs=%d logs=%q", matched, len(devs.runs), logs.String())
 	}
 }
+
+func TestDispatchReuseAllowsFiveIndependentTasksWithIncidentalContextMention(t *testing.T) {
+	s, f, _ := briefService(t, "Please run 5 independent maintenance tasks; none of them should modify the landscape login crash fix.")
+	// Even if a noisy judge would aggressively pick candidate 1 when asked, pre-filtering must keep unrelated tasks out.
+	existing := seedOverlapTodo(t, s, f, "Fix the landscape crash on login", "Affects mobile orientation", "login", "/code/app",
+		`{"candidate":1,"proposed_evidence":"landscape login crash","existing_evidence":"landscape crash on login"}`)
+	f.setSessions("box", proto.Session{MachineID: "box", SessionID: "previous", Cwd: "/code/app", Agent: "claude", Status: proto.StatusWorking, State: proto.StateWorking})
+
+	batch := []map[string]any{
+		{"title": "Write log archive cleanup script", "goal": "Prune expired log archives via scripts/prune_logs.sh", "prompt": "Create scripts/prune_logs.sh. Keep separate from the landscape login crash task.", "cwd": "/code/ops", "machine": "box", "role": "worker", "readonly": true, "why": "box has scripts", "done_when": []string{"Script verified"}},
+		{"title": "Add CSV invoice exporter", "goal": "Export monthly invoices in billing/export_csv.go", "prompt": "Implement billing/export_csv.go for monthly accounting.", "cwd": "/code/billing", "machine": "box", "role": "worker", "readonly": true, "why": "box has billing", "done_when": []string{"Exporter tested"}},
+		{"title": "Refactor SQLite backup rotation", "goal": "Rotate nightly snapshots in storage/backup.go", "prompt": "Update storage/backup.go retention window.", "cwd": "/code/storage", "machine": "box", "role": "worker", "readonly": true, "why": "box has storage", "done_when": []string{"Rotation tested"}},
+		{"title": "Fix webhook signature verification", "goal": "Validate HMAC headers in gateway/webhook.go", "prompt": "Check constant-time comparison in gateway/webhook.go.", "cwd": "/code/gateway", "machine": "box", "role": "worker", "readonly": true, "why": "box has gateway", "done_when": []string{"Signature test passes"}},
+		{"title": "Update markdown table parser", "goal": "Handle escaped pipes in docs/parser.ts", "prompt": "Fix escaped pipe parsing in docs/parser.ts.", "cwd": "/code/docs", "machine": "box", "role": "worker", "readonly": true, "why": "box has docs", "done_when": []string{"Parser tests pass"}},
+	}
+	got, refused := tool(t, s, "task_plan", map[string]any{"tasks": batch})
+	if refused {
+		t.Fatalf("5 independent tasks were falsely blocked by %s: %s", existing.ID, got)
+	}
+}
+
+func TestDispatchReuseCrossRepoAndClosedGuards(t *testing.T) {
+	ctx := t.Context()
+	s, f, _ := briefService(t, "Update billing webhook retry")
+	existing := seedOverlapTodo(t, s, f, "Update billing webhook retry", "", "billing", "/repos/repo-a",
+		`{"candidate":1,"proposed_evidence":"billing webhook retry","existing_evidence":"billing webhook retry"}`)
+	f.setSessions("box", proto.Session{MachineID: "box", SessionID: "previous", Cwd: "/repos/repo-a", Agent: "claude", Status: proto.StatusWorking, State: proto.StateWorking})
+	now := s.taskMetaNow()
+	s.tasks.dirMeta.worktree.mu.Lock()
+	s.tasks.dirMeta.worktree.putAtLocked(now, now.Add(time.Hour), taskDirCacheKey("box", "/repos/repo-a"), proto.WorktreeStatus{Path: "/repos/repo-a"}, nil)
+	s.tasks.dirMeta.worktree.putAtLocked(now, now.Add(time.Hour), taskDirCacheKey("box", "/repos/repo-b"), proto.WorktreeStatus{Path: "/repos/repo-b"}, nil)
+	s.tasks.dirMeta.worktree.mu.Unlock()
+
+	// Cross-repo task with distinct title (not exact normalized title match) must not be blocked by semantic overlap.
+	crossRepo := PlanTask{Title: "Harden billing webhook retry backoff", Goal: "Add jitter in repo-b", Prompt: "Update billing webhook retry backoff.", Machine: "box", Cwd: "/repos/repo-b", Repo: "/repos/repo-b"}
+	if err := s.checkDispatchReuse(ctx, "conv1", crossRepo, nil); err != nil {
+		t.Fatalf("cross-repo task was falsely blocked: %v", err)
+	}
+
+	// Same-repo genuine duplicate must still be blocked.
+	sameRepo := PlanTask{Title: "Harden billing webhook retry backoff", Goal: "Add jitter in repo-a", Prompt: "Update billing webhook retry backoff.", Machine: "box", Cwd: "/repos/repo-a", Repo: "/repos/repo-a"}
+	if err := s.checkDispatchReuse(ctx, "conv1", sameRepo, nil); err == nil || !strings.Contains(err.Error(), existing.ID) {
+		t.Fatalf("same-repo genuine duplicate was not blocked: %v", err)
+	}
+
+	// Stale closed todo (> dispatchRecentClose) must not trigger on an incidental 8-hex prefix or old todo ID.
+	oldClosedAt := time.Now().Add(-2 * time.Hour)
+	s.todos.mu.Lock()
+	s.todos.todos[existing.ID].DoneAt = &oldClosedAt
+	s.todos.todos[existing.ID].Agents[0].SessionID = "deadbeef-0000-7000-8000-000000000001"
+	s.todos.mu.Unlock()
+	if err := s.checkDispatchReuse(ctx, "conv1", PlanTask{Title: "Inspect commit deadbeef metrics", Prompt: "Check commit deadbeef.", Machine: "box", Cwd: "/repos/repo-b"}, &BriefRequest{Text: "Compare against commit deadbeef and " + existing.ID}); err != nil {
+		t.Fatalf("stale closed todo falsely blocked new task: %v", err)
+	}
+}

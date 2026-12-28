@@ -159,7 +159,7 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 		attempt := *p
 		attempt.Tasks = slices.Clone(p.Tasks)
 		defer func() {
-			if err != nil && !admitted && !errors.Is(err, errStandingRequiresCard) {
+			if err != nil && !admitted && !errors.Is(err, errStandingRequiresCard) && !isPreflightOverlapError(err) {
 				s.recordAutomaticStartFailure(ctx, &attempt, retryVersion, err)
 			}
 		}()
@@ -720,6 +720,46 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 	}
 	s.scheduleOpenPlanSuspectedRefresh(p.Conversation)
 	return p, nil
+}
+
+// isPreflightOverlapError reports whether err is a pre-flight overlap validation refusal returned before any to-do
+// or Agent was created ("Nothing was dispatched"). Such validation refusals are returned to the tool caller so it can
+// supply distinct_from or continues, and must not be persisted as red "dispatched / failed to start" cards.
+func isPreflightOverlapError(err error) bool {
+	var overlap dispatchOverlap
+	if errors.As(err, &overlap) {
+		return true
+	}
+	var multi *planOverlapConflictsError
+	return errors.As(err, &multi)
+}
+
+// dismissPreflightOverlapDraft cleanly retires a never-shown automatic plan draft whose pre-flight overlap check
+// refused admission before creating any to-do. It prevents the draft from lingering as open or rendering as a failed
+// dispatch card in the conversation feed.
+func (s *Service) dismissPreflightOverlapDraft(ctx context.Context, plan *TaskPlan) {
+	if plan == nil || plan.ID == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
+	defer cancel()
+	current, err := s.loadPlan(ctx, plan.ID)
+	if err != nil || current == nil || current.State != planOpen {
+		return
+	}
+	if slices.ContainsFunc(current.Tasks, func(t PlanTask) bool {
+		return t.TodoID != "" || t.StartOpID != "" || t.LaunchClaimID != "" || t.startAttempt != nil || t.Queue != nil || t.run != nil
+	}) {
+		return
+	}
+	previous := current.UpdatedAt
+	current.State = planDismissed
+	current.Resolution = ""
+	if moved, err := s.movePlanCAS(ctx, current, planOpen, previous); err != nil {
+		s.logf("plan %s: dismiss preflight overlap draft: %v", current.ID, err)
+	} else if moved {
+		s.clearPlanOverlapCache(current.ID)
+	}
 }
 
 // recordAutomaticStartFailure settles an attempt before it creates any to-do. Keep the result on the plan so clients

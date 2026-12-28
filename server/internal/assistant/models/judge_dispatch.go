@@ -60,7 +60,7 @@ func (d *dispatchAnswers) put(question string, a dispatchAnswer) {
 // one more, so it is always asked about), the model it is set to run on (binding) and that model's fallbacks. "" when no
 // answer may stand in for it: the check is switched off, its model cannot be told, or it runs on a chain of models
 // (a fallback provider, the user's own candidates), where a call does not tell which of them answered.
-func (s *Component) dispatchQuestion(ctx context.Context, system, proposed string, candidates []dispatchmatch.SimilarityCandidate) (question string, binding assistantwire.ModelBinding) {
+func (s *Component) dispatchQuestion(ctx context.Context, system string, proposal dispatchmatch.SimilarityProposal, candidates []dispatchmatch.SimilarityCandidate) (question string, binding assistantwire.ModelBinding) {
 	if s.PurposeDisabled(ctx, judgePurpose) {
 		return "", binding
 	}
@@ -72,7 +72,7 @@ func (s *Component) dispatchQuestion(ctx context.Context, system, proposed strin
 		func(l StoredLauncher) bool { return l.Name == name && l.Kind == proto.KindFallback }) {
 		return "", binding
 	}
-	question = system + "\x00" + dispatchmatch.SimilarityKey(proposed, candidates)
+	question = system + "\x00" + dispatchmatch.SimilarityKeyForProposal(proposal, candidates)
 	for _, b := range append([]assistantwire.ModelBinding{binding}, s.purposeFallbackBindings(ctx, judgePurpose)...) {
 		question += "\x00" + s.ModelBindingFingerprint(ctx, b)
 	}
@@ -92,11 +92,17 @@ func (s *Component) answersFor(ctx context.Context, binding assistantwire.ModelB
 // takes the answer it had. Never kept: a failed call, an answer that names no candidate or whose quotes do not hold, and
 // a fallback model's.
 func (s *Component) JudgeDispatch(ctx context.Context, proposed string, candidates []dispatchmatch.SimilarityCandidate, background bool, resolveTimeout time.Duration, budget func(bool, string) time.Duration, maxTokens int) (string, bool, error) {
+	return s.JudgeDispatchProposal(ctx, dispatchmatch.SimilarityProposal{Subject: proposed}, candidates, background, resolveTimeout, budget, maxTokens)
+}
+
+// JudgeDispatchProposal evaluates a structured task proposal (including workspace metadata when known)
+// against ranked candidates inside the existing end-to-end deadline.
+func (s *Component) JudgeDispatchProposal(ctx context.Context, proposal dispatchmatch.SimilarityProposal, candidates []dispatchmatch.SimilarityCandidate, background bool, resolveTimeout time.Duration, budget func(bool, string) time.Duration, maxTokens int) (string, bool, error) {
 	start := time.Now()
 	system := prompts.RenderDispatchReuse()
 	resolveCtx, resolveCancel := context.WithTimeout(ctx, resolveTimeout)
 	defer resolveCancel()
-	question, binding := s.dispatchQuestion(resolveCtx, system, proposed, candidates)
+	question, binding := s.dispatchQuestion(resolveCtx, system, proposal, candidates)
 	if question != "" {
 		if a, ok := s.dispatch.get(question, start); ok {
 			s.host.Logf("dispatch reuse: nothing changed since the check %s ago: its answer stands", start.Sub(a.at).Round(time.Second))
@@ -114,7 +120,7 @@ func (s *Component) JudgeDispatch(ctx context.Context, proposed string, candidat
 	judgeCtx, cancel := context.WithDeadline(ctx, start.Add(budget(background, cfg.RunLauncher)))
 	defer cancel()
 	model = j.observe(model)
-	payload := dispatchmatch.MarshalSimilarityInput(proposed, candidates)
+	payload := dispatchmatch.MarshalSimilarityInputForProposal(proposal, candidates)
 	var result struct {
 		Candidate        *int   `json:"candidate"`
 		ProposedEvidence string `json:"proposed_evidence"`
@@ -133,7 +139,7 @@ func (s *Component) JudgeDispatch(ctx context.Context, proposed string, candidat
 	if result.Candidate != nil {
 		choice = *result.Candidate
 	}
-	matchedID, matched := dispatchmatch.VerifySimilarityMatch(proposed, candidates, choice, result.ProposedEvidence, result.ExistingEvidence)
+	matchedID, matched := dispatchmatch.VerifySimilarityMatchForProposal(proposal, candidates, choice, result.ProposedEvidence, result.ExistingEvidence)
 	j.Finish(nil, "judged", choice != 0 && !matched)
 	if question != "" && result.Candidate != nil && (choice == 0 || matched) && s.answersFor(ctx, binding, cfg) {
 		s.dispatch.put(question, dispatchAnswer{todo: matchedID, matched: matched, at: time.Now()})

@@ -7,6 +7,23 @@ import { t } from "../i18n";
 
 export type StartFailureCause = "connection_lost" | "offline" | "timed_out" | "not_allowed" | "incompatible" | "needs_update";
 
+/** Reports whether a plan task error is a pre-flight overlap validation refusal (zero tasks dispatched)
+ *  rather than an actual launch/runtime failure. */
+export function isPreflightOverlapError(raw: string | undefined): boolean {
+  const text = raw?.trim();
+  if (!text) return false;
+  const lower = text.toLowerCase();
+  if (
+    lower.includes("this work overlaps an existing task")
+    || lower.includes("distinct_from needs a nonempty reason")
+    || lower.includes("nothing was dispatched")
+  ) {
+    return true;
+  }
+  return text.includes("这项工作与已有任务重叠") // i18n-ignore: matches hub's localized preflight overlap refusal
+    || text.includes("既存のタスクと作業が重複しています"); // i18n-ignore: matches hub's localized preflight overlap refusal
+}
+
 /** The known cause in the raw text, by the words Go, the node and the hub's own sentences use (the hub's
  *  `connectionReason` groups, plus a dropped link); undefined when none is known. */
 export function startFailureCause(raw: string): StartFailureCause | undefined {

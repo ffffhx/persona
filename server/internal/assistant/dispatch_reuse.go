@@ -120,11 +120,25 @@ func (s *Service) checkDispatchReuseAt(ctx context.Context, self, excludePlanID 
 	// A declaration clears only its own candidate, never request, Inbox or semantic matches.
 	eligible = remaining
 
+	stages := s.todoStages(ctx)
 	index, certainty, hardIdentity := dispatchmatch.RequestMatch(len(eligible), func(i int) (bool, bool, bool, bool) {
 		todo := eligible[i]
-		explicit := dispatchmatch.ExplicitToken(tokens, todo.ID, len(todo.Agents), func(j int) (string, bool) {
-			return todo.Agents[j].SessionID, todo.Agents[j].DismissedAt != nil
-		})
+		staleClosed := todo.DoneAt != nil && time.Since(*todo.DoneAt) > dispatchRecentClose
+		explicit := false
+		if staleClosed {
+			if stages[todo.ID].Readonly {
+				for _, token := range tokens {
+					if token == todo.ID {
+						explicit = true
+						break
+					}
+				}
+			}
+		} else {
+			explicit = dispatchmatch.ExplicitToken(tokens, todo.ID, len(todo.Agents), func(j int) (string, bool) {
+				return todo.Agents[j].SessionID, todo.Agents[j].DismissedAt != nil
+			})
+		}
 		sameRequest := false
 		if todo.DoneAt == nil && request != nil && request.MessageID != "" && request.Conversation != "" {
 			if brief, ok := s.briefOfTodo(todo.ID); ok && brief.Request != nil {
@@ -137,11 +151,20 @@ func (s *Service) checkDispatchReuseAt(ctx context.Context, self, excludePlanID 
 	if index >= 0 {
 		return s.checkMatchedDispatchReuseAt(ctx, self, taskIndex, task, eligible[index], false, certainty, hardIdentity, strictReadonly, excludePlanID != "")
 	}
-	todo, found := s.similarDispatch(ctx, task, request, eligible, background)
+	// Several IDs can be mentioned for context. Still check whether the proposed work overlaps a task.
+	// Exclude candidates already explicitly separated in distinct_from unless a strict read-only gate still applies.
+	simEligible := make([]Todo, 0, len(eligible))
+	for _, cand := range eligible {
+		if dispatchmatch.Covered(cand.ID, distinct) && !(strictReadonly && stages[cand.ID].Readonly && !task.Readonly) {
+			continue
+		}
+		simEligible = append(simEligible, cand)
+	}
+	todo, found := s.similarDispatchFor(ctx, self, task, request, simEligible, background)
 	if !found {
 		return nil
 	}
-	return s.checkMatchedDispatchReuseAt(ctx, self, taskIndex, task, todo, true, certainty, false, strictReadonly, excludePlanID != "")
+	return s.checkMatchedDispatchReuseAt(ctx, self, taskIndex, task, todo, true, assistantwire.PlanOverlapCertaintySuspected, false, strictReadonly, excludePlanID != "")
 }
 
 func distinctReasonMap(task PlanTask) map[string]string {

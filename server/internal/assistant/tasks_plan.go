@@ -909,6 +909,13 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 	if replacement == nil {
 		if err == nil {
 			showPlan(ctx, started)
+		} else if isPreflightOverlapError(err) {
+			// Pre-flight overlap validation refused the batch before any task was dispatched
+			// ("Nothing was dispatched"). Dismiss the unshown draft instead of appending a red
+			// "dispatched / failed to start" card to the conversation feed.
+			recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
+			s.dismissPreflightOverlapDraft(recordCtx, p)
+			cancel()
 		} else {
 			// The tool's cancellation must not prevent publishing the durable outcome.
 			recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
