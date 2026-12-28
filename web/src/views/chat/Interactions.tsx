@@ -593,7 +593,7 @@ function QuestionPager({ page, total, answered, goTo }: {
           onClick={() => goTo(page - 1)}
           className="button-press flex min-h-7 shrink-0 items-center justify-center rounded-control px-1.5 text-label leading-snug font-medium whitespace-nowrap text-ink-2 enabled:hover:bg-hover enabled:hover:text-ink disabled:opacity-35 [@media(pointer:coarse)]:min-h-11"
         >
-          {t("chat-interactions.previous_question_short")}
+          {t("chat-interactions.previous_question")}
         </button>
         <button
           type="button"

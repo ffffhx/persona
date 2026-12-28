@@ -569,13 +569,13 @@ describe("a card answering from the keyboard", () => {
       const previous = pager.querySelector<HTMLButtonElement>("[data-question-previous]")!;
       const counter = pager.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!;
 
-      // Words on the button itself, not only a spoken name; the spoken name starts with the words shown.
-      expect(previous.textContent).toBe(t("chat-interactions.previous_question_short"));
+      // Words on the button itself, not only a spoken name: the same phrase the spoken name already used, so the
+      // early catalog does not grow.
+      expect(previous.textContent).toBe(t("chat-interactions.previous_question"));
       expect(previous.textContent!.trim()).not.toBe("");
       expect(previous.getAttribute("aria-label")).toBe(t("chat-interactions.previous_question"));
       for (const words of [enInteractions, zhHansInteractions, jaInteractions]) {
-        expect(words.previous_question_short.trim()).not.toBe("");
-        expect(words.previous_question.startsWith(words.previous_question_short)).toBe(true);
+        expect(words.previous_question.trim()).not.toBe("");
       }
 
       // The first question has nothing to go back to: the entry keeps its place but cannot be used.

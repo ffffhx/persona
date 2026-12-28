@@ -30,7 +30,6 @@
   "question": "Question",
   "tool_loop_kicker": "Possible tool loop",
   "previous_question": "Previous question",
-  "previous_question_short": "Previous",
   "question_n": "Question {n}",
   "question_navigation": "Question navigation",
   "question_position": "Question {position} of {total}",
