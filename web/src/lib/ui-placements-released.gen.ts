@@ -1407,6 +1407,7 @@ export const WEB_UI_PLACEMENTS_RELEASED: Readonly<Record<string, Readonly<Partia
       entries: [
         { id: "core/tasks.board-find", visibility: "pinned" },
         { id: "core/tasks.open-detail", visibility: "pinned" },
+        { id: "core/tasks.row-decision-resume", visibility: "hidden" },
         { id: "module/task-workspace/board-mode", visibility: "pinned" },
       ],
     },
@@ -1417,6 +1418,7 @@ export const WEB_UI_PLACEMENTS_RELEASED: Readonly<Record<string, Readonly<Partia
       entries: [
         { id: "core/tasks.board-find", visibility: "pinned" },
         { id: "core/tasks.open-detail", visibility: "pinned" },
+        { id: "core/tasks.row-decision-resume", visibility: "hidden" },
         { id: "module/task-workspace/board-mode", visibility: "pinned" },
       ],
     },

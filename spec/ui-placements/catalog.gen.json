@@ -20297,6 +20297,7 @@
             "order": [
               "core/tasks.board-find",
               "core/tasks.open-detail",
+              "core/tasks.row-decision-resume",
               "module/task-workspace/board-mode"
             ]
           },
@@ -20305,6 +20306,7 @@
             "order": [
               "core/tasks.board-find",
               "core/tasks.open-detail",
+              "core/tasks.row-decision-resume",
               "module/task-workspace/board-mode"
             ]
           }
@@ -20315,6 +20317,7 @@
             "order": [
               "core/tasks.board-find",
               "core/tasks.open-detail",
+              "core/tasks.row-decision-resume",
               "module/task-workspace/board-mode"
             ]
           },
@@ -20323,6 +20326,7 @@
             "order": [
               "core/tasks.board-find",
               "core/tasks.open-detail",
+              "core/tasks.row-decision-resume",
               "module/task-workspace/board-mode"
             ]
           }
@@ -20569,6 +20573,27 @@
                     "visibility": "pinned"
                   }
                 }
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            }
+          }
+        },
+        {
+          "id": "core/tasks.row-decision-resume",
+          "scopes": {
+            "web:compact": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            },
+            "web:regular": {
+              "released": {
+                "visibility": "hidden"
               },
               "recommended": {
                 "visibility": "hidden"

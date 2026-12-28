@@ -892,6 +892,8 @@
   "item_tasks_refresh_desc": "Reload the latest task details and timeline.",
   "item_tasks_role_pipeline": "Run as Role Pipeline",
   "item_tasks_role_pipeline_desc": "Upgrade an open task to a collaboration-role stage pipeline.",
+  "item_tasks_row_decision_resume": "Show Now on Task Rows",
+  "item_tasks_row_decision_resume_desc": "Offer Show now on a task list row whose decision you put aside with Later.",
   "item_tasks_story_claim_link": "Story Claim Link",
   "item_tasks_story_latest_claim": "Latest-change Evidence",
   "item_tasks_story_recorded_claim": "Recorded-change Evidence",

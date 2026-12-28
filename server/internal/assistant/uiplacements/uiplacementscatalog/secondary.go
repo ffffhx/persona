@@ -124,6 +124,7 @@ func secondaryPageRegionDecls() []regionDecl {
 					recAt("harmony:compact", hidden, "harmony").
 					recAt("harmony:regular", hidden, "harmony").
 					hostPreAdoption("harmony", pinned),
+				webEntry("core/tasks.row-decision-resume", hidden),
 				webEntry("module/task-workspace/board-mode", hidden).webPreAdoptionMount(pinned),
 			},
 		},

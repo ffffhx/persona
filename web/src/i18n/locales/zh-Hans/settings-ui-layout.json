@@ -886,6 +886,8 @@
   "item_tasks_refresh_desc": "重新拉取当前任务的最新状态与时间线。",
   "item_tasks_role_pipeline": "转为角色流水线",
   "item_tasks_role_pipeline_desc": "将开放中的任务升级为协作角色阶段流水线。",
+  "item_tasks_row_decision_resume": "任务行上的“现在显示”",
+  "item_tasks_row_decision_resume_desc": "在任务列表中，为已设为稍后处理的决定在任务行上提供“现在显示”。",
   "item_tasks_story_claim_link": "任务报告证据链接",
   "item_tasks_story_latest_claim": "最新变化证据",
   "item_tasks_story_recorded_claim": "已记录变化证据",

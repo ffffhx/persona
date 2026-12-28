@@ -2,6 +2,8 @@
 // Governs `core/tasks.board-find` and `core/tasks.open-detail` under Option A per-client scopes
 // (`web:regular` / `web:compact`). `module/task-workspace/board-mode` is drawn by the `tasks.page` module slot
 // (`lib/ui-placements-module-slots.ts`), which reads the same entry.
+// `core/tasks.row-decision-resume` is the List view row's Show now for a decision put aside with Later: optional, so it
+// starts hidden and shows only once the owner pins it.
 import type { PublicPlacements } from "../../lib/ui-placements-client";
 import type { UIPlacementFormFactor } from "../../lib/ui-placements-projection";
 import { resolveRegionPlacements, type ReleasedRegionSpec } from "../../lib/ui-placements-resolve";
@@ -13,6 +15,7 @@ export const TASKS_BOARD_TOOLBAR_REGION = "core/tasks.board-toolbar" satisfies W
 export const TASKS_BOARD_FIND = "core/tasks.board-find" satisfies WebUIPlacementEntryID;
 export const TASKS_OPEN_DETAIL = "core/tasks.open-detail" satisfies WebUIPlacementEntryID;
 export const TASKS_BOARD_MODE = "module/task-workspace/board-mode" satisfies WebUIPlacementEntryID;
+export const TASKS_ROW_DECISION_RESUME = "core/tasks.row-decision-resume" satisfies WebUIPlacementEntryID;
 
 export const tasksBoardToolbarPlacementBinding = {
   region: TASKS_BOARD_TOOLBAR_REGION,
@@ -20,6 +23,7 @@ export const tasksBoardToolbarPlacementBinding = {
     [TASKS_BOARD_FIND]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [TASKS_OPEN_DETAIL]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [TASKS_BOARD_MODE]: { defaultVisibility: "hidden" as UIPlacementVisibility },
+    [TASKS_ROW_DECISION_RESUME]: { defaultVisibility: "hidden" as UIPlacementVisibility },
   },
 } as const;
 
@@ -38,6 +42,8 @@ export interface ProjectedTasksBoardToolbar {
   showBoardFind: boolean;
   showOpenDetail: boolean;
   showBoardMode: boolean;
+  /** Whether a List view row offers Show now for its postponed decision. */
+  showRowDecisionResume: boolean;
 }
 
 const BUNDLED_FALLBACK: ProjectedTasksBoardToolbar = {
@@ -45,6 +51,7 @@ const BUNDLED_FALLBACK: ProjectedTasksBoardToolbar = {
   showBoardFind: true,
   showOpenDetail: true,
   showBoardMode: true,
+  showRowDecisionResume: false,
 };
 
 export function releasedTasksBoardToolbarSpec(): ReleasedRegionSpec<TasksBoardToolbarEntryID> {
@@ -79,11 +86,14 @@ export function projectTasksBoardToolbar(
   const visible = rawVisible;
   const visibleSet = new Set<TasksBoardToolbarEntryID>(visible);
   const isShown = (id: TasksBoardToolbarEntryID) => (adoptedIds.has(id) ? visibleSet.has(id) : true);
+  // An optional entry is on only where the layout pins it; one the hub does not list stays off.
+  const pinnedById = new Map(visible.map((id) => [id, true] as const));
 
   return {
     visible,
     showBoardFind: isShown(TASKS_BOARD_FIND),
     showOpenDetail: isShown(TASKS_OPEN_DETAIL),
     showBoardMode: isShown(TASKS_BOARD_MODE),
+    showRowDecisionResume: pinnedById.get(TASKS_ROW_DECISION_RESUME) === true,
   };
 }
