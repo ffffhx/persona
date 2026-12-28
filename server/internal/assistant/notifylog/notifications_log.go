@@ -416,6 +416,7 @@ func (c *Component) Record(ctx context.Context, in assistantwire.NotificationRec
 		SessionID:            wireids.SessionID(session),
 		ConversationTitle:    convTitle,
 		TodoID:               wireids.TodoID(todoID),
+		InboxItemID:          in.InboxItemID,
 		TaskID:               assistantwire.ScheduledTaskID(taskID),
 		TaskTitle:            textfmt.Clip(strings.TrimSpace(taskTitle), MaxTitleRunes),
 		RunID:                assistantwire.ScheduleRunID(runID),
@@ -478,6 +479,9 @@ func (c *Component) Record(ctx context.Context, in assistantwire.NotificationRec
 		}
 		if rec.PushID == "" && existing.PushID != "" {
 			rec.PushID = existing.PushID
+		}
+		if rec.InboxItemID == "" && existing.InboxItemID != "" {
+			rec.InboxItemID = existing.InboxItemID // a later write of the same push (a hold's own record) names no item
 		}
 		if rec.PushLevel == "" && existing.PushLevel != "" {
 			rec.PushLevel = existing.PushLevel

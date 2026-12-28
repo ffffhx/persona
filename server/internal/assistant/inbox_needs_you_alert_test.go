@@ -170,8 +170,29 @@ func TestNeedsYouAlertPushes(t *testing.T) {
 			t.Errorf("push %s carries a link the hub refuses: %q", n.ID, n.Link)
 		}
 	}
-	if recs := alertRecords(s); len(recs) != 2 {
+	recs := alertRecords(s)
+	if len(recs) != 2 {
 		t.Fatalf("notification records %+v, want one for each push", recs)
+	}
+	// Each record names its item, and its id is the one the item's chain entry names: either is found from the other.
+	for _, rec := range recs {
+		item := string(rec.InboxItemID)
+		if (item != "dm" && item != "mention") || string(rec.ID) != inboxcontext.NeedsYouAlertID(item, "100") {
+			t.Errorf("record %+v: want the item's id and the alert's id for it", rec)
+		}
+		if entries := alertEntries(s, item); len(entries) != 1 || !strings.HasSuffix(entries[0].Detail, " · "+string(rec.ID)) {
+			t.Errorf("record %s: the chain of %s does not name it: %+v", rec.ID, item, entries)
+		}
+	}
+	// A later write under the same id that names no item (a hold's own record) keeps the item.
+	s.recordNotification(context.Background(), notificationEntry{id: inboxcontext.NeedsYouAlertID("dm", "100"),
+		kind: assistantwire.NotificationKindNotifyUser, source: inboxNeedsYouAlertSource, title: "again"})
+	kept := false
+	for _, rec := range alertRecords(s) {
+		kept = kept || (string(rec.ID) == inboxcontext.NeedsYouAlertID("dm", "100") && rec.InboxItemID == "dm")
+	}
+	if !kept {
+		t.Fatalf("a rewrite of the record lost its item: %+v", alertRecords(s))
 	}
 
 	// The same messages saved again push nothing more.
@@ -275,7 +296,7 @@ func TestNeedsYouAlertOutcomes(t *testing.T) {
 				t.Fatalf("notification records %+v, want a record: %v", recs, c.record)
 			}
 			if c.record {
-				if string(recs[0].ID) != wantID || recs[0].Held != c.held || recs[0].DeliveryFailed != c.failed ||
+				if string(recs[0].ID) != wantID || recs[0].InboxItemID != "dm" || recs[0].Held != c.held || recs[0].DeliveryFailed != c.failed ||
 					(c.held && recs[0].HeldReason != c.hubSaid) {
 					t.Fatalf("notification record %+v, want id %s held %v failed %v", recs[0], wantID, c.held, c.failed)
 				}

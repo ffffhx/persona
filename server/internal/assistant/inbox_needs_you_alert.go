@@ -225,7 +225,7 @@ func (s *Service) decideInboxNeedsYouAlerts(ctx context.Context, mode string) {
 	}
 	b.mu.Unlock()
 	for _, send := range sends {
-		outcome, duplicate, hubSaid := s.sendInboxNeedsYouAlert(ctx, send.n)
+		outcome, duplicate, hubSaid := s.sendInboxNeedsYouAlert(ctx, send.item.ID, send.n)
 		b.mu.Lock()
 		send.mark.Outcome = outcome
 		if duplicate { // the only outcome that changes why: sent, held and failed keep the decision's reason
@@ -295,7 +295,7 @@ func (b *inboxBook) needsYouAlertNotification(it *InboxItem, id string) Notifica
 // (assistant.todos_v2_quiet_hours) no level is named instead: the existing rules then cap the push as they cap every
 // other one that is not P0 (applyTodosV2PushAttention), and the devices' own quiet hours and the owner's attention
 // mode apply in the hub as they always do.
-func (s *Service) sendInboxNeedsYouAlert(ctx context.Context, n Notification) (outcome string, duplicate bool, hubSaid string) {
+func (s *Service) sendInboxNeedsYouAlert(ctx context.Context, itemID string, n Notification) (outcome string, duplicate bool, hubSaid string) {
 	if s.hub == nil {
 		return inboxcontext.NeedsYouAlertFailed, false, "no_hub"
 	}
@@ -306,8 +306,9 @@ func (s *Service) sendInboxNeedsYouAlert(ctx context.Context, n Notification) (o
 		n.Level = assistantwire.LevelP0
 	}
 	res, err := s.pushResult(ctx, n)
+	// The record carries the item's id and the item's chain entry carries the record's: each is found from the other.
 	entry := notificationEntry{id: n.ID, kind: assistantwire.NotificationKindNotifyUser, source: inboxNeedsYouAlertSource,
-		title: n.Title, body: n.Body, pushLevel: n.Level}
+		title: n.Title, body: n.Body, pushLevel: n.Level, inboxItemID: itemID}
 	switch missed := pushgrade.Missed(res); {
 	case err != nil:
 		outcome, hubSaid = inboxcontext.NeedsYouAlertFailed, "request_failed"

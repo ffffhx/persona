@@ -59,6 +59,7 @@ type notificationEntry struct {
 	sessionID            string
 	conversationTitle    string
 	todoID               string
+	inboxItemID          string // the inbox item a needs-you alert is about (inbox_needs_you_alert.go)
 	taskID               string
 	taskTitle            string
 	runID                string
@@ -82,6 +83,7 @@ func (s *Service) recordNotification(ctx context.Context, in notificationEntry) 
 		ID: assistantwire.NotificationID(in.id), Kind: in.kind, Source: in.source, Title: in.title, Body: in.body, At: in.at,
 		MachineID: wireids.MachineID(in.machineID), SessionID: wireids.SessionID(in.sessionID),
 		ConversationTitle: in.conversationTitle, TodoID: wireids.TodoID(in.todoID),
+		InboxItemID: assistantwire.ExternalInboxItemID(in.inboxItemID),
 		TaskID: assistantwire.ScheduledTaskID(in.taskID), TaskTitle: in.taskTitle,
 		RunID: assistantwire.ScheduleRunID(in.runID), RunStatus: in.runStatus, Space: in.space, SpaceKnown: in.spaceKnown,
 		Held: in.held, HeldReason: in.heldReason, PushID: in.pushID, PushLevel: in.pushLevel,
