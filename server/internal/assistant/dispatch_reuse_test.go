@@ -45,10 +45,11 @@ func TestDispatchReuseStopsPlanAndDirectStart(t *testing.T) {
 
 func TestDispatchReuseRechecksSavedPlanAtStart(t *testing.T) {
 	s, f, _ := briefService(t, "")
-	todo := mustCreateTodo(t, t.Context(), s, "Existing investigation", "")
+	todo := mustCreateTodo(t, t.Context(), s, "Fix the landscape crash on login", "")
 	orig := BriefRequest{Text: "Continue related work", Conversation: "conv1", MessageID: "owner-turn"}
 	f.setItems(proto.Item{ID: orig.MessageID, Role: "user", Kind: proto.KindText, Text: orig.Text})
-	got, refused := tool(t, s, "task_plan", briefTask(map[string]any{"owner_step": "outward"}))
+	intent := "Reproduce the landscape login crash on a rotated phone"
+	got, refused := tool(t, s, "task_plan", briefTask(map[string]any{"title": intent, "prompt": intent, "owner_step": "outward"}))
 	if refused {
 		t.Fatalf("plan failed before the binding: %s", got)
 	}
@@ -57,6 +58,10 @@ func TestDispatchReuseRechecksSavedPlanAtStart(t *testing.T) {
 		t.Fatalf("no waiting plan: %s", got)
 	}
 	id := fields[1]
+	// Bound to the same owner message under another title, the to-do is the overlap judge's to match.
+	f.mu.Lock()
+	f.dispatchMatch = similarityReply
+	f.mu.Unlock()
 	s.briefFor(t.Context(), briefRecord{Request: &orig, StartedBy: briefByOwner}, todo, nil, 0)
 	if _, err := s.startPlan(t.Context(), id, nil, false); err == nil || !strings.Contains(err.Error(), todo.ID) {
 		t.Fatalf("Start accepted a new binding: %v", err)
