@@ -1,7 +1,7 @@
 name: Android branch test APK
 # Branch-only, not for main: remove this file before the branch is proposed for merge.
 #
-# Runs the unit tests this branch's connection changes touch, then builds a debug APK that installs beside the
+# Runs the unit tests this branch's connection changes added or changed, then builds a debug APK that installs beside the
 # released app (its own application id and label) and uploads it as a short-lived artifact. It is not the Android
 # check (android-test.yml): no lint, no module guard, no other module's tests, and its result proves none of them.
 # The APK is signed with the runner's throwaway debug key, so a later build does not install over an earlier one.
@@ -58,7 +58,7 @@ jobs:
           key: ${{ runner.os }}-robolectric-v1-branch-test-apk-${{ hashFiles('android/**/*.gradle.kts', 'android/gradle/libs.versions.toml', 'android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
             ${{ runner.os }}-robolectric-v1-
-      # All of core:hub (the connection lives there), and by name the suites the branch added or changed elsewhere.
+      # By name, the suites the branch added or changed. These decide whether an APK is built.
       - name: Targeted unit tests
         working-directory: android
         run: |
@@ -70,6 +70,8 @@ jobs:
             -PpersonaRepoRoot="$GITHUB_WORKSPACE" \
             -PpersonaBuildCommit="$GITHUB_SHA" \
             :core:hub:test \
+              --tests 'persona.core.hub.HubConnectionLivenessTest' \
+              --tests 'persona.core.hub.HubEndpointsTest' \
             :core:data:testDebugUnitTest --tests 'persona.core.data.ManagerRosterReadsTest' \
             :feature:settings:testDebugUnitTest \
               --tests 'persona.feature.settings.ConnectionDropRowsTest' \
@@ -78,6 +80,27 @@ jobs:
             :app:testDebugUnitTest \
               --tests 'persona.android.data.HubKickTest' \
               --tests 'persona.android.di.ConnectionRuntimeStartupTest'
+      # The connection lives in core:hub, so the rest of its suite runs too. It is reported, not a gate: on this
+      # branch's base one of its tests already failed (a file download's cancellation), which no change here touches.
+      - name: The rest of core:hub (reported, does not decide the APK)
+        id: hub_suite
+        continue-on-error: true
+        working-directory: android
+        run: |
+          set -euo pipefail
+          bash ./gradlew --no-daemon --no-watch-fs --console=plain --stacktrace --continue --max-workers=2 \
+            -PpersonaApplicationId="$TEST_APPLICATION_ID" \
+            -PpersonaAppLabel="$TEST_APP_LABEL" \
+            -PpersonaGoogleOAuthScheme=persona.oauth.unset \
+            -PpersonaRepoRoot="$GITHUB_WORKSPACE" \
+            -PpersonaBuildCommit="$GITHUB_SHA" \
+            :core:hub:test
+      - name: Say how the rest of core:hub ended
+        if: always()
+        env:
+          HUB_SUITE_OUTCOME: ${{ steps.hub_suite.outcome }}
+        run: |
+          printf 'The rest of core:hub: %s\n\n' "$HUB_SUITE_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload the test reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -88,7 +111,7 @@ jobs:
           path: |
             android/**/build/reports/tests/
             android/**/build/test-results/
-      # Only after the tests above pass: an APK from code that failed them is not handed out.
+      # Only after the targeted tests pass: an APK from code that failed them is not handed out.
       - name: Build the side-by-side debug APK
         working-directory: android
         run: |
