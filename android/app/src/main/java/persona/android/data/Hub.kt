@@ -51,7 +51,7 @@ class Hub(
 
     /** Cuts a retry wait short when the app comes to the front; a connection that is up is left alone (#3737). */
     fun kick() {
-        if (needsKick(connection.state.value)) connection.reconnect()
+        if (needsKick(connection.state.value, liveSocket = connection.currentHello.value != null)) connection.reconnect()
     }
 
     fun send(message: JsonObject): Boolean = connection.send(message)
@@ -62,7 +62,11 @@ class Hub(
  * Whether coming to the front should start the connection over. Updating is up too: the socket is open and the first
  * sync is running, so starting over would only throw that sync away and show Connecting again. The resident service
  * judges each group the same way (ResidentConnection, #5311).
+ *
+ * A socket the hub has greeted and that has not ended ([liveSocket]) is up as well, whatever the state says: a probe
+ * answered late on a slow link shows Connecting over a working socket, and starting over there would throw away a
+ * connection that is only slow. Coming to the front probes that socket instead, which ends it if it is dead.
  */
-internal fun needsKick(state: ConnectionState): Boolean =
-    state != ConnectionState.Online && state != ConnectionState.Updating &&
+internal fun needsKick(state: ConnectionState, liveSocket: Boolean = false): Boolean =
+    !liveSocket && state != ConnectionState.Online && state != ConnectionState.Updating &&
         state != ConnectionState.AppTooOld && state != ConnectionState.HubTooOld

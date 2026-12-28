@@ -106,6 +106,11 @@ class OkHttpHubConnection(
     private val access: (hubId: String) -> HubAccess? = { null },
     /** GroupRuntime defers the first dial until its data and reconciliation collectors are installed. */
     private val connectOnCreation: Boolean = true,
+    /**
+     * Whether the hub answers at an address right now, asked on a connection of its own when the live socket missed
+     * a probe ([answersLate]). Null is the pinned health check; tests replace it.
+     */
+    private val hubStillAnswers: (suspend (Endpoint) -> Boolean)? = null,
 ) : HubConnection, ConnectionDiagnosticsSource, AutoCloseable {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val lock = Any()
@@ -1021,6 +1026,8 @@ class OkHttpHubConnection(
             socketNumber = socketCount.incrementAndGet(),
             attemptNetwork = attemptNetwork,
             pendingPing = AtomicReference(null),
+            endpoint = selected.endpoint,
+            heardSincePing = AtomicReference(null),
         )
         resumed = false
         _heartbeat.value = Heartbeat(20, 15)
@@ -1522,6 +1529,7 @@ class OkHttpHubConnection(
 
     private fun receivedSocket(state: SocketRunState) {
         state.lastReceived.set(clockMillis())
+        state.heardSincePing.get()?.complete(Unit)
         state.activity.trySend(Unit)
         updateDiagnostics { it.copy(lastReceivedAt = Instant.now().toString()) }
     }
@@ -1595,6 +1603,8 @@ class OkHttpHubConnection(
             do {
                 val id = pingIds.incrementAndGet().toString()
                 val pong = CompletableDeferred<Unit>()
+                val heard = CompletableDeferred<Unit>()
+                state.heardSincePing.set(heard)
                 state.pendingPing.set(id to pong)
                 if (!ws.send(buildJsonObject { put("type", "ping"); put("id", id) }.toString())) {
                     state.messages.send(Signal.Failed(HubFailure(HubError.Transport)))
@@ -1605,7 +1615,7 @@ class OkHttpHubConnection(
                 val timely = withTimeoutOrNull(timeout) { pong.await(); true } == true && clockMillis() - start <= timeout
                 state.pendingPing.set(null)
                 state.messages.send(Signal.ProbeResult(timely))
-                if (!timely && reconnectOnTimeout) {
+                if (!timely && reconnectOnTimeout && !answersLate(state, heard)) {
                     heartbeatTimedOutSocket(state, ws)
                     return@launch
                 }
@@ -1613,6 +1623,34 @@ class OkHttpHubConnection(
                 delay((interval - (clockMillis() - start)).coerceAtLeast(0))
             } while (isActive)
         }
+    }
+
+    /**
+     * Whether a socket whose probe got no pong in time is slow rather than dead. The pong waits in line behind
+     * whatever the hub is still sending, and a message counts as received only once all of it is here, so on a slow
+     * link a live socket can miss the probe's window (5 s in front) while data is arriving the whole time. A missed
+     * window alone therefore ends nothing:
+     *
+     * 1. Any frame since the ping was sent is proof the socket is alive.
+     * 2. Otherwise the hub is asked on a fresh connection, which does not queue behind the socket's data. No answer
+     *    within [SLOW_LINK_CHECK_MILLIS] is a link that is down: reconnect.
+     * 3. A hub that answers is given the negotiated pong timeout once more (15 s by default, what the hub allows a
+     *    client for its own ping) for the pong or any frame. Silence through that as well is a dead socket.
+     *
+     * The longest a dead socket now survives a wake is the probe window + [SLOW_LINK_CHECK_MILLIS] + the pong timeout
+     * (30 s in front by default), still inside the 45 s silence limit that ends a socket whatever its probes say.
+     */
+    private suspend fun answersLate(state: SocketRunState, heard: CompletableDeferred<Unit>): Boolean {
+        if (heard.isCompleted) return true
+        val reachable = withTimeoutOrNull(SLOW_LINK_CHECK_MILLIS) {
+            try {
+                hubStillAnswers?.invoke(state.endpoint) ?: run { probe(state.endpoint, fresh = true); true }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { false }
+        } == true
+        if (heard.isCompleted) return true
+        if (!reachable) return false
+        return withTimeoutOrNull(_heartbeat.value.pongTimeout * 1000L) { heard.await(); true } == true
     }
 
     private fun remainingLifetimeSocket(state: SocketRunState, front: Boolean = foreground): Long {
@@ -1692,6 +1730,10 @@ class OkHttpHubConnection(
         val socketNumber: Long,
         val attemptNetwork: HubNetwork,
         val pendingPing: AtomicReference<Pair<String, CompletableDeferred<Unit>>?>,
+        /** The address this socket was opened on. */
+        val endpoint: Endpoint,
+        /** Completed by the first frame of any kind that arrives after the probe in flight was sent. */
+        val heardSincePing: AtomicReference<CompletableDeferred<Unit>?>,
     ) {
         var queuedDelivery = false
         /** Under [OkHttpHubConnection.lock]: a queued hello must not revive proof after an OkHttp failure callback. */
@@ -2058,6 +2100,11 @@ class OkHttpHubConnection(
         const val TUNNEL_PROBE_MILLIS = 10_000L
         /** How long an address has to answer while the socket goes through a tunnel. */
         const val DIRECT_PROBE_MILLIS = 3_000L
+        /**
+         * How long the hub has to answer on a fresh connection after the live socket missed a probe: the HTTP
+         * client's connect timeout, past which a new connection is given up on anyway.
+         */
+        const val SLOW_LINK_CHECK_MILLIS = 10_000L
         private val RecoveryKeepTargetStatuses = setOf(204, 401, 403, 404, 409)
         private val ConnectingOrOnlineStates = setOf(
             ConnectionState.Online, ConnectionState.Connecting, ConnectionState.Updating,

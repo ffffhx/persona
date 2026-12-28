@@ -6,6 +6,7 @@ import persona.core.contracts.api.ConnectionDropCause
 import persona.core.contracts.api.ConnectionState
 import java.net.InetAddress
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -217,6 +218,74 @@ class HubConnectionLivenessTest {
         }
     }
 
+    /** A pong queued behind what the hub is still sending is late, not lost: frames that keep arriving prove the socket. */
+    @Test fun aWakeProbeWithoutItsPongKeepsASocketThatIsStillReceiving() = runBlocking {
+        Fixture(appPing = true).use { fixture ->
+            val socket = fixture.start()
+            fixture.connection.onWake()
+            fixture.scheduler.runCurrent()
+            assertEquals("ping", (socket.sent.last()["type"]?.jsonPrimitive?.content).zhAny())
+            fixture.advance(3_000)
+            socket.receive("""{"type":"future_event"}""")
+            fixture.advance(2_000)
+            assertFalse(socket.cancelled)
+            // What arrived answered the question: the hub was not asked.
+            assertEquals(0, fixture.hubChecks)
+            // Up to just before the next probe of the loop goes out.
+            fixture.advance(14_000)
+            assertFalse(socket.cancelled)
+        }
+    }
+
+    @Test fun aWakeProbeWithoutItsPongWaitsOnceMoreWhenTheHubStillAnswers() = runBlocking {
+        Fixture(appPing = true).use { fixture ->
+            fixture.hubCheck = { true }
+            val socket = fixture.start()
+            fixture.connection.onWake()
+            fixture.scheduler.runCurrent()
+            val ping = socket.sent.last()
+            assertEquals("ping", (ping["type"]?.jsonPrimitive?.content).zhAny())
+            fixture.advance(5_000)
+            assertFalse(socket.cancelled)
+            assertEquals(1, fixture.hubChecks)
+            fixture.advance(14_999)
+            assertFalse(socket.cancelled)
+            socket.receive(buildJsonObject { put("type", "pong"); put("id", ping.getValue("id")) }.toString())
+            fixture.advance(1_000)
+            assertFalse(socket.cancelled)
+            assertTrue(fixture.connection.diagnostics.value.drops.isEmpty())
+        }
+    }
+
+    /** The hub answers elsewhere but this socket stays silent through the pong timeout as well: it is dead. */
+    @Test fun aWakeProbeWithoutItsPongReconnectsWhenOnlyTheSocketIsSilent() = runBlocking {
+        Fixture(appPing = true).use { fixture ->
+            fixture.hubCheck = { true }
+            val socket = fixture.start()
+            fixture.connection.onWake()
+            fixture.scheduler.runCurrent()
+            fixture.advance(5_000 + 14_999)
+            assertFalse(socket.cancelled)
+            fixture.advance(1)
+            assertTrue(socket.cancelled)
+            assertEquals(listOf(ConnectionDropCause.NoAnswer), fixture.connection.diagnostics.value.drops.map { it.cause })
+        }
+    }
+
+    /** A check that never comes back is a link that is down: it is given the connect timeout, no longer. */
+    @Test fun aWakeProbeWithoutItsPongReconnectsWhenTheHubCheckHangs() = runBlocking {
+        Fixture(appPing = true).use { fixture ->
+            fixture.hubCheck = { awaitCancellation() }
+            val socket = fixture.start()
+            fixture.connection.onWake()
+            fixture.scheduler.runCurrent()
+            fixture.advance(5_000 + OkHttpHubConnection.SLOW_LINK_CHECK_MILLIS - 1)
+            assertFalse(socket.cancelled)
+            fixture.advance(1)
+            assertTrue(socket.cancelled)
+        }
+    }
+
     @Test fun networkSwitchRenegotiatesConfiguredIntervalsAndJitterNeverRaisesThem() = runBlocking {
         val policy = HeartbeatPolicy(backgroundWifiSeconds = 180, backgroundCellularSeconds = 120,
             backgroundJitterFraction = 0.25)
@@ -337,6 +406,9 @@ class HubConnectionLivenessTest {
 
     private class Fixture(private val appPing: Boolean = false, policy: HeartbeatPolicy = HeartbeatPolicy()) : AutoCloseable {
         val scheduler = TestCoroutineScheduler()
+        /** What the hub says when asked on a connection of its own; by default it does not answer there either. */
+        var hubCheck: suspend () -> Boolean = { false }
+        var hubChecks = 0
         private val sockets = mutableListOf<FakeSocket>()
         private val server = MockWebServer().apply {
             dispatcher = object : Dispatcher() {
@@ -366,6 +438,7 @@ class HubConnectionLivenessTest {
                     return socket
                 }
             },
+            hubStillAnswers = { hubChecks++; hubCheck() },
         )
 
         suspend fun start() = awaitSocket(1)
