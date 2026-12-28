@@ -65,7 +65,8 @@ internal fun DiagnosticsScreen(services: SettingsServices, onBack: (() -> Unit)?
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs)) {
                     Text(stringResource(R.string.settings_hub_address), style = PersonaTheme.type.body, color = PersonaTheme.palette.ink)
                     SelectionContainer(Modifier.testTag("settings-hub-address-selection")) {
-                        Text(services.hubAddress ?: stringResource(R.string.settings_not_provided), Modifier.fillMaxWidth(),
+                        // No address in use is a connection that is down or still choosing, not a setting left empty.
+                        Text(services.hubAddress ?: stringResource(R.string.settings_endpoint_not_connected), Modifier.fillMaxWidth(),
                             style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink2)
                     }
                 }
@@ -91,7 +92,7 @@ internal fun DiagnosticsScreen(services: SettingsServices, onBack: (() -> Unit)?
             item { JSectionHeader(stringResource(R.string.settings_diag_candidates), count = data.candidates.size) }
             if (data.candidates.isEmpty()) item { JEmptyState(stringResource(R.string.settings_diag_waiting), stringResource(R.string.settings_diag_waiting_detail)) }
             data.candidates.forEach { candidate ->
-                diagnosticGroup(routeKind(candidate.kind, resources), listOf(
+                diagnosticGroup(routeKind(candidate.kind, resources, candidate.url), listOf(
                     resources.getString(R.string.settings_diag_address) to candidate.url,
                     resources.getString(R.string.settings_diag_last_probe) to candidate.result.resolve(resources).takeUnless { it.isBlank() },
                     resources.getString(R.string.settings_diag_probe_time) to candidate.probeMeasurement(resources),

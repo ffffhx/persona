@@ -38,6 +38,18 @@ fun endpointKind(url: String, policy: LocalAddressPolicy = LocalAddressPolicy())
     }
 }
 
+/**
+ * Whether [url]'s host is an IPv4 literal in 100.64.0.0/10, the shared address space (RFC 6598) that carriers and
+ * overlay networks such as Tailscale hand out. Such an address answers only from inside that network, so a page that
+ * names the kind of an address must not call it public. The kind itself stays `ipv4`: the order of candidates and
+ * what counts as a local address are unchanged.
+ */
+fun isSharedAddressSpace(url: String): Boolean {
+    val host = url.trim().toHttpUrlOrNull()?.host ?: return false
+    val bytes = (literalAddress(host) as? java.net.Inet4Address)?.address ?: return false
+    return (bytes[0].toInt() and 0xFF) == 100 && (bytes[1].toInt() and 0xC0) == 0x40
+}
+
 /** The address of an IP literal host (IPv6 with or without brackets, strict dotted-quad IPv4); null for names. */
 internal fun literalAddress(host: String): InetAddress? {
     val bare = host.removePrefix("[").removeSuffix("]")

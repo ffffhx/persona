@@ -157,6 +157,7 @@
     <string name="settings_route_name">Domain</string>
     <string name="settings_route_lan">LAN</string>
     <string name="settings_route_ipv4">Public IPv4</string>
+    <string name="settings_route_shared_ipv4">Private network IPv4</string>
     <string name="settings_route_unknown">Unknown type</string>
     <string name="settings_diag_address">Address</string>
     <string name="settings_diag_result">Result</string>

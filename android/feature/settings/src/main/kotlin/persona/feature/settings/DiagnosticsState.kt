@@ -68,6 +68,14 @@ internal fun ConnectionCandidate.probeMeasurement(resources: Resources): String 
 
 internal fun routeKind(kind: String, resources: Resources): String = routeKindRes(kind)?.let(resources::getString) ?: kind
 
+/**
+ * The kind as a page names it for one address: an `ipv4` literal in the shared address space (a carrier's or an
+ * overlay network's, such as Tailscale's) is reachable only inside that network, so it is not called public.
+ */
+internal fun routeKind(kind: String, resources: Resources, url: String): String =
+    if (kind == "ipv4" && persona.core.hub.isSharedAddressSpace(url)) resources.getString(R.string.settings_route_shared_ipv4)
+    else routeKind(kind, resources)
+
 @Composable internal fun routeKindText(kind: String): String = routeKindRes(kind)?.let { stringResource(it) } ?: kind
 
 /** The rows "Connection diagnostics" shows for the last pairing attempt: a label and its value; [stepLabel] names where it stopped. */

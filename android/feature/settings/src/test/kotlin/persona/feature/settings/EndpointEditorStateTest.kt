@@ -551,6 +551,9 @@ class EndpointTextTest {
         assertEquals("内网，手动添加", EndpointEntry(lan, "lan", EndpointSource.Manual).origin(res))
         assertEquals("公网 IPv6，来自 Hub", EndpointEntry(url, "ipv6", EndpointSource.Hub).origin(res))
         assertEquals("域名，配对时添加", EndpointEntry("https://hub.example.com:18662", "name", EndpointSource.Pairing).origin(res))
+        // An address a carrier or an overlay network hands out (100.64.0.0/10) is not a public one.
+        assertEquals("专用网络 IPv4，手动添加", EndpointEntry("https://100.100.20.30:18662", "ipv4", EndpointSource.Manual).origin(res))
+        assertEquals("公网 IPv4，手动添加", EndpointEntry("https://192.0.2.10:18662", "ipv4", EndpointSource.Manual).origin(res))
         assertEquals("公网 IPv4，来自 Hub", EndpointEntry("https://192.0.2.10:18662", "ipv4", EndpointSource.Hub).origin(res))
         assertEquals("未知类型，手动添加", EndpointEntry("https://hub.example.com:18662", "unknown", EndpointSource.Manual).origin(res))
     }

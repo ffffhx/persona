@@ -40,6 +40,21 @@ class HubEndpointsTest {
         assertEquals(EndpointCheck.Valid("http://[::1]:18660", "lan"), check("http://[::1]:18660"))
     }
 
+    /** 100.64.0.0/10 is handed out by carriers and overlay networks: it is not a public address. */
+    @Test fun sharedAddressSpaceIsTheTenBitsAfterOneHundredSixtyFour() {
+        assertTrue(isSharedAddressSpace("https://100.64.0.1:18662"))
+        assertTrue(isSharedAddressSpace("https://100.100.20.30:18662/"))
+        assertTrue(isSharedAddressSpace("http://100.127.255.254:18660"))
+        assertFalse(isSharedAddressSpace("https://100.63.255.255:18662"))
+        assertFalse(isSharedAddressSpace("https://100.128.0.1:18662"))
+        assertFalse(isSharedAddressSpace("https://192.0.2.10:18662"))
+        assertFalse(isSharedAddressSpace("https://hub.example.com:18662"))
+        assertFalse(isSharedAddressSpace("https://[2001:db8::1]:18662"))
+        assertFalse(isSharedAddressSpace("not an address"))
+        // The kind, which orders candidates, is unchanged.
+        assertEquals("ipv4", endpointKind("https://100.100.20.30:18662"))
+    }
+
     @Test fun refusesAddressesThatCannotBeACandidate() {
         assertEquals("请输入地址", (message("  ")).zhAny())
         assertEquals("地址里不能有空格", (message("hub.example.com :18662")).zhAny())

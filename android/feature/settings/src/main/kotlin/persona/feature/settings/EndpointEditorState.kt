@@ -357,7 +357,7 @@ internal val EndpointSource.label: Int get() = when (this) {
 
 /** "LAN, added by hand": what kind of address it is and where it came from. */
 internal fun EndpointEntry.origin(resources: Resources): String =
-    resources.getString(R.string.settings_endpoint_origin, routeKind(kind, resources), resources.getString(source.label))
+    resources.getString(R.string.settings_endpoint_origin, routeKind(kind, resources, url), resources.getString(source.label))
 
 internal enum class EndpointTag(@StringRes val label: Int, val status: Status?) {
     Active(R.string.settings_endpoint_tag_active, Status.Unread),
