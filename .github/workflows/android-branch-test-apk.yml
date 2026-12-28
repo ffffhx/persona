@@ -59,10 +59,14 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-robolectric-v1-
       # By name, the suites the branch added or changed. These decide whether an APK is built.
+      # Up to three attempts: the Robolectric runtime is downloaded from a public repository when no cache holds it,
+      # and one run lost every Robolectric suite to that download failing. A test that really fails fails each time;
+      # tasks that passed are up to date and are not run again.
       - name: Targeted unit tests
         working-directory: android
         run: |
           set -euo pipefail
+          targeted() {
           bash ./gradlew --no-daemon --no-watch-fs --console=plain --stacktrace --continue --max-workers=2 \
             -PpersonaApplicationId="$TEST_APPLICATION_ID" \
             -PpersonaAppLabel="$TEST_APP_LABEL" \
@@ -80,6 +84,13 @@ jobs:
             :app:testDebugUnitTest \
               --tests 'persona.android.data.HubKickTest' \
               --tests 'persona.android.di.ConnectionRuntimeStartupTest'
+          }
+          for attempt in 1 2 3; do
+            if targeted; then exit 0; fi
+            printf 'Targeted unit tests: attempt %s failed\n' "$attempt"
+            [ "$attempt" = 3 ] || sleep 45
+          done
+          exit 1
       # The connection lives in core:hub, so the rest of its suite runs too. It is reported, not a gate: on this
       # branch's base one of its tests already failed (a file download's cancellation), which no change here touches.
       - name: The rest of core:hub (reported, does not decide the APK)
