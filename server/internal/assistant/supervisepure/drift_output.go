@@ -4,41 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-
-	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 )
-
-// SanitizeDriftOutput hardens model-generated advisory text against prompt/markup injection
-// before inserting it into the Leader's supervision prompt: strips terminal escapes, control
-// and BiDi runes, plus angle brackets (<, >), pipe separators (|), and backticks (`).
-func SanitizeDriftOutput(raw string, maxRunes int) string {
-	base := outboundtext.SingleLine(raw, 0)
-	if base == "" {
-		return ""
-	}
-	var b strings.Builder
-	b.Grow(len(base))
-	for _, r := range base {
-		switch r {
-		case '<', '>', '|', '`':
-			b.WriteByte(' ')
-		default:
-			b.WriteRune(r)
-		}
-	}
-	clean := strings.Join(strings.Fields(b.String()), " ")
-	if maxRunes <= 0 || clean == "" {
-		return clean
-	}
-	runes := []rune(clean)
-	if len(runes) <= maxRunes {
-		return clean
-	}
-	if maxRunes == 1 {
-		return "…"
-	}
-	return string(runes[:maxRunes-1]) + "…"
-}
 
 // UnwrapSingleCodeFence removes at most one complete outer ```json ... ``` or ``` ... ```
 // markdown fence from an already whitespace-trimmed string. Rejects preamble/trailing junk,

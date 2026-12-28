@@ -1039,11 +1039,11 @@ func parseDriftCheckVerdict(raw string) (driftCheckVerdict, error) {
 	}
 	v := driftCheckVerdict{
 		GoalDrift:   goal,
-		GoalNote:    supervisepure.SanitizeDriftOutput(parsed.GoalNote, driftOutputNoteMaxRunes),
+		GoalNote:    outboundtext.MarkupFreeLine(parsed.GoalNote, driftOutputNoteMaxRunes),
 		FailureLoop: *parsed.FailureLoop,
-		LoopNote:    supervisepure.SanitizeDriftOutput(parsed.LoopNote, driftOutputNoteMaxRunes),
+		LoopNote:    outboundtext.MarkupFreeLine(parsed.LoopNote, driftOutputNoteMaxRunes),
 		Action:      action,
-		Guidance:    supervisepure.SanitizeDriftOutput(parsed.Guidance, driftOutputGuidanceMaxRunes),
+		Guidance:    outboundtext.MarkupFreeLine(parsed.Guidance, driftOutputGuidanceMaxRunes),
 	}
 	if !v.FailureLoop {
 		v.LoopNote = ""
@@ -1078,9 +1078,9 @@ func formatDriftAdvisory(v driftCheckVerdict) string {
 	if !validDriftAction(v.Action) || !validDriftGoal(v.GoalDrift) || v.Action == driftActionContinue {
 		return ""
 	}
-	goalNote := supervisepure.SanitizeDriftOutput(v.GoalNote, driftOutputNoteMaxRunes)
-	loopNote := supervisepure.SanitizeDriftOutput(v.LoopNote, driftOutputNoteMaxRunes)
-	guidance := supervisepure.SanitizeDriftOutput(v.Guidance, driftOutputGuidanceMaxRunes)
+	goalNote := outboundtext.MarkupFreeLine(v.GoalNote, driftOutputNoteMaxRunes)
+	loopNote := outboundtext.MarkupFreeLine(v.LoopNote, driftOutputNoteMaxRunes)
+	guidance := outboundtext.MarkupFreeLine(v.Guidance, driftOutputGuidanceMaxRunes)
 	if guidance == "" {
 		return ""
 	}
