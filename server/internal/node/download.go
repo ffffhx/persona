@@ -1,6 +1,7 @@
 package node
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -21,6 +22,11 @@ func (n *Node) readFileChunk(p proto.FileChunkRequest) (*proto.FileChunk, error)
 		return nil, fmt.Errorf("invalid file chunk range")
 	}
 	path, f, st, err := n.openRegular(p.Path, p.Cwd)
+	if err != nil && errors.Is(err, errOffLimits) {
+		if upPath, upFile, upSt, upErr := n.openAgyProfileUserUpload(p.Path, p.Cwd); upErr == nil {
+			path, f, st, err = upPath, upFile, upSt, nil
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

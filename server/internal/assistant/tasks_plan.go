@@ -401,7 +401,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 			}
 		}
 		if len(t.Attachments)+len(t.Mentioned) > 0 {
-			t.AttachFrom = machine
+			t.AttachFrom = s.fileTransferCallerMachine(ctx, machine, sessionID, true)
 		}
 		if t.Machine == "" {
 			if s.autoTaskUsesAssistantWorkspace(ctx, t) {

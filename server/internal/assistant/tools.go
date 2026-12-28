@@ -1042,7 +1042,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		params["client_msg_id"] = inputID
 		var handed handedAttachments
 		if mentioned := s.mentionedAttachments(ctx, machine, self, a.Text, atts); len(atts)+len(mentioned) > 0 {
-			handed = s.handAttachments(ctx, machine, am.ID, atts, mentioned)
+			handed = s.handAttachments(ctx, s.fileTransferCallerMachine(ctx, machine, self, true), am.ID, atts, mentioned)
 			params["text"] = withAttachments(text, handed)
 		}
 		sending, _ := params["text"].(string)
@@ -1549,7 +1549,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		}
 		// The user's attachments, after any detour: to the machine the agent starts on (#2437).
 		if mentioned := s.mentionedAttachments(ctx, machine, self, a.Prompt, atts); len(atts)+len(mentioned) > 0 {
-			handed := s.handAttachments(sctx, machine, am.ID, atts, mentioned)
+			handed := s.handAttachments(sctx, s.fileTransferCallerMachine(ctx, machine, self, true), am.ID, atts, mentioned)
 			params["prompt"] = withAttachments(params["prompt"].(string), handed)
 			note += handed.said()
 		}

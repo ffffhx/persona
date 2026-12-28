@@ -269,3 +269,96 @@ func TestMissingAttachmentDetailFollowsUserLanguage(t *testing.T) {
 		})
 	}
 }
+
+func TestTaskPlanHandsCurrentAgyUploadedMediaAndBlocksUnsafePaths(t *testing.T) {
+	const (
+		convID      = "087ee061-9ad1-4d55-a66e-b2398f87e228"
+		otherConvID = "11111111-2222-3333-4444-555555555555"
+		selfID      = "agy-" + convID
+		managedImg  = "/home/me/.persona/agy-profiles/ultra/home/.gemini/antigravity-cli/brain/" + convID + "/.user_uploaded/uploaded_media_1798444728240.jpg"
+		symlinkImg  = "/home/me/.gemini/antigravity-cli/brain/" + convID + "/.user_uploaded/evil_link.jpg"
+		dirEntry    = "/home/me/.gemini/antigravity-cli/brain/" + convID + "/.user_uploaded/subdir"
+		otherImg    = "/home/me/.gemini/antigravity-cli/brain/" + otherConvID + "/.user_uploaded/other.jpg"
+	)
+
+	s, f := newTaskService(t)
+	ctx := context.Background()
+	f.sessions["server"] = nil
+	ff := newFakeFiles(f, map[string][]byte{managedImg: []byte("\xff\xd8\xffjpeg-bytes")})
+	f.answerNode("fs.stat", func(_ string, raw json.RawMessage) (any, error) {
+		var req struct {
+			Paths  []string `json:"paths"`
+			Detail bool     `json:"detail"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		stats := make([]map[string]any, len(req.Paths))
+		for i, p := range req.Paths {
+			switch p {
+			case managedImg:
+				stats[i] = map[string]any{"path": p, "kind": "file", "symlink": false}
+			case symlinkImg:
+				stats[i] = map[string]any{"path": p, "kind": "link", "symlink": true}
+			case dirEntry:
+				stats[i] = map[string]any{"path": p, "kind": "dir", "symlink": false}
+			default:
+				stats[i] = map[string]any{"path": p, "kind": "dir", "symlink": false}
+			}
+		}
+		return map[string]any{"stats": stats}, nil
+	})
+
+	for _, blocked := range []string{
+		otherImg,
+		symlinkImg,
+		dirEntry,
+		"/home/me/.ssh/id_ed25519",
+		"/home/me/.env",
+		"/home/me/.persona/hub.json",
+		"/home/me/.persona/agy-profiles/ultra/home/.gemini/antigravity-cli/antigravity-oauth-token",
+		"/tmp/unmentioned.jpg",
+	} {
+		raw, _ := json.Marshal(map[string]any{"tasks": []map[string]any{{
+			"title": "看图", "prompt": "检查截图", "role": "worker", "machine": "box", "cwd": "/code/app",
+			"readonly": true, "why": "-", "attachments": []string{blocked},
+		}}})
+		if _, err := s.toolTaskPlanFrom(ctx, "server", selfID, raw); err == nil || !strings.Contains(err.Error(), "not one the user gave you") {
+			t.Fatalf("expected task_plan to reject %q, got %v", blocked, err)
+		}
+	}
+
+	good, _ := json.Marshal(map[string]any{"tasks": []map[string]any{{
+		"title": "看图", "prompt": "分析这张上传截图", "role": "worker", "machine": "box", "cwd": "/code/app",
+		"readonly": true, "why": "-", "attachments": []string{managedImg},
+	}}})
+	if _, err := s.toolTaskPlanFrom(ctx, "server", selfID, good); err != nil {
+		t.Fatalf("expected task_plan to allow current AGY uploaded media: %v", err)
+	}
+	waitFor(t, "the agent to start", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return len(f.starts) == 1 })
+	f.mu.Lock()
+	prompt, _ := f.starts[0]["prompt"].(string)
+	f.mu.Unlock()
+	if !strings.Contains(prompt, "ab12-uploaded_media_1798444728240.jpg") || len(ff.uploads) != 1 || ff.uploads[0]["machine"] != "box" {
+		t.Fatalf("prompt=%q uploads=%+v", prompt, ff.uploads)
+	}
+
+	// Verify agent_start and agent_send share the exact same allow/block boundary for AGY uploaded media.
+	f.setSessions("box", proto.Session{SessionID: "s1abcdef", MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusIdle})
+	for _, blocked := range []string{otherImg, symlinkImg, dirEntry, "/home/me/.ssh/id_ed25519", "/home/me/.env", "/home/me/.persona/hub.json"} {
+		sendArgs, _ := json.Marshal(map[string]any{"machine": "box", "session_id": "s1abcdef", "text": "check", "attachments": []string{blocked}})
+		if _, err := s.runTool(ctx, "server", selfID, "agent_send", sendArgs); err == nil || !strings.Contains(err.Error(), "not one the user gave you") {
+			t.Fatalf("agent_send unexpectedly allowed %q: %v", blocked, err)
+		}
+		startArgs, _ := json.Marshal(map[string]any{"machine": "box", "cwd": "/code/app", "prompt": "check", "why": "-", "attachments": []string{blocked}})
+		if _, err := s.runTool(ctx, "server", selfID, "agent_start", startArgs); err == nil || !strings.Contains(err.Error(), "not one the user gave you") {
+			t.Fatalf("agent_start unexpectedly allowed %q: %v", blocked, err)
+		}
+	}
+	sendGood, _ := json.Marshal(map[string]any{"machine": "box", "session_id": "s1abcdef", "text": "看看截图", "attachments": []string{managedImg}})
+	if _, err := s.runTool(ctx, "server", selfID, "agent_send", sendGood); err != nil {
+		t.Fatalf("agent_send rejected current AGY uploaded media: %v", err)
+	}
+	startGood, _ := json.Marshal(map[string]any{"machine": "box", "cwd": "/code/app", "prompt": "看看截图", "why": "-", "readonly": true, "attachments": []string{managedImg}})
+	if _, err := s.runTool(ctx, "server", selfID, "agent_start", startGood); err != nil {
+		t.Fatalf("agent_start rejected current AGY uploaded media: %v", err)
+	}
+}

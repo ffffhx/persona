@@ -191,3 +191,130 @@ func TestAttachmentRulesHomeAndSavedValidation(t *testing.T) {
 		t.Error("saved() accepted bare directory path")
 	}
 }
+
+func TestAgyUploadedMediaPathRules(t *testing.T) {
+	const (
+		convID      = "087ee061-9ad1-4d55-a66e-b2398f87e228"
+		otherConvID = "11111111-2222-3333-4444-555555555555"
+	)
+	alwaysVerified := func(string, string, string, string) bool { return true }
+
+	cases := []struct {
+		name     string
+		self     string
+		physSelf string
+		home     string
+		dataDir  string
+		allowed  []string
+		blocked  []string
+	}{
+		{
+			name:    "standard and managed-profile agy cli",
+			self:    "agy-" + convID,
+			home:    "/Users/alice",
+			dataDir: "/Users/alice/.persona",
+			allowed: []string{
+				"/Users/alice/.gemini/antigravity-cli/brain/" + convID + "/.user_uploaded/uploaded_media_1798444728240.jpg",
+				"~/.gemini/antigravity-cli/brain/" + convID + "/.user_uploaded/uploaded_media_1798444728240.jpg",
+				"/Users/alice/.persona/agy-profiles/ultra/home/.gemini/antigravity-cli/brain/" + convID + "/.user_uploaded/uploaded_media_1798444728240.jpg",
+				"/home/otheruser/.persona/agy-profiles/work_1/home/.gemini/antigravity-cli/brain/" + convID + "/.user_uploaded/screenshot.png",
+				"/custom/isolated/antigravity-cli/brain/" + convID + "/.user_uploaded/doc.pdf",
+			},
+			blocked: []string{
+				// Cross-conversation uploaded media.
+				"/Users/alice/.gemini/antigravity-cli/brain/" + otherConvID + "/.user_uploaded/uploaded_media_1.jpg",
+				"/Users/alice/.persona/agy-profiles/ultra/home/.gemini/antigravity-cli/brain/" + otherConvID + "/.user_uploaded/uploaded_media_1.jpg",
+				// Non-.user_uploaded files inside this conversation's own brain directory.
+				"/Users/alice/.gemini/antigravity-cli/brain/" + convID + "/.persona-session.json",
+				"/Users/alice/.gemini/antigravity-cli/brain/" + convID + "/.system_generated/logs/transcript.jsonl",
+				"/Users/alice/.persona/agy-profiles/ultra/home/.gemini/antigravity-cli/brain/" + convID + "/notes.md",
+				// Nested subpaths, bare directories, and traversal.
+				"/Users/alice/.gemini/antigravity-cli/brain/" + convID + "/.user_uploaded/nested/a.jpg",
+				"/Users/alice/.gemini/antigravity-cli/brain/" + convID + "/.user_uploaded/",
+				"/Users/alice/.gemini/antigravity-cli/brain/" + convID + "/.user_uploaded",
+				"/Users/alice/.gemini/antigravity-cli/brain/" + convID + "/.user_uploaded/../.persona-session.json",
+				// Arbitrary unmentioned local files and non-AGY brain paths.
+				"/etc/passwd",
+				"/tmp/secret.txt",
+				"/tmp/evil/brain/" + convID + "/.user_uploaded/a.jpg",
+				// Credential directories and files (.ssh, .env, ~/.persona credentials).
+				"/Users/alice/.ssh/id_rsa",
+				"/Users/alice/.ssh/.gemini/antigravity-cli/brain/" + convID + "/.user_uploaded/a.jpg",
+				"/Users/alice/.aws/.gemini/antigravity-cli/brain/" + convID + "/.user_uploaded/a.jpg",
+				"/Users/alice/.env",
+				"/Users/alice/.gemini/antigravity-cli/brain/" + convID + "/.user_uploaded/.env",
+				"/Users/alice/.gemini/antigravity-cli/brain/" + convID + "/.user_uploaded/.env.local",
+				"/Users/alice/.gemini/antigravity-cli/brain/" + convID + "/.user_uploaded/hub.json",
+				"/Users/alice/.gemini/antigravity-cli/brain/" + convID + "/.user_uploaded/secret.key",
+				"/Users/alice/.gemini/antigravity-cli/brain/" + convID + "/.user_uploaded/id_ed25519",
+				"/Users/alice/.gemini/antigravity-cli/brain/" + convID + "/.user_uploaded/antigravity-oauth-token",
+				"/Users/alice/.gemini/antigravity-cli/brain/" + convID + "/.user_uploaded/settings.json",
+				"/Users/alice/.persona/hub.json",
+				"/Users/alice/.persona/tls/.gemini/antigravity-cli/brain/" + convID + "/.user_uploaded/a.jpg",
+				"/Users/alice/.persona/agy-usage/abc/antigravity-cli/brain/" + convID + "/.user_uploaded/a.jpg",
+				"/Users/alice/.persona/agy-profiles/ultra/home/.gemini/antigravity-cli/antigravity-oauth-token",
+				"/Users/alice/.persona/agy-profiles/ultra/home/.gemini/antigravity-cli/settings.json",
+				"/Users/alice/.persona/agy-profiles/ultra/profiles.json",
+			},
+		},
+		{
+			name: "desktop and custom runtime prefixes plus windows paths",
+			self: "desktop-agy-" + convID,
+			home: `C:\Users\bob`,
+			allowed: []string{
+				`C:\Users\bob\.gemini\antigravity\brain\` + convID + `\.user_uploaded\uploaded_media_2.jpg`,
+				`C:\Users\bob\.persona\agy-profiles\pro\home\.gemini\antigravity-cli\brain\` + convID + `\.user_uploaded\shot.png`,
+			},
+			blocked: []string{
+				`C:\Users\bob\.gemini\antigravity\brain\` + otherConvID + `\.user_uploaded\uploaded_media_2.jpg`,
+				`C:\Users\bob\.ssh\.gemini\antigravity\brain\` + convID + `\.user_uploaded\shot.png`,
+			},
+		},
+		{
+			name:     "logical conversation backed by physical custom agy runtime",
+			self:     "logical-main",
+			physSelf: "agy-remote-" + convID,
+			home:     "/home/bob",
+			dataDir:  "/home/bob/.persona",
+			allowed: []string{
+				"/home/bob/.gemini/antigravity-cli-remote/brain/" + convID + "/.user_uploaded/capture.webp",
+			},
+			blocked: []string{
+				"/home/bob/.gemini/antigravity-cli-remote/brain/" + otherConvID + "/.user_uploaded/capture.webp",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := attachmentRules{
+				home:            tc.home,
+				dataDir:         tc.dataDir,
+				self:            tc.self,
+				physSelf:        tc.physSelf,
+				said:            func() string { return "" },
+				verifyAgyUpload: alwaysVerified,
+			}
+			for _, p := range tc.allowed {
+				if !r.given(p) {
+					t.Errorf("expected allowed AGY upload path %q to pass", p)
+				}
+			}
+			for _, p := range tc.blocked {
+				if r.given(p) {
+					t.Errorf("expected unsafe/disallowed path %q to be rejected", p)
+				}
+			}
+		})
+	}
+
+	// Fail-closed when no stat verifier is wired.
+	unverified := attachmentRules{
+		home: "/Users/alice",
+		self: "agy-" + convID,
+		said: func() string { return "" },
+	}
+	if unverified.given("/Users/alice/.gemini/antigravity-cli/brain/" + convID + "/.user_uploaded/uploaded_media_1.jpg") {
+		t.Fatal("expected AGY upload without verifier to fail closed")
+	}
+}

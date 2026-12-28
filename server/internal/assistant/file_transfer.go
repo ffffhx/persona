@@ -76,6 +76,20 @@ func (h attachmentsHost) Machine(id string) (home, dataDir string, ok bool) {
 	m, ok := h.s.fleetMachine(id)
 	return m.Home, m.DataDir, ok
 }
+func (h attachmentsHost) PhysicalCaller(ctx context.Context, from, self string) (string, string) {
+	if caller, ok := ctx.Value(logicalhistory.LogicalAuthenticatedKey{}).(logicalhistory.LogicalAuthenticated); ok &&
+		caller.Machine == from && caller.Session == self && caller.Current() {
+		pm, ps := from, self
+		if caller.PhysicalMachine != "" {
+			pm = caller.PhysicalMachine
+		}
+		if caller.PhysicalSession != "" {
+			ps = caller.PhysicalSession
+		}
+		return pm, ps
+	}
+	return from, self
+}
 func (h attachmentsHost) SameMachine(a string, b string) bool { return h.s.sameMachine(a, b) }
 func (h attachmentsHost) UploadBytesInto(ctx context.Context, machine string, name string, data []byte, dest string) (string, error) {
 	return h.s.uploadBytesInto(ctx, machine, name, data, dest)

@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/filetransfer"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -103,20 +104,34 @@ func Clean(in []string) ([]string, error) {
 
 // attachmentRules says which paths on the assistant's computer are the user's attachments in conversation self: under
 // the node's uploads directory (pictures it saved), in the directory where Claude Code saved this conversation's
-// pictures (…/<self>/images/), or a path one of the user's messages carries (a file sent with the app's Files lands in
-// the temp directory and its path goes in the message).
+// pictures (…/<self>/images/), in the directory where Antigravity saved this conversation's uploaded media
+// (…/brain/<conv-id>/.user_uploaded/<file>, verified non-symlink regular file), or a path one of the user's messages
+// carries (a file sent with the app's Files lands in the temp directory and its path goes in the message).
 type attachmentRules struct {
-	home, uploads, self string
-	said                func() string
+	home, dataDir, uploads, self, physSelf string
+	said                                   func() string
+	verifyAgyUpload                        func(clean, brainDir, convDir, uploadDir string) bool
 }
 
 func (c *Component) attachmentRules(ctx context.Context, from, self string) attachmentRules {
-	r := attachmentRules{self: self}
-	if home, dataDir, ok := c.host.Machine(from); ok && home != "" {
+	physMachine, physSelf := c.host.PhysicalCaller(ctx, from, self)
+	if physMachine == "" {
+		physMachine = from
+	}
+	if physSelf == "" {
+		physSelf = self
+	}
+	r := attachmentRules{self: self, physSelf: physSelf}
+	home, dataDir, ok := c.host.Machine(physMachine)
+	if (!ok || home == "") && physMachine != from {
+		home, dataDir, ok = c.host.Machine(from)
+	}
+	if ok && home != "" {
 		r.home = home
 		if dataDir == "" {
 			dataDir = proto.NodeJoin(home, ".persona")
 		}
+		r.dataDir = dataDir
 		r.uploads = attachmentPathSlashes(proto.NodeJoin(dataDir, "uploads")) + "/"
 	}
 	var text *string
@@ -126,6 +141,15 @@ func (c *Component) attachmentRules(ctx context.Context, from, self string) atta
 			text = &t
 		}
 		return *text
+	}
+	verified := map[string]bool{}
+	r.verifyAgyUpload = func(clean, brainDir, convDir, uploadDir string) bool {
+		if res, cached := verified[clean]; cached {
+			return res
+		}
+		ok := c.verifyAgyUploadFile(ctx, physMachine, clean, brainDir, convDir, uploadDir)
+		verified[clean] = ok
+		return ok
 	}
 	return r
 }
@@ -204,20 +228,287 @@ func saidContainsPath(said, candidate string) bool {
 	return false
 }
 
-// saved: p is a file where Persona or Claude Code keeps the user's pictures.
+func isAttachmentUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if c != '-' {
+				return false
+			}
+			continue
+		}
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidAgyRuntimePrefix(s string) bool {
+	if s == "" || s == "." || s == ".." {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '_' || c == '.') {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidAgyProfileIDSegment(s string) bool {
+	if len(s) == 0 || len(s) > 64 || s == "." || s == ".." {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isAlnum := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z')
+		if i == 0 && !isAlnum {
+			return false
+		}
+		if !isAlnum && c != '-' && c != '_' && c != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+// agyConversationID extracts the lowercase 36-char conversation UUID from an Antigravity session ID
+// (<uuid>, agy-<uuid>, desktop-agy-<uuid>, or agy-<runtime>-<uuid>).
+func agyConversationID(sid string) (string, bool) {
+	if sid == "" || strings.ContainsAny(sid, "/\\") {
+		return "", false
+	}
+	if isAttachmentUUID(sid) {
+		return strings.ToLower(sid), true
+	}
+	if rest, ok := strings.CutPrefix(sid, "desktop-agy-"); ok && isAttachmentUUID(rest) {
+		return strings.ToLower(rest), true
+	}
+	if rest, ok := strings.CutPrefix(sid, "agy-"); ok {
+		if isAttachmentUUID(rest) {
+			return strings.ToLower(rest), true
+		}
+		if len(rest) > 37 && rest[len(rest)-37] == '-' && isAttachmentUUID(rest[len(rest)-36:]) &&
+			isValidAgyRuntimePrefix(rest[:len(rest)-37]) {
+			return strings.ToLower(rest[len(rest)-36:]), true
+		}
+	}
+	return "", false
+}
+
+func isBlockedAgyUploadFilename(name string) bool {
+	lower := strings.ToLower(name)
+	if lower == "" || lower == "." || lower == ".." {
+		return true
+	}
+	if lower == ".env" || strings.HasPrefix(lower, ".env.") || strings.HasPrefix(lower, "antigravity-oauth-token") {
+		return true
+	}
+	if identity.DataSecretName(lower) {
+		return true
+	}
+	switch lower {
+	case "settings.json", "settings.local.json", "auth.json", ".credentials.json", "profiles.json", "installation_id",
+		"id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "authorized_keys", "known_hosts",
+		".netrc", ".git-credentials", ".npmrc", ".pypirc", ".pgpass":
+		return true
+	}
+	return false
+}
+
+func isAgyDirName(name string) bool {
+	switch name {
+	case "antigravity-cli", "antigravity-cli-remote", "antigravity", "antigravity-ide":
+		return true
+	}
+	return false
+}
+
+func validManagedAgyProfileAppDataRel(rel string) bool {
+	parts := strings.Split(rel, "/")
+	return len(parts) == 5 &&
+		parts[0] == "agy-profiles" &&
+		isValidAgyProfileIDSegment(parts[1]) &&
+		parts[2] == "home" &&
+		parts[3] == ".gemini" &&
+		isAgyDirName(parts[4])
+}
+
+func validAgyAppDataDir(appDataLower, dataDir string) bool {
+	appDataLower = strings.TrimSuffix(appDataLower, "/")
+	if appDataLower == "" {
+		return false
+	}
+	for _, sysPrefix := range []string{"/etc", "/proc", "/sys", "/dev"} {
+		if appDataLower == sysPrefix || strings.HasPrefix(appDataLower, sysPrefix+"/") {
+			return false
+		}
+	}
+	for _, secretSub := range []string{"/library/keychains", "/.local/share/keyrings", "/.config/gcloud", "/.config/gh"} {
+		if strings.Contains(appDataLower, secretSub) {
+			return false
+		}
+	}
+	segs := strings.Split(appDataLower, "/")
+	for _, seg := range segs {
+		switch seg {
+		case ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".password-store", ".git":
+			return false
+		}
+	}
+	hasSuffix := false
+	for _, suffix := range []string{
+		"/.gemini/antigravity-cli",
+		"/.gemini/antigravity-cli-remote",
+		"/.gemini/antigravity",
+		"/.gemini/antigravity-ide",
+		"/antigravity-cli",
+		"/antigravity-cli-remote",
+	} {
+		if strings.HasSuffix(appDataLower, suffix) {
+			hasSuffix = true
+			break
+		}
+	}
+	if !hasSuffix {
+		return false
+	}
+	for i, seg := range segs {
+		if seg == ".persona" {
+			if !validManagedAgyProfileAppDataRel(strings.Join(segs[i+1:], "/")) {
+				return false
+			}
+		}
+	}
+	if dataDir != "" {
+		dd := strings.TrimSuffix(strings.ToLower(attachmentPathSlashes(proto.NodeClean(dataDir))), "/")
+		if dd != "" && (appDataLower == dd || strings.HasPrefix(appDataLower, dd+"/")) {
+			rel := strings.TrimPrefix(appDataLower, dd+"/")
+			if !validManagedAgyProfileAppDataRel(rel) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (r attachmentRules) sessionIDs() []string {
+	var out []string
+	for _, sid := range []string{r.self, r.physSelf} {
+		if sid != "" && !slices.Contains(out, sid) {
+			out = append(out, sid)
+		}
+	}
+	return out
+}
+
+func (r attachmentRules) agyConvIDs() []string {
+	var out []string
+	for _, sid := range r.sessionIDs() {
+		if id, ok := agyConversationID(sid); ok && !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func (r attachmentRules) matchAgyUploadPath(clean string) (brainDir, convDir, uploadDir string, ok bool) {
+	if hasUnsafeAttachmentPath(clean) {
+		return "", "", "", false
+	}
+	slashed := attachmentPathSlashes(clean)
+	lower := strings.ToLower(slashed)
+	for _, convID := range r.agyConvIDs() {
+		marker := "/brain/" + convID + "/.user_uploaded/"
+		idx := strings.LastIndex(lower, marker)
+		if idx <= 0 {
+			continue
+		}
+		appData := slashed[:idx]
+		appDataLower := lower[:idx]
+		rest := slashed[idx+len(marker):]
+		if rest == "" || strings.Contains(rest, "/") || isBlockedAgyUploadFilename(rest) {
+			continue
+		}
+		if !validAgyAppDataDir(appDataLower, r.dataDir) {
+			continue
+		}
+		brainDir = appData + "/brain"
+		convDir = brainDir + "/" + slashed[idx+len("/brain/"):idx+len("/brain/")+len(convID)]
+		uploadDir = convDir + "/.user_uploaded"
+		if proto.WindowsPath(clean) {
+			brainDir = strings.ReplaceAll(brainDir, "/", `\`)
+			convDir = strings.ReplaceAll(convDir, "/", `\`)
+			uploadDir = strings.ReplaceAll(uploadDir, "/", `\`)
+		}
+		return brainDir, convDir, uploadDir, true
+	}
+	return "", "", "", false
+}
+
+// verifyAgyUploadFile verifies on physMachine via fs.stat(detail=true) that clean is a real non-symlink regular file
+// and that none of its .user_uploaded/, <conv-id>/, or brain/ directories is a symlink.
+func (c *Component) verifyAgyUploadFile(ctx context.Context, physMachine, clean, brainDir, convDir, uploadDir string) bool {
+	if physMachine == "" {
+		return false
+	}
+	var res struct {
+		Stats []struct {
+			Path       string `json:"path"`
+			Kind       string `json:"kind"`
+			Symlink    bool   `json:"symlink"`
+			LinkTarget string `json:"link_target"`
+			LinkReal   string `json:"link_real"`
+			LinkBroken bool   `json:"link_broken"`
+		} `json:"stats"`
+	}
+	err := c.host.Call(ctx, physMachine, "fs.stat", map[string]any{
+		"paths":  []string{clean, uploadDir, convDir, brainDir},
+		"detail": true,
+	}, &res)
+	if err != nil {
+		c.host.Logf("attachments: stat %s on %s: %v", clean, physMachine, err)
+		return false
+	}
+	if len(res.Stats) != 4 {
+		return false
+	}
+	file := res.Stats[0]
+	if file.Kind != "file" || file.Symlink || file.LinkBroken || file.LinkTarget != "" || file.LinkReal != "" {
+		return false
+	}
+	for _, parent := range res.Stats[1:] {
+		if parent.Kind != "dir" || parent.Symlink || parent.LinkBroken || parent.LinkTarget != "" || parent.LinkReal != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// saved: p is a file where Persona, Claude Code, or Antigravity keeps the user's pictures/files for this conversation.
 func (r attachmentRules) saved(clean string) bool {
 	if hasUnsafeAttachmentPath(clean) {
 		return false
 	}
-	clean = attachmentPathSlashes(clean)
-	if r.uploads != "" && strings.HasPrefix(clean, r.uploads) && len(clean) > len(r.uploads) {
+	slashed := attachmentPathSlashes(clean)
+	if r.uploads != "" && strings.HasPrefix(slashed, r.uploads) && len(slashed) > len(r.uploads) {
 		return true
 	}
-	if r.self != "" && !strings.ContainsAny(r.self, "/\\") && r.self != "." && r.self != ".." {
-		marker := "/" + r.self + "/images/"
-		if idx := strings.Index(clean, marker); idx >= 0 && len(clean) > idx+len(marker) {
-			return true
+	for _, sid := range r.sessionIDs() {
+		if sid != "" && !strings.ContainsAny(sid, "/\\") && sid != "." && sid != ".." {
+			marker := "/" + sid + "/images/"
+			if idx := strings.Index(slashed, marker); idx >= 0 && len(slashed) > idx+len(marker) {
+				return true
+			}
 		}
+	}
+	if brainDir, convDir, uploadDir, ok := r.matchAgyUploadPath(clean); ok {
+		return r.verifyAgyUpload != nil && r.verifyAgyUpload(clean, brainDir, convDir, uploadDir)
 	}
 	return false
 }

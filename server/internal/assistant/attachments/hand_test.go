@@ -22,6 +22,8 @@ type fakeHost struct {
 	*platformtest.FakeBase
 	home, dataDir string
 	listed        bool
+	physMachine   string
+	physSession   string
 
 	mu      sync.Mutex
 	uploads []upload
@@ -35,10 +37,21 @@ type upload struct {
 }
 
 func (h *fakeHost) Machine(id string) (home, dataDir string, ok bool) {
-	if id != "server" || !h.listed {
+	if (id != "server" && (h.physMachine == "" || id != h.physMachine)) || !h.listed {
 		return "", "", false
 	}
 	return h.home, h.dataDir, true
+}
+
+func (h *fakeHost) PhysicalCaller(_ context.Context, from, self string) (string, string) {
+	pm, ps := from, self
+	if h.physMachine != "" {
+		pm = h.physMachine
+	}
+	if h.physSession != "" {
+		ps = h.physSession
+	}
+	return pm, ps
 }
 
 func (h *fakeHost) SameMachine(a, b string) bool {
@@ -168,4 +181,169 @@ func TestHandCopiesToAnotherComputer(t *testing.T) {
 			t.Fatalf("on the same computer as %s: %+v, %d calls, uploads %+v", to, same, calls, h.uploads)
 		}
 	}
+}
+
+func TestCheckAgyUploadedMediaVerifiesRegularFileAndRejectsSymlinksAndDirs(t *testing.T) {
+	const (
+		convID      = "087ee061-9ad1-4d55-a66e-b2398f87e228"
+		otherConvID = "11111111-2222-3333-4444-555555555555"
+		managedPath = "/Users/alice/.persona/agy-profiles/ultra/home/.gemini/antigravity-cli/brain/" + convID + "/.user_uploaded/uploaded_media_1798444728240.jpg"
+		stdPath     = "/Users/alice/.gemini/antigravity-cli/brain/" + convID + "/.user_uploaded/uploaded_media_2.png"
+		otherPath   = "/Users/alice/.gemini/antigravity-cli/brain/" + otherConvID + "/.user_uploaded/uploaded_media_3.jpg"
+	)
+
+	makeValidStats := func(paths []string) map[string]any {
+		stats := make([]map[string]any, len(paths))
+		for i, p := range paths {
+			kind := "dir"
+			if i == 0 {
+				kind = "file"
+			}
+			stats[i] = map[string]any{"path": p, "kind": kind, "symlink": false}
+		}
+		return map[string]any{"stats": stats}
+	}
+
+	t.Run("allows verified regular uploaded file in current conversation and caches stat", func(t *testing.T) {
+		base := platformtest.NewBase(t)
+		statCalls := 0
+		base.HandleCalls(func(_ context.Context, device, method string, params any) (any, error) {
+			if device != "server" || method != "fs.stat" {
+				return nil, errors.New("unexpected call " + device + " " + method)
+			}
+			statCalls++
+			m := params.(map[string]any)
+			if detail, _ := m["detail"].(bool); !detail {
+				t.Fatalf("expected fs.stat detail=true, got %#v", m)
+			}
+			paths := m["paths"].([]string)
+			if len(paths) != 4 || paths[0] != managedPath {
+				t.Fatalf("unexpected fs.stat paths: %#v", paths)
+			}
+			return makeValidStats(paths), nil
+		})
+		c := New(&fakeHost{FakeBase: base, home: "/Users/alice", listed: true})
+		got, err := c.Check(context.Background(), "server", "agy-"+convID, []string{managedPath})
+		if err != nil || !slices.Equal(got, []string{managedPath}) || statCalls != 1 {
+			t.Fatalf("Check = %q, err=%v, statCalls=%d", got, err, statCalls)
+		}
+		mentioned := c.Mentioned(context.Background(), "server", "agy-"+convID, "Look at "+managedPath, nil)
+		if !slices.Equal(mentioned, []string{managedPath}) {
+			t.Fatalf("Mentioned = %q, want [%s]", mentioned, managedPath)
+		}
+	})
+
+	t.Run("logical conversation resolves physical machine and session", func(t *testing.T) {
+		base := platformtest.NewBase(t)
+		var statDevice string
+		base.HandleCalls(func(_ context.Context, device, method string, params any) (any, error) {
+			if method != "fs.stat" {
+				return nil, errors.New("unexpected call " + method)
+			}
+			statDevice = device
+			paths := params.(map[string]any)["paths"].([]string)
+			return makeValidStats(paths), nil
+		})
+		h := &fakeHost{FakeBase: base, home: "/Users/alice", listed: true, physMachine: "mac-phys", physSession: "agy-" + convID}
+		c := New(h)
+		got, err := c.Check(context.Background(), "devbox-logical", "logical-conv", []string{stdPath})
+		if err != nil || !slices.Equal(got, []string{stdPath}) || statDevice != "mac-phys" {
+			t.Fatalf("logical Check = %q, err=%v, statDevice=%q", got, err, statDevice)
+		}
+	})
+
+	rejectCases := []struct {
+		name string
+		resp func(paths []string) (any, error)
+	}{
+		{
+			name: "file is symlink",
+			resp: func(paths []string) (any, error) {
+				out := makeValidStats(paths)
+				out["stats"].([]map[string]any)[0]["symlink"] = true
+				return out, nil
+			},
+		},
+		{
+			name: "upload dir is symlink",
+			resp: func(paths []string) (any, error) {
+				out := makeValidStats(paths)
+				out["stats"].([]map[string]any)[1]["symlink"] = true
+				return out, nil
+			},
+		},
+		{
+			name: "conversation dir is symlink",
+			resp: func(paths []string) (any, error) {
+				out := makeValidStats(paths)
+				out["stats"].([]map[string]any)[2]["symlink"] = true
+				return out, nil
+			},
+		},
+		{
+			name: "brain dir is symlink",
+			resp: func(paths []string) (any, error) {
+				out := makeValidStats(paths)
+				out["stats"].([]map[string]any)[3]["symlink"] = true
+				return out, nil
+			},
+		},
+		{
+			name: "file is directory",
+			resp: func(paths []string) (any, error) {
+				out := makeValidStats(paths)
+				out["stats"].([]map[string]any)[0]["kind"] = "dir"
+				return out, nil
+			},
+		},
+		{
+			name: "file is missing",
+			resp: func(paths []string) (any, error) {
+				out := makeValidStats(paths)
+				out["stats"].([]map[string]any)[0]["kind"] = "missing"
+				return out, nil
+			},
+		},
+		{
+			name: "fs.stat RPC error fails closed",
+			resp: func([]string) (any, error) {
+				return nil, errors.New("offline")
+			},
+		},
+	}
+
+	for _, tc := range rejectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			base := platformtest.NewBase(t)
+			base.HandleCalls(func(_ context.Context, _ string, method string, params any) (any, error) {
+				if method == assistantwire.DeviceSessionItems {
+					return map[string]any{"items": []proto.Item{}}, nil
+				}
+				if method == "fs.stat" {
+					return tc.resp(params.(map[string]any)["paths"].([]string))
+				}
+				return nil, errors.New("unexpected " + method)
+			})
+			c := New(&fakeHost{FakeBase: base, home: "/Users/alice", listed: true})
+			if _, err := c.Check(context.Background(), "server", "agy-"+convID, []string{stdPath}); err == nil ||
+				!strings.Contains(err.Error(), "not one the user gave you") {
+				t.Fatalf("%s: expected rejection, got %v", tc.name, err)
+			}
+		})
+	}
+
+	t.Run("cross-conversation upload is rejected without calling fs.stat", func(t *testing.T) {
+		base := platformtest.NewBase(t)
+		base.HandleCalls(func(_ context.Context, _ string, method string, _ any) (any, error) {
+			if method == assistantwire.DeviceSessionItems {
+				return map[string]any{"items": []proto.Item{}}, nil
+			}
+			return nil, errors.New("unexpected call " + method)
+		})
+		c := New(&fakeHost{FakeBase: base, home: "/Users/alice", listed: true})
+		if _, err := c.Check(context.Background(), "server", "agy-"+convID, []string{otherPath}); err == nil ||
+			!strings.Contains(err.Error(), "not one the user gave you") {
+			t.Fatalf("cross-conversation upload: got %v", err)
+		}
+	})
 }

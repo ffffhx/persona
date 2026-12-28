@@ -24,6 +24,9 @@ type Host interface {
 	// Machine is the computer id names as the fleet lists it: its home and the node's data directory ("" when it has
 	// not said; the rules then take <home>/.persona); ok is false when there is none.
 	Machine(id string) (home, dataDir string, ok bool)
+	// PhysicalCaller returns the physical machine and session currently backing (from, self) when ctx carries an
+	// active logical conversation proof; otherwise it returns (from, self).
+	PhysicalCaller(ctx context.Context, from, self string) (machine, session string)
 	// SameMachine says whether a and b name one computer.
 	SameMachine(a string, b string) bool
 	// UploadBytesInto saves data as a file called name on machine, in the node's dest ("terminal": uploads/terminal/
