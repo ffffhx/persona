@@ -90,7 +90,8 @@ func (s *Service) writeInboxSendError(w http.ResponseWriter, r *http.Request, wh
 		if newer, latest := newerInboxMessages(&items[0]); len(newer) > 0 {
 			body["newer_messages"] = newer
 			if latest != "" {
-				body["error"] = i18n.T(l, "assistant-inbox.reply_target_changed_latest", i18n.Args{"latest": latest})
+				// The other side's own words, as written: their punctuation stays (i18n.Verbatim).
+				body["error"] = i18n.T(l, "assistant-inbox.reply_target_changed_latest", i18n.Args{"latest": i18n.Verbatim(latest)})
 			}
 		}
 	}

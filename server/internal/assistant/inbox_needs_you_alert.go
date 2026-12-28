@@ -277,7 +277,7 @@ func (b *inboxBook) needsYouAlertNotification(it *InboxItem, id string) Notifica
 	if sender != "" && sender != title && body != "" {
 		body = sender + ": " + body
 	}
-	n := Notification{ID: id, Title: i18n.T(b.userLang(), "assistant-inbox_chain.alert_push_title", i18n.Args{"title": title}),
+	n := Notification{ID: id, Title: i18n.T(b.userLang(), "assistant-inbox_chain.alert_push_title", i18n.Args{"title": i18n.Verbatim(title)}),
 		Body: body, Subtitle: b.sourceName(it.Source), RelatedKey: id, GateClass: assistantwire.PushGateDecision}
 	if link := "/inbox/" + it.ID; assistantwire.PushLinkOK(link) {
 		n.Link = link
