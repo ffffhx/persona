@@ -790,7 +790,9 @@ export function earlyCatalogBytes(dir: string, catalogs: [string, string][]): Pr
 // Fork first-screen accounting on v0.26.0: always-on sidebar horizontal quota card (`UsageBars` + `usage.*` early
 // namespaces), unpinned-send anti-jump scroll FSM, Health first-screen entry, and cancelled-task Progress badge filter
 // add +658 B over v0.26.0's 492,391 B ja baseline (measured en 491,060 B, ja 493,049 B, zh-Hans 491,728 B).
-export const FIRST_SCREEN_BUDGET = 493_150;
+// Combined build only: the queued-while-busy send state (message-send, ChatView, QueuePanel and its outbox string)
+// adds 101 B to a base measured at ja 493,140 B (measured en 491,247 B, ja 493,241 B, zh-Hans 491,918 B).
+export const FIRST_SCREEN_BUDGET = 493_350;
 // The hash in a built file's name: the 8 characters of Rollup's [hash] (url-safe base64) between "-" and the
 // extension, as vite.config.ts names every chunk and asset ("assets/[name]-[hash].js", "[name]-[hash][extname]").
 const NAME_HASH = /-([A-Za-z0-9_-]{8})\.[^./]+$/;
