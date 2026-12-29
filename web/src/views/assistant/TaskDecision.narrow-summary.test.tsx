@@ -76,7 +76,7 @@ describe("narrow Core TaskSummary decision rows", () => {
     expect(isDecision(narrowDecision)).toBe(true);
 
     const ownerDecidesWithoutNeeds = makeNarrowDecision({ needs: undefined });
-    expect(ownerDecidesWithoutNeeds.view?.reason).toBe("owner_decides");
+    expect(ownerDecidesWithoutNeeds.view).toBeUndefined();
     expect(isDecision(ownerDecidesWithoutNeeds)).toBe(true);
 
     const narrowVerify = makeNarrowDecision({ needs: { kind: "verify", since: at } });

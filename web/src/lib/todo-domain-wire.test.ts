@@ -97,16 +97,16 @@ describe("taskSummaryToTodo", () => {
     expect(limit.view).toEqual({ phase: "waiting", section: "waiting", reason: "usage_limit", rank: 0 });
 
     const retry = taskSummaryToTodo(summary({ phase: "needs_you", needs: { kind: "retry", since: "2026-12-01T00:04:00Z" } }));
-    expect(retry.view).toEqual({ phase: "needs_you", section: "needs_you", reason: "failed_start", since: "2026-12-01T00:04:00Z", rank: 0 });
+    expect(retry.view).toBeUndefined();
 
     const question = taskSummaryToTodo(summary({ phase: "needs_you", needs: { kind: "question" } }));
-    expect(question.view).toEqual({ phase: "needs_you", section: "needs_you", reason: "agent_asks", rank: 0 });
+    expect(question.view).toBeUndefined();
 
     const decision = taskSummaryToTodo(summary({ phase: "needs_you", needs: { kind: "decision" } }));
-    expect(decision.view).toEqual({ phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 });
+    expect(decision.view).toBeUndefined();
 
     const pendingReview = taskSummaryToTodo(summary({ phase: "pending_review" }));
-    expect(pendingReview.view).toEqual({ phase: "needs_you", section: "needs_you", reason: "verify", rank: 0 });
+    expect(pendingReview.view).toBeUndefined();
 
     const queued = taskSummaryToTodo(summary({ phase: "idle", idle: { reason: "queued", since: "2026-12-01T00:05:00Z" } }));
     expect(queued.view).toEqual({ phase: "todo", section: "todo", reason: "queued", since: "2026-12-01T00:05:00Z", rank: 0 });

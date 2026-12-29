@@ -425,7 +425,7 @@ export function isDecision(todo: Todo): boolean {
   const ask = openAsk(todo);
   if (ask?.outcome === "decide" || todo.supervision?.state === "needs_user") return true;
   if (ask || todo.supervision?.state || todo.delivery?.unblock === "user") return false;
-  return todo.phase === "needs_you" && (todo.needs?.kind === "decision" || todo.view?.reason === "owner_decides");
+  return todo.phase === "needs_you" && (todo.needs?.kind === "decision" || todo.view?.reason === "owner_decides" || (!todo.needs && !todo.view));
 }
 
 

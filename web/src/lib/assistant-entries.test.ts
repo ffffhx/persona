@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import fixture from "../../../spec/fixtures/entries/cases.json";
 import { assistantEntries, decisionLaterKey, needsYouBySupervisor, taskRequestRouting, type AssistantEntriesInput, type NeedsYouItem } from "./assistant-entries";
-import { taskSummaryToTodo } from "./todo-domain-wire";
-import { hubNeedsYou, openByView, ownerNeeds } from "./todo-triage";
+import { enrichDomainTaskRows } from "./todo-domain-wire";
+import { hubNeedsYou, openByView } from "./todo-triage";
 import type { TaskSummary } from "../features/tasks/types";
 import { buildRowSteps } from "./assistant-overview";
 import { parkedTaskRoots } from "./parked-task-roots";
@@ -1122,14 +1122,16 @@ describe("Core TaskSummary rows in started plans (assistantEntries)", () => {
   const at = "2026-12-25T06:00:00Z";
   const now = Date.parse("2026-12-25T06:10:00Z");
   const fromSummary = (id: string, patch: Partial<TaskSummary>): Todo =>
-    taskSummaryToTodo({
-      id,
-      manager: "assistant",
-      title: `Task ${id}`,
-      phase: "working",
-      updated_at: at,
-      ...patch,
-    } as TaskSummary);
+    enrichDomainTaskRows([
+      {
+        id,
+        manager: "assistant",
+        title: `Task ${id}`,
+        phase: "working",
+        updated_at: at,
+        ...patch,
+      } as TaskSummary,
+    ], new Map())[0]!;
 
   it("routes reviewing to Persona reviewing and preserves running, starting, waiting, needs_you, and idle statuses", () => {
     const todos = [
@@ -1189,13 +1191,14 @@ describe("Core TaskSummary rows in started plans (assistantEntries)", () => {
     expect(runningById.has("t_reviewing")).toBe(false);
   });
 
-  it("preserves owner-action semantics for narrow pending_review summaries in ownerNeeds and assistantEntries", () => {
+  it("routes narrow pending_review summaries into calm To verify (user_check) in assistantEntries", () => {
     const verifyTodo = fromSummary("t_verify", { phase: "pending_review" });
     const quietVerifyTodo = fromSummary("t_verify_quiet", { phase: "pending_review", quiet: true });
     const open = openByView([verifyTodo, quietVerifyTodo]);
 
-    expect(hubNeedsYou(verifyTodo, open)).toBe(true);
-    expect(ownerNeeds([verifyTodo], undefined, now).get("t_verify")).toBe("owner_decides");
+    expect(hubNeedsYou(verifyTodo, open)).toBeUndefined();
+    expect(verifyTodo.supervision?.state).toBe("user_check");
+    expect(quietVerifyTodo.supervision?.state).toBe("user_check");
 
     const plans = {
       p1: {
@@ -1219,6 +1222,7 @@ describe("Core TaskSummary rows in started plans (assistantEntries)", () => {
       feed: [],
       now,
     });
-    expect(got.needsYou.map((i) => i.key)).toEqual(["task:t_verify", "task:t_verify_quiet"]);
+    expect(got.verify.map((i) => i.key)).toEqual(["task:t_verify", "task:t_verify_quiet"]);
+    expect(got.running).toEqual([]);
   });
 });

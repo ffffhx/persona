@@ -126,7 +126,7 @@ export const isCoreReviewing = (todo: Pick<Todo, "done_at" | "phase" | "working"
 const mkView = (phase: TodoPhase, section: TodoListSection, reason: TodoReason, since?: string): TodoSummary =>
   since ? { phase, section, reason, since, rank: 0 } : { phase, section, reason, rank: 0 };
 
-/** Synthesize the normalized `TodoSummary` view from Core Task `phase` and its sub-reasons (`working`, `idle`, `needs`, `wait`). */
+/** Synthesize the normalized `TodoSummary` view for non-waiting Core Task phases (`working`, `waiting`, `idle`, `done`, `cancelled`). Waiting phases (`needs_you`, `pending_review`) stay without a synthetic view so `#38691`/`#39430` card/detail enrichment and `narrowWaitingFallback` drive `Needs you` vs calm `To verify` (`user_check`) accurately. */
 function summaryView(s: TaskSummary): TodoSummary | undefined {
   const p = s.phase;
   if (p === "working") {
@@ -134,11 +134,6 @@ function summaryView(s: TaskSummary): TodoSummary | undefined {
     return mkView(p, p, r === "starting" || r === "background" ? r : r === "reviewing" ? "persona_working" : "agent_running", s.working?.since);
   }
   if (p === "waiting") return mkView(p, p, s.wait?.kind === "usage_limit" ? "usage_limit" : "parked");
-  if (p === "needs_you") {
-    const k = s.needs?.kind;
-    return mkView(p, p, k === "retry" ? "failed_start" : k === "verify" || k === "signin" || k === "steps_proposed" ? k : k === "question" || k === "plan" || k === "tool" || k === "secret" || k === "form" ? "agent_asks" : "owner_decides", s.needs?.since);
-  }
-  if (p === "pending_review") return mkView("needs_you", "needs_you", "verify");
   if (p === "idle") {
     const r = s.idle?.reason;
     const at = s.idle?.since;
