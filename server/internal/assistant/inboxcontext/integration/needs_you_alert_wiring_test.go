@@ -13,8 +13,10 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	w "github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 )
 
 // These tests drive the needs-you alert through the assistant as it is wired: a connector's round brings the items
@@ -350,5 +352,150 @@ func TestNeedsYouAlertOffByDefaultAndQuietAfterARestart(t *testing.T) {
 	}
 	if pushes := hub.alerts(); len(pushes) != 1 || !strings.HasSuffix(pushes[0].Link, "/"+storedAlertItem(t, st, "new", alertDecided("100")).ID) {
 		t.Fatalf("a restart pushed %+v, want the new item alone", pushes)
+	}
+}
+
+// alertPost sends body to path as the owner's app does.
+func alertPost(t *testing.T, svc *assistant.Service, path, body string) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	req.Header.Set(assistant.RoleHeader, "full")
+	rec := httptest.NewRecorder()
+	svc.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST %s: HTTP %d %s", path, rec.Code, rec.Body.String())
+	}
+}
+
+// seedAlertItem stores a sorted "Needs you" chat item as a round leaves it, before the assistant starts: the kind as
+// the connector wrote it, messages up to 100, and an arrival after the assistant's start, so it is not written down
+// as something that waited from before.
+func seedAlertItem(t *testing.T, st *draftServiceMemStore, thread, kind string, change func(*assistant.InboxItem)) {
+	t.Helper()
+	now := time.Now().UTC()
+	it := &assistant.InboxItem{ID: "larkx:" + thread, Source: "larkx", Kind: kind, Title: "Example chat", Sender: "Example Sender",
+		Preview: "hello", Count: 1, StartedAt: now, UpdatedAt: now, Tier: assistant.TierAction, Last: "100", TriagedAt: "100",
+		ArrivedOf: "100", ArrivedAt: now.Add(time.Hour),
+		Connector: &assistant.InboxConnector{Thread: thread, Tags: []connector.Tag{
+			{Key: connector.TagSender, Value: "sender-" + thread}, {Key: connector.TagChat, Value: "chat-" + thread}}}}
+	if change != nil {
+		change(it)
+	}
+	seedInboxItem(t, st, it)
+}
+
+// Inside the owner's quiet hours the alert names no level, so the rules every other push follows there decide;
+// outside them it is P0 (TestNeedsYouAlertRingsThroughTheAssistantsPushEntry). The push is still asked for, and its
+// record in the notifications log carries the level it went out with.
+func TestNeedsYouAlertNamesNoP0InsideQuietHours(t *testing.T) {
+	st := newDraftServiceMemStore()
+	now := time.Now().UTC()
+	window := now.Add(-2*time.Hour).Format("15:04") + "-" + now.Add(2*time.Hour).Format("15:04")
+	if err := st.PutSetting(t.Context(), settings.ProfileKey, assistant.Settings{Timezone: "UTC", TodosV2QuietHours: window}); err != nil {
+		t.Fatal(err)
+	}
+	svc, hub := newAlertWiring(t, "on", st)
+	collectAlertThings(t, svc, alertThing("dm-quiet", assistant.KindDM, "100", nil))
+	it := storedAlertItem(t, st, "dm-quiet", alertDecided("100"))
+	if mark := it.NeedsYouAlert; mark.Outcome != inboxcontext.NeedsYouAlertSent || mark.Reason != inboxcontext.NeedsYouAlertDM {
+		t.Fatalf("decided %s/%s, want sent/dm: quiet hours change the level, not the decision", mark.Outcome, mark.Reason)
+	}
+	pushes := hub.alerts()
+	if len(pushes) != 1 || pushes[0].Level == w.LevelP0 {
+		t.Fatalf("pushes %+v, want one that is not P0 inside quiet hours (%s UTC)", pushes, window)
+	}
+	rec, ok := alertRecords(t, svc)[pushes[0].ID]
+	if !ok || rec.PushLevel == w.LevelP0 || rec.PushLevel != pushes[0].Level || string(rec.InboxItemID) != it.ID {
+		t.Fatalf("notification record %+v (found %v), want the push's level %q and item %s", rec, ok, pushes[0].Level, it.ID)
+	}
+}
+
+// What the pass reads of an item is the item's own state. A message that joins an item its processing conversation
+// takes new messages for is decided once, whatever tier the item had: a mention on one the conversation concluded as
+// FYI, a direct message on one it is still working on. Group talk on such an item and an FYI item no conversation
+// holds are left as they were. The reply a connector reported for the newest message keeps the item quiet, and a
+// reaction does not.
+func TestNeedsYouAlertReadsTheItemsConversationAndOwnerReply(t *testing.T) {
+	st := newDraftServiceMemStore()
+	before := time.Now().Add(-time.Hour).UTC()
+	// The item's earlier messages (up to 100) were decided before; 101 is the message that just joined.
+	joined := func(it *assistant.InboxItem) {
+		it.Last, it.TriagedAt, it.ArrivedOf = "101", "101", "101"
+		it.NeedsYouAlert = &inboxcontext.NeedsYouAlertMark{Of: "100", Reason: inboxcontext.NeedsYouAlertGroupNoMention,
+			Outcome: inboxcontext.NeedsYouAlertSkipped, At: before}
+	}
+	concluded := func(it *assistant.InboxItem) {
+		joined(it)
+		it.Tier = assistant.TierFYI
+		it.Agent = &assistant.InboxAgent{State: assistant.AgentSkipped, MachineID: "server", SessionID: "s-" + it.ID}
+		it.Handling = &assistant.InboxHandling{Owner: assistant.HandlingOwner, State: assistant.HandlingDone, MachineID: "server", SessionID: "s-" + it.ID}
+		it.Suggestion = &assistant.InboxSuggestion{Version: 1, Kind: assistant.SuggestConclusion, Text: "Nothing to do"}
+		it.SuggestSeq = 1
+	}
+	seedAlertItem(t, st, "concluded-mention", assistant.KindMention, concluded)
+	seedAlertItem(t, st, "working-dm", assistant.KindDM, func(it *assistant.InboxItem) {
+		joined(it)
+		it.Agent = &assistant.InboxAgent{State: assistant.AgentRunning, MachineID: "server", SessionID: "s-working"}
+		it.Handling = &assistant.InboxHandling{Owner: assistant.HandlingOwner, State: assistant.HandlingLooking, MachineID: "server", SessionID: "s-working"}
+	})
+	seedAlertItem(t, st, "concluded-group", assistant.KindGroup, concluded)
+	seedAlertItem(t, st, "fyi-mention", assistant.KindMention, func(it *assistant.InboxItem) {
+		joined(it)
+		it.Tier = assistant.TierFYI
+	})
+	seedAlertItem(t, st, "answered", assistant.KindMention, func(it *assistant.InboxItem) {
+		it.OwnerResponse = &connectorwire.OwnerResponse{Kind: connectorwire.OwnerResponseReply, Text: "On it", Position: "101"}
+	})
+	seedAlertItem(t, st, "reacted", assistant.KindMention, func(it *assistant.InboxItem) {
+		it.OwnerResponse = &connectorwire.OwnerResponse{Kind: connectorwire.OwnerResponseReaction, Reaction: "OK", Position: "reaction:m1:OK"}
+	})
+
+	svc, hub := newAlertWiring(t, "record", st)
+	collectAlertThings(t, svc, alertThing("trigger", assistant.KindDM, "100", nil)) // a change starts a pass over every item
+	storedAlertItem(t, st, "trigger", alertDecided("100"))
+
+	for thread, want := range map[string]struct{ of, outcome, reason string }{
+		"concluded-mention": {"101", inboxcontext.NeedsYouAlertRecorded, inboxcontext.NeedsYouAlertMention},
+		"working-dm":        {"101", inboxcontext.NeedsYouAlertRecorded, inboxcontext.NeedsYouAlertDM},
+		"answered":          {"100", inboxcontext.NeedsYouAlertSkipped, inboxcontext.NeedsYouAlertReplied},
+		"reacted":           {"100", inboxcontext.NeedsYouAlertRecorded, inboxcontext.NeedsYouAlertMention},
+	} {
+		it := storedAlertItem(t, st, thread, alertDecided(want.of))
+		if mark := it.NeedsYouAlert; mark.Outcome != want.outcome || mark.Reason != want.reason || mark.NotificationID != "" {
+			t.Errorf("%s: decided %+v, want %s/%s", thread, mark, want.outcome, want.reason)
+		}
+		if entries := alertChainEntries(it); len(entries) != 1 || entries[0].Detail == "" {
+			t.Errorf("%s: chain entries %+v, want one that says why", thread, entries)
+		}
+	}
+	// The pass that decided the four above went over these two as well.
+	for _, thread := range []string{"concluded-group", "fyi-mention"} {
+		it := storedAlertItem(t, st, thread, func(assistant.InboxItem) bool { return true })
+		if mark := it.NeedsYouAlert; mark == nil || mark.Of != "100" || !mark.At.Equal(before) || len(alertChainEntries(it)) != 0 {
+			t.Errorf("%s: decided again (%+v, entries %+v), want it left as it was", thread, mark, alertChainEntries(it))
+		}
+	}
+	if pushes := hub.alerts(); len(pushes) != 0 {
+		t.Fatalf("record mode pushed %+v", pushes)
+	}
+}
+
+// The item keeps its own copy of what a connector said of the sender: the round's value changing afterwards does not
+// reach an item already taken in, however the item is saved again.
+func TestNeedsYouAlertItemKeepsItsOwnWordOnTheSender(t *testing.T) {
+	st := newDraftServiceMemStore()
+	svc, _ := newAlertWiring(t, "record", st)
+	outside := true
+	collectAlertThings(t, svc, alertThing("outside", assistant.KindDM, "100", func(thing *connector.InboxThing) { thing.SenderExternal = &outside }))
+	it := storedAlertItem(t, st, "outside", alertDecided("100"))
+	if mark := it.NeedsYouAlert; mark.Outcome != inboxcontext.NeedsYouAlertSkipped || mark.Reason != inboxcontext.NeedsYouAlertExternal {
+		t.Fatalf("decided %s/%s, want skipped/external", mark.Outcome, mark.Reason)
+	}
+
+	outside = false // the caller's value, after the round was taken in
+	alertPost(t, svc, "/api/v1/inbox/"+it.ID+"/done", `{"done":true}`)
+	filed := storedAlertItem(t, st, "outside", func(it assistant.InboxItem) bool { return it.DoneAt != nil })
+	if filed.SenderExternal == nil || !*filed.SenderExternal {
+		t.Fatalf("the item saved again holds sender_external %v, want the true it was taken in with", filed.SenderExternal)
 	}
 }

@@ -372,6 +372,9 @@ func TestNeedsYouAlertRecord(t *testing.T) {
 		"held by the hub":             {NeedsYouAlertHeld, nil, true, "ln_p1", true, "ln_p1", false, ""},
 		"missed, not held by grading": {NeedsYouAlertHeld, nil, false, "muted", false, "muted", false, ""},
 		"request failed":              {NeedsYouAlertFailed, errors.New("the hub is away"), false, "", false, "", true, "the hub is away"},
+		// Only the outcome decides which of the hub's words the record keeps.
+		"sent, with words of the hub's":   {NeedsYouAlertSent, nil, true, "ln_p1", false, "", false, ""},
+		"failed, with words of the hub's": {NeedsYouAlertFailed, errors.New("timeout"), true, "ln_p1", false, "", true, "timeout"},
 	} {
 		rec := NeedsYouAlertRecord(n, "item-1", "inbox_needs_you", c.outcome, c.err, c.held, c.hubReason)
 		if string(rec.ID) != n.ID || rec.Kind != assistantwire.NotificationKindNotifyUser || rec.Source != "inbox_needs_you" ||
@@ -381,6 +384,11 @@ func TestNeedsYouAlertRecord(t *testing.T) {
 		if rec.Held != c.wantHeld || rec.HeldReason != c.wantReason || rec.DeliveryFailed != c.wantFailed || rec.DeliveryReason != c.wantDelivery {
 			t.Errorf("%s: record %+v, want held %v (%q) failed %v (%q)", name, rec, c.wantHeld, c.wantReason, c.wantFailed, c.wantDelivery)
 		}
+	}
+	// A push that named no level (inside the owner's quiet hours) is recorded with none.
+	n.Level = ""
+	if rec := NeedsYouAlertRecord(n, "item-1", "inbox_needs_you", NeedsYouAlertSent, nil, false, ""); rec.PushLevel != "" || rec.InboxItemID != "item-1" {
+		t.Errorf("no level: record %+v, want no push level and the item's id", rec)
 	}
 }
 
