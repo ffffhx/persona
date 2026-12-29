@@ -144,7 +144,7 @@ func TestProjectMomentsAndInputsDeterministicOrder(t *testing.T) {
 	if err := store.PutProject(p1); err != nil {
 		t.Fatal(err)
 	}
-	kp := eng.knownProjects()
+	kp := eng.knownProjects("")
 	if len(kp) != 1 || !slices.Equal(kp[0].Aliases, []string{"alpha-alias", "zeta-alias"}) {
 		t.Fatalf("knownProjects aliases = %+v", kp)
 	}

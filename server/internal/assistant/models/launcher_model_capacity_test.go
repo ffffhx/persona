@@ -464,7 +464,7 @@ func TestCapacityCooldownCatalogAliasUnifiedEntryAndZeroUpdatedAtSuccessTombston
 	if err != nil || len(rows.Models) == 0 {
 		t.Fatalf("LauncherModelRows: err=%v rows=%+v", err, rows.Models)
 	}
-	s.cacheLauncherModelRows(ctx, "l4", "gateway-a", rows.Models, time.Now())
+	s.cacheLauncherModelRows(ctx, "l4", "gateway-a", rows.Models, time.Now(), verifiedModelFence{})
 	t0 := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
 
 	// Failure 1 under catalog alias "opus", failure 2 under resolved "claude-opus-5-5" -> single unified entry with Failures=2 (60s).

@@ -964,7 +964,7 @@ func (s *Service) startUserWith(ctx context.Context, p StartParams, start func(c
 	}
 	if models.RouterShadowLogEnabled() && !p.Untitled && p.GuestTools == nil && !p.Visitor && sess.SessionID != "" {
 		sp := cmp.Or(p.Space, runSpace(sess))
-		s.models().RecordRouterIngressStart(p, sess, rawText, sp, (sp != "" && s.trackPolicy(ctx, sp).strictness() > 0) || sess.HiddenByDirectory() || s.cachedHiddenByDirectory(cmp.Or(sess.MachineID, p.MachineID), sess, true, p.Cwd))
+		s.models().RecordRouterIngressStart(p, sess, rawText, sp, (sp != "" && s.trackPolicy(ctx, sp).Strictness() > 0) || sess.HiddenByDirectory() || s.cachedHiddenByDirectory(cmp.Or(sess.MachineID, p.MachineID), sess, true, p.Cwd))
 	}
 	if !p.Untitled {
 		if sess.Agent == "codex" && !p.Main && (p.Origin == "" || p.Origin == OriginUser) && p.GuestTools == nil {
@@ -1431,7 +1431,7 @@ func (s *Service) messageParams(ctx context.Context, p SendParams, owner bool) (
 							}
 						}
 					}
-					s.models().RecordRouterIngressSend(ctx, p, id, text, params, c, ok, sp, blocked || (sp != "" && s.trackPolicy(ctx, sp).strictness() > 0))
+					s.models().RecordRouterIngressSend(ctx, p, id, text, params, c, ok, sp, blocked || (sp != "" && s.trackPolicy(ctx, sp).Strictness() > 0))
 				}
 			}
 		}

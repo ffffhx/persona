@@ -46,19 +46,24 @@ export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, onCo
   // the same decision round so DecisionRow stays mounted and an in-progress custom reply is not wiped.
   const narrowNeedsYou = todo.phase === "needs_you" && !listedAsk && !todo.supervision;
   const cachedSince = detail.data?.needs?.since || detail.data?.ask?.asked_at;
-  const cachedDetail = narrowNeedsYou && detail.data && (!todo.needs?.since || !cachedSince || todo.needs.since === cachedSince)
+  const staleNarrowRound = Boolean(narrowNeedsYou && detail.data && todo.needs?.since && cachedSince && todo.needs.since !== cachedSince);
+  const cachedDetail = narrowNeedsYou && detail.data && !staleNarrowRound
     ? detail.data
     : undefined;
-  const hydrated = cachedDetail && !openAsk(merged)
-    ? {
-        ...cachedDetail,
-        ...merged,
-        ask: merged.ask ?? cachedDetail.ask,
-        supervision: merged.supervision ?? cachedDetail.supervision,
-        decision_review: merged.decision_review ?? cachedDetail.decision_review,
-        decision_later: merged.decision_later ?? cachedDetail.decision_later,
-      }
-    : merged;
+  const hydrated = staleNarrowRound
+    ? { ...merged, ask: undefined, supervision: undefined, decision_review: undefined, decision_later: undefined }
+    : cachedDetail
+      ? {
+          ...cachedDetail,
+          ...merged,
+          origin: merged.origin ?? cachedDetail.origin,
+          agents: merged.agents ?? cachedDetail.agents,
+          ask: merged.ask ?? cachedDetail.ask,
+          supervision: merged.supervision ?? cachedDetail.supervision,
+          decision_review: merged.decision_review ?? cachedDetail.decision_review,
+          decision_later: merged.decision_later ?? cachedDetail.decision_later,
+        }
+      : merged;
   const ask = openAsk(hydrated);
   const review = latestReview(hydrated.supervision);
   const round = decisionRound(hydrated);
@@ -205,7 +210,7 @@ export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, onCo
   if (ask?.questions?.length) return <ExpiredQuestion key={ask.asked_at} todo={hydrated} ask={ask} rowKey={rowKey}
     onBusyChange={setBusy}
     laterAction={offersLater && <Button className="min-h-11" busy={decisionLater.busy} disabled={busy} onClick={defer} testId="decision-later">{t("assistant-task-actions.later")}</Button>} />;
-  if (ask && askOptions(ask).length) return <><DecisionRow todo={hydrated} ask={ask} trayKeys={aside && !dock} rowKey={rowKey} hideTitle={hideTitle} admission={admission} onBusyChange={setBusy} blocked={busy} moreItems={moreItems} dock={dock} collapse={collapse} onBlockedChoice={(choice) => setRefused({ round: ask.asked_at, choice })} onDismiss={offersBlockedDismiss ? () => void dismiss() : undefined} dismissingBlocked={dismissing} blockedDone={blockedDeclinedRound === ask.asked_at} /><RuleSuggestionLine of={rule} /></>;
+  if (ask && askOptions(ask).length) return <><DecisionRow key={ask.asked_at} todo={hydrated} ask={ask} trayKeys={aside && !dock} rowKey={rowKey} hideTitle={hideTitle} admission={admission} onBusyChange={setBusy} blocked={busy} moreItems={moreItems} dock={dock} collapse={collapse} onBlockedChoice={(choice) => setRefused({ round: ask.asked_at, choice })} onDismiss={offersBlockedDismiss ? () => void dismiss() : undefined} dismissingBlocked={dismissing} blockedDone={blockedDeclinedRound === ask.asked_at} /><RuleSuggestionLine of={rule} /></>;
   const hydrating = !ask && detail.loading && !review;
   return <><div data-needs-row={rowKey} className="flex min-w-0 flex-col gap-1.5 rounded-control bg-field px-3 py-2.5">
     {ask ? <><AcceptRow stacked hideTitle={hideTitle} admission={admission} onBusyChange={setBusy} blocked={busy} manager={todo.manager} visualAsk={ask} secondary={(buttons || collapse) && <span data-decision-actions className="contents">{buttons}{collapse}</span>} row={askRow(hydrated, ask)} />{ask.for_briefing && <BriefingMark />}</> : <>

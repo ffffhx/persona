@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/localpath"
+	"github.com/nwverse/persona/server/internal/node/workspace"
 )
 
 // Managed Antigravity profiles keep their OAuth credentials in private HOMEs under ~/.persona/agy-profiles, so
@@ -200,7 +201,7 @@ func (n *Node) statAgyProfileUserUpload(asked, cwd string) (PathStat, bool) {
 		s.Size = st.Size()
 		return s, true
 	}
-	s.Kind = pathKindOf(st.Mode(), false)
+	s.Kind = workspace.PathKindOf(st.Mode(), false)
 	return s, true
 }
 

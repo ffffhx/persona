@@ -14,7 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/agentexec/agy/quota"
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy/quota"
+	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota"
+	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota/orchestrator"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -36,7 +38,7 @@ func TestAgyUsageRetrySequence(t *testing.T) {
 	stubAgyRetryWait(t)
 	n := &Node{home: t.TempDir()}
 	now := time.Now()
-	agyUsageNow = func() time.Time { return now }
+	n.usageWin.now = func() time.Time { return now }
 	var calls, waits, succeedAt int
 	agyUsageSleep = func(ctx context.Context, d time.Duration) bool {
 		waits++
@@ -46,7 +48,7 @@ func TestAgyUsageRetrySequence(t *testing.T) {
 		now = now.Add(d)
 		return true
 	}
-	agyUsageProbeFunc = func(ctx context.Context, l agyUsageLauncher) proto.UsageNodeAccount {
+	n.usageWin.agyProbe = func(ctx context.Context, l agyUsageLauncher) proto.UsageNodeAccount {
 		calls++
 		if calls == succeedAt {
 			return proto.UsageNodeAccount{UsageAccount: proto.UsageAccount{Provider: "agy", SampledAt: now, Windows: []proto.UsageWindow{{WindowMinutes: 300}}}}
@@ -74,7 +76,7 @@ func TestAgyUsageRetrySequence(t *testing.T) {
 		succeedAt = calls + attempt
 		state = poll()
 		p := state["agy-a"]
-		if p.failed || p.fails != 0 || p.next.Sub(now) != agyUsageMinInterval || waits != attempt || calls != succeedAt {
+		if p.failed || p.fails != 0 || p.next.Sub(now) != orchestrator.AgyMinInterval || waits != attempt || calls != succeedAt {
 			t.Fatalf("recovery on attempt %d: %+v calls=%d waits=%d", attempt, p, calls, waits)
 		}
 		now = p.next
@@ -90,25 +92,23 @@ func TestAgyUsageRefusalSkipsRetryAndFallback(t *testing.T) {
 	stubAgyUsagePolling(t)
 	stubAgyRetryWait(t)
 	agyUsageSleep = func(context.Context, time.Duration) bool { t.Error("unexpected quick retry"); return false }
-	oldACP, oldCLI := agyUsageACPProbe, agyUsageCLIProbe
-	t.Cleanup(func() { agyUsageACPProbe, agyUsageCLIProbe = oldACP, oldCLI; agyWrapperState.reset() })
-	agyUsageCLIProbe = func(context.Context, agyUsageLauncher) (proto.UsageNodeAccount, agyUsageCLIResult) {
-		t.Error("unexpected CLI fallback")
-		return proto.UsageNodeAccount{}, agyUsageCLIFailed
-	}
 	now := time.Now()
-	agyUsageNow = func() time.Time { return now }
 	n := &Node{home: t.TempDir()}
+	n.usageWin.now = func() time.Time { return now }
+	n.usageWin.agyCLIProbe = func(context.Context, agyUsageLauncher) (proto.UsageNodeAccount, int) {
+		t.Error("unexpected CLI fallback")
+		return proto.UsageNodeAccount{}, quota.CLIStatusFailed
+	}
 	for _, tc := range []struct {
 		status      int
 		after, want time.Duration
 	}{
 		{429, 0, 30 * time.Minute}, {429, 45 * time.Minute, 45 * time.Minute}, {401, 0, 30 * time.Minute}, {403, 0, 30 * time.Minute},
 	} {
-		agyWrapperState.reset()
-		agyUsageACPProbe = func(ctx context.Context, l agyUsageLauncher) (proto.UsageNodeAccount, agyUserIdentity, bool) {
+		n.usageWin.agyWrapper = usagequota.AgyWrapperMemory{}
+		n.usageWin.agyACPProbe = func(ctx context.Context, l agyUsageLauncher) (proto.UsageNodeAccount, usagequota.AgyIdentity, bool) {
 			l.noteFailure(classifyAgyUsageErr(fmt.Errorf("quota: %w", &quota.NativeStatusError{StatusCode: tc.status, RetryAfter: tc.after})))
-			return proto.UsageNodeAccount{}, agyUserIdentity{}, false
+			return proto.UsageNodeAccount{}, usagequota.AgyIdentity{}, false
 		}
 		state := n.collectAgyWrapperUsage(t.Context(), nil, nil, make(map[string]proto.UsageNodeAccount), false)
 		if p := state["agy-a"]; !p.failed || p.fails != 0 || p.next.Sub(now) != tc.want {
@@ -133,8 +133,9 @@ func TestAgyUsageCLIFailureClassification(t *testing.T) {
 		return
 	}
 	path := writeExecutable(t, filepath.Join(t.TempDir(), "agy-region"), "#!/bin/sh\necho 'not available in your region' >&2\nexit 1\n")
+	n := &Node{home: t.TempDir()}
 	l := agyUsageLauncher{name: "agy-region", path: path, failure: &agyUsageFailure{}}
-	probeAgyWrapperUsageCLI(t.Context(), l)
+	orchestrator.ProbeAgyWrapperCLI(n.agyUsageDeps(l), t.Context(), &n.usageWin.agyWrapper, agyWrapperStateKey(l), "", "")
 	if l.failure.kind != quota.Refused {
 		t.Fatalf("nonzero CLI exit: %+v", l.failure)
 	}
@@ -148,7 +149,8 @@ func TestAgyUsageCancelDuringQuickRetry(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	calls := 0
-	agyUsageProbeFunc = func(context.Context, agyUsageLauncher) proto.UsageNodeAccount {
+	n := &Node{home: t.TempDir()}
+	n.usageWin.agyProbe = func(context.Context, agyUsageLauncher) proto.UsageNodeAccount {
 		calls++
 		return proto.UsageNodeAccount{}
 	}
@@ -156,7 +158,6 @@ func TestAgyUsageCancelDuringQuickRetry(t *testing.T) {
 		cancel()
 		return oldSleep(ctx, d)
 	}
-	n := &Node{home: t.TempDir()}
 	state := n.collectAgyWrapperUsage(ctx, nil, nil, make(map[string]proto.UsageNodeAccount), false)
 	if calls != 1 || ctx.Err() == nil || state != nil {
 		t.Fatalf("cancelled retry: calls=%d err=%v state=%v", calls, ctx.Err(), state)
@@ -170,7 +171,6 @@ func TestAgyProfileUsageEligibilityRefusalFallback(t *testing.T) {
 	stubAgyUsagePolling(t)
 	stubAgyRetryWait(t)
 	now := time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC)
-	agyUsageNow = func() time.Time { return now }
 	cacheAgyUsageLaunchers(t, []proto.Launcher{{Name: "agy", Source: "path", Agent: "agy"}}, nil, now)
 
 	setupProfile := func(t *testing.T, cliScript string) (*Node, string) {
@@ -184,18 +184,18 @@ func TestAgyProfileUsageEligibilityRefusalFallback(t *testing.T) {
 		oldFind := findAgyExecutable
 		findAgyExecutable = func() string { return bin }
 		t.Cleanup(func() { findAgyExecutable = oldFind })
-		return &Node{home: home, dir: t.TempDir()}, cfgDir
+		n := &Node{home: home, dir: t.TempDir()}
+		n.usageWin.now = func() time.Time { return now }
+		return n, cfgDir
 	}
 
 	const regionRefusedScript = "#!/bin/sh\necho 'Error: Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location.' >&2\nexit 1\n"
 
 	t.Run("falls back to live profile daemon RPC without 30m cooldown", func(t *testing.T) {
 		n, cfgDir := setupProfile(t, regionRefusedScript)
-		oldACP := agyUsageACPProbe
-		t.Cleanup(func() { agyUsageACPProbe = oldACP })
-		agyUsageACPProbe = func(context.Context, agyUsageLauncher) (proto.UsageNodeAccount, agyUserIdentity, bool) {
+		n.usageWin.agyACPProbe = func(context.Context, agyUsageLauncher) (proto.UsageNodeAccount, usagequota.AgyIdentity, bool) {
 			t.Error("unexpected ACP spawn when live profile daemon answered")
-			return proto.UsageNodeAccount{}, agyUserIdentity{}, false
+			return proto.UsageNodeAccount{}, usagequota.AgyIdentity{}, false
 		}
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("X-Codeium-Csrf-Token") != "ultra-csrf-token" {
@@ -221,7 +221,7 @@ func TestAgyProfileUsageEligibilityRefusalFallback(t *testing.T) {
 		found := map[string]proto.UsageNodeAccount{}
 		updates := n.collectAgyWrapperUsage(t.Context(), nil, nil, found, false)
 		p := updates["agy@ultra"]
-		if p.failed || p.fails != 0 || p.next.Sub(now) != agyUsageMinInterval {
+		if p.failed || p.fails != 0 || p.next.Sub(now) != orchestrator.AgyMinInterval {
 			t.Fatalf("expected normal interval after daemon fallback, got %+v (delay=%v)", p, p.next.Sub(now))
 		}
 		sample, ok := found["agy-profile:ultra"]
@@ -233,10 +233,8 @@ func TestAgyProfileUsageEligibilityRefusalFallback(t *testing.T) {
 
 	t.Run("falls back to ACP when no live profile daemon exists", func(t *testing.T) {
 		n, _ := setupProfile(t, regionRefusedScript)
-		oldACP := agyUsageACPProbe
-		t.Cleanup(func() { agyUsageACPProbe = oldACP })
 		acpCalls := 0
-		agyUsageACPProbe = func(ctx context.Context, l agyUsageLauncher) (proto.UsageNodeAccount, agyUserIdentity, bool) {
+		n.usageWin.agyACPProbe = func(ctx context.Context, l agyUsageLauncher) (proto.UsageNodeAccount, usagequota.AgyIdentity, bool) {
 			acpCalls++
 			if l.profileID != "ultra" || l.profileEnv["PERSONA_AGY_PROFILE"] != "ultra" {
 				t.Errorf("wrong profile launcher in ACP fallback: %+v", l)
@@ -247,7 +245,7 @@ func TestAgyProfileUsageEligibilityRefusalFallback(t *testing.T) {
 					AccountLabel: "ultra@example.com", SampledAt: now,
 					Windows: []proto.UsageWindow{{Label: "5h", WindowMinutes: 300, UsedPercent: 15}},
 				},
-			}, agyUserIdentity{name: "ultra@example.com", plan: "Google AI Ultra"}, true
+			}, usagequota.AgyIdentity{Name: "ultra@example.com", Plan: "Google AI Ultra"}, true
 		}
 
 		found := map[string]proto.UsageNodeAccount{}
@@ -255,7 +253,7 @@ func TestAgyProfileUsageEligibilityRefusalFallback(t *testing.T) {
 		if acpCalls != 1 {
 			t.Fatalf("acpCalls = %d, want 1", acpCalls)
 		}
-		if p := updates["agy@ultra"]; p.failed || p.next.Sub(now) != agyUsageMinInterval {
+		if p := updates["agy@ultra"]; p.failed || p.next.Sub(now) != orchestrator.AgyMinInterval {
 			t.Fatalf("expected normal interval after ACP fallback, got %+v (delay=%v)", p, p.next.Sub(now))
 		}
 		if sample := found["agy-profile:ultra"]; len(sample.Windows) != 1 || sample.Windows[0].UsedPercent != 15 || sample.AccountKey == "" {
@@ -265,10 +263,8 @@ func TestAgyProfileUsageEligibilityRefusalFallback(t *testing.T) {
 
 	t.Run("keeps 30m cooldown when both CLI and fallbacks fail", func(t *testing.T) {
 		n, _ := setupProfile(t, regionRefusedScript)
-		oldACP := agyUsageACPProbe
-		t.Cleanup(func() { agyUsageACPProbe = oldACP })
-		agyUsageACPProbe = func(context.Context, agyUsageLauncher) (proto.UsageNodeAccount, agyUserIdentity, bool) {
-			return proto.UsageNodeAccount{}, agyUserIdentity{}, false
+		n.usageWin.agyACPProbe = func(context.Context, agyUsageLauncher) (proto.UsageNodeAccount, usagequota.AgyIdentity, bool) {
+			return proto.UsageNodeAccount{}, usagequota.AgyIdentity{}, false
 		}
 		found := map[string]proto.UsageNodeAccount{}
 		updates := n.collectAgyWrapperUsage(t.Context(), nil, nil, found, false)
@@ -282,15 +278,15 @@ func TestAgyProfileUsageEligibilityRefusalFallback(t *testing.T) {
 
 	t.Run("skips daemon and ACP fallback on 429 rate limit", func(t *testing.T) {
 		n, _ := setupProfile(t, "#!/bin/sh\necho 'HTTP 429 RESOURCE_EXHAUSTED' >&2\nexit 1\n")
-		oldDaemon, oldACP := agyProfileDaemonProbe, agyUsageACPProbe
-		t.Cleanup(func() { agyProfileDaemonProbe, agyUsageACPProbe = oldDaemon, oldACP })
-		agyProfileDaemonProbe = func(context.Context, agyUsageLauncher, string) (proto.UsageNodeAccount, bool) {
+		oldDaemon := agyProfileDaemonProbe
+		t.Cleanup(func() { agyProfileDaemonProbe = oldDaemon })
+		agyProfileDaemonProbe = func(context.Context, agyUsageLauncher, string, func() time.Time) (proto.UsageNodeAccount, bool) {
 			t.Error("unexpected daemon fallback on rate limit")
 			return proto.UsageNodeAccount{}, false
 		}
-		agyUsageACPProbe = func(context.Context, agyUsageLauncher) (proto.UsageNodeAccount, agyUserIdentity, bool) {
+		n.usageWin.agyACPProbe = func(context.Context, agyUsageLauncher) (proto.UsageNodeAccount, usagequota.AgyIdentity, bool) {
 			t.Error("unexpected ACP fallback on rate limit")
-			return proto.UsageNodeAccount{}, agyUserIdentity{}, false
+			return proto.UsageNodeAccount{}, usagequota.AgyIdentity{}, false
 		}
 		found := map[string]proto.UsageNodeAccount{}
 		updates := n.collectAgyWrapperUsage(t.Context(), nil, nil, found, false)

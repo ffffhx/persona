@@ -12,8 +12,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/agentexec/usagequota"
 )
 
 func TestDiscoverLiveDaemonsFiltersAndOrdersNewestFirst(t *testing.T) {
@@ -84,7 +82,7 @@ func TestProbeLiveDaemonsFallbackAndRateLimit(t *testing.T) {
 		{pid: 1, httpPort: failing.Listener.Addr().(*net.TCPAddr).Port, csrfToken: "bad-csrf"},
 		{pid: 2, httpPort: healthy.Listener.Addr().(*net.TCPAddr).Port, csrfToken: "good-csrf"},
 	}, func() time.Time { return now })
-	wantKey := usagequota.AgyAccountKey("ultra@example.com")
+	wantKey := agyEmailAccountKey("ultra@example.com")
 	if !ok || len(acct.Windows) != 1 || acct.Windows[0].UsedPercent != 40 || acct.Plan != "Google AI Ultra" || acct.AccountLabel != "ultra@example.com" || acct.AccountKey != wantKey {
 		t.Fatalf("probeLiveDaemons = (%+v, %v), want AccountKey=%q", acct, ok, wantKey)
 	}

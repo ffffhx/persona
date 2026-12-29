@@ -1368,11 +1368,7 @@ func (s *Service) previewTaskPermissionWithDiag(ctx context.Context, t PlanTask,
 	}
 	m, ok := s.machineByName(ctx, t.Machine)
 	if !ok || !m.Reachable {
-<<<<<<< HEAD
-		return permconfirm.Unverified(p, assistantwire.PlanUnverifiedCauseComputerOffline)
-=======
-		return permconfirm.Unverified(p, permconfirm.CauseComputerOffline), permconfirm.ReasonMachineUnreachable
->>>>>>> 22543736db (fix(assistant,permconfirm): bind writable continuation offers to target and unify predecessor selection)
+		return permconfirm.Unverified(p, assistantwire.PlanUnverifiedCauseComputerOffline), permconfirm.ReasonMachineUnreachable
 	}
 	t.Machine, t.MachinePolicy = m.ID, machineFixed
 	if !skipDefaults {
@@ -1382,11 +1378,7 @@ func (s *Service) previewTaskPermissionWithDiag(ctx context.Context, t PlanTask,
 	}
 	r, _, fit, _, err := s.resolvePlanTask(ctx, &t, nil, s.taskKeep(ctx, &t), &m)
 	if err != nil || t.Machine != m.ID || string(r.Machine) != m.ID {
-<<<<<<< HEAD
-		return permconfirm.UnverifiedLaunchFailure(p, m.ID, t.Machine, string(r.Machine), err, s.logf)
-=======
-		return p, permconfirm.ReasonTargetUnresolved
->>>>>>> 22543736db (fix(assistant,permconfirm): bind writable continuation offers to target and unify predecessor selection)
+		return permconfirm.UnverifiedLaunchFailure(p, m.ID, t.Machine, string(r.Machine), err, s.logf), permconfirm.ReasonTargetUnresolved
 	}
 	permconfirm.FillTarget(&p, m.ID, m.Engine, r, fit)
 	if t.backendWorkspace() && t.backendHost() != "" && t.backendHost() != p.Host {

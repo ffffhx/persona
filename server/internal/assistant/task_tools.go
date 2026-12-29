@@ -191,7 +191,7 @@ func (s *Service) toolTaskUpdate(ctx context.Context, machine, self string, args
 	if err != nil {
 		return "", err
 	}
-	task = s.registerUndispatchedWait(ctx, task, task.UpdatedAt, in.WaitingOn != nil)
+	task = s.registerUndispatchedWait(ctx, task, task.UpdatedAt, edit.WaitingOn != nil)
 	return tododir.TaskReply(assistantwire.TaskWriteReply{Task: s.taskWritten(task)}, s.savedStatus(ctx, task.ID))
 }
 

@@ -2559,7 +2559,7 @@ export function useTranscript(mid: string, sid: string, opts: {
           seedFrom(livePage);
           dateSavedCopy(livePage, resolvedLive.updatedAt);
           hydratedRaw.current = page;
-          if (history.current && !cachedReconcile) void preloadReconcile();
+          if (history.current && !cachedReconcile) void loadReconcile();
         }
         void readPage();
       });

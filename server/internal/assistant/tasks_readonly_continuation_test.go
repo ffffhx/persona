@@ -139,7 +139,7 @@ func TestReadonlyExplicitKeepReadonlyCardBlocksSameMachineTakeover(t *testing.T)
 		t.Fatalf("task_review: %v", err)
 	}
 	// Owner explicitly chooses "Keep read-only" on the decision card.
-	ask, ok := e.s.askCopy(todo.ID)
+	ask, _, ok := e.s.accept.Read(todo.ID)
 	if !ok {
 		t.Fatal("expected open decision ask")
 	}

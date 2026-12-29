@@ -8,8 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/agentexec/agy"
-	"github.com/nwverse/persona/server/internal/agentexec/usagequota"
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy/quota"
+	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -38,11 +39,12 @@ func TestProbeAgyProfileUsageUnifiesAccountKeyAndLabels(t *testing.T) {
 	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	reset := now.Add(2 * time.Hour)
 	stubAgyUsagePolling(t)
-	agyUsageNow = func() time.Time { return now }
+	n := &Node{home: home, dir: t.TempDir()}
+	n.usageWin.now = func() time.Time { return now }
 	oldFind := findAgyExecutable
 	findAgyExecutable = func() string { return "/usr/bin/true" }
 	t.Cleanup(func() { findAgyExecutable = oldFind })
-	agyUsageCLIProbe = func(_ context.Context, _ agyUsageLauncher) (proto.UsageNodeAccount, agyUsageCLIResult) {
+	n.usageWin.agyCLIProbe = func(_ context.Context, _ agyUsageLauncher) (proto.UsageNodeAccount, int) {
 		return proto.UsageNodeAccount{
 			UsageAccount: proto.UsageAccount{
 				Provider:  agyAgent,
@@ -50,22 +52,20 @@ func TestProbeAgyProfileUsageUnifiesAccountKeyAndLabels(t *testing.T) {
 				SampledAt: now,
 				Windows:   []proto.UsageWindow{{Label: "5h", WindowMinutes: 300, UsedPercent: 25, ResetsAt: &reset}},
 			},
-		}, agyUsageCLIRead
+		}, quota.CLIStatusRead
 	}
 	oldStatusProbe := agyProfileDaemonStatusProbe
-	agyProfileDaemonStatusProbe = func(_ context.Context, configDir string) (agyUserIdentity, bool) {
+	agyProfileDaemonStatusProbe = func(_ context.Context, configDir string) (usagequota.AgyIdentity, bool) {
 		if configDir == agyProfileData(agyProfileHome(home, "ultra")) {
-			return agyUserIdentity{
-				name:       "ultra@example.com",
-				plan:       "Google AI Ultra",
-				accountKey: usagequota.AgyAccountKey("ultra@example.com"),
+			return usagequota.AgyIdentity{
+				Name:       "ultra@example.com",
+				Plan:       "Google AI Ultra",
+				AccountKey: usagequota.AgyAccountKey("ultra@example.com"),
 			}, true
 		}
-		return agyUserIdentity{}, false
+		return usagequota.AgyIdentity{}, false
 	}
 	t.Cleanup(func() { agyProfileDaemonStatusProbe = oldStatusProbe })
-
-	n := &Node{home: home, dir: t.TempDir()}
 
 	ultra := n.probeAgyProfileUsage(t.Context(), agyUsageLauncher{name: "agy@ultra", profileID: "ultra", displayName: "Ultra"})
 	if want := usagequota.AgyAccountKey("ultra@example.com"); ultra.AccountKey != want {

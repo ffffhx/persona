@@ -94,8 +94,9 @@ func BuildExecutionOfferWithTarget(
 	case preview.Source == "native":
 		// A new writable grant always needs a verifiable explicit mode.
 		offer.Reason, offer.AllowedModes = ReasonNativeUnpinned, []string{}
+		offer.UnverifiedCause = cmp.Or(offerCause(preview.UnverifiedCause), assistantwire.OfferUnverifiedCauseAgentSettings)
 	case offer.Mode == proto.ModePlan || offer.Reason == "readonly":
-		offer.Reason, offer.AllowedModes = "readonly", []string{}
+		offer.Reason, offer.AllowedModes, offer.UnverifiedCause = "readonly", []string{}, ""
 	case offer.Reason == "unsupported" && slices.Contains(offer.AllowedModes, proto.ModeDefault):
 		// A narrower alternative requires its own explicit selection.
 		offer.AllowedModes = []string{proto.ModeDefault}
@@ -136,12 +137,13 @@ func RefreshAskOptionOffersForEach(
 		switch {
 		case offer == nil:
 			cloned[i].ExecutionPermission = &assistantwire.TodoExecutionPermission{
-				Mode: proto.ModeDefault, Source: "device", Reason: ReasonPredecessorChanged, AllowedModes: []string{},
+				Mode: proto.ModeDefault, Source: "device", Reason: ReasonPredecessorChanged, UnverifiedCause: assistantwire.OfferUnverifiedCauseCardOutdated, AllowedModes: []string{},
 			}
 		case offer.Workspace != prev.Workspace || (prev.Machine != "" && offer.Machine != "" && offer.Machine != prev.Machine):
 			drifted := *offer
 			drifted.Mode = cmp.Or(offer.Mode, proto.ModeDefault)
 			drifted.Reason = ReasonTargetChanged
+			drifted.UnverifiedCause = assistantwire.OfferUnverifiedCauseCardOutdated
 			drifted.AllowedModes = []string{}
 			drifted.Revision = ""
 			cloned[i].ExecutionPermission = &drifted

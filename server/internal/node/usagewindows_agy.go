@@ -448,6 +448,9 @@ func (n *Node) probeAgyWrapperUsage(ctx context.Context, launcher agyUsageLaunch
 		launcher.gemini,
 		n.usageNow,
 		func(ctx context.Context, gemini string) (proto.UsageNodeAccount, int) {
+			if launcher.coolingDown() {
+				return proto.UsageNodeAccount{}, quota.CLIStatusFailed
+			}
 			if n.usageWin.agyCLIProbe != nil {
 				l := launcher
 				l.gemini = gemini
@@ -456,6 +459,9 @@ func (n *Node) probeAgyWrapperUsage(ctx context.Context, launcher agyUsageLaunch
 			return orchestrator.ProbeAgyWrapperCLI(deps, ctx, &n.usageWin.agyWrapper, key, launcher.usageRoot, gemini)
 		},
 		func(ctx context.Context) (proto.UsageNodeAccount, usagequota.AgyIdentity, bool) {
+			if launcher.coolingDown() {
+				return proto.UsageNodeAccount{}, usagequota.AgyIdentity{}, false
+			}
 			if n.usageWin.agyACPProbe != nil {
 				return n.usageWin.agyACPProbe(ctx, launcher)
 			}

@@ -586,9 +586,9 @@ func (s *Service) toolOutgoingDraft(ctx context.Context, machine, self string, i
 		return "", errors.New("changes only apply to inbox document reply drafts")
 	}
 	// Inbox handling conversations only draft replies to their own inbox item.
-	s.inbox.mu.Lock()
+	s.inbox.Hold()
 	isInboxAgent := self != "" && s.inbox.itemOfAgent(self) != nil
-	s.inbox.mu.Unlock()
+	s.inbox.Release()
 	if isInboxAgent {
 		return "", errors.New("inbox handling conversations cannot create standalone outgoing drafts; omit chat_id and tool")
 	}

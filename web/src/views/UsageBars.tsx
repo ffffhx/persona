@@ -13,10 +13,10 @@ import {
   canonicalUsageProvider,
   classicBalanceTone,
   classicRemainingTone,
+  displayUsageAccounts,
   formatClassicBalance,
   isBalanceAccount,
   isHistoricalCodexReading,
-  liveAccounts,
   protectReserve,
   remainingPercent,
   remainingTone,
@@ -204,8 +204,8 @@ export function UsageBars({
   /** Optional custom refresh handler for tests; defaults to Hub refreshUsageWindows + checkAGYQuota/readUsageWindows. */
   onRefresh?: () => Promise<void>;
 }) {
-  const tick = useNow(30_000, fixedNow === undefined);
-  const now = fixedNow ?? tick;
+  useNow(30_000, fixedNow === undefined);
+  const now = fixedNow ?? Date.now();
   const [open, setOpen] = useState(false);
   const collapsed = useSidebarUsageCollapsed();
   const bodyId = useId();
@@ -223,7 +223,7 @@ export function UsageBars({
     };
   }, []);
 
-  const live = liveAccounts(accounts, now);
+  const live = displayUsageAccounts(accounts, now);
   const hasProbeMeta = live.some((a) => Boolean(a.probe) || a.windows.some((w) => Boolean(w.sampled_at || w.stale_at)));
   useEffect(() => {
     if (!hasProbeMeta || probeHelpers) return;
@@ -546,7 +546,7 @@ export function UsageBars({
                   key={a.id}
                   data-usage-account={a.id}
                   data-usage-notice-strip={wins.length === 0 && Boolean(a.notice?.trim() || a.headline?.trim()) ? a.id : undefined}
-                  data-usage-item="quota"
+                  data-usage-item={wins.length > 0 ? "quota" : undefined}
                   className={rowClass}
                   title={title || undefined}
                 >
@@ -636,7 +636,7 @@ function SidebarUsageShown({ always, variant }: { always: boolean; variant?: Sid
   const pinned = usePinnedUsageAccounts();
   const [unconnected, setUnconnected] = useState(EMPTY_UNCONNECTED);
   const [company, setCompany] = useState(EMPTY_COMPANY);
-  const hasLiveAccounts = liveAccounts(accounts).length > 0;
+  const hasLiveAccounts = displayUsageAccounts(accounts).length > 0;
   const shown = (always && (hasLiveAccounts || company.length > 0)) || sidebarUsageNeedsAttention(accounts, pinned) || (!hasLiveAccounts && unconnected.length > 0);
   return (
     <>

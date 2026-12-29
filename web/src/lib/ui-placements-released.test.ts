@@ -719,13 +719,14 @@ describe("Web secondary placement projectors (placements = undefined) vs ui-plac
     assertBooleanVisibility(gen, {
       "core/tasks.board-find": res.showBoardFind,
       "core/tasks.open-detail": res.showOpenDetail,
+      "core/tasks.row-decision-resume": res.showRowDecisionResume,
       "module/task-workspace/board-mode": res.showBoardMode,
     });
     expect(res.visible).toEqual(gen.entries.filter((e) => e.visibility === "pinned").map((e) => e.id));
     const lim = projectTasksBoardToolbar(limitProbe, formFactor);
     // Catalog retains count_rule="truncate" (HarmonyOS has a More menu), while Web intentionally ignores limit on this no-More region (#42371).
     expect(gen.count_rule).toBe("truncate");
-    expect(lim.visible).toEqual(res.visible);
+    expect(lim.visible).toEqual(gen.entries.map((e) => e.id));
   });
 
   // 23. core/tasks.direction-okr

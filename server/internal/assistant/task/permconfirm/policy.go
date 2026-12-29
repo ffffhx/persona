@@ -210,7 +210,27 @@ func AgentManagedPermission(ctx context.Context, modelSvc *models.Component, def
 
 // BuildExecutionOffer derives the owner decision card execution permission offer from preview.
 func BuildExecutionOffer(preview assistantwire.TaskPermissionPreview, sessionID string, linkedAt time.Time, scope string) *assistantwire.TodoExecutionPermission {
-	return BuildExecutionOfferWithTarget(preview, "", "", sessionID, linkedAt, scope, nil)
+	offer := &assistantwire.TodoExecutionPermission{
+		Mode: cmp.Or(preview.Effective, preview.Requested, proto.ModeDefault), Source: preview.Source,
+		RoleLabel: preview.RoleLabel, RoleHandle: preview.RoleHandle, Machine: preview.Machine, Launcher: preview.Launcher,
+		Agent: preview.Agent, Host: preview.Host, Workspace: preview.Workspace, Reason: preview.Reason,
+		AllowedModes: preview.AllowedModes, UnverifiedCause: offerCause(unverifiedCause(preview)),
+	}
+	switch {
+	case preview.Source == "native":
+		// A new writable grant always needs a verifiable explicit mode.
+		offer.Reason, offer.AllowedModes = "unverified", []string{}
+		offer.UnverifiedCause = cmp.Or(offerCause(preview.UnverifiedCause), assistantwire.OfferUnverifiedCauseAgentSettings)
+	case offer.Mode == proto.ModePlan || offer.Reason == "readonly":
+		offer.Reason, offer.AllowedModes, offer.UnverifiedCause = "readonly", []string{}, ""
+	case offer.Reason == "unsupported" && slices.Contains(offer.AllowedModes, proto.ModeDefault):
+		// A narrower alternative requires its own explicit selection.
+		offer.AllowedModes = []string{proto.ModeDefault}
+	case offer.Reason != "":
+		offer.AllowedModes = []string{}
+	}
+	offer.Revision = Revision([]any{preview.Revision, sessionID, linkedAt, scope})
+	return offer
 }
 
 // RefreshAskOptionOffers re-evaluates pending decision option permission offers against live settings. A list that works
@@ -224,9 +244,17 @@ func RefreshAskOptionOffers(ctx context.Context, todo string, options []assistan
 		// None may be a failed read, and "device" is a launch that could not be checked: the new answer tries again.
 		return offer, offer != nil && offer.Source != "device"
 	})
-	return RefreshAskOptionOffersForEach(options, func(int, assistantwire.TodoDecisionOption) *assistantwire.TodoExecutionPermission {
-		return offer
-	})
+	cloned := slices.Clone(options)
+	for i, o := range cloned {
+		if o.ExecutionPermission != nil {
+			if offer == nil || offer.Workspace != o.ExecutionPermission.Workspace {
+				cloned[i].ExecutionPermission = &assistantwire.TodoExecutionPermission{Mode: proto.ModeDefault, Source: "device", Reason: "unverified", UnverifiedCause: assistantwire.OfferUnverifiedCauseCardOutdated, AllowedModes: []string{}}
+			} else {
+				cloned[i].ExecutionPermission = offer
+			}
+		}
+	}
+	return cloned
 }
 
 // CheckExecutionMode validates the owner-selected execution mode and offer revision against current settings.

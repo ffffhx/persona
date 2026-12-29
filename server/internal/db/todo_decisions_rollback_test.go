@@ -118,6 +118,12 @@ func (r *fakeDecisionRows) Scan(dest ...any) error {
 			*d = row[i].(bool)
 		case *time.Time:
 			*d = row[i].(time.Time)
+		case *[]string:
+			if v, ok := row[i].([]string); ok {
+				*d = append([]string(nil), v...)
+			} else {
+				*d = nil
+			}
 		default:
 			return fmt.Errorf("unsupported scan dest %T", dest[i])
 		}
@@ -158,6 +164,8 @@ func (q *fakeDecisionQuerier) Query(_ context.Context, sql string, _ ...any) (pg
 			switch item {
 			case "grants_execute", "execution_target_grant", "execution_offer_denied":
 				val = false
+			case "drops_findings":
+				val = []string(nil)
 			default:
 				val = ""
 			}

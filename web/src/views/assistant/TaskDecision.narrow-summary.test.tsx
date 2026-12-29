@@ -75,7 +75,10 @@ describe("narrow Core TaskSummary decision rows", () => {
     const narrowDecision = makeNarrowDecision();
     expect(isDecision(narrowDecision)).toBe(true);
 
-    const ownerDecidesWithoutNeeds = makeNarrowDecision({ needs: undefined });
+    const ownerDecidesWithoutNeeds: Todo = {
+      ...makeNarrowDecision({ needs: undefined }),
+      view: { section: "needs_you", reason: "owner_decides", phase: "needs_you", rank: 0, line: { key: "owner_decides" } },
+    };
     expect(ownerDecidesWithoutNeeds.view?.reason).toBe("owner_decides");
     expect(isDecision(ownerDecidesWithoutNeeds)).toBe(true);
 

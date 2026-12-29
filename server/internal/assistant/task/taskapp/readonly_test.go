@@ -159,7 +159,7 @@ func TestOwnerReadonlyApprovalMultiQuestionCardOrder(t *testing.T) {
 			{
 				ID: "dec_plain_2", Source: db.DecisionCard, SourceMachine: "box", SourceSession: "agent01",
 				SourceMessage: "ix_plain_card", Question: "Report format?", Choice: "Markdown",
-				CreatedAt: cardTime.Add(time.Microsecond),
+				GrantsExecute: true, CreatedAt: cardTime.Add(time.Microsecond),
 			},
 		}
 		if gotAt, ok := OwnerReadonlyApproval(rows, at); !ok || !gotAt.Equal(cardTime.Add(time.Microsecond)) {
@@ -174,7 +174,7 @@ func TestOwnerReadonlyApprovalMultiQuestionCardOrder(t *testing.T) {
 		laterCard := db.TodoDecisionRow{
 			ID: "dec_later_card", Source: db.DecisionCard, SourceMachine: "box", SourceSession: "agent01",
 			SourceMessage: "ix_followup_card", Question: "Proceed now?", Choice: "Yes, implement fix",
-			CreatedAt: at.Add(3 * time.Minute),
+			GrantsExecute: true, CreatedAt: at.Add(3 * time.Minute),
 		}
 		rows := []db.TodoDecisionRow{
 			earlier,
