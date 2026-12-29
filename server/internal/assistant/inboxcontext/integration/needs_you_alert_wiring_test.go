@@ -157,7 +157,7 @@ func alertClockPast(t *testing.T, times ...time.Time) {
 // alertDecided says the item's messages up to of have a settled decision.
 func alertDecided(of string) func(assistant.InboxItem) bool {
 	return func(it assistant.InboxItem) bool {
-		return it.NeedsYouAlert != nil && it.NeedsYouAlert.Of == of && it.NeedsYouAlert.Outcome != inboxcontext.NeedsYouAlertPending &&
+		return it.NeedsYouAlert != nil && it.NeedsYouAlert.Of() == of && it.NeedsYouAlert.Outcome() != inboxcontext.NeedsYouAlertPending &&
 			len(alertChainEntries(it)) > 0
 	}
 }
@@ -237,7 +237,7 @@ func TestNeedsYouAlertRingsThroughTheAssistantsPushEntry(t *testing.T) {
 	for thread, reason := range map[string]string{"dm-1": inboxcontext.NeedsYouAlertDM, "mention-1": inboxcontext.NeedsYouAlertMention} {
 		it := storedAlertItem(t, st, thread, alertDecided("100"))
 		mark, wantID := it.NeedsYouAlert, inboxcontext.NeedsYouAlertID(it.ID, "100")
-		if mark.Outcome != inboxcontext.NeedsYouAlertSent || mark.Reason != reason || mark.NotificationID != wantID || mark.AlertedAt.IsZero() {
+		if mark.Outcome() != inboxcontext.NeedsYouAlertSent || mark.Reason() != reason || mark.NotificationID() != wantID || mark.AlertedAt().IsZero() {
 			t.Errorf("%s: marker %+v, want sent/%s with notification %s", thread, mark, reason, wantID)
 		}
 		entries := alertChainEntries(it)
@@ -248,7 +248,7 @@ func TestNeedsYouAlertRingsThroughTheAssistantsPushEntry(t *testing.T) {
 		records[wantID] = it.ID
 	}
 	group := storedAlertItem(t, st, "group-1", alertDecided("100"))
-	if mark := group.NeedsYouAlert; mark.Outcome != inboxcontext.NeedsYouAlertSkipped || mark.Reason != inboxcontext.NeedsYouAlertGroupNoMention || mark.NotificationID != "" {
+	if mark := group.NeedsYouAlert; mark.Outcome() != inboxcontext.NeedsYouAlertSkipped || mark.Reason() != inboxcontext.NeedsYouAlertGroupNoMention || mark.NotificationID() != "" {
 		t.Errorf("group: marker %+v, want skipped/group_no_mention without a notification", mark)
 	}
 
@@ -298,8 +298,8 @@ func TestNeedsYouAlertRingsThroughTheAssistantsPushEntry(t *testing.T) {
 	// A further message inside the quiet time pushes nothing; the chain says the item alerted moments ago.
 	collectAlertThings(t, svc, alertThing("dm-1", assistant.KindDM, "101", nil))
 	next := storedAlertItem(t, st, "dm-1", alertDecided("101"))
-	if mark := next.NeedsYouAlert; mark.Outcome != inboxcontext.NeedsYouAlertSkipped || mark.Reason != inboxcontext.NeedsYouAlertRecent {
-		t.Fatalf("the next message decided %s/%s, want skipped/recent", mark.Outcome, mark.Reason)
+	if mark := next.NeedsYouAlert; mark.Outcome() != inboxcontext.NeedsYouAlertSkipped || mark.Reason() != inboxcontext.NeedsYouAlertRecent {
+		t.Fatalf("the next message decided %s/%s, want skipped/recent", mark.Outcome(), mark.Reason())
 	}
 	if entries := alertChainEntries(next); len(entries) != 2 {
 		t.Errorf("chain entries %+v, want the alert and the quiet decision", entries)
@@ -328,7 +328,7 @@ func TestNeedsYouAlertRecordsWhatTheHubDidWithThePush(t *testing.T) {
 			collectAlertThings(t, svc, alertThing("dm-1", assistant.KindDM, "100", nil))
 			it := storedAlertItem(t, st, "dm-1", alertDecided("100"))
 			mark, wantID := it.NeedsYouAlert, inboxcontext.NeedsYouAlertID(it.ID, "100")
-			if mark.Outcome != c.outcome || mark.Reason != inboxcontext.NeedsYouAlertDM || mark.NotificationID != wantID || !mark.AlertedAt.IsZero() {
+			if mark.Outcome() != c.outcome || mark.Reason() != inboxcontext.NeedsYouAlertDM || mark.NotificationID() != wantID || !mark.AlertedAt().IsZero() {
 				t.Fatalf("marker %+v, want %s/dm with notification %s and no quiet time started", mark, c.outcome, wantID)
 			}
 			if entries := alertChainEntries(it); len(entries) != 1 || !strings.HasSuffix(entries[0].Detail, " · "+c.hubSaid+" · "+wantID) {
@@ -366,7 +366,7 @@ func TestNeedsYouAlertRecordModeAndTheConnectorsWordOnTheSender(t *testing.T) {
 		"mention":   {inboxcontext.NeedsYouAlertRecorded, inboxcontext.NeedsYouAlertMention, &outside},
 	} {
 		it := storedAlertItem(t, st, thread, alertDecided("100"))
-		if mark := it.NeedsYouAlert; mark.Outcome != want.outcome || mark.Reason != want.reason || mark.NotificationID != "" {
+		if mark := it.NeedsYouAlert; mark.Outcome() != want.outcome || mark.Reason() != want.reason || mark.NotificationID() != "" {
 			t.Errorf("%s: decided %+v, want %s/%s without a notification", thread, mark, want.outcome, want.reason)
 		}
 		if got := it.SenderExternal; (got == nil) != (want.external == nil) || got != nil && *got != *want.external {
@@ -383,8 +383,8 @@ func TestNeedsYouAlertRecordModeAndTheConnectorsWordOnTheSender(t *testing.T) {
 	if next.SenderExternal != nil {
 		t.Errorf("the item kept the word on the message before: %v", *next.SenderExternal)
 	}
-	if mark := next.NeedsYouAlert; mark.Outcome != inboxcontext.NeedsYouAlertRecorded || mark.Reason != inboxcontext.NeedsYouAlertDM {
-		t.Errorf("a message whose sender is not known decided %s/%s, want recorded/dm", mark.Outcome, mark.Reason)
+	if mark := next.NeedsYouAlert; mark.Outcome() != inboxcontext.NeedsYouAlertRecorded || mark.Reason() != inboxcontext.NeedsYouAlertDM {
+		t.Errorf("a message whose sender is not known decided %s/%s, want recorded/dm", mark.Outcome(), mark.Reason())
 	}
 	if pushes := hub.alerts(); len(pushes) != 0 {
 		t.Fatalf("record mode pushed %+v", pushes)
@@ -448,21 +448,21 @@ func TestNeedsYouAlertQuietAfterARestart(t *testing.T) {
 	recorded, _ := newAlertWiring(t, "record", st)
 	collectAlertThings(t, recorded, alertThing("decided", assistant.KindDM, "100", nil))
 	decided := storedAlertItem(t, st, "decided", alertDecided("100"))
-	if mark := decided.NeedsYouAlert; mark.Outcome != inboxcontext.NeedsYouAlertRecorded {
+	if mark := decided.NeedsYouAlert; mark.Outcome() != inboxcontext.NeedsYouAlertRecorded {
 		t.Fatalf("decided: %+v, want recorded before the restart", mark)
 	}
 
 	alertClockPast(t, waited.ArrivedAt, waited.UpdatedAt, decided.ArrivedAt, decided.UpdatedAt)
 	on, hub := newAlertWiring(t, "on", st)
 	collectAlertThings(t, on, alertThing("new", assistant.KindDM, "100", nil))
-	if mark := storedAlertItem(t, st, "new", alertDecided("100")).NeedsYouAlert; mark.Outcome != inboxcontext.NeedsYouAlertSent || mark.Reason != inboxcontext.NeedsYouAlertDM {
-		t.Fatalf("new: decided %s/%s, want sent/dm", mark.Outcome, mark.Reason)
+	if mark := storedAlertItem(t, st, "new", alertDecided("100")).NeedsYouAlert; mark.Outcome() != inboxcontext.NeedsYouAlertSent || mark.Reason() != inboxcontext.NeedsYouAlertDM {
+		t.Fatalf("new: decided %s/%s, want sent/dm", mark.Outcome(), mark.Reason())
 	}
-	if mark := storedAlertItem(t, st, "waited", alertDecided("100")).NeedsYouAlert; mark.Outcome != inboxcontext.NeedsYouAlertSkipped || mark.Reason != inboxcontext.NeedsYouAlertOld {
-		t.Fatalf("waited: decided %s/%s, want skipped/old", mark.Outcome, mark.Reason)
+	if mark := storedAlertItem(t, st, "waited", alertDecided("100")).NeedsYouAlert; mark.Outcome() != inboxcontext.NeedsYouAlertSkipped || mark.Reason() != inboxcontext.NeedsYouAlertOld {
+		t.Fatalf("waited: decided %s/%s, want skipped/old", mark.Outcome(), mark.Reason())
 	}
 	again := storedAlertItem(t, st, "decided", alertDecided("100"))
-	if mark := again.NeedsYouAlert; !mark.At.Equal(decided.NeedsYouAlert.At) || mark.Outcome != inboxcontext.NeedsYouAlertRecorded || len(alertChainEntries(again)) != 1 {
+	if mark := again.NeedsYouAlert; !mark.At().Equal(decided.NeedsYouAlert.At()) || mark.Outcome() != inboxcontext.NeedsYouAlertRecorded || len(alertChainEntries(again)) != 1 {
 		t.Errorf("decided: decided again after the restart: %+v, entries %+v", mark, alertChainEntries(again))
 	}
 	if pushes := hub.alerts(); len(pushes) != 1 || !strings.HasSuffix(pushes[0].Link, "/"+storedAlertItem(t, st, "new", alertDecided("100")).ID) {
@@ -512,8 +512,8 @@ func TestNeedsYouAlertNamesNoP0InsideQuietHours(t *testing.T) {
 	svc, hub := newAlertWiring(t, "on", st)
 	collectAlertThings(t, svc, alertThing("dm-quiet", assistant.KindDM, "100", nil))
 	it := storedAlertItem(t, st, "dm-quiet", alertDecided("100"))
-	if mark := it.NeedsYouAlert; mark.Outcome != inboxcontext.NeedsYouAlertSent || mark.Reason != inboxcontext.NeedsYouAlertDM {
-		t.Fatalf("decided %s/%s, want sent/dm: quiet hours change the level, not the decision", mark.Outcome, mark.Reason)
+	if mark := it.NeedsYouAlert; mark.Outcome() != inboxcontext.NeedsYouAlertSent || mark.Reason() != inboxcontext.NeedsYouAlertDM {
+		t.Fatalf("decided %s/%s, want sent/dm: quiet hours change the level, not the decision", mark.Outcome(), mark.Reason())
 	}
 	pushes := hub.alerts()
 	if len(pushes) != 1 || pushes[0].Level == w.LevelP0 {
@@ -536,8 +536,12 @@ func TestNeedsYouAlertReadsTheItemsConversationAndOwnerReply(t *testing.T) {
 	// The item's earlier messages (up to 100) were decided before; 101 is the message that just joined.
 	joined := func(it *assistant.InboxItem) {
 		it.Last, it.TriagedAt, it.ArrivedOf = "101", "101", "101"
-		it.NeedsYouAlert = &inboxcontext.NeedsYouAlertMark{Of: "100", Reason: inboxcontext.NeedsYouAlertGroupNoMention,
-			Outcome: inboxcontext.NeedsYouAlertSkipped, At: before}
+		// The marker as the store holds it: this package builds none, the inbox reads it back from what it stored.
+		stored := `{"of":"100","reason":"group_no_mention","outcome":"skipped","at":"` + before.Format(time.RFC3339Nano) + `"}`
+		it.NeedsYouAlert = new(inboxcontext.NeedsYouAlertMark)
+		if err := json.Unmarshal([]byte(stored), it.NeedsYouAlert); err != nil {
+			t.Fatalf("the stored marker %s: %v", stored, err)
+		}
 	}
 	concluded := func(it *assistant.InboxItem) {
 		joined(it)
@@ -576,7 +580,7 @@ func TestNeedsYouAlertReadsTheItemsConversationAndOwnerReply(t *testing.T) {
 		"reacted":           {"100", inboxcontext.NeedsYouAlertRecorded, inboxcontext.NeedsYouAlertMention},
 	} {
 		it := storedAlertItem(t, st, thread, alertDecided(want.of))
-		if mark := it.NeedsYouAlert; mark.Outcome != want.outcome || mark.Reason != want.reason || mark.NotificationID != "" {
+		if mark := it.NeedsYouAlert; mark.Outcome() != want.outcome || mark.Reason() != want.reason || mark.NotificationID() != "" {
 			t.Errorf("%s: decided %+v, want %s/%s", thread, mark, want.outcome, want.reason)
 		}
 		if entries := alertChainEntries(it); len(entries) != 1 || entries[0].Detail == "" {
@@ -586,7 +590,7 @@ func TestNeedsYouAlertReadsTheItemsConversationAndOwnerReply(t *testing.T) {
 	// The pass that decided the four above went over these two as well.
 	for _, thread := range []string{"concluded-group", "fyi-mention"} {
 		it := storedAlertItem(t, st, thread, func(assistant.InboxItem) bool { return true })
-		if mark := it.NeedsYouAlert; mark == nil || mark.Of != "100" || !mark.At.Equal(before) || len(alertChainEntries(it)) != 0 {
+		if mark := it.NeedsYouAlert; mark == nil || mark.Of() != "100" || !mark.At().Equal(before) || len(alertChainEntries(it)) != 0 {
 			t.Errorf("%s: decided again (%+v, entries %+v), want it left as it was", thread, mark, alertChainEntries(it))
 		}
 	}
@@ -603,8 +607,8 @@ func TestNeedsYouAlertItemKeepsItsOwnWordOnTheSender(t *testing.T) {
 	outside := true
 	collectAlertThings(t, svc, alertThing("outside", assistant.KindDM, "100", func(thing *connector.InboxThing) { thing.SenderExternal = &outside }))
 	it := storedAlertItem(t, st, "outside", alertDecided("100"))
-	if mark := it.NeedsYouAlert; mark.Outcome != inboxcontext.NeedsYouAlertSkipped || mark.Reason != inboxcontext.NeedsYouAlertExternal {
-		t.Fatalf("decided %s/%s, want skipped/external", mark.Outcome, mark.Reason)
+	if mark := it.NeedsYouAlert; mark.Outcome() != inboxcontext.NeedsYouAlertSkipped || mark.Reason() != inboxcontext.NeedsYouAlertExternal {
+		t.Fatalf("decided %s/%s, want skipped/external", mark.Outcome(), mark.Reason())
 	}
 
 	outside = false // the caller's value, after the round was taken in

@@ -2,6 +2,7 @@ package inboxcontext
 
 import (
 	"cmp"
+	"encoding/json"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -39,11 +40,10 @@ const (
 // alerted and why. Drawn from its text with a generic icon by apps that do not know the kind.
 const NeedsYouAlertChain = "alert"
 
-// NeedsYouAlertMark is an item's alert marker: the decision made for the messages up to Of. AlertedAt is when the
-// item last alerted the owner (carried over from the marker before while that alert keeps it quiet), Handled that
-// the owner was seen to deal with the item since (read it, or filed it). The inbox keeps it with the item and never
-// lists it.
-type NeedsYouAlertMark struct {
+// needsYouAlertMark is the stored form of an item's alert marker: the decision made for the messages up to Of.
+// AlertedAt is when the item last alerted the owner (carried over from the marker before while that alert keeps it
+// quiet), Handled that the owner was seen to deal with the item since (read it, or filed it).
+type needsYouAlertMark struct {
 	Of             string    `json:"of"`
 	Reason         string    `json:"reason"`  // a NeedsYouAlert… reason
 	Outcome        string    `json:"outcome"` // skipped, recorded, pending, sent, held or failed
@@ -52,6 +52,38 @@ type NeedsYouAlertMark struct {
 	AlertedAt      time.Time `json:"alerted_at,omitzero"`
 	Handled        bool      `json:"handled,omitempty"`
 }
+
+// NeedsYouAlertMark is an item's alert marker. The inbox keeps it with the item and never lists it. It wraps the
+// stored form without exporting struct fields, as cardburst.EscalatedSnapshot does: what is stored is that form's
+// JSON, key for key, and only a pass changes it.
+type NeedsYouAlertMark struct{ state needsYouAlertMark }
+
+// MarshalJSON implements json.Marshaler for NeedsYouAlertMark.
+func (m NeedsYouAlertMark) MarshalJSON() ([]byte, error) { return json.Marshal(m.state) }
+
+// UnmarshalJSON implements json.Unmarshaler for NeedsYouAlertMark.
+func (m *NeedsYouAlertMark) UnmarshalJSON(data []byte) error { return json.Unmarshal(data, &m.state) }
+
+// Of is the newest message the decision was made for.
+func (m NeedsYouAlertMark) Of() string { return m.state.Of }
+
+// Reason is why the decision went as it did, a NeedsYouAlert… reason.
+func (m NeedsYouAlertMark) Reason() string { return m.state.Reason }
+
+// Outcome is what became of the decision: skipped, recorded, pending, sent, held or failed.
+func (m NeedsYouAlertMark) Outcome() string { return m.state.Outcome }
+
+// NotificationID is the id of the alert's push and its record in the notifications log, "" without one.
+func (m NeedsYouAlertMark) NotificationID() string { return m.state.NotificationID }
+
+// At is when the decision was made.
+func (m NeedsYouAlertMark) At() time.Time { return m.state.At }
+
+// AlertedAt is when the item last alerted the owner, zero when it has not.
+func (m NeedsYouAlertMark) AlertedAt() time.Time { return m.state.AlertedAt }
+
+// Handled says the owner was seen to deal with the item since it alerted them.
+func (m NeedsYouAlertMark) Handled() bool { return m.state.Handled }
 
 // NeedsYouAlertItem is what a pass reads of one inbox item, as the item is under the inbox's lock.
 type NeedsYouAlertItem struct {
@@ -125,7 +157,7 @@ func (v NeedsYouAlertItem) due() bool {
 			return false
 		}
 	}
-	return *v.Mark == nil || (*v.Mark).Of != v.of()
+	return *v.Mark == nil || (*v.Mark).state.Of != v.of()
 }
 
 // quietIDs are the ids the owner's do-not-alert list is matched against: the sender's and the chat's. The sender is
@@ -157,8 +189,8 @@ func (v NeedsYouAlertItem) quietIDs() []string {
 // be undone by the next message before that message is decided, so it is noted when seen. The note is saved with
 // the item's next save; the chain is the evidence that survives without one.
 func (v NeedsYouAlertItem) noteHandled() {
-	if a := *v.Mark; a != nil && !a.Handled && !a.AlertedAt.IsZero() && (v.Read || !v.Open) {
-		a.Handled = true
+	if a := *v.Mark; a != nil && !a.state.Handled && !a.state.AlertedAt.IsZero() && (v.Read || !v.Open) {
+		a.state.Handled = true
 	}
 }
 
@@ -182,7 +214,7 @@ func ChainStepSince[E any](chain []E, since time.Time, stepOf func(E) ChainStep,
 // needsYouAlertHandledSince says whether the owner dealt with the item since it last alerted them: a pass saw it
 // read or filed (noteHandled), or the chain holds a step of the owner's from then on.
 func needsYouAlertHandledSince[T comparable](h NeedsYouAlertHost[T], it T, v NeedsYouAlertItem, a *NeedsYouAlertMark) bool {
-	return a.Handled || v.Read || !v.Open || h.OwnerActed(it, a.AlertedAt)
+	return a.state.Handled || v.Read || !v.Open || h.OwnerActed(it, a.state.AlertedAt)
 }
 
 // decideNeedsYouAlert is the decision for the item as it is now: whether the owner is alerted, and the reason. born
@@ -201,7 +233,7 @@ func decideNeedsYouAlert[T comparable](h NeedsYouAlertHost[T], it T, v NeedsYouA
 	}
 	recent := false
 	if a := *v.Mark; a != nil {
-		recent = NeedsYouAlertIsRecent(now, a.AlertedAt, needsYouAlertHandledSince(h, it, v, a))
+		recent = NeedsYouAlertIsRecent(now, a.state.AlertedAt, needsYouAlertHandledSince(h, it, v, a))
 	}
 	block := NeedsYouAlertBlock(
 		v.Excluded,
@@ -260,43 +292,43 @@ func RunNeedsYouAlerts[T comparable](mode string, quiet map[string]bool, born ti
 		}
 		alert, reason := decideNeedsYouAlert(h, it, v, owner, quiet, born, now)
 		prev := *v.Mark
-		mark := &NeedsYouAlertMark{Of: v.of(), Reason: reason, Outcome: NeedsYouAlertSkipped, At: now}
+		mark := &NeedsYouAlertMark{state: needsYouAlertMark{Of: v.of(), Reason: reason, Outcome: NeedsYouAlertSkipped, At: now}}
 		*v.Mark = mark
 		switch {
 		case alert && mode == NeedsYouAlertModeOn:
 			// Claimed here, under the lock, so no other pass alerts for these messages; settled when the hub answered.
-			mark.Outcome, mark.AlertedAt = NeedsYouAlertPending, now
-			mark.NotificationID = NeedsYouAlertID(v.ID, mark.Of)
+			mark.state.Outcome, mark.state.AlertedAt = NeedsYouAlertPending, now
+			mark.state.NotificationID = NeedsYouAlertID(v.ID, mark.state.Of)
 			sends = append(sends, needsYouAlertSend[T]{item: it, id: v.ID, slot: v.Mark, mark: mark,
-				n: NeedsYouAlertNotification(h.Lang(), v.ID, v.Title, v.Sender, v.Preview, v.Summary, h.SourceName(v.Source), mark.NotificationID)})
+				n: NeedsYouAlertNotification(h.Lang(), v.ID, v.Title, v.Sender, v.Preview, v.Summary, h.SourceName(v.Source), mark.state.NotificationID)})
 			continue
 		case alert:
-			mark.Outcome, mark.AlertedAt = NeedsYouAlertRecorded, now
-		case prev != nil && !prev.AlertedAt.IsZero():
+			mark.state.Outcome, mark.state.AlertedAt = NeedsYouAlertRecorded, now
+		case prev != nil && !prev.state.AlertedAt.IsZero():
 			// A quiet decision keeps the last alert: the quiet time runs from it, not from each new message.
-			mark.AlertedAt, mark.Handled = prev.AlertedAt, needsYouAlertHandledSince(h, it, v, prev)
+			mark.state.AlertedAt, mark.state.Handled = prev.state.AlertedAt, needsYouAlertHandledSince(h, it, v, prev)
 		}
-		noteNeedsYouAlert(h, it, now, mark.Outcome, reason, "", "")
+		noteNeedsYouAlert(h, it, now, mark.state.Outcome, reason, "", "")
 		decided = append(decided, it)
 	}
 	h.Unlock()
 	for _, send := range sends {
 		outcome, duplicate, hubSaid := askNeedsYouAlertPush(h, send.id, send.n)
 		h.Lock()
-		send.mark.Outcome = outcome
+		send.mark.state.Outcome = outcome
 		if duplicate { // the only outcome that changes why: sent, held and failed keep the decision's reason
-			send.mark.Reason = NeedsYouAlertDuplicate
+			send.mark.state.Reason = NeedsYouAlertDuplicate
 		}
 		if outcome != NeedsYouAlertSent {
 			// Nothing rang: the next message is not kept quiet by an alert that never reached the owner, whether
 			// this marker still stands or a newer one already took the claim's time over.
-			if cur := *send.slot; cur != nil && cur.AlertedAt.Equal(send.mark.AlertedAt) {
-				cur.AlertedAt = time.Time{}
+			if cur := *send.slot; cur != nil && cur.state.AlertedAt.Equal(send.mark.state.AlertedAt) {
+				cur.state.AlertedAt = time.Time{}
 			}
-			send.mark.AlertedAt = time.Time{}
+			send.mark.state.AlertedAt = time.Time{}
 		}
 		if h.Items()[send.id] == send.item {
-			noteNeedsYouAlert(h, send.item, h.Now().UTC(), outcome, send.mark.Reason, hubSaid, send.n.ID)
+			noteNeedsYouAlert(h, send.item, h.Now().UTC(), outcome, send.mark.state.Reason, hubSaid, send.n.ID)
 			decided = append(decided, send.item)
 		}
 		h.Unlock()

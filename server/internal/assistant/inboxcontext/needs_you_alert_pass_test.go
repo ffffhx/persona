@@ -149,7 +149,7 @@ func (b *alertBook) next(id, last string) {
 func (b *alertBook) decided(id, of string) NeedsYouAlertMark {
 	b.t.Helper()
 	it := b.items[id]
-	if it == nil || it.mark == nil || it.mark.Of != of || it.mark.Outcome == NeedsYouAlertPending {
+	if it == nil || it.mark == nil || it.mark.Of() != of || it.mark.Outcome() == NeedsYouAlertPending {
 		b.t.Fatalf("%s: no settled decision for the messages up to %s: %+v", id, of, it)
 	}
 	return *it.mark
@@ -198,8 +198,8 @@ type alertWant struct{ outcome, reason string }
 func (b *alertBook) checkDecisions(of string, want map[string]alertWant) {
 	b.t.Helper()
 	for id, w := range want {
-		if mark := b.decided(id, of); mark.Outcome != w.outcome || mark.Reason != w.reason {
-			b.t.Errorf("%s: decided %s/%s, want %s/%s", id, mark.Outcome, mark.Reason, w.outcome, w.reason)
+		if mark := b.decided(id, of); mark.Outcome() != w.outcome || mark.Reason() != w.reason {
+			b.t.Errorf("%s: decided %s/%s, want %s/%s", id, mark.Outcome(), mark.Reason(), w.outcome, w.reason)
 		}
 	}
 }
@@ -213,14 +213,14 @@ func TestNeedsYouAlertPassPushes(t *testing.T) {
 	for id, reason := range map[string]string{"dm": NeedsYouAlertDM, "mention": NeedsYouAlertMention} {
 		mark := b.decided(id, "100")
 		wantID := NeedsYouAlertID(id, "100")
-		if mark.Outcome != NeedsYouAlertSent || mark.Reason != reason || mark.NotificationID != wantID || mark.AlertedAt.IsZero() {
+		if mark.Outcome() != NeedsYouAlertSent || mark.Reason() != reason || mark.NotificationID() != wantID || mark.AlertedAt().IsZero() {
 			t.Errorf("%s: marker %+v, want sent/%s with notification %s", id, mark, reason, wantID)
 		}
 		if entries := b.entries(id); len(entries) != 1 || entries[0].detail != alertWhy(reason)+" · "+wantID {
 			t.Errorf("%s: chain entries %+v, want one saying %q and naming %s", id, entries, alertWhy(reason), wantID)
 		}
 	}
-	if mark := b.decided("group", "100"); mark.Outcome != NeedsYouAlertSkipped || mark.NotificationID != "" {
+	if mark := b.decided("group", "100"); mark.Outcome() != NeedsYouAlertSkipped || mark.NotificationID() != "" {
 		t.Errorf("group: marker %+v, want skipped without a notification", mark)
 	}
 	if len(b.pushes) != 2 {
@@ -249,8 +249,8 @@ func TestNeedsYouAlertPassPushes(t *testing.T) {
 	}
 	// Further messages inside the quiet time push nothing either; the chain says the item alerted moments ago.
 	b.next("dm", "101")
-	if mark := b.decided("dm", "101"); mark.Outcome != NeedsYouAlertSkipped || mark.Reason != NeedsYouAlertRecent {
-		t.Fatalf("the next message decided %s/%s, want skipped/recent", mark.Outcome, mark.Reason)
+	if mark := b.decided("dm", "101"); mark.Outcome() != NeedsYouAlertSkipped || mark.Reason() != NeedsYouAlertRecent {
+		t.Fatalf("the next message decided %s/%s, want skipped/recent", mark.Outcome(), mark.Reason())
 	}
 	if len(b.pushes) != 2 {
 		t.Fatalf("a message inside the quiet time pushed: %+v", b.pushes)
@@ -293,11 +293,11 @@ func TestNeedsYouAlertPassOutcomes(t *testing.T) {
 			b.put(alertChat("dm", "larkx", "dm", nil))
 			mark := b.decided("dm", "100")
 			wantID := NeedsYouAlertID("dm", "100")
-			if mark.Outcome != c.outcome || mark.Reason != c.reason || mark.NotificationID != wantID {
+			if mark.Outcome() != c.outcome || mark.Reason() != c.reason || mark.NotificationID() != wantID {
 				t.Fatalf("marker %+v, want %s/%s with notification %s", mark, c.outcome, c.reason, wantID)
 			}
-			if (c.outcome == NeedsYouAlertSent) == mark.AlertedAt.IsZero() {
-				t.Fatalf("outcome %s with alerted_at %v: only an alert that rang starts the quiet time", c.outcome, mark.AlertedAt)
+			if (c.outcome == NeedsYouAlertSent) == mark.AlertedAt().IsZero() {
+				t.Fatalf("outcome %s with alerted_at %v: only an alert that rang starts the quiet time", c.outcome, mark.AlertedAt())
 			}
 			wantDetail := alertWhy(c.reason)
 			if c.hubSaid != "" {
@@ -322,11 +322,11 @@ func TestNeedsYouAlertPassOutcomes(t *testing.T) {
 			b.next("dm", "101")
 			next := b.decided("dm", "101")
 			if c.outcome == NeedsYouAlertSent {
-				if next.Outcome != NeedsYouAlertSkipped || next.Reason != NeedsYouAlertRecent {
-					t.Fatalf("after an alert that rang, the next message decided %s/%s, want skipped/recent", next.Outcome, next.Reason)
+				if next.Outcome() != NeedsYouAlertSkipped || next.Reason() != NeedsYouAlertRecent {
+					t.Fatalf("after an alert that rang, the next message decided %s/%s, want skipped/recent", next.Outcome(), next.Reason())
 				}
-			} else if next.Outcome != NeedsYouAlertSent || next.Reason != NeedsYouAlertDM {
-				t.Fatalf("after an alert that did not ring (%s), the next message decided %s/%s, want sent/dm", name, next.Outcome, next.Reason)
+			} else if next.Outcome() != NeedsYouAlertSent || next.Reason() != NeedsYouAlertDM {
+				t.Fatalf("after an alert that did not ring (%s), the next message decided %s/%s, want sent/dm", name, next.Outcome(), next.Reason())
 			}
 			if len(b.pushes) != c.wantPushesThen {
 				t.Fatalf("the hub took %d pushes in all, want %d: %+v", len(b.pushes), c.wantPushesThen, b.pushes)
@@ -479,11 +479,11 @@ func TestNeedsYouAlertPassRecordsDecisions(t *testing.T) {
 			of = "-" // an item without a newest message is decided once all the same
 		}
 		mark := b.decided(id, of)
-		if mark.Outcome != want.outcome || mark.Reason != want.reason {
-			t.Errorf("%s: decided %s/%s, want %s/%s", id, mark.Outcome, mark.Reason, want.outcome, want.reason)
+		if mark.Outcome() != want.outcome || mark.Reason() != want.reason {
+			t.Errorf("%s: decided %s/%s, want %s/%s", id, mark.Outcome(), mark.Reason(), want.outcome, want.reason)
 		}
-		if (mark.Outcome == NeedsYouAlertRecorded) == mark.AlertedAt.IsZero() {
-			t.Errorf("%s: outcome %s with alerted_at %v", id, mark.Outcome, mark.AlertedAt)
+		if (mark.Outcome() == NeedsYouAlertRecorded) == mark.AlertedAt().IsZero() {
+			t.Errorf("%s: outcome %s with alerted_at %v", id, mark.Outcome(), mark.AlertedAt())
 		}
 		if entries := b.entries(id); len(entries) != 1 || entries[0].text == "" || entries[0].detail == "" {
 			t.Errorf("%s: chain entries %+v, want one with text and reason", id, entries)
@@ -546,7 +546,7 @@ func TestNeedsYouAlertPassCooldown(t *testing.T) {
 		b := newAlertBook(t, "record", "")
 		b.put(alertChat("dm", "larkx", "dm", nil))
 		first := b.decided("dm", "100")
-		if first.Outcome != NeedsYouAlertRecorded || first.AlertedAt.IsZero() {
+		if first.Outcome() != NeedsYouAlertRecorded || first.AlertedAt().IsZero() {
 			t.Fatalf("first decision %+v, want an alert", first)
 		}
 		return b, first
@@ -556,15 +556,15 @@ func TestNeedsYouAlertPassCooldown(t *testing.T) {
 		b, first := alerted(t)
 		b.next("dm", "101")
 		second := b.decided("dm", "101")
-		if second.Outcome != NeedsYouAlertSkipped || second.Reason != NeedsYouAlertRecent {
-			t.Fatalf("decided %s/%s, want skipped/recent", second.Outcome, second.Reason)
+		if second.Outcome() != NeedsYouAlertSkipped || second.Reason() != NeedsYouAlertRecent {
+			t.Fatalf("decided %s/%s, want skipped/recent", second.Outcome(), second.Reason())
 		}
-		if !second.AlertedAt.Equal(first.AlertedAt) {
-			t.Fatalf("the quiet time restarted: %v, want %v", second.AlertedAt, first.AlertedAt)
+		if !second.AlertedAt().Equal(first.AlertedAt()) {
+			t.Fatalf("the quiet time restarted: %v, want %v", second.AlertedAt(), first.AlertedAt())
 		}
 		b.next("dm", "102")
-		if third := b.decided("dm", "102"); third.Reason != NeedsYouAlertRecent {
-			t.Fatalf("the third message decided %s/%s, want skipped/recent", third.Outcome, third.Reason)
+		if third := b.decided("dm", "102"); third.Reason() != NeedsYouAlertRecent {
+			t.Fatalf("the third message decided %s/%s, want skipped/recent", third.Outcome(), third.Reason())
 		}
 		// Two quiet decisions in a row are one chain entry beside the alert's.
 		if entries := b.entries("dm"); len(entries) != 2 {
@@ -574,10 +574,10 @@ func TestNeedsYouAlertPassCooldown(t *testing.T) {
 
 	t.Run("a new message after the quiet time alerts again", func(t *testing.T) {
 		b, first := alerted(t)
-		b.items["dm"].mark.AlertedAt = time.Now().Add(-NeedsYouAlertCooldown - time.Minute)
+		b.items["dm"].mark.state.AlertedAt = time.Now().Add(-NeedsYouAlertCooldown - time.Minute)
 		b.next("dm", "101")
 		second := b.decided("dm", "101")
-		if second.Outcome != NeedsYouAlertRecorded || !second.AlertedAt.After(first.AlertedAt.Add(-time.Second)) {
+		if second.Outcome() != NeedsYouAlertRecorded || !second.AlertedAt().After(first.AlertedAt().Add(-time.Second)) {
 			t.Fatalf("decided %+v, want a new alert", second)
 		}
 	})
@@ -586,12 +586,12 @@ func TestNeedsYouAlertPassCooldown(t *testing.T) {
 		b, _ := alerted(t)
 		b.items["dm"].read = true
 		b.pass()
-		if !b.items["dm"].mark.Handled {
+		if !b.items["dm"].mark.Handled() {
 			t.Fatal("the pass did not note that the owner read the alerted item")
 		}
 		b.next("dm", "101") // unread again
-		if second := b.decided("dm", "101"); second.Outcome != NeedsYouAlertRecorded {
-			t.Fatalf("decided %s/%s, want a new alert", second.Outcome, second.Reason)
+		if second := b.decided("dm", "101"); second.Outcome() != NeedsYouAlertRecorded {
+			t.Fatalf("decided %s/%s, want a new alert", second.Outcome(), second.Reason())
 		}
 	})
 
@@ -600,8 +600,8 @@ func TestNeedsYouAlertPassCooldown(t *testing.T) {
 		b.items["dm"].chain = append(b.items["dm"].chain, alertEntry{kind: "sent", at: time.Now()})
 		b.pass()
 		b.next("dm", "101")
-		if second := b.decided("dm", "101"); second.Outcome != NeedsYouAlertRecorded {
-			t.Fatalf("decided %s/%s, want a new alert", second.Outcome, second.Reason)
+		if second := b.decided("dm", "101"); second.Outcome() != NeedsYouAlertRecorded {
+			t.Fatalf("decided %s/%s, want a new alert", second.Outcome(), second.Reason())
 		}
 	})
 }
@@ -662,14 +662,14 @@ func TestNeedsYouAlertPassQuietOnceTheOwnerReplied(t *testing.T) {
 			it.ownerResponse = &connectorwire.OwnerResponse{Kind: connectorwire.OwnerResponseReaction, Reaction: "OK", Position: "reaction:m1:OK"}
 		}),
 	)
-	if mark := b.decided("answered", "100"); mark.Outcome != NeedsYouAlertSkipped || mark.Reason != NeedsYouAlertReplied ||
-		mark.NotificationID != "" || !mark.AlertedAt.IsZero() {
+	if mark := b.decided("answered", "100"); mark.Outcome() != NeedsYouAlertSkipped || mark.Reason() != NeedsYouAlertReplied ||
+		mark.NotificationID() != "" || !mark.AlertedAt().IsZero() {
 		t.Fatalf("answered: marker %+v, want skipped/replied without a notification", mark)
 	}
 	if entries := b.entries("answered"); len(entries) != 1 || entries[0].detail != alertWhy(NeedsYouAlertReplied) {
 		t.Fatalf("answered: chain entries %+v, want one saying the owner already replied", entries)
 	}
-	if mark := b.decided("reacted", "100"); mark.Outcome != NeedsYouAlertSent || mark.Reason != NeedsYouAlertMention {
+	if mark := b.decided("reacted", "100"); mark.Outcome() != NeedsYouAlertSent || mark.Reason() != NeedsYouAlertMention {
 		t.Fatalf("reacted: marker %+v, want sent/mention: a reaction is not an answer", mark)
 	}
 	if len(b.pushes) != 1 || b.pushes[0].ID != NeedsYouAlertID("reacted", "100") {
@@ -679,8 +679,8 @@ func TestNeedsYouAlertPassQuietOnceTheOwnerReplied(t *testing.T) {
 	// The other side mentions the owner again: the reply went with the new message.
 	b.items["answered"].ownerResponse = nil
 	b.next("answered", "102")
-	if mark := b.decided("answered", "102"); mark.Outcome != NeedsYouAlertSent || mark.Reason != NeedsYouAlertMention {
-		t.Fatalf("the next mention decided %s/%s, want sent/mention", mark.Outcome, mark.Reason)
+	if mark := b.decided("answered", "102"); mark.Outcome() != NeedsYouAlertSent || mark.Reason() != NeedsYouAlertMention {
+		t.Fatalf("the next mention decided %s/%s, want sent/mention", mark.Outcome(), mark.Reason())
 	}
 	if len(b.pushes) != 2 {
 		t.Fatalf("pushed %+v, want the next mention too", b.pushes)
@@ -736,7 +736,7 @@ func TestNeedsYouAlertPassGroupMentionIsNotJudgedByTheLastSpeaker(t *testing.T) 
 	)
 	for _, id := range []string{"colleague-then-outside", "outside-then-colleague", "both-mention", "outside-alone", "not-known"} {
 		mark := b.decided(id, "100")
-		if mark.Outcome != NeedsYouAlertRecorded || mark.Reason != NeedsYouAlertMention || mark.NotificationID != "" {
+		if mark.Outcome() != NeedsYouAlertRecorded || mark.Reason() != NeedsYouAlertMention || mark.NotificationID() != "" {
 			t.Errorf("%s: marker %+v, want recorded/mention without a notification", id, mark)
 		}
 		if entries := b.entries(id); len(entries) != 1 || entries[0].detail != alertWhy(NeedsYouAlertMention) {
@@ -748,8 +748,8 @@ func TestNeedsYouAlertPassGroupMentionIsNotJudgedByTheLastSpeaker(t *testing.T) 
 	// an item that just alerted, and is quiet for that, not for who wrote it.
 	b.items["not-known"].senderExternal = alertBool(true)
 	b.next("not-known", "101")
-	if mark := b.decided("not-known", "101"); mark.Outcome != NeedsYouAlertSkipped || mark.Reason != NeedsYouAlertRecent {
-		t.Errorf("an outside contact's answer after the decision: decided %s/%s, want skipped/recent", mark.Outcome, mark.Reason)
+	if mark := b.decided("not-known", "101"); mark.Outcome() != NeedsYouAlertSkipped || mark.Reason() != NeedsYouAlertRecent {
+		t.Errorf("an outside contact's answer after the decision: decided %s/%s, want skipped/recent", mark.Outcome(), mark.Reason())
 	}
 	if len(b.pushes) != 0 {
 		t.Fatalf("record mode pushed %+v", b.pushes)
@@ -759,7 +759,7 @@ func TestNeedsYouAlertPassGroupMentionIsNotJudgedByTheLastSpeaker(t *testing.T) 
 // alertJoined makes the item one whose earlier messages (up to 100) were decided at before, and 101 just joined.
 func alertJoined(it *alertItem, before time.Time) {
 	it.last = "101"
-	it.mark = &NeedsYouAlertMark{Of: "100", Reason: NeedsYouAlertGroupNoMention, Outcome: NeedsYouAlertSkipped, At: before}
+	it.mark = &NeedsYouAlertMark{state: needsYouAlertMark{Of: "100", Reason: NeedsYouAlertGroupNoMention, Outcome: NeedsYouAlertSkipped, At: before}}
 }
 
 // The same holds for a message that joins an item its processing conversation takes new messages for
@@ -826,12 +826,12 @@ func TestNeedsYouAlertPassDecidesAMentionThatJoinsAHandledItem(t *testing.T) {
 	)
 	for id, reason := range map[string]string{"concluded-mention": NeedsYouAlertMention, "working-dm": NeedsYouAlertDM} {
 		mark := b.decided(id, "101")
-		if mark.Outcome != NeedsYouAlertSent || mark.Reason != reason || mark.NotificationID != NeedsYouAlertID(id, "101") {
+		if mark.Outcome() != NeedsYouAlertSent || mark.Reason() != reason || mark.NotificationID() != NeedsYouAlertID(id, "101") {
 			t.Errorf("%s: marker %+v, want sent/%s for the message that joined", id, mark, reason)
 		}
 	}
 	for _, id := range []string{"concluded-group", "fyi-mention"} {
-		if mark := b.items[id].mark; mark == nil || mark.Of != "100" || !mark.At.Equal(before) || len(b.entries(id)) != 0 {
+		if mark := b.items[id].mark; mark == nil || mark.Of() != "100" || !mark.At().Equal(before) || len(b.entries(id)) != 0 {
 			t.Errorf("%s: decided again (%+v, entries %+v), want it left as it was", id, mark, b.entries(id))
 		}
 	}
@@ -856,8 +856,8 @@ func TestNeedsYouAlertPassStaysQuietForWhatWasThereBeforeARestart(t *testing.T) 
 	b.born = time.Now().Add(time.Hour) // everything below was in the inbox before this process started
 	before := time.Now().Add(-time.Hour).UTC()
 	alerted := func(it *alertItem) {
-		it.mark = &NeedsYouAlertMark{Of: "100", Reason: NeedsYouAlertDM, Outcome: NeedsYouAlertSent,
-			NotificationID: NeedsYouAlertID(it.id, "100"), At: before, AlertedAt: before}
+		it.mark = &NeedsYouAlertMark{state: needsYouAlertMark{Of: "100", Reason: NeedsYouAlertDM, Outcome: NeedsYouAlertSent,
+			NotificationID: NeedsYouAlertID(it.id, "100"), At: before, AlertedAt: before}}
 		it.ownerResponse, it.draftedAt = alertReply("101"), before
 	}
 	b.put(
@@ -865,8 +865,8 @@ func TestNeedsYouAlertPassStaysQuietForWhatWasThereBeforeARestart(t *testing.T) 
 		alertChat("answered", "larkx", "dm", alerted),
 		alertChat("promised", "larkx", "dm", alerted),
 	)
-	if mark := b.decided("concluded", "100"); mark.Outcome != NeedsYouAlertSkipped || mark.Reason != NeedsYouAlertOld {
-		t.Fatalf("concluded: decided %s/%s, want skipped/old", mark.Outcome, mark.Reason)
+	if mark := b.decided("concluded", "100"); mark.Outcome() != NeedsYouAlertSkipped || mark.Reason() != NeedsYouAlertOld {
+		t.Fatalf("concluded: decided %s/%s, want skipped/old", mark.Outcome(), mark.Reason())
 	}
 
 	// The reply each item holds is judged: one is filed on it, the other stays in "Needs you" with a to-do offered.
@@ -874,7 +874,7 @@ func TestNeedsYouAlertPassStaysQuietForWhatWasThereBeforeARestart(t *testing.T) 
 	b.items["promised"].draftedAt = time.Now()
 	b.pass()
 	for _, id := range []string{"answered", "promised"} {
-		if mark := b.items[id].mark; mark == nil || mark.Of != "100" || !mark.At.Equal(before) || len(b.entries(id)) != 0 {
+		if mark := b.items[id].mark; mark == nil || mark.Of() != "100" || !mark.At().Equal(before) || len(b.entries(id)) != 0 {
 			t.Errorf("%s: decided again after its reply was judged (%+v, entries %+v)", id, mark, b.entries(id))
 		}
 	}
