@@ -305,6 +305,10 @@ export function isWebBundleUseRejected(error: unknown): boolean {
     ["web_bundle_stale", "web_bundle_grant_revoked", "web_bundle_needs_pass", "web_bundle_not_found", "web_bundle_owner_required"].includes(error.code ?? "");
 }
 
+export function isWebBundleStaleError(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 409 && error.code === "web_bundle_stale";
+}
+
 function fields(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }

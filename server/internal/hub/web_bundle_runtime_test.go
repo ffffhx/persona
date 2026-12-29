@@ -442,6 +442,174 @@ func testWebBundlePrivilegedActionRoutes(t *testing.T, personal bool) {
 	}
 }
 
+func TestWebBundleInPlaceBackendReplacementReconcilesAndRequiresReapproval(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fixture uses a shell launcher")
+	}
+	h, srv, store := newBusHub(t)
+	ctx := t.Context()
+	h.cfg.Token = "fixture-master-token"
+	if err := h.initHubID(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ownerToken := randomToken()
+	device := "dev_" + hashToken(ownerToken)[:12]
+	if err := store.CreateDeviceToken(ctx, db.DeviceToken{ID: device, Role: roleFull, Name: "Fixture device", Kind: "ios"}, hashToken(ownerToken)); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := store.CreateOwnerSubject(ctx, h.hubID(), "Fixture owner", "fixture-admin", "Test enrollment")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnrollOwner(ctx, h.hubID(), device, owner.Subject, "fixture-admin", "Test enrollment", 0); err != nil {
+		t.Fatal(err)
+	}
+	webBundleManager(t, h, srv, assistantwire.AssistantID)
+
+	const base = "/api/v1/extensions/fixture-privileged"
+	const ownerPath = base + "/-/web-bundles/page"
+	const queryPath = base + "/web-bundles/page/queries/"
+	const entry = `<button id="solve">Solve</button>`
+	dir := t.TempDir()
+	write := func(name, content string, mode os.FileMode) {
+		t.Helper()
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("web/privileged/page/index.html", entry, 0o600)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	launcher := fmt.Sprintf("#!/bin/sh\nPERSONA_TEST_WEB_BUNDLE_BACKEND=1 exec %q -test.run=^TestWebBundlePrivilegedBackendProcess$\n", self)
+	write("bin/backend", launcher, 0o700)
+	manifest := fmt.Sprintf(`{"manifest_version":1,"id":"fixture-privileged","name":"Fixture extension","version":"1.0.0",
+		"engines":{"plugin_protocol":1},"runtime":{"command":{%q:"bin/backend"}},"activation_events":["on_startup"],"clients":["web"],
+		"contributes":{"ui":[{"id":"page","title":"Custom page","placement":"extension_page","clients":["web"],
+		"web_bundle":{"tier":"privileged","entry":"index.html","allowed_actions":["solve"],"allowed_queries":["read"],"files":[
+		{"path":"index.html","sha256":"%x","bytes":%d}]}}]}}`, runtime.GOOS+"-"+runtime.GOARCH,
+		sha256.Sum256([]byte(entry)), len(entry))
+	write(extension.ManifestFile, manifest, 0o600)
+
+	devBody, _ := json.Marshal(map[string]string{"dir": dir})
+	devReq := httptest.NewRequest(http.MethodPost, "/api/v1/extensions/-/dev", bytes.NewReader(devBody))
+	devReq.RemoteAddr = "127.0.0.1:12345"
+	devReq.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
+	devReq.Header.Set(ManagerHeader, assistantwire.AssistantID)
+	devW := httptest.NewRecorder()
+	h.routes().ServeHTTP(devW, devReq)
+	if devW.Code != http.StatusOK {
+		t.Fatalf("AddDev: %d %s", devW.Code, devW.Body)
+	}
+
+	request := func(method, path string, body any) (int, string) {
+		t.Helper()
+		var data []byte
+		if body != nil {
+			data, _ = json.Marshal(body)
+		}
+		r, err := http.NewRequestWithContext(ctx, method, srv.URL+path, bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header = http.Header{"Authorization": {"Bearer " + ownerToken}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Accept-Language": {"en"}}
+		r.Header.Set(ManagerHeader, assistantwire.AssistantID)
+		resp, err := srv.Client().Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		out, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, string(out)
+	}
+	getStatus := func() extwire.WebBundleStatus {
+		t.Helper()
+		code, body := request(http.MethodGet, ownerPath, nil)
+		var s extwire.WebBundleStatus
+		if code != http.StatusOK || json.Unmarshal([]byte(body), &s) != nil {
+			t.Fatalf("GET status: %d %s", code, body)
+		}
+		return s
+	}
+
+	// 1. Initial owner approval and working runtime query.
+	pending := getStatus()
+	if pending.State != extwire.WebBundlePendingOwner || pending.Grant != nil {
+		t.Fatalf("expected initial pending status: %+v", pending)
+	}
+	code, body := request(http.MethodPost, ownerPath+"/authorize", pending.WebBundleIntent)
+	var initial extwire.WebBundleStatus
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &initial) != nil || initial.Grant == nil {
+		t.Fatalf("initial authorize: %d %s", code, body)
+	}
+	query := extwire.WebBundleDataQueryRequest{WebBundleInstance: initial.Instance(), Params: json.RawMessage(`{"ok":true}`)}
+	if code, body := request(http.MethodPost, queryPath+"read", query); code != http.StatusOK || body != `{"data":{"ok":true}}` {
+		t.Fatalf("initial runtime query: %d %s", code, body)
+	}
+
+	// 2. Replace the backend binary on disk in place WITHOUT calling AddDev/SetEnabled.
+	write("bin/backend", launcher+"# in-place updated binary\n", 0o700)
+
+	// Runtime query must immediately reject with 409 web_bundle_stale.
+	if code, body := request(http.MethodPost, queryPath+"read", query); code != http.StatusConflict || !strings.Contains(body, extwire.CodeWebBundleStale) {
+		t.Fatalf("runtime query after in-place binary replacement: %d %s", code, body)
+	}
+
+	// Stale POST /authorize with old {digest, page_revision} must NEVER return 200 with the old grant_id.
+	if code, body := request(http.MethodPost, ownerPath+"/authorize", initial.WebBundleIntent); code != http.StatusConflict || !strings.Contains(body, extwire.CodeWebBundleStale) {
+		t.Fatalf("stale POST /authorize must return 409 web_bundle_stale: %d %s", code, body)
+	}
+
+	// GET status must expose the newly reconciled digest/revision as pending explicit owner approval (never auto-granted, even on repeat GETs).
+	var refreshed extwire.WebBundleStatus
+	for i := range 2 {
+		refreshed = getStatus()
+		if refreshed.State != extwire.WebBundlePendingOwner || refreshed.Grant != nil || !refreshed.Revoked {
+			t.Fatalf("GET #%d after in-place replacement must require explicit owner approval: %+v", i+1, refreshed)
+		}
+		if refreshed.Digest == initial.Digest || refreshed.PageRevision == initial.PageRevision ||
+			refreshed.BackendArtifactDigest == initial.BackendArtifactDigest {
+			t.Fatalf("GET #%d did not advance digest/revision/backend: before=%+v after=%+v", i+1, initial, refreshed)
+		}
+	}
+
+	// Runtime query with the old grant must still be rejected before owner re-approves.
+	if code, body := request(http.MethodPost, queryPath+"read", query); code != http.StatusConflict {
+		t.Fatalf("old grant must remain rejected before re-approval: %d %s", code, body)
+	}
+
+	// 3. Owner explicitly approves the NEW digest/revision -> brand-new grant_id on the first click -> runtime query succeeds with 200.
+	code, body = request(http.MethodPost, ownerPath+"/authorize", refreshed.WebBundleIntent)
+	var reenabled extwire.WebBundleStatus
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &reenabled) != nil ||
+		reenabled.State != extwire.WebBundleEnabled || reenabled.Grant == nil || reenabled.Grant.ID == initial.Grant.ID {
+		t.Fatalf("fresh POST /authorize must mint a new grant_id: %d %s", code, body)
+	}
+	query.WebBundleInstance = reenabled.Instance()
+	if code, body := request(http.MethodPost, queryPath+"read", query); code != http.StatusOK || body != `{"data":{"ok":true}}` {
+		t.Fatalf("runtime query with new grant must succeed: %d %s", code, body)
+	}
+
+	// 4. If the on-disk binary disappears, GET and POST /authorize must fail closed with 409 web_bundle_stale (never 200 with stale grant).
+	if err := os.Remove(filepath.Join(dir, "bin", "backend")); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := request(http.MethodGet, ownerPath, nil); code != http.StatusConflict || !strings.Contains(body, extwire.CodeWebBundleStale) {
+		t.Fatalf("GET with missing backend binary must return 409 web_bundle_stale: %d %s", code, body)
+	}
+	if code, body := request(http.MethodPost, ownerPath+"/authorize", reenabled.WebBundleIntent); code != http.StatusConflict || !strings.Contains(body, extwire.CodeWebBundleStale) {
+		t.Fatalf("POST /authorize with missing backend binary must return 409 web_bundle_stale: %d %s", code, body)
+	}
+}
+
 func testWebBundleProtectedCopy(t *testing.T, request func(string, string, any) (int, string), base string, status extwire.WebBundleStatus) {
 	t.Helper()
 	contract, _ := json.Marshal(status.ActionContract)

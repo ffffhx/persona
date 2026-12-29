@@ -856,4 +856,131 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
       });
     }
   });
+
+  it("reloads updated status on 409 web_bundle_stale and re-enables cleanly on the first click with a fresh grant", async () => {
+    const statusV1 = privileged();
+    const pendingV2 = baseStatus({
+      tier: "privileged",
+      digest: DIGEST_V2,
+      revision: "fixture-revision-2",
+      activation_id: "active-page-v2",
+      backend_artifact_digest: "backend-v2",
+      allowed_actions: ["solve", "reset"],
+      destructive_actions: ["reset"],
+      allowed_queries: ["read"],
+      revoked: true,
+    });
+    const enabledV2 = enabledStatus({
+      tier: "privileged",
+      digest: DIGEST_V2,
+      revision: "fixture-revision-2",
+      activation_id: "active-page-v2",
+      grant_id: "active-grant-v2",
+      backend_artifact_digest: "backend-v2",
+      allowed_actions: ["solve", "reset"],
+      destructive_actions: ["reset"],
+      allowed_queries: ["read"],
+    });
+    const client = clientFor(statusV1);
+    vi.mocked(client.getStatus).mockResolvedValueOnce(pendingV2);
+    vi.mocked(client.authorize).mockResolvedValueOnce(enabledV2);
+    vi.mocked(client.loadBundle)
+      .mockResolvedValueOnce(makePayload({ digest: DIGEST_V1, revision: "fixture-revision-1" }))
+      .mockResolvedValueOnce(makePayload({ digest: DIGEST_V2, revision: "fixture-revision-2" }));
+    vi.mocked(client.queryData).mockRejectedValueOnce(new ApiError(409, "The page changed. Reopen it and try again.", { code: "web_bundle_stale" }));
+
+    mount(<ExtensionWebBundleView extensionId="steam" pageId="mahjong-table" initialStatus={statusV1} client={client} />);
+    await flushUi();
+    expect(container.querySelector("iframe")).toBeTruthy();
+
+    // Runtime query receives 409 web_bundle_stale -> frame tears down and view reloads fresh pendingV2 status.
+    const { send } = connectFrame();
+    await act(async () => { await send("query", { name: "read" }); });
+    await flushUi();
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(client.getStatus).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("[data-extension-web-risk-card]")).toBeTruthy();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+
+    // Clicking Enable again sends the NEW digest/revision and immediately remounts with grant-v2.
+    await clickAsync(byTestId("ext-web-authorize-btn"));
+    await flushUi();
+    expect(client.authorize).toHaveBeenCalledWith("steam", "mahjong-table", expect.objectContaining({
+      digest: DIGEST_V2,
+      revision: "fixture-revision-2",
+    }));
+    expect(client.loadBundle).toHaveBeenLastCalledWith("steam", "mahjong-table", expect.objectContaining({ digest: DIGEST_V2 }));
+    expect(container.querySelector("iframe")).toBeTruthy();
+  });
+
+  it("surfaces a visible error instead of a silent no-op if authorize ever returns a previously rejected grant_id", async () => {
+    const statusV1 = privileged();
+    const client = clientFor(statusV1);
+    // Simulate an unpatched server that keeps returning the exact same stale grant_id on GET and POST /authorize.
+    vi.mocked(client.getStatus).mockResolvedValue(statusV1);
+    vi.mocked(client.authorize).mockResolvedValue(statusV1);
+    vi.mocked(client.queryData).mockRejectedValueOnce(new ApiError(409, "The page changed.", { code: "web_bundle_stale" }));
+
+    mount(<ExtensionWebBundleView extensionId="steam" pageId="mahjong-table" initialStatus={statusV1} client={client} />);
+    await flushUi();
+    const { send } = connectFrame();
+    await act(async () => { await send("query", { name: "read" }); });
+    await flushUi();
+
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("out of date");
+
+    // Clicking Enable again must NOT silently snap back with zero error message.
+    await clickAsync(byTestId("ext-web-authorize-btn"));
+    await flushUi();
+    expect(client.authorize).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("out of date");
+  });
+
+  it("refreshes snapshot and shows an error when POST /authorize hits 409 web_bundle_stale, then enables on the refreshed revision", async () => {
+    const pendingV1 = baseStatus({
+      tier: "privileged",
+      digest: DIGEST_V1,
+      revision: "fixture-revision-1",
+      revoked: true,
+    });
+    const pendingV2 = baseStatus({
+      tier: "privileged",
+      digest: DIGEST_V2,
+      revision: "fixture-revision-2",
+      revoked: true,
+    });
+    const enabledV2 = enabledStatus({
+      tier: "privileged",
+      digest: DIGEST_V2,
+      revision: "fixture-revision-2",
+      grant_id: "active-grant-v2",
+      backend_artifact_digest: "backend-v2",
+    });
+    const client = clientFor(pendingV1);
+    vi.mocked(client.authorize)
+      .mockRejectedValueOnce(new ApiError(409, "The page changed. Reopen it and try again.", { code: "web_bundle_stale" }))
+      .mockResolvedValueOnce(enabledV2);
+    vi.mocked(client.getStatus).mockResolvedValueOnce(pendingV2);
+    vi.mocked(client.loadBundle).mockResolvedValueOnce(makePayload({ digest: DIGEST_V2, revision: "fixture-revision-2" }));
+
+    mount(<ExtensionWebBundleView extensionId="steam" pageId="mahjong-table" initialStatus={pendingV1} client={client} />);
+    await flushUi();
+
+    await clickAsync(byTestId("ext-web-authorize-btn"));
+    await flushUi();
+    expect(client.getStatus).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("The page changed");
+    expect(container.querySelector("iframe")).toBeNull();
+
+    // Next click uses the refreshed DIGEST_V2 / fixture-revision-2 and succeeds.
+    await clickAsync(byTestId("ext-web-authorize-btn"));
+    await flushUi();
+    expect(client.authorize).toHaveBeenLastCalledWith("steam", "mahjong-table", expect.objectContaining({
+      digest: DIGEST_V2,
+      revision: "fixture-revision-2",
+    }));
+    expect(container.querySelector("iframe")).toBeTruthy();
+  });
 });

@@ -103,6 +103,7 @@ type PageSnapshot struct {
 	AllowedQueries        []string             `json:"allowed_queries,omitempty"`
 	UpgradeQueries        PageActionDiff       `json:"upgrade_queries,omitzero"`
 	BackendArtifactDigest PageDigest           `json:"backend_artifact_digest,omitempty"`
+	RequireApproval       bool                 `json:"require_approval,omitempty"`
 	StaticScanSummary     StaticScanSummary    `json:"static_scan_summary"`
 	UpgradeDiff           []PageFileChange     `json:"upgrade_diff"`
 	UpgradeActions        PageActionDiff       `json:"upgrade_actions,omitzero"`

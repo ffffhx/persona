@@ -1250,3 +1250,73 @@ func TestWebBundleScanRejectsCommentTagDataURLAndEscapeBypasses(t *testing.T) {
 		}
 	})
 }
+
+func TestReconcileWebBundleBackendInstalledAndSignedDowngrade(t *testing.T) {
+	reg, store, _ := newTestRegistry(t)
+	const entry = "<main>Example</main>"
+	root := webPackageFixture(t, "1.0.0", "privileged", map[string]string{"index.html": entry}, "open")
+	writeWebTestFile(t, root, "web/static/help/index.html", entry)
+	privileged := webUIItem("nav_page", webBundleDeclaration("privileged", "index.html", webFileDeclaration("index.html", entry), "open"))
+	static := strings.Replace(webUIItem("nav_page", webBundleDeclaration("static", "index.html", webFileDeclaration("index.html", entry))), `"id":"page"`, `"id":"help"`, 1)
+	writeWebTestFile(t, root, ManifestFile, webTestManifest("1.0.0", privileged+","+static, true))
+
+	installed, _ := installWebFixture(t, reg, root)
+	// Simulate a market-signed installed record so we also verify provenance downgrade on in-place tamper.
+	reg.mu.Lock()
+	live := reg.extensions[installed.Record.ID]
+	live.Record.Origin = MarketOrigin("example-market", installed.Record.ID)
+	live.Record.MarketKey = Official.SigningKey
+	live.Record.PackageDigest = strings.Repeat("a", 64)
+	rowCopy := live.Record
+	reg.mu.Unlock()
+	if err := store.PutExtension(t.Context(), rowCopy); err != nil {
+		t.Fatal(err)
+	}
+	before := reg.Snapshot(installed.Record.ID)
+	beforePage := before.WebBundleOwnerSnapshot("assistant", "page", Unsigned())
+	beforeHelp := before.WebBundleOwnerSnapshot("assistant", "help", Unsigned())
+	if !reg.WebBundleBackendMatches(before, "page") || !reg.WebBundleBackendMatches(before, "help") {
+		t.Fatal("initial installed package should match disk")
+	}
+
+	// Overwrite the installed backend binary on disk in place without reinstall/toggle.
+	writeWebTestFile(t, before.Dir, "example", "#!/bin/sh\n# replaced in place\nexit 0\n")
+	if reg.WebBundleBackendMatches(before, "page") {
+		t.Fatal("expected backend mismatch after in-place binary replacement")
+	}
+	if !reg.WebBundleBackendMatches(before, "help") {
+		t.Fatal("static page should not report backend drift")
+	}
+	if err := reg.ReconcileWebBundleBackend(t.Context(), installed.Record.ID, "page"); err != nil {
+		t.Fatalf("ReconcileWebBundleBackend: %v", err)
+	}
+
+	after := reg.Snapshot(installed.Record.ID)
+	if !reg.WebBundleBackendMatches(after, "page") {
+		t.Fatal("reconciled package must match the new on-disk binary")
+	}
+	if after.Record.MarketKey != "" || after.Record.PackageDigest != "" {
+		t.Fatalf("in-place modification must clear signed market provenance: key=%q digest=%q", after.Record.MarketKey, after.Record.PackageDigest)
+	}
+	afterPage := after.WebBundleOwnerSnapshot("assistant", "page", Unsigned())
+	if afterPage == nil || afterPage.BackendArtifactDigest == beforePage.BackendArtifactDigest ||
+		afterPage.Digest == beforePage.Digest || afterPage.SourceRevision == beforePage.SourceRevision ||
+		!afterPage.RequireApproval {
+		t.Fatalf("reconciled privileged page must rotate digest/revision and require explicit approval: before=%+v after=%+v", beforePage, afterPage)
+	}
+	afterHelp := after.WebBundleOwnerSnapshot("assistant", "help", Unsigned())
+	if afterHelp == nil || afterHelp.Digest != beforeHelp.Digest || !afterHelp.RequireApproval {
+		t.Fatalf("signed downgrade must also require re-approval on sibling pages: before=%+v after=%+v", beforeHelp, afterHelp)
+	}
+
+	reloaded := NewRegistry(reg.dir, store, reg.seal, reg.build)
+	if err := reloaded.Load(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	persisted := reloaded.Snapshot(installed.Record.ID)
+	persistedPage := persisted.WebBundleOwnerSnapshot("assistant", "page", Unsigned())
+	if persisted.Record.MarketKey != "" || persistedPage == nil || !persistedPage.RequireApproval ||
+		persistedPage.Digest != afterPage.Digest || persistedPage.SourceRevision != afterPage.SourceRevision {
+		t.Fatalf("reconciled lineage did not survive registry reload: %+v", persistedPage)
+	}
+}
