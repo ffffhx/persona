@@ -810,6 +810,57 @@ class ConnectorTest(unittest.TestCase):
         self.answer_under("q2", 120)
         self.assertEqual(self.thing("g1")["done"], "replied")
 
+    def mention_then_my_quote_of_something_else(self, original, quote_root):
+        """An earlier mention q1, an unrelated message x, the user's own message that explicitly quotes x, then a newer
+        mention q2 that the user answers under itself. original: where the mentions are written ("" or the old
+        message they quote); quote_root: the root the user's quote of x carries."""
+        self.sign_in()
+        self.backend.chats["g1"] = {"name": "项目群", "last_position": 0, "mute": "normal"}
+        self.base = time.time() - 3600
+        if original:
+            self.c.on_message(message(original, "g1", 1, kind="group", sender="u_c", text="旧消息", at=self.base - 900))
+        self.c.on_message(message("q1", "g1", 2, kind="group", sender="u_a", at_me=True, text="预算", root=original,
+                                  parent=original, at=self.base))
+        self.c.on_message(message("x", "g1", 3, kind="group", sender="u_c", text="无关", root=original, parent=original,
+                                  at=self.base + 20))
+        self.c.on_message(message("mx", "g1", 4, kind="group", sender=ME, text="细节稍后发", root=quote_root, parent="x",
+                                  at=self.base + 40))
+        self.c.on_message(message("q2", "g1", 5, kind="group", sender="u_b", at_me=True, text="那什么时候", root=original,
+                                  parent=original and "q1", at=self.base + 60))
+        self.answer_under("q2", 120)
+        return "g1:" + original if original else "g1"
+
+    def test_my_quote_of_an_unrelated_message_does_not_answer_the_earlier_mention(self):
+        # In the quoted thread; in the main timeline with the quote filed there; and with the quote filed under x.
+        for original, quote_root, last in (("o", "o", "5"), ("", "", "4"), ("", "x", "2")):
+            with self.subTest(original=original, quote_root=quote_root):
+                self.setUp()
+                thread = self.mention_then_my_quote_of_something_else(original, quote_root)
+                things = {t["thread"]: t for t in self.c.inbox_collect({})["things"]}
+                reply = (things.get(thread) or {}).get("owner_response") or {}
+                self.assertNotEqual(reply.get("on"), "q2", things.get(thread))  # not settled by the answer to q2
+                if (original, quote_root) == ("", ""):
+                    # Not this check: what is left in the main timeline ends with the user's own message, and the
+                    # thread is settled by that message as it always was, whatever it quotes.
+                    self.assertEqual((things[thread]["done"], reply["on"], reply["text"]), ("replied", "x", "细节稍后发"))
+                else:
+                    self.assert_still_asks(thread, last)
+
+    def test_my_quote_of_the_earlier_mention_itself_answers_it(self):
+        self.sign_in()
+        self.backend.chats["g1"] = {"name": "项目群", "last_position": 0, "mute": "normal"}
+        self.base = time.time() - 3600
+        self.c.on_message(message("o", "g1", 1, kind="group", sender="u_c", text="旧消息", at=self.base - 900))
+        self.c.on_message(message("q1", "g1", 2, kind="group", sender="u_a", at_me=True, text="预算", root="o", parent="o",
+                                  at=self.base))
+        self.c.on_message(message("m1", "g1", 3, kind="group", sender=ME, text="预算下周定", root="o", parent="q1",
+                                  at=self.base + 30))
+        self.c.on_message(message("q2", "g1", 4, kind="group", sender="u_b", at_me=True, text="那什么时候", root="o",
+                                  parent="m1", at=self.base + 60))
+        self.answer_under("q2", 120)
+        thing = self.thing("g1:o")
+        self.assertEqual((thing["done"], thing["owner_response"]["on"]), ("replied", "q2"))
+
     def test_a_thread_settled_where_it_was_asked_keeps_that_result(self):
         thread = self.two_mentions()
         self.answer_under("q2", 120)

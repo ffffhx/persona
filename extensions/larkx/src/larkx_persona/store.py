@@ -312,14 +312,17 @@ class Store:
 
     def open_mentions_before(self, chat, topic, question, since):
         """The incoming messages that mention the user, written under root topic ("" for the main timeline) since the
-        given time and before message question, that the user wrote nothing after in that same place; oldest first.
-        An answer written elsewhere is not looked at here."""
+        given time and before message question, that the user wrote nothing for after in that same place; oldest
+        first. What the user wrote there counts when it names no message at all (a plain message of the timeline) or
+        names the mention itself; one that names another message answers that message, not the mention. An answer
+        written elsewhere is not looked at here."""
         rows = self._all(
             "SELECT * FROM messages AS m WHERE m.history_only = 0 AND m.chat = ? AND m.mine = 0 AND m.at_me = 1"
             " AND m.type != 'SYSTEM' AND (CASE WHEN m.root IN ('', '0') THEN '' ELSE m.root END) = ? AND m.at >= ?"
             " AND (m.at < ? OR (m.at = ? AND m.seq < ?))"
             " AND NOT EXISTS (SELECT 1 FROM messages AS o WHERE o.chat = m.chat AND o.mine = 1 AND o.type != 'SYSTEM'"
             " AND (CASE WHEN o.root IN ('', '0') THEN '' ELSE o.root END) = ?"
+            " AND (o.parent IN ('', '0') OR o.parent = m.id)"
             " AND (o.at > m.at OR (o.at = m.at AND o.seq > m.seq))) ORDER BY m.at, m.seq",
             chat, topic, float(since), question["at"], question["at"], question["seq"], topic)
         return [_message(r) for r in rows]

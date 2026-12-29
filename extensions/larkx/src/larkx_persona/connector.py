@@ -2711,7 +2711,8 @@ class Connector:
         parent and the root of its topic: one that quotes another message there, or names none, answers something
         else or nothing that can be told), only when nobody but the asker wrote in the new topic before the reply,
         and only when no earlier message of the original topic that mentions the user is left without an answer (one
-        the user wrote nothing after in that place and did not answer under itself): the thing settles the whole
+        the user wrote nothing for after in that place, a message that names another one not counting, and did not
+        answer under itself): the thing settles the whole
         thread, so one answered question must not close another. Otherwise the thread stays as it is. Where incoming
         messages are filed does not change."""
         out = {}
