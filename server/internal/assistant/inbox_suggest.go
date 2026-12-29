@@ -258,19 +258,6 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 		b.mu.Unlock()
 		return "", nil, nil, false, false, nil, errStaleInboxTurn
 	}
-	// The owner answered the item's newest message in the source while this draft was being written: refused once,
-	// with the reply's words (inbox_owner_response.go). Checked again before the write, after the unlocked steps below.
-	answeredDraft := func() error {
-		if in.Kind != SuggestReply || !it.open() {
-			return nil
-		}
-		return b.refuseAnsweredDraft(it, sessionID)
-	}
-	if err := answeredDraft(); err != nil {
-		b.mu.Unlock()
-		s.logf("inbox: reply draft for %s refused: the owner already replied in the source", it.ID)
-		return "", nil, nil, false, false, nil, err
-	}
 	if from == nil && (in.Kind != "" || in.Follow != nil || in.TaskLink != nil) && !it.open() {
 		b.mu.Unlock()
 		return "", nil, nil, false, false, nil, errSuggestFiled
@@ -617,11 +604,6 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 	if stalePendingNew() {
 		b.mu.Unlock()
 		return it.ID, nil, nil, false, false, linkRes, errStaleInboxTurn
-	}
-	if err := answeredDraft(); err != nil {
-		b.mu.Unlock()
-		s.logf("inbox: reply draft for %s refused: the owner already replied in the source", it.ID)
-		return it.ID, nil, nil, false, false, linkRes, err
 	}
 	now := time.Now().UTC()
 	w := beginWrite(it)

@@ -1210,18 +1210,8 @@ Code: `assistant/inbox_settle.go`.
   `settled.md` (one call per position; a reaction is rendered as "(reacted "OK" to m1)"). `replied` files it `done_by=replied`
   with a `self_replied` entry ("You replied", or for a reaction "You acknowledged it in Lark with a reaction"); a reaction
   settles a request only when it asks for nothing more than acknowledgment. `over` files it `done_by=manager`; `committed`
-  offers a to-do as above. `open`, which the model also answers when it cannot tell, files a reply all the same as
-  `done_by=replied` (2026-12-29): the owner wrote in the item's own thread after its newest message, so the item is
-  theirs again only when the other side writes back, and that starts a new item; a reaction read as `open` leaves the
-  item alone. Every verdict is on the chain: `replied` and `over` in the entry that files the item, `committed` and
-  `open` in a `check` entry of their own with the model's reason ("Read your reply: the other side may still be
-  waiting"); an answer that is no verdict is only logged and asked again. `settled_of` records the position, so a hand reopen is not undone by the same
-  reply or reaction. A reaction taken off, or new messages after it, clear the evidence. While the item holds the
-  owner's reply its newest message counts as answered (`ownerAnswered`, 2026-12-29), and three things follow: a
-  replaceable reply draft that was waiting is withdrawn when the reply is kept (a `handling` entry says so and keeps
-  the draft's words), and a reply draft a conversation hands in afterwards is refused once with the owner's words, so
-  it concludes or drafts again knowing them; the overdue-draft check ("Reply approvals that have waited too long") does not call the item urgent
-  and takes back a mark made before the reply was known; and the needs-you alert stays quiet for it. The connector reports a held reply
+  offers a to-do as above; `open` leaves it. `settled_of` records the position, so a hand reopen is not undone by the same
+  reply or reaction. A reaction taken off, or new messages after it, clear the evidence. The connector reports a held reply
   again on every collect; only new evidence changes, saves and announces the item. An item that moved while the model was
   asked drops that answer and is asked again on the next pass, not 20 minutes later; so is one whose visibility could not be
   read. Items in other tiers, migrated things, and connectors that send no evidence keep filing on `replied` as before. Code:

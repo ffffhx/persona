@@ -2,7 +2,6 @@ package assistant
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
@@ -27,112 +26,11 @@ import (
 //   - over: the matter is over for another reason: filed done_by manager;
 //   - committed: the user took on more work: the item stays open and gets a to-do suggestion (SuggestTodo), which
 //     the user confirms or dismisses as usual;
-//   - open (the model's answer when the other side still waits, and when it cannot tell): a reply files the item all
-//     the same, as replied. The owner wrote in the item's own thread after its newest message, so it is theirs again
-//     only if the other side writes back, and that starts a new item; left open, it stayed in "Needs you" with
-//     nothing to do but file it by hand. A reaction is not words: the item is left alone.
+//   - open, or unclear: left alone.
 //
 // SettledOf keeps the evidence's Position once filed, so a hand reopen never files it again on the same response; a
 // verdict that left it open is not asked again for the same Position (settleSeen). A connector that reports no
 // evidence, and items in other tiers, keep the old behavior.
-//
-// Every verdict is on the item's chain, so what the model said can be read afterwards: replied and over in the entry
-// that files the item (its detail is the model's reason), committed and open in an entry of their own
-// (noteOwnerResponseJudged). Before that a verdict that moved nothing was kept in memory only.
-//
-// A reply the item holds also means its newest message is answered (ownerAnswered), which three places stand on: a
-// reply draft written before it is withdrawn and one handed in after it is refused, the overdue-draft check does not
-// call the item urgent, and the needs-you alert stays quiet.
-
-// ownerAnswered says whether the item holds the owner's own reply, written in the source after the item's newest
-// incoming message: the evidence deferOwnerReply keeps, which takeOwnerResponse drops as soon as a newer message
-// moves the item. A reaction is not an answer here: what it means is the settle pass's to judge. Under b.mu.
-func ownerAnswered(it *InboxItem) bool {
-	r := it.OwnerResponse
-	return r != nil && r.Kind == connectorwire.OwnerResponseReply && r.Position != ""
-}
-
-// withdrawAnsweredDraft takes back a reply draft that was written before the owner's own reply the item now holds
-// (ownerAnswered): the owner answered, so a draft waiting for their confirmation asks for a send nobody wants, and
-// left there it turns urgent after inboxReplyApprovalAfter. Only a replaceable draft goes (replaceableReplyDraft: no
-// attempt, publication or hand-back behind it). A conversation still working on the item keeps its turn; the draft it
-// hands in next is refused (refuseAnsweredDraft). Under b.mu. true when a draft was withdrawn.
-func (b *inboxBook) withdrawAnsweredDraft(it *InboxItem, now time.Time) bool {
-	g := currentSuggestion(it)
-	if !ownerAnswered(it) || !replaceableReplyDraft(it, g) {
-		return false
-	}
-	b.roundWrite(it)
-	text := g.Text
-	// The next suggestion never reuses the withdrawn draft's version (offerFollowUpTodo counts on from here).
-	if legacySuggestion(it) != nil {
-		it.SuggestSeq = max(it.SuggestSeq, 1)
-	}
-	it.SuggestSeq = max(it.SuggestSeq, g.Version)
-	it.draftWithdrawnFor = it.OwnerResponse.Position
-	if conversationHandles(it) {
-		// The turn under way is the conversation's: only the card goes, the handling state stays as it is.
-		if it.Suggestion != nil && it.Suggestion.OnDemand {
-			rememberRejectedReplyDraft(it, it.Suggestion.Text)
-		}
-		it.Suggestion = nil
-	} else {
-		b.clearSupersededReplyDraft(it, "", false, now)
-	}
-	b.chainAdd(it, InboxChainEntry{Kind: ChainHandling, At: now.UTC(), Via: ViaAssistant, Detail: clip(text, 600),
-		Text: i18n.T(b.userLang(), "assistant-inbox_chain.draft_withdrawn_replied", i18n.Args{"source": b.sourceName(it.Source)})})
-	return true
-}
-
-// tellAnsweredClose makes up for what withdrawAnsweredDraft took from closeHandling: a conversation is told that its
-// item was filed while its suggestion is out, and a draft withdrawn for the owner's reply at position is no longer
-// out when that reply files the item. told is closeHandling's own answer; why is the note's reason
-// (prompts/inbox/handling/closed.md). Under b.mu. true when there is something to tell the conversation.
-func (b *inboxBook) tellAnsweredClose(it *InboxItem, position, why string, told bool) bool {
-	if told || position == "" || it.draftWithdrawnFor != position {
-		return told
-	}
-	it.draftWithdrawnFor = ""
-	a := it.Agent
-	if a == nil || a.SessionID == "" {
-		return false
-	}
-	a.queueNote(inboxNote{Name: prompts.NoteClosed, Text: why})
-	return true
-}
-
-// keepOwnerReply keeps a reported reply on it (keepOwnerResponse) and withdraws the reply draft written before it.
-// Under b.mu. true when the item changed.
-func (b *inboxBook) keepOwnerReply(it *InboxItem, r *connectorwire.OwnerResponse, now time.Time) bool {
-	kept := b.keepOwnerResponse(it, r)
-	return b.withdrawAnsweredDraft(it, now) || kept
-}
-
-// refuseAnsweredDraft refuses a reply draft a conversation hands in for an item whose newest message the owner
-// already answered in the source (ownerAnswered): the conversation read the thread before that reply, so its draft
-// answers a question that is no longer open. The refusal carries the reply's words, and the conversation then ends
-// with a conclusion or drafts again knowing them. It is said once for each reply to each conversation: the draft
-// handed in after it stands, and the settle pass decides what becomes of the item. Under b.mu. nil when the draft may
-// go on.
-func (b *inboxBook) refuseAnsweredDraft(it *InboxItem, sessionID string) error {
-	if !ownerAnswered(it) {
-		return nil
-	}
-	r := it.OwnerResponse
-	if it.answeredTold[sessionID] == r.Position {
-		return nil
-	}
-	if it.answeredTold == nil {
-		it.answeredTold = map[string]string{}
-	}
-	it.answeredTold[sessionID] = r.Position
-	said := ""
-	if text := clip(oneLine(r.Text), 600); text != "" {
-		said = fmt.Sprintf(" Their reply: %q.", text)
-	}
-	return errSuggestion{"the user already replied in the source after the newest message of this item, and this draft was written without that reply, so it was not submitted and the user cannot see it." + said +
-		` If their reply settles the matter, submit kind "conclusion" with outcome "done" saying so; if something still has to be said beyond it, draft the reply again with their reply taken into account`}
-}
 
 // deferOwnerReply says whether a "replied" thing for open should wait for the settle pass instead of filing open now
 // (deferred), and keeps its evidence on the item when so; changed is true only when that evidence is new, since the
@@ -176,12 +74,12 @@ func (b *inboxBook) deferOwnerReply(open *InboxItem, t connector.InboxThing, now
 		if open.Agent != nil && open.Agent.savingRetry {
 			return true, false
 		}
-		return true, b.keepOwnerReply(open, r, now) || canceledDebounce
+		return true, b.keepOwnerResponse(open, r) || canceledDebounce
 	}
 	if !ownerResponseJudged(open) {
 		return false, canceledDebounce
 	}
-	return true, b.keepOwnerReply(open, r, now) || canceledDebounce
+	return true, b.keepOwnerResponse(open, r) || canceledDebounce
 }
 
 // takeOwnerResponse records the evidence an ordinary (not done) move of open carries: a reaction is kept for the
@@ -351,38 +249,20 @@ func (s *Service) judgeOwnerResponse(ctx context.Context, it *InboxItem) (*inbox
 	tell := false
 	switch verdict.state {
 	case SettledReplied:
-		tell = b.tellAnsweredClose(it, r.Position, "self_replied", b.settleOwnerResponse(it, r, verdict.why, now))
+		tell = b.settleOwnerResponse(it, r, verdict.why, now)
 	case SettledOver:
-		tell = b.tellAnsweredClose(it, r.Position, "read", b.settleItem(it, SettledOver, verdict.why, "", r.Position, now))
+		tell = b.settleItem(it, SettledOver, verdict.why, "", r.Position, now)
 	case settledCommitted:
 		b.settleSeen[it.ID] = r.Position
-		b.noteOwnerResponseJudged(it, r, verdict, now)
-		b.offerFollowUpTodo(it, cmpText(verdict.todo, r.Text, it.Summary), now)
-	default: // "open": the other side still waits, or the model cannot tell
-		b.settleSeen[it.ID] = r.Position
-		b.noteOwnerResponseJudged(it, r, verdict, now)
-		if r.Kind == connectorwire.OwnerResponseReply {
-			// The owner's own words in the item's thread file it whatever the model made of them; the chain entry
-			// above keeps what it said, and this one carries no reason of the model's for a filing it did not ask for.
-			tell = b.tellAnsweredClose(it, r.Position, "self_replied", b.settleOwnerResponse(it, r, "", now))
+		if !b.offerFollowUpTodo(it, cmpText(verdict.todo, r.Text, it.Summary), now) {
+			return nil, false
 		}
+	default:
+		b.settleSeen[it.ID] = r.Position
+		return nil, false
 	}
 	b.settle(w)
 	return w, tell
-}
-
-// noteOwnerResponseJudged writes a verdict that files nothing by itself on the chain: committed (the to-do offered
-// after it says what, this entry why) and open. The detail is the model's short reason. Under b.mu.
-func (b *inboxBook) noteOwnerResponseJudged(it *InboxItem, r connectorwire.OwnerResponse, verdict settledVerdict, now time.Time) {
-	l := b.userLang()
-	text := i18n.T(l, "assistant-inbox_chain.judged_reply_open")
-	switch {
-	case verdict.state == settledCommitted:
-		text = i18n.T(l, "assistant-inbox_chain.judged_committed")
-	case r.Kind == connectorwire.OwnerResponseReaction:
-		text = i18n.T(l, "assistant-inbox_chain.judged_reaction_open")
-	}
-	b.chainAdd(it, InboxChainEntry{Kind: ChainCheck, At: now.UTC(), Via: ViaAssistant, Detail: verdict.why, Text: text})
 }
 
 // settleAgain lets the next settle pass take it again instead of after the recheck interval. Under b.mu.

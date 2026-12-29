@@ -98,13 +98,6 @@ type InboxItem struct {
 	// lastTextOf the Last it belongs to; noteReceived drops both, so they are never stored or listed.
 	lastText, lastTextOf string
 	lastMentioned        bool
-	// answeredTold: the owner's reply (its OwnerResponse position) each conversation was told about when its reply
-	// draft was refused, by session id (refuseAnsweredDraft). Memory only: after a restart it is told once more.
-	answeredTold map[string]string
-	// draftWithdrawnFor: the owner's reply (its OwnerResponse position) a reply draft was withdrawn for
-	// (withdrawAnsweredDraft), so the conversation that wrote the draft is still told when that reply files the item
-	// (tellAnsweredClose). Memory only.
-	draftWithdrawnFor string
 	// Agent is the AI twin's work on the item: judged by model 2, handled and drafted by the agent (inbox_agent.go).
 	Agent *InboxAgent `json:"agent,omitempty"`
 	// TodoForward records deterministic PR/Issue auto-forwarding of this item to a bound open to-do (#12492, inbox_forward.go).

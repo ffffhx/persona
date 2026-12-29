@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -210,6 +211,14 @@ func NeedsYouAlertForConversation(open, conversationTakesNewMessages, inScope bo
 // one who mentioned the owner, so the word decides nothing there, whatever it says.
 func NeedsYouAlertSenderExternal(scopeReason string, senderExternal *bool) bool {
 	return scopeReason == NeedsYouAlertDM && senderExternal != nil && *senderExternal
+}
+
+// NeedsYouAlertOwnerReplied says whether the evidence an item holds of the owner's own move in the source (r, nil for
+// none) is a written reply to its newest message. The item holds a reply only while that message is its newest: a
+// later message of the other side takes the evidence off, so the next one is decided like any other. A reaction is
+// not an answer here.
+func NeedsYouAlertOwnerReplied(r *connectorwire.OwnerResponse) bool {
+	return r != nil && r.Kind == connectorwire.OwnerResponseReply && r.Position != ""
 }
 
 // NeedsYouAlertBlock is the first state that keeps an in-scope item quiet, "" when none does: the source's visibility

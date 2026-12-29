@@ -389,9 +389,8 @@ func TestGoldenInboxSettledReaction(t *testing.T) {
 
 // An open Needs you item with a waiting reply draft (unread or already read) defers a reported owner reply for
 // semantic judgment: replied clears the draft, closes handling and delivers NoteClosed via tellSoon, records
-// self_replied and files done_by=replied; over files done_by=manager; open files it as replied all the same and does not
-// re-ask for the same position; reopening with a fresh draft does not re-file on SettledOf. The draft itself is
-// withdrawn as soon as the reply is kept (TestOwnerReplyWithdrawsTheWaitingDraft).
+// self_replied and files done_by=replied; over files done_by=manager; open keeps the draft and does not re-ask for the
+// same position; reopening with a fresh draft does not re-file on SettledOf.
 func TestOwnerReplyWithReplyDraftJudgesAndClearsDraft(t *testing.T) {
 	for _, read := range []bool{false, true} {
 		name := "replied clears draft and reopen stays open"
@@ -488,9 +487,7 @@ func TestOwnerReplyWithReplyDraftJudgesAndClearsDraft(t *testing.T) {
 		}
 	})
 
-	// The model answers "open" when the other side still waits and when it cannot tell. The owner's own words in the
-	// item's thread file it all the same: it used to stay in "Needs you" with its draft, to be filed by hand.
-	t.Run("open verdict files on the reply without repeat calls", func(t *testing.T) {
+	t.Run("open verdict keeps reply draft without repeat calls", func(t *testing.T) {
 		h, lark, m, it, at := ownerHub(t, `{"state":"open","reason":"还在确认"}`)
 		h.Service.inbox.mu.Lock()
 		attachReplyDraft(it, "twin")
@@ -499,9 +496,6 @@ func TestOwnerReplyWithReplyDraftJudgesAndClearsDraft(t *testing.T) {
 		lark.things = []connector.InboxThing{replied(at, "我看一下", "2")}
 		collectAndAdmit(h)
 		h.settleAndWait()
-		if filed := chainOfKind(h, it, ChainSelfReplied); len(filed) != 1 || filed[0].Text != "你在Example里回复了" || filed[0].Detail != "" {
-			t.Fatalf("want one filing entry, without a reason the model did not give for it: %+v", filed)
-		}
 		collectAndAdmit(h)
 		h.Service.inbox.mu.Lock()
 		h.Service.inbox.settleAsked = map[string]time.Time{}
@@ -509,10 +503,10 @@ func TestOwnerReplyWithReplyDraftJudgesAndClearsDraft(t *testing.T) {
 		h.settleAndWait()
 
 		h.Service.inbox.mu.Lock()
-		open, by, of, sug := it.open(), it.DoneBy, it.SettledOf, currentSuggestion(it)
+		open, sug := it.open(), currentSuggestion(it)
 		h.Service.inbox.mu.Unlock()
-		if open || by != "replied" || of != "2" || sug != nil || len(m.asked()) != 1 {
-			t.Fatalf("open=%v by=%q settled_of=%q sug=%+v asks=%d", open, by, of, sug, len(m.asked()))
+		if !open || sug == nil || sug.Kind != SuggestReply || sug.Version != 2 || len(m.asked()) != 1 {
+			t.Fatalf("open=%v sug=%+v asks=%d", open, sug, len(m.asked()))
 		}
 	})
 }
@@ -827,17 +821,15 @@ func TestOwnerReplyRealSuggestionRejectAndInstructNotFiledByRepeat(t *testing.T)
 		{"instruct SuggestReply via HTTP", `{"version":2,"action":"instruct","text":"示例：简短一点"}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// A reply the model gave no usable verdict on stays on the item, unjudged; the draft handed in after it
-			// (the one a conversation may write again once its first was refused) is the owner's to reject or instruct.
-			h, lark, m, it, at := ownerHub(t, `{"state":"later"}`)
+			h, lark, m, it, at := ownerHub(t, `{"state":"open","reason":"先看下"}`)
 			h.setConfig(func(c *assistantwire.InboxConfig) { c.Agent.Enabled = true })
+			h.Service.inbox.mu.Lock()
+			attachReplyDraft(it, "twin")
+			h.Service.inbox.mu.Unlock()
 
 			lark.things = []connector.InboxThing{replied(at, "收到我先看下", "2")}
 			collectAndAdmit(h)
 			h.settleAndWait()
-			h.Service.inbox.mu.Lock()
-			attachReplyDraft(it, "twin")
-			h.Service.inbox.mu.Unlock()
 
 			code, out := suggestionCall(t, h, it.ID, tc.body)
 			if code != http.StatusOK {
@@ -1459,383 +1451,5 @@ func TestOwnerResponseNegativeGuardsWithReplyDraft(t *testing.T) {
 				t.Fatalf("conversationHandles %s breached: open=%v sug=%+v asks=%d", tc.name, open, sug, len(m.asked()))
 			}
 		})
-	}
-}
-
-// chainOfKind are the item's chain entries of one kind, oldest first.
-func chainOfKind(h *inboxHub, it *InboxItem, kind string) []InboxChainEntry {
-	h.Service.inbox.mu.Lock()
-	defer h.Service.inbox.mu.Unlock()
-	var out []InboxChainEntry
-	for _, e := range it.Chain {
-		if e.Kind == kind {
-			out = append(out, e)
-		}
-	}
-	return out
-}
-
-// chainSays says whether the item's chain holds an entry of kind with exactly this text, and returns it.
-func chainSays(h *inboxHub, it *InboxItem, kind, text string) (InboxChainEntry, bool) {
-	for _, e := range chainOfKind(h, it, kind) {
-		if e.Text == text {
-			return e, true
-		}
-	}
-	return InboxChainEntry{}, false
-}
-
-// The case this was built for, in its order: someone asks the owner something, the processing conversation starts on
-// it, the owner answers in the same thread, and the conversation then hands in the reply draft it wrote before that
-// answer. The draft is refused with the owner's words, so nothing waits for a confirmation nobody wants; once the
-// turn is over the reply is judged, and the item is filed or, when the owner took something on, offered as a to-do.
-func TestOwnerReplyWhileConversationDraftsRefusesTheDraftAndSettles(t *testing.T) {
-	for _, tc := range []struct {
-		name, answer, reply string
-		wantOpen            bool
-	}{
-		{"the model reads the reply as still open: filed as replied", `{"state":"open","reason":"还在确认"}`, "我看一下", false},
-		{"the owner took something on: a to-do is offered", `{"state":"committed","reason":"答应明天","todo":"明天把初稿发给 Alice"}`, "明天发你", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h, lark, m, it, at := ownerHub(t, tc.answer)
-			holdHandPass(t, h)
-			h.Service.inbox.mu.Lock()
-			it.Agent = &InboxAgent{State: AgentRunning, MachineID: "server", SessionID: "s1", Of: it.Last}
-			it.Handling = &InboxHandling{Owner: HandlingOwner, State: HandlingLooking, MachineID: "server", SessionID: "s1"}
-			h.Service.inbox.mu.Unlock()
-
-			// The owner replies while the conversation works: kept on the item, judged by nobody yet.
-			lark.things = []connector.InboxThing{replied(at, tc.reply, "2")}
-			collectAndAdmit(h)
-			h.settleAndWait()
-			h.Service.inbox.mu.Lock()
-			open, answered := it.open(), ownerAnswered(it)
-			h.Service.inbox.mu.Unlock()
-			if !open || !answered || len(m.asked()) != 0 {
-				t.Fatalf("the reply was not kept for the turn's end: open=%v answered=%v asks=%d", open, answered, len(m.asked()))
-			}
-
-			// The conversation hands in the draft it wrote before that reply.
-			_, _, err := h.Service.suggest(context.Background(), "s1", suggestIn{Kind: SuggestReply, Text: "示例：周五前给你"})
-			var refused errSuggestion
-			if !errors.As(err, &refused) || !strings.Contains(err.Error(), tc.reply) {
-				t.Fatalf("the draft was not refused with the owner's words: %v", err)
-			}
-			h.Service.inbox.mu.Lock()
-			sug, state := currentSuggestion(it), it.Handling.State
-			h.Service.inbox.mu.Unlock()
-			if sug != nil || state != HandlingLooking {
-				t.Fatalf("a refused draft changed the item: sug=%+v handling=%q", sug, state)
-			}
-
-			// The turn ends: the reply is judged.
-			h.Service.inbox.mu.Lock()
-			it.Handling.State, it.Agent.State = HandlingDone, AgentSkipped
-			h.Service.inbox.mu.Unlock()
-			h.settleAndWait()
-			h.Service.inbox.mu.Lock()
-			open, by, of, sug := it.open(), it.DoneBy, it.SettledOf, currentSuggestion(it)
-			urgent := it.Urgent
-			h.Service.inbox.mu.Unlock()
-			if len(m.asked()) != 1 || urgent {
-				t.Fatalf("asks=%d urgent=%v, want the reply judged once and nothing urgent", len(m.asked()), urgent)
-			}
-			if tc.wantOpen {
-				if !open || sug == nil || sug.Kind != SuggestTodo || sug.Text != "明天把初稿发给 Alice" {
-					t.Fatalf("want the item open with the to-do offered: open=%v sug=%+v", open, sug)
-				}
-				return
-			}
-			if open || by != "replied" || of != "2" || sug != nil {
-				t.Fatalf("want the item filed as replied: open=%v by=%q settled_of=%q sug=%+v", open, by, of, sug)
-			}
-		})
-	}
-}
-
-// A refusal for the owner's reply is said once to a conversation: the draft it hands in next, written knowing the
-// reply, stands. A conclusion is never refused, and a reply the owner has not made refuses nothing.
-func TestOwnerReplyRefusesAConversationsDraftOnce(t *testing.T) {
-	h, _, it := handledHub(t)
-	if _, err := suggestTool(t, h, `{"kind":"reply","text":"第一版回复"}`); err != nil {
-		t.Fatalf("a draft was refused though the owner has not replied: %v", err)
-	}
-	h.Service.inbox.mu.Lock()
-	it.Suggestion = nil
-	h.Service.inbox.setHandling(it, HandlingLooking, "", time.Now())
-	it.OwnerResponse = &connectorwire.OwnerResponse{Kind: connectorwire.OwnerResponseReaction, Reaction: "OK", Position: "reaction:m1:OK"}
-	reaction := h.Service.inbox.refuseAnsweredDraft(it, "s1")
-	it.OwnerResponse = &connectorwire.OwnerResponse{Kind: connectorwire.OwnerResponseReply, Text: "周五给你报价", Position: "101"}
-	h.Service.inbox.mu.Unlock()
-	if reaction != nil {
-		t.Fatalf("a reaction is not an answer, and refused a draft: %v", reaction)
-	}
-
-	_, err := suggestTool(t, h, `{"kind":"reply","text":"第二版回复"}`)
-	var refused errSuggestion
-	if !errors.As(err, &refused) || !strings.Contains(err.Error(), "周五给你报价") || !strings.Contains(err.Error(), "conclusion") {
-		t.Fatalf("want a refusal with the owner's words that names the way out, got %v", err)
-	}
-	h.Service.inbox.mu.Lock()
-	sug := currentSuggestion(it)
-	h.Service.inbox.mu.Unlock()
-	if sug != nil {
-		t.Fatalf("a refused draft was kept: %+v", sug)
-	}
-
-	if _, err := suggestTool(t, h, `{"kind":"reply","text":"知道你回过之后重拟的回复"}`); err != nil {
-		t.Fatalf("the draft written after the refusal was refused again: %v", err)
-	}
-	h.Service.inbox.mu.Lock()
-	sug = currentSuggestion(it)
-	h.Service.inbox.mu.Unlock()
-	if sug == nil || sug.Kind != SuggestReply {
-		t.Fatalf("the draft written after the refusal did not stand: %+v", sug)
-	}
-
-	// Another reply of the owner's is news again; a conclusion is never refused for it.
-	h.Service.inbox.mu.Lock()
-	it.Suggestion = nil
-	h.Service.inbox.setHandling(it, HandlingLooking, "", time.Now())
-	it.OwnerResponse = &connectorwire.OwnerResponse{Kind: connectorwire.OwnerResponseReply, Text: "已经发你了", Position: "102"}
-	h.Service.inbox.mu.Unlock()
-	if _, err := suggestTool(t, h, `{"kind":"conclusion","outcome":"fyi","text":"已经自己回复过了"}`); err != nil {
-		t.Fatalf("a conclusion was refused: %v", err)
-	}
-	h.Service.inbox.mu.Lock()
-	again := h.Service.inbox.refuseAnsweredDraft(it, "s1")
-	h.Service.inbox.mu.Unlock()
-	if !errors.As(again, &refused) || !strings.Contains(again.Error(), "已经发你了") {
-		t.Fatalf("a newer reply was not told: %v", again)
-	}
-}
-
-// A reply draft that was waiting when the owner's own reply arrives is withdrawn at once, not when the reply is
-// judged: the chain says so and keeps the draft's words, the next suggestion never reuses its version, and a
-// conversation still working on the item keeps its turn. A draft with a hand-back behind it is not a plain draft: the
-// reply is not even kept on such an item.
-func TestOwnerReplyWithdrawsTheWaitingDraft(t *testing.T) {
-	for _, tc := range []struct {
-		mode, text string
-		active     bool
-	}{
-		{"twin", "示例：待确认回复草稿", false},
-		{"legacy", "示例：旧版回复草稿", false},
-		{"on_demand", "示例：按需生成草稿", false},
-		{"twin", "示例：待确认回复草稿", true},
-	} {
-		name := tc.mode
-		if tc.active {
-			name += " while the conversation works"
-		}
-		t.Run(name, func(t *testing.T) {
-			// No usable verdict: what is seen below is the withdrawal alone, not a filing.
-			h, lark, _, it, at := ownerHub(t, `{"state":"later"}`)
-			holdHandPass(t, h)
-			h.Service.inbox.mu.Lock()
-			attachReplyDraft(it, tc.mode)
-			if tc.active {
-				it.Handling.State = HandlingLooking
-			}
-			prev := currentSuggestion(it).Version
-			h.Service.inbox.mu.Unlock()
-
-			lark.things = []connector.InboxThing{replied(at, "我来处理", "2")}
-			collectAndAdmit(h)
-			h.Service.inbox.mu.Lock()
-			open, sug, answered, seq, rejected := it.open(), currentSuggestion(it), ownerAnswered(it), it.SuggestSeq, it.RejectedReplyDraft
-			handling := ""
-			if it.Handling != nil {
-				handling = it.Handling.State
-			}
-			h.Service.inbox.mu.Unlock()
-			if !open || !answered || sug != nil {
-				t.Fatalf("want the item open, answered and without a draft: open=%v answered=%v sug=%+v", open, answered, sug)
-			}
-			if seq < prev {
-				t.Fatalf("the next suggestion would reuse the withdrawn draft's version: seq=%d draft=%d", seq, prev)
-			}
-			if e, ok := chainSays(h, it, ChainHandling, "你已在Example里回复，撤回了之前拟的回复"); !ok || e.Detail != tc.text {
-				t.Fatalf("the chain does not say the draft was withdrawn, with its words: %+v", chainOfKind(h, it, ChainHandling))
-			}
-			if tc.mode == "on_demand" && rejected != tc.text {
-				t.Fatalf("a withdrawn on-demand draft was not remembered: %q", rejected)
-			}
-			if tc.active && handling != HandlingLooking {
-				t.Fatalf("the withdrawal took the conversation's turn: handling=%q", handling)
-			}
-
-			// The same reply reported again withdraws nothing more.
-			collectAndAdmit(h)
-			if n := len(chainOfKind(h, it, ChainHandling)); n != 1 {
-				t.Fatalf("the same reply wrote %d withdrawal entries", n)
-			}
-		})
-	}
-
-	t.Run("a hand-back is left alone", func(t *testing.T) {
-		h, lark, _, it, at := ownerHub(t, `{"state":"later"}`)
-		h.Service.inbox.mu.Lock()
-		it.SuggestSeq = 1
-		it.Suggestion = &InboxSuggestion{Version: 1, Kind: SuggestReply, Text: "示例：要你拿主意", Handback: true, At: time.Now().UTC()}
-		h.Service.inbox.mu.Unlock()
-		lark.things = []connector.InboxThing{replied(at, "我来处理", "2")}
-		collectAndAdmit(h)
-		h.Service.inbox.mu.Lock()
-		sug, ev := currentSuggestion(it), it.OwnerResponse
-		h.Service.inbox.mu.Unlock()
-		if sug == nil || !sug.Handback || ev != nil {
-			t.Fatalf("a hand-back was treated as a plain draft: sug=%+v evidence=%+v", sug, ev)
-		}
-	})
-}
-
-// The other side writing again takes the owner's reply off the item: its newest message is unanswered once more, so
-// drafts, the overdue check and the alert treat it as any other.
-func TestOwnerReplyIsDroppedByANewerMessage(t *testing.T) {
-	h, lark, _, it, at := ownerHub(t, `{"state":"later"}`)
-	lark.things = []connector.InboxThing{replied(at, "我看一下", "2")}
-	collectAndAdmit(h)
-	h.Service.inbox.mu.Lock()
-	answered := ownerAnswered(it)
-	h.Service.inbox.mu.Unlock()
-	if !answered {
-		t.Fatal("the reply was not kept")
-	}
-	lark.things = []connector.InboxThing{evidenceAsk(time.Now(), "3", "那周五前能给吗？")}
-	collectAndAdmit(h)
-	h.Service.inbox.mu.Lock()
-	answered, last, refusal := ownerAnswered(it), it.Last, h.Service.inbox.refuseAnsweredDraft(it, "s1")
-	h.Service.inbox.mu.Unlock()
-	if answered || last != "3" || refusal != nil {
-		t.Fatalf("a newer message left the item answered: answered=%v last=%q refusal=%v", answered, last, refusal)
-	}
-}
-
-// Every verdict of the model's on the owner's response can be read on the item's chain afterwards. Replied and over
-// say it in the entry that files the item; committed and open get an entry of their own with the model's reason. An
-// answer that is no verdict leaves the chain alone and is asked again.
-func TestOwnerResponseVerdictsAreOnTheChain(t *testing.T) {
-	t.Run("a reply read as open", func(t *testing.T) {
-		h, lark, _, it, at := ownerHub(t, `{"state":"open","reason":"还在确认"}`)
-		lark.things = []connector.InboxThing{replied(at, "我看一下", "2")}
-		collectAndAdmit(h)
-		h.settleAndWait()
-		e, ok := chainSays(h, it, ChainCheck, "看了你的回复：对方可能还在等你")
-		if !ok || e.Detail != "还在确认" || e.Via != ViaAssistant {
-			t.Fatalf("the open verdict is not on the chain with its reason: %+v", chainOfKind(h, it, ChainCheck))
-		}
-		h.Service.inbox.mu.Lock()
-		open := it.open()
-		h.Service.inbox.mu.Unlock()
-		if open {
-			t.Fatal("a reply read as open left the item in Needs you")
-		}
-	})
-
-	t.Run("a reaction read as open", func(t *testing.T) {
-		h, lark, m, it, at := ownerHub(t, `{"state":"open","reason":"还要初稿"}`)
-		lark.things = []connector.InboxThing{reacted(at, "THUMBSUP")}
-		collectAndAdmit(h)
-		h.settleAndWait()
-		h.Service.inbox.mu.Lock()
-		h.Service.inbox.settleAsked = map[string]time.Time{}
-		h.Service.inbox.mu.Unlock()
-		h.settleAndWait()
-		e, ok := chainSays(h, it, ChainCheck, "看了你点的表情：不算答复")
-		if !ok || e.Detail != "还要初稿" {
-			t.Fatalf("the open verdict on a reaction is not on the chain: %+v", chainOfKind(h, it, ChainCheck))
-		}
-		h.Service.inbox.mu.Lock()
-		open := it.open()
-		h.Service.inbox.mu.Unlock()
-		if !open || len(chainOfKind(h, it, ChainCheck)) != 1 || len(m.asked()) != 1 {
-			t.Fatalf("a reaction read as open: open=%v, %d entries, %d asks; want open, one entry, one ask", open,
-				len(chainOfKind(h, it, ChainCheck)), len(m.asked()))
-		}
-	})
-
-	t.Run("a reply that takes something on", func(t *testing.T) {
-		h, lark, _, it, at := ownerHub(t, `{"state":"committed","reason":"答应明天","todo":"明天把初稿发给 Alice"}`)
-		lark.things = []connector.InboxThing{replied(at, "明天发你", "2")}
-		collectAndAdmit(h)
-		h.settleAndWait()
-		if e, ok := chainSays(h, it, ChainCheck, "看了你的回应：你答应了接下来要做的事"); !ok || e.Detail != "答应明天" {
-			t.Fatalf("the committed verdict is not on the chain with its reason: %+v", chainOfKind(h, it, ChainCheck))
-		}
-		if e := lastChain(h, it); e.Kind != ChainHandling || e.Text != "助手建议加一个待办" {
-			t.Fatalf("the to-do offer does not follow the verdict: %+v", e)
-		}
-	})
-
-	t.Run("replied and over say it where they file", func(t *testing.T) {
-		for answer, kind := range map[string]string{
-			`{"state":"replied","reason":"已答复"}`: ChainSelfReplied,
-			`{"state":"over","reason":"已取消"}`:    ChainDone,
-		} {
-			h, lark, _, it, at := ownerHub(t, answer)
-			lark.things = []connector.InboxThing{replied(at, "下午三点给你", "2")}
-			collectAndAdmit(h)
-			h.settleAndWait()
-			filed := chainOfKind(h, it, kind)
-			if len(filed) != 1 || filed[0].Detail == "" || len(chainOfKind(h, it, ChainCheck)) != 0 {
-				t.Fatalf("%s: want the reason on the filing entry alone: %+v, checks %+v", answer, filed, chainOfKind(h, it, ChainCheck))
-			}
-		}
-	})
-
-	t.Run("an answer that is no verdict", func(t *testing.T) {
-		h, lark, m, it, at := ownerHub(t, `{"state":"later"}`)
-		lark.things = []connector.InboxThing{replied(at, "我看一下", "2")}
-		collectAndAdmit(h)
-		h.settleAndWait()
-		h.Service.inbox.mu.Lock()
-		h.Service.inbox.settleAsked = map[string]time.Time{}
-		open := it.open()
-		h.Service.inbox.mu.Unlock()
-		h.settleAndWait()
-		if !open || len(chainOfKind(h, it, ChainCheck)) != 0 || len(m.asked()) != 2 {
-			t.Fatalf("open=%v, %d entries, %d asks; want open, nothing written, asked again", open,
-				len(chainOfKind(h, it, ChainCheck)), len(m.asked()))
-		}
-	})
-}
-
-// After a restart the settle pass has forgotten which replies it judged, so an item that still holds one is judged
-// once more. That files it once: the passes after it ask nothing and change nothing.
-func TestOwnerReplyJudgedAgainAfterRestartFilesOnce(t *testing.T) {
-	h, lark, m, it, at := ownerHub(t, `{"state":"later"}`)
-	lark.things = []connector.InboxThing{replied(at, "我看一下", "2")}
-	collectAndAdmit(h)
-	h.settleAndWait()
-	// As a restart leaves it: the reply on the item, a draft from before the fix beside it, nothing remembered.
-	h.Service.inbox.mu.Lock()
-	attachReplyDraft(it, "twin")
-	h.Service.inbox.settleAsked, h.Service.inbox.settleSeen = map[string]time.Time{}, map[string]string{}
-	h.Service.inbox.mu.Unlock()
-	m.set(`{"state":"open","reason":"还在确认"}`)
-
-	h.settleAndWait()
-	h.Service.inbox.mu.Lock()
-	open, by, sug, doneAt := it.open(), it.DoneBy, currentSuggestion(it), it.DoneAt
-	h.Service.inbox.mu.Unlock()
-	if open || by != "replied" || sug != nil || len(m.asked()) != 2 {
-		t.Fatalf("the item was not filed on the reply it held: open=%v by=%q sug=%+v asks=%d", open, by, sug, len(m.asked()))
-	}
-
-	for range 2 {
-		collectAndAdmit(h) // the connector reports the same reply on every collect
-		h.Service.inbox.mu.Lock()
-		h.Service.inbox.settleAsked = map[string]time.Time{}
-		h.Service.inbox.mu.Unlock()
-		h.settleAndWait()
-	}
-	h.Service.inbox.mu.Lock()
-	stillDone, sameFiling := !it.open(), it.DoneAt != nil && doneAt != nil && it.DoneAt.Equal(*doneAt)
-	h.Service.inbox.mu.Unlock()
-	if !stillDone || !sameFiling || len(m.asked()) != 2 || len(chainOfKind(h, it, ChainSelfReplied)) != 1 {
-		t.Fatalf("the filed item was judged or filed again: done=%v same filing=%v asks=%d filings=%d", stillDone, sameFiling,
-			len(m.asked()), len(chainOfKind(h, it, ChainSelfReplied)))
 	}
 }

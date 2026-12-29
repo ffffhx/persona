@@ -175,7 +175,7 @@ func (b *inboxBook) decideNeedsYouAlert(it *InboxItem, owner string, quiet map[s
 	block := inboxcontext.NeedsYouAlertBlock(
 		it.VisibilityExcluded,
 		isSelfAuthoredInboxItem(it, owner, nil),
-		ownerAnswered(it), // inbox_owner_response.go: the reply was reported before this decision was made
+		inboxcontext.NeedsYouAlertOwnerReplied(it.OwnerResponse),            // the reply was reported before this decision was made
 		inboxcontext.NeedsYouAlertSenderExternal(reason, it.SenderExternal), // a direct chat only: a group's last speaker is not who mentioned the owner
 		inboxcontext.NeedsYouAlertOnQuietList(quiet, needsYouAlertIDs(it)...),
 		entered.Before(born),

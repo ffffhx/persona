@@ -398,7 +398,5 @@ func (s *Service) askSettledVerdict(ctx context.Context, title, summary, context
 	case SettledReplied, SettledOver, settledCommitted, "open":
 		return settledVerdict{state: out.State, why: clip(oneLine(out.Reason), 30), todo: clip(oneLine(out.Todo), 200)}, true
 	}
-	// No verdict to act on or to write on the item's chain: the log is the only trace, and the item is asked again.
-	s.logf("inbox: asking whether %q is over: the model answered an unknown state %q", clip(title, 40), clip(oneLine(out.State), 20))
 	return settledVerdict{}, false
 }

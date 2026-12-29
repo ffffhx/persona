@@ -10,8 +10,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/connectorwire"
 )
 
 // Existing Inbox and supervisor entry points keep these tests compilable when
@@ -350,72 +348,5 @@ func TestInboxReplyApprovalStaleUndoPreservesReplacement(t *testing.T) {
 				t.Error("the failed stale cleanup was not undone on its unchanged row")
 			}
 		})
-	}
-}
-
-// A reply draft that waited four hours makes its item urgent with "the other person waited N hours". That is false
-// once the owner answered in the source themselves: such an item is left alone, a mark made before the reply was
-// known is taken back, and it is not made again. A reaction is not an answer: its item turns urgent as before.
-func TestInboxReplyApprovalLeavesAnsweredItemsAlone(t *testing.T) {
-	h := newInboxHub(t)
-	holdDigest(h.Service)
-	if err := h.Service.inboxReady(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now().UTC()
-	draft := func(id string, r *connectorwire.OwnerResponse) *InboxItem {
-		return &InboxItem{ID: id, Source: "example", Account: "owner", Last: "message-1",
-			Title: "Example question", Sender: "Example sender", Tier: TierAction, StartedAt: now.Add(-20 * time.Hour),
-			UpdatedAt: now.Add(-20 * time.Hour), OwnerResponse: r, Suggestion: &InboxSuggestion{
-				Version: 1, Kind: SuggestReply, Text: "Here is the prepared answer.", At: now.Add(-4 * time.Hour)},
-			Connector: &InboxConnector{Thread: "thread-" + id, URL: "https://example.com/messages/" + id, CanReply: true}}
-	}
-	reply := &connectorwire.OwnerResponse{Kind: connectorwire.OwnerResponseReply, Text: "I will look into it", Position: "message-2"}
-	answered := draft("approval-answered", reply)
-	reacted := draft("approval-reacted", &connectorwire.OwnerResponse{Kind: connectorwire.OwnerResponseReaction, Reaction: "OK", Position: "reaction:message-1:OK"})
-	late := draft("approval-late", nil)
-	h.Service.inbox.mu.Lock()
-	for _, it := range []*InboxItem{answered, reacted, late} {
-		h.Service.inbox.items[it.ID] = it
-	}
-	h.Service.inbox.mu.Unlock()
-	ctx := context.Background()
-	pushed := func() int {
-		h.f.mu.Lock()
-		defer h.f.mu.Unlock()
-		return len(h.f.pushes)
-	}
-	checks := func(it *InboxItem) int {
-		n := 0
-		for _, e := range it.Chain {
-			if e.Kind == ChainCheck {
-				n++
-			}
-		}
-		return n
-	}
-
-	h.Service.superviseWatch(ctx, now)
-	if answered.Urgent || answered.ReplyApproval != nil || checks(answered) != 0 || strings.Contains(answered.Suggestion.Note, "20") {
-		t.Fatalf("an item the owner already answered was called overdue: %+v", answered.listed())
-	}
-	if !reacted.Urgent || !late.Urgent {
-		t.Fatalf("urgent: reacted %v, late %v; want both, a reaction is not an answer", reacted.Urgent, late.Urgent)
-	}
-	if n := pushed(); n != 2 {
-		t.Fatalf("sent %d owner notifications, want one for each overdue draft and none for the answered item", n)
-	}
-
-	// The owner's reply to an item already marked reaches the inbox: the mark is taken back, with everything it wrote.
-	h.Service.inbox.mu.Lock()
-	late.OwnerResponse = reply
-	h.Service.inbox.mu.Unlock()
-	h.Service.superviseWatch(ctx, now.Add(time.Minute))
-	if late.Urgent || late.Reason != "" || late.ReplyApproval != nil || checks(late) != 0 || strings.Contains(late.Suggestion.Note, "20") {
-		t.Fatalf("the overdue mark stayed on an item the owner answered: %+v", late.listed())
-	}
-	h.Service.superviseWatch(ctx, now.Add(time.Hour))
-	if late.Urgent || answered.Urgent || pushed() != 2 {
-		t.Fatalf("an answered item was marked again: late %v, answered %v, notifications %d", late.Urgent, answered.Urgent, pushed())
 	}
 }
