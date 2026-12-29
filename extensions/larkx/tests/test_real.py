@@ -15,7 +15,8 @@ sys.path.insert(0, os.path.join(ROOT, "src"))
 UPSTREAM = os.environ.get("LARKX_UPSTREAM", "")
 DEPS = os.environ.get("LARKX_DEPS", "")
 
-from larkx_persona.real import RealBackend, SendPreparationError, SendRejectedError, mute_state, parse_markdown_rich_text
+from larkx_persona.real import (RealBackend, SendPreparationError, SendRejectedError, _chatter_external, mute_state,
+                               parse_markdown_rich_text)
 
 
 class OutboundMarkdownTest(unittest.TestCase):
@@ -177,6 +178,48 @@ class MuteStateTest(unittest.TestCase):
         for info, expected in cases:
             with self.subTest(info=info):
                 self.assertEqual(mute_state(info), expected)
+
+    def test_chatter_external_classifies_tenant_and_guest(self):
+        self.assertIs(_chatter_external({"id": "2", "tenantId": "t1", "type": 1}, "t1"), False)
+        self.assertIs(_chatter_external({"id": "2", "tenantId": "t2", "type": 1}, "t1"), True)
+        self.assertIs(_chatter_external({"id": "2", "tenantId": "t1", "isGuest": True, "type": 1}, "t1"), True)
+        self.assertIs(_chatter_external({"id": "2", "isGuest": True, "type": 1}, ""), True)
+        # Bots and records without enough fields are unknown, never guessed.
+        self.assertIsNone(_chatter_external({"id": "2", "tenantId": "t2", "type": 2}, "t1"))
+        self.assertIsNone(_chatter_external({"id": "2", "tenantId": "t2", "type": 3}, "t1"))
+        self.assertIsNone(_chatter_external({"id": "2", "tenantId": "t2", "botConfig": {}}, "t1"))
+        self.assertIsNone(_chatter_external({"id": "2", "tenantId": "t2", "type": 1}, ""))
+        self.assertIsNone(_chatter_external({"id": "2", "type": 1}, "t1"))
+        self.assertIsNone(_chatter_external(None, "t1"))
+
+    def test_sender_external_reads_chatters_once_and_caches_the_answer(self):
+        backend = RealBackend(ROOT, "", "test")
+        backend._client = mock.Mock()
+        backend._auth = mock.Mock(user_id="100")
+        backend._client.api.return_value = {"chatters": {
+            "100": {"id": "100", "tenantId": "t1", "type": 1},
+            "200": {"id": "200", "tenantId": "t2", "type": 1},
+            "300": {"id": "300", "tenantId": "t1", "isGuest": True, "type": 1},
+            "400": {"id": "400", "tenantId": "t1", "type": 1},
+            "500": {"id": "500", "tenantId": "t2", "type": 2},
+        }}
+        self.assertEqual(backend.sender_external(["200", "300", "400", "500", "bad", "200"]),
+                         {"200": True, "300": True, "400": False})
+        backend._client.api.assert_called_once_with(
+            "chatters.PullChattersByIdsRequest", {"chatterIds": ["200", "300", "400", "500", "100"]})
+        backend.sender_external(["200", "400"])
+        self.assertEqual(backend._client.api.call_count, 1)
+        # A second account starts without the previous tenant and cache.
+        backend._external_cache = {}
+        backend._own_tenant = ""
+        backend._client.api.reset_mock()
+        backend._client.api.return_value = {"chatters": {
+            "100": {"id": "100", "tenantId": "t1", "type": 1},
+            "200": {"id": "200", "tenantId": "t2", "type": 1},
+        }}
+        self.assertEqual(backend.sender_external(["200"]), {"200": True})
+        backend._client.api.assert_called_once_with(
+            "chatters.PullChattersByIdsRequest", {"chatterIds": ["200", "100"]})
 
     def test_chat_info_keeps_existing_fields_and_returns_the_mute_state(self):
         backend = RealBackend(ROOT, "", "test")

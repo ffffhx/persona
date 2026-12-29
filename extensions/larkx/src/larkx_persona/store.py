@@ -280,6 +280,45 @@ class Store:
         rows = self._all("SELECT * FROM messages WHERE %s ORDER BY position DESC, at DESC, seq DESC LIMIT ?" % where, *args, limit)
         return [_message(r) for r in reversed(rows)]
 
+    def recent_messages(self, chat, limit):
+        """Up to limit messages of chat by time, oldest first, topic replies included (read group messages)."""
+        rows = self._all("SELECT * FROM messages WHERE chat = ? ORDER BY at DESC, seq DESC LIMIT ?", chat, int(limit))
+        return [_message(r) for r in reversed(rows)]
+
+    def own_messages(self, chat, since):
+        """The user's own messages of chat since the given time, oldest first, for cross-topic reply evidence."""
+        rows = self._all(
+            "SELECT * FROM messages WHERE history_only = 0 AND chat = ? AND mine = 1 AND type != 'SYSTEM'"
+            " AND at >= ? ORDER BY at, seq", chat, float(since))
+        return [_message(r) for r in rows]
+
+    def original_topic_newest_incoming(self, chat, topic):
+        """The newest incoming message of chat written under root topic ("" for the main timeline), by the message's
+        own root: one that later got replies of its own still counts where it was written."""
+        return _message(self._one(
+            "SELECT * FROM messages WHERE history_only = 0 AND chat = ? AND mine = 0 AND type != 'SYSTEM'"
+            " AND (CASE WHEN root IN ('', '0') THEN '' ELSE root END) = ? ORDER BY at DESC, seq DESC LIMIT 1",
+            chat, topic))
+
+    def incoming_between(self, chat, topic, first, second, asker=""):
+        """Whether somebody else wrote under root topic after message first and before message second. The asker's
+        own messages there (asker: a sender id) go on with their question and are not counted."""
+        return self._one(
+            "SELECT 1 FROM messages WHERE chat = ? AND root = ? AND mine = 0 AND type != 'SYSTEM'"
+            " AND (? = '' OR sender != ?)"
+            " AND (at > ? OR (at = ? AND seq > ?)) AND (at < ? OR (at = ? AND seq < ?)) LIMIT 1",
+            chat, topic, asker or "", asker or "",
+            first["at"], first["at"], first["seq"], second["at"], second["at"], second["seq"]) is not None
+
+    def topic_after(self, chat, topic, after, limit):
+        """Up to limit messages written under root topic ("" for the main timeline) after message after, oldest first."""
+        rows = self._all(
+            "SELECT * FROM messages WHERE chat = ? AND type != 'SYSTEM'"
+            " AND (CASE WHEN root IN ('', '0') THEN '' ELSE root END) = ?"
+            " AND (at > ? OR (at = ? AND seq > ?)) ORDER BY at, seq LIMIT ?",
+            chat, topic, after["at"], after["at"], after["seq"], int(limit))
+        return [_message(r) for r in rows]
+
     def inbox_topics(self, chat, since, limit):
         """Recent group messages partitioned by topic, with the empty key for chat-level traffic."""
         # Ranked by time, not position: every reply inside a topic shares one non-positive position.

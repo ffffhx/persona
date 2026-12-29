@@ -53,6 +53,7 @@ class Backend:
         self.reaction_lookups = []
         self.reaction_error = None
         self.chats = {}
+        self.external = {}
         self.members = {}
         self.chat_members_calls = []
         self.chat_info_calls = []
@@ -144,6 +145,9 @@ class Backend:
         self.chat_members_calls.append((chat, limit))
         return list(self.members.get(chat, []))[:limit]
 
+    def sender_external(self, users):
+        return {u: self.external[u] for u in users if u in self.external}
+
     def download(self, msg_id, chat, key, most):
         return "image/png", b"png"
 
@@ -171,10 +175,13 @@ class Hub:
         pass
 
 
-def message(msg_id, chat, position, sender="u_a", text="你好", kind="dm", at_me=False, msg_type="TEXT", at=None, root="", parent="", media=None, in_topic=False):
-    return {"id": msg_id, "chat": chat, "chat_kind": kind, "position": position, "sender": sender, "type": msg_type, "text": text,
-            "at": at or time.time() - 60 + position, "root": root, "parent": parent, "at_me": at_me, "media": media or [],
-            "in_topic": in_topic}
+def message(msg_id, chat, position, sender="u_a", text="你好", kind="dm", at_me=False, msg_type="TEXT", at=None, root="", parent="", media=None, in_topic=False, sender_type=""):
+    out = {"id": msg_id, "chat": chat, "chat_kind": kind, "position": position, "sender": sender, "type": msg_type, "text": text,
+           "at": at or time.time() - 60 + position, "root": root, "parent": parent, "at_me": at_me, "media": media or [],
+           "in_topic": in_topic}
+    if sender_type:
+        out["sender_type"] = sender_type
+    return out
 
 
 class ConnectorTest(unittest.TestCase):
@@ -405,6 +412,322 @@ class ConnectorTest(unittest.TestCase):
         self.backend.owner_reacted["m2"] = ["DONE"]
         with mock.patch("larkx_persona.connector.time.time", return_value=time.time() + 1000):
             self.assertEqual(self.thing("c1")["owner_response"]["on"], "m2")
+
+    def test_by_default_nobody_is_looked_up_and_no_thing_says_external(self):
+        self.sign_in()
+        self.backend.external = {"u_a": True, "u_b": False}
+        self.backend.chats["g1"] = {"name": "项目群", "last_position": 0, "mute": "normal"}
+        self.c.on_message(message("m1", "c_ext", 1, sender="u_a"))
+        self.c.on_message(message("m2", "c_col", 1, sender="u_b"))
+        self.c.on_message(message("m3", "g1", 1, sender="u_a", kind="group", at_me=True, root="m3"))
+        self.assertFalse(self.c.sender_external_enabled)
+        with mock.patch.object(self.backend, "sender_external", wraps=self.backend.sender_external) as lookup:
+            things = self.c.inbox_collect({})["things"]
+            self.c.inbox_collect({})
+        lookup.assert_not_called()
+        self.assertEqual(len(things), 3)
+        for thing in things:
+            self.assertNotIn("sender_external", thing)
+        self.assertEqual(self.c._external_cache, {})
+
+    def test_the_settings_cannot_turn_sender_external_on(self):
+        plugin = main_mod.Plugin({"id": "larkx", "version": "0", "contributes": {}}, lambda data_dir, region: self.backend)
+        plugin.peer = mock.Mock()
+        with mock.patch.object(Connector, "start"):
+            plugin.initialize({"protocol": 1, "extension": {"data_dir": self.dir.name},
+                               "config": {"sender_external_enabled": True, "sender_external": True}})
+        self.addCleanup(plugin.connector.close)
+        self.assertFalse(plugin.connector.sender_external_enabled)
+
+    def test_an_inbox_thing_carries_whether_its_sender_is_external(self):
+        self.sign_in()
+        self.c.sender_external_enabled = True
+        self.backend.external = {"u_a": True, "u_b": False}
+        self.c.on_message(message("m1", "c_ext", 1, sender="u_a"))
+        self.c.on_message(message("m2", "c_col", 1, sender="u_b"))
+        self.c.on_message(message("m3", "c_unknown", 1, sender="u_x"))
+        self.c.on_message(message("m4", "c_bot", 1, sender="u_bot", sender_type="bot"))
+        self.assertIs(self.thing("c_ext")["sender_external"], True)
+        self.assertIs(self.thing("c_col")["sender_external"], False)
+        self.assertNotIn("sender_external", self.thing("c_unknown"))
+        self.assertNotIn("sender_external", self.thing("c_bot"))
+
+    def test_a_failed_sender_lookup_leaves_the_field_out_and_is_retried(self):
+        self.sign_in()
+        self.c.sender_external_enabled = True
+        self.backend.external = {"u_a": True}
+        self.c.on_message(message("m1", "c1", 1, sender="u_a"))
+        with mock.patch.object(self.backend, "sender_external", side_effect=OSError("gateway")):
+            self.assertNotIn("sender_external", self.thing("c1"))
+        self.assertIs(self.thing("c1")["sender_external"], True)
+
+    def test_sender_external_is_cached_and_looked_up_again_when_stale(self):
+        self.sign_in()
+        self.c.sender_external_enabled = True
+        self.backend.external = {"u_a": True}
+        self.c.on_message(message("m1", "c1", 1, sender="u_a"))
+        with mock.patch.object(self.backend, "sender_external", wraps=self.backend.sender_external) as lookup:
+            self.assertIs(self.thing("c1")["sender_external"], True)
+            self.assertIs(self.thing("c1")["sender_external"], True)
+            self.assertEqual(lookup.call_count, 1)
+            later = time.time() + 3700
+            with mock.patch("larkx_persona.connector.time.time", return_value=later):
+                self.assertIs(self.thing("c1")["sender_external"], True)
+            self.assertEqual(lookup.call_count, 2)
+
+    def test_larkx_messages_takes_the_newest_by_time_including_topic_replies(self):
+        self.sign_in()
+        self.backend.chats["g1"] = {"name": "项目群", "last_position": 0}
+        base = time.time() - 600
+        for i in range(1, 7):
+            self.c.on_message(message("m%d" % i, "g1", i, kind="group", text="主线%d" % i, at=base + i))
+        self.c.on_message(message("r1", "g1", -3, kind="group", text="话题里的回复", at=base + 7, root="m1", in_topic=True))
+        self.c.on_message(message("r2", "g1", -3, kind="group", text="更晚的回复", at=base + 8, root="m1", in_topic=True))
+        lines = self.c.tools_call({"name": "larkx_messages", "args": {"chat": "g1", "limit": 4}})["text"].splitlines()
+        self.assertEqual([line.split("] ", 1)[1].split("：")[-1] for line in lines],
+                         ["主线5", "主线6", "话题里的回复", "更晚的回复"])
+        # More than the limit: the newest messages by time include the topic replies, not just the main timeline.
+        self.c.on_message(message("m7", "g1", 7, kind="group", text="主线7", at=base + 9))
+        self.c.on_message(message("m8", "g1", 8, kind="group", text="主线8", at=base + 10))
+        self.c.on_message(message("m9", "g1", 9, kind="group", text="主线9", at=base + 11))
+        self.c.on_message(message("r3", "g1", -3, kind="group", text="最新回复", at=base + 12, root="m2", in_topic=True))
+        self.c.on_message(message("m10", "g1", 10, kind="group", text="主线10", at=base + 13))
+        lines = self.c.tools_call({"name": "larkx_messages", "args": {"chat": "g1", "limit": 3}})["text"].splitlines()
+        self.assertEqual([line.split("] ", 1)[1].split("：")[-1] for line in lines], ["主线9", "最新回复", "主线10"])
+
+    def test_a_reply_that_opens_a_topic_also_settles_the_main_timeline_thread(self):
+        # The real shape: a reply in a new topic has the question as its root, so the store moves the question out of
+        # the main timeline into that topic, while the hub's item was made under the chat's own thread.
+        self.sign_in()
+        base = time.time() - 600
+        self.c.on_message(message("m0", "g1", 1, kind="group", text="早上的通知", at=base - 100))
+        self.c.on_message(message("q", "g1", 2, kind="group", at_me=True, text="请确认", at=base))
+        self.assertEqual(self.thing("g1")["last"], "2")
+        self.c.on_message(message("r", "g1", -3, kind="group", sender=ME, text="确认了", root="q", parent="q",
+                                  at=base + 10, in_topic=True))
+        things = [t for t in self.c.inbox_collect({})["things"] if t["thread"] == "g1"]
+        self.assertEqual(len(things), 1)  # the open thing of the thread is replaced, never sent beside the reply
+        original = things[0]
+        self.assertEqual((original["done"], original["kind"]), ("replied", "mention"))
+        self.assertNotIn("last", original)
+        self.assertEqual(original["owner_response"],
+                         {"kind": "reply", "text": "确认了", "at": original["owner_response"]["at"], "on": "q",
+                          "position": "r"})
+        self.assertEqual(self.thing("g1:q")["done"], "replied")
+
+    def test_a_reply_that_opens_a_topic_is_reported_when_the_main_timeline_has_nothing_else(self):
+        self.sign_in()
+        base = time.time() - 600
+        self.c.on_message(message("q", "g1", 1, kind="group", at_me=True, text="请确认", at=base))
+        self.c.on_message(message("r", "g1", -3, kind="group", sender=ME, text="确认了", root="q", parent="q",
+                                  at=base + 10, in_topic=True))
+        self.assertEqual(self.thing("g1")["owner_response"]["on"], "q")
+
+    def real_quote_example(self):
+        """The shape of the investigated example (relations only): the question q quotes its way down a chain rooted at
+        the old message o, so it is filed under topic o; the asker then opens a topic under q and mentions the user
+        again (a); the user's reply r is written in that topic."""
+        self.sign_in()
+        self.backend.chats["g1"] = {"name": "项目群", "last_position": 0, "mute": "normal"}
+        self.base = time.time() - 3600
+        self.c.on_message(message("o", "g1", 1, kind="group", sender="u_b", text="旧消息", at=self.base - 900))
+        self.c.on_message(message("c1", "g1", 2, kind="group", sender="u_a", text="跟进", root="o", parent="o", at=self.base - 800))
+        self.c.on_message(message("c2", "g1", 3, kind="group", sender="u_b", text="再跟进", root="o", parent="c1", at=self.base - 60))
+        self.c.on_message(message("q", "g1", 4, kind="group", sender="u_a", at_me=True, text="请确认", root="o", parent="c2", at=self.base))
+        self.c.on_message(message("a", "g1", -3, kind="group", sender="u_a", at_me=True, text="在吗", root="q", parent="q",
+                                  at=self.base + 1500, in_topic=True))
+
+    def test_the_quoted_question_is_settled_by_a_reply_in_the_topic_under_it(self):
+        self.real_quote_example()
+        self.backend.owner_reacted["q"] = ["OK"]
+        before = self.thing("g1:o")
+        self.assertEqual((before["last"], before["owner_response"]["kind"]), ("4", "reaction"))
+        self.assertEqual(self.thing("g1:q")["last"], "a")
+        self.c.on_message(message("r", "g1", -3, kind="group", sender=ME, text="确认了", root="q", parent="q",
+                                  at=self.base + 1540, in_topic=True))
+        things = self.c.inbox_collect({})["things"]
+        self.assertEqual(sorted(t["thread"] for t in things), ["g1:o", "g1:q"])  # one thing a thread, none twice
+        quoted, under = self.thing("g1:o"), self.thing("g1:q")
+        self.assertEqual(quoted["done"], "replied")
+        self.assertNotIn("last", quoted)
+        self.assertEqual({k: quoted["owner_response"][k] for k in ("kind", "text", "on", "position")},
+                         {"kind": "reply", "text": "确认了", "on": "q", "position": "r"})
+        self.assertEqual((under["done"], under["owner_response"]["position"]), ("replied", "r"))
+        self.assertEqual(self.c.inbox_collect({})["things"], things)
+
+    def quoted_and_under(self):
+        """The two things of the example: the quoted question's thread and the topic under the question."""
+        things = self.c.inbox_collect({})["things"]
+        self.assertEqual(sorted(t["thread"] for t in things), ["g1:o", "g1:q"])
+        self.assertEqual(self.c.inbox_collect({})["things"], things)  # read again: the same answer
+        return self.thing("g1:o"), self.thing("g1:q")
+
+    def test_a_reply_to_the_askers_second_question_does_not_answer_the_first(self):
+        # The user quotes a, the asker's other question in the same topic: only a is answered.
+        self.real_quote_example()
+        self.backend.owner_reacted["q"] = ["OK"]
+        self.c.on_message(message("r", "g1", -3, kind="group", sender=ME, text="在的", root="q", parent="a",
+                                  at=self.base + 1540, in_topic=True))
+        quoted, under = self.quoted_and_under()
+        self.assertNotIn("done", quoted)
+        self.assertEqual((quoted["last"], quoted["owner_response"]["kind"]), ("4", "reaction"))
+        self.assertEqual((under["done"], under["owner_response"]["on"], under["owner_response"]["position"]),
+                         ("replied", "a", "r"))
+
+    def test_a_reply_that_names_no_message_does_not_answer_the_question(self):
+        for parent in ("", "0"):
+            with self.subTest(parent=parent):
+                self.setUp()
+                self.real_quote_example()
+                self.c.on_message(message("r", "g1", -3, kind="group", sender=ME, text="好", root="q", parent=parent,
+                                          at=self.base + 1540, in_topic=True))
+                quoted, under = self.quoted_and_under()
+                self.assertNotIn("done", quoted)
+                self.assertEqual(quoted["last"], "4")
+                self.assertNotIn("owner_response", quoted)
+                self.assertEqual((under["done"], under["owner_response"]["position"]), ("replied", "r"))
+
+    def test_a_reply_whose_target_and_topic_disagree_or_are_unknown_is_not_guessed(self):
+        cases = {
+            "the parent is the question but the topic is another": {"root": "o2", "parent": "q"},
+            "the parent is in the old topic, not the question": {"root": "q", "parent": "c2"},
+            "the parent is not a message the store has": {"root": "q", "parent": "gone"},
+            "the topic's root is not a message the store has": {"root": "gone", "parent": "gone"},
+        }
+        for name, refs in cases.items():
+            with self.subTest(name):
+                self.setUp()
+                self.real_quote_example()
+                self.c.on_message(message("o2", "g1", 5, kind="group", sender="u_b", text="别的话题", root="o2",
+                                          at=self.base + 1510))
+                self.c.on_message(message("r", "g1", -3, kind="group", sender=ME, text="好", at=self.base + 1540,
+                                          in_topic=True, **refs))
+                quoted = self.thing("g1:o")
+                self.assertNotIn("done", quoted)
+                self.assertEqual(quoted["last"], "4")
+                self.assertNotIn("owner_response", quoted)
+
+    def test_a_direct_answer_counts_after_an_answer_to_the_second_question_and_stops_before_the_next(self):
+        self.real_quote_example()
+        self.c.on_message(message("r1", "g1", -3, kind="group", sender=ME, text="在的", root="q", parent="a",
+                                  at=self.base + 1540, in_topic=True))
+        self.assertNotIn("done", self.thing("g1:o"))
+        self.c.on_message(message("r2", "g1", -3, kind="group", sender=ME, text="确认了", root="q", parent="q",
+                                  at=self.base + 1550, in_topic=True))
+        self.c.on_message(message("r3", "g1", -3, kind="group", sender=ME, text="另外回你第二个", root="q", parent="a",
+                                  at=self.base + 1560, in_topic=True))
+        self.c.on_message(message("r4", "g1", -3, kind="group", sender=ME, text="补一句", root="q", parent="q",
+                                  at=self.base + 1570, in_topic=True))
+        quoted, _ = self.quoted_and_under()
+        reply = quoted["owner_response"]
+        self.assertEqual((quoted["done"], reply["on"], reply["text"], reply["position"]), ("replied", "q", "确认了", "r2"))
+
+    def test_the_askers_follow_up_after_my_reply_stays_open_in_its_own_topic(self):
+        self.real_quote_example()
+        self.c.on_message(message("r", "g1", -3, kind="group", sender=ME, text="确认了", root="q", parent="q",
+                                  at=self.base + 1540, in_topic=True))
+        settled = self.thing("g1:o")["owner_response"]
+        self.c.on_message(message("f", "g1", -3, kind="group", sender="u_a", at_me=True, text="那什么时候", root="q",
+                                  parent="q", at=self.base + 1600, in_topic=True))
+        under = self.thing("g1:q")
+        self.assertNotIn("done", under)
+        self.assertEqual((under["last"], under["kind"]), ("f", "mention"))
+        self.assertNotIn("owner_response", under)
+        # The question itself stays answered by the same reply: the follow-up is the new topic's, not a second move.
+        self.assertEqual(self.thing("g1:o")["owner_response"], settled)
+        self.c.on_message(message("r2", "g1", -3, kind="group", sender=ME, text="明天", root="q", parent="q",
+                                  at=self.base + 1700, in_topic=True))
+        self.assertEqual(self.thing("g1:q")["owner_response"]["text"], "明天")
+        self.assertEqual(self.thing("g1:o")["owner_response"], settled)
+
+    def test_a_new_quote_in_the_old_topic_reopens_it_whatever_was_answered_under_the_question(self):
+        self.real_quote_example()
+        self.c.on_message(message("r", "g1", -3, kind="group", sender=ME, text="确认了", root="q", parent="q",
+                                  at=self.base + 1540, in_topic=True))
+        self.c.on_message(message("q2", "g1", 5, kind="group", sender="u_a", at_me=True, text="还有一件", root="o", parent="q",
+                                  at=self.base + 1700))
+        quoted = self.thing("g1:o")
+        self.assertNotIn("done", quoted)
+        self.assertEqual(quoted["last"], "5")
+
+    def test_somebody_else_in_the_topic_under_the_quoted_question_breaks_the_link(self):
+        self.real_quote_example()
+        self.c.on_message(message("x", "g1", -3, kind="group", sender="u_b", text="我来", root="q", parent="q",
+                                  at=self.base + 1520, in_topic=True))
+        self.c.on_message(message("r", "g1", -3, kind="group", sender=ME, text="好", root="q", parent="q",
+                                  at=self.base + 1540, in_topic=True))
+        self.assertNotIn("done", self.thing("g1:o"))
+        self.assertEqual(self.thing("g1:q")["done"], "replied")
+
+    def test_a_reply_in_an_unrelated_topic_never_settles_a_question_it_only_points_at(self):
+        # No real message has been seen with this shape, so it is not taken as an answer.
+        self.real_quote_example()
+        self.c.on_message(message("t", "g1", 6, kind="group", sender="u_b", text="另一个话题", root="t", at=self.base + 1510))
+        self.c.on_message(message("r", "g1", -3, kind="group", sender=ME, text="好的", root="t", parent="q",
+                                  at=self.base + 1540, in_topic=True))
+        self.assertNotIn("done", self.thing("g1:o"))
+
+    def test_only_the_replies_before_somebody_else_writes_count_for_the_question(self):
+        self.sign_in()
+        base = time.time() - 600
+        self.c.on_message(message("q", "g1", 1, kind="group", at_me=True, text="请确认", at=base))
+        self.c.on_message(message("r1", "g1", -3, kind="group", sender=ME, text="确认了", root="q", parent="q",
+                                  at=base + 10, in_topic=True))
+        self.c.on_message(message("r2", "g1", -3, kind="group", sender=ME, text="细节稍后发", root="q", parent="q",
+                                  at=base + 11, in_topic=True))
+        self.c.on_message(message("x", "g1", -3, kind="group", sender="u_b", text="那预算呢", root="q", parent="q",
+                                  at=base + 20, in_topic=True))
+        self.c.on_message(message("r3", "g1", -3, kind="group", sender=ME, text="预算下周定", root="q", parent="q",
+                                  at=base + 30, in_topic=True))
+        reply = self.thing("g1")["owner_response"]
+        self.assertEqual((reply["text"], reply["position"]), ("确认了\n细节稍后发", "r2"))
+        self.assertNotIn("预算", reply["text"])
+        # The evidence stays the same however the new topic goes on, so the hub is never asked about it twice.
+        self.c.on_message(message("x2", "g1", -3, kind="group", sender="u_b", text="好", root="q", parent="q",
+                                  at=base + 40, in_topic=True))
+        self.assertEqual(self.thing("g1")["owner_response"], reply)
+
+    def test_a_reply_after_somebody_else_wrote_in_the_new_topic_does_not_answer_the_question(self):
+        self.sign_in()
+        base = time.time() - 600
+        self.c.on_message(message("q", "g1", 1, kind="group", at_me=True, text="请确认", at=base))
+        self.c.on_message(message("x", "g1", -3, kind="group", sender="u_b", text="我也想知道", root="q", parent="q",
+                                  at=base + 5, in_topic=True))
+        self.c.on_message(message("r", "g1", -3, kind="group", sender=ME, text="你先别急", root="q", parent="q",
+                                  at=base + 10, in_topic=True))
+        self.assertEqual([t for t in self.c.inbox_collect({})["things"] if t["thread"] == "g1"], [])
+
+    def test_no_cross_topic_reply_when_the_question_is_not_newest_anymore(self):
+        self.sign_in()
+        base = time.time() - 600
+        self.c.on_message(message("q", "g1", 1, kind="group", at_me=True, text="请确认", at=base))
+        self.c.on_message(message("r", "g1", -3, kind="group", sender=ME, text="确认了", root="q", parent="q",
+                                  at=base + 10, in_topic=True))
+        self.c.on_message(message("q2", "g1", 2, kind="group", at_me=True, text="还有个问题", at=base + 20))
+        original = self.thing("g1")
+        self.assertEqual(original["last"], "2")
+        self.assertNotIn("done", original)
+        self.assertNotIn("owner_response", original)
+
+    def test_no_cross_topic_reply_without_a_reply(self):
+        self.sign_in()
+        base = time.time() - 600
+        self.c.on_message(message("q", "g1", 1, kind="group", at_me=True, text="请确认", at=base))
+        self.c.on_message(message("x", "g1", -3, kind="group", sender="u_b", text="别人的回复", root="q", parent="q",
+                                  at=base + 10, in_topic=True))
+        self.assertEqual([t for t in self.c.inbox_collect({})["things"] if t["thread"] == "g1"], [])
+        self.assertNotIn("done", self.thing("g1:q"))
+
+    def test_my_reaction_on_an_open_thing_is_not_replaced_by_a_reply_elsewhere(self):
+        self.sign_in()
+        base = time.time() - 600
+        self.c.on_message(message("q", "g1", 1, kind="group", at_me=True, text="请确认", at=base))
+        self.c.on_message(message("other", "g1", 2, kind="group", sender=ME, text="无关", root="zzz", parent="zzz",
+                                  at=base + 10, in_topic=True))
+        self.backend.owner_reacted["q"] = ["OK"]
+        thing = self.thing("g1")
+        self.assertNotIn("done", thing)
+        self.assertEqual(thing["owner_response"]["kind"], "reaction")
 
     def test_a_failed_reaction_read_changes_nothing(self):
         self.sign_in()
