@@ -776,7 +776,7 @@ class RealBackend:
         self._save = None
         self._extract_key = None
         self._lark = None
-        # Sender external classification: user id -> (fetched_at, True external / False colleague / None unknown).
+        # Sender external classification: user id -> (fetched_at, True external / False colleague); unknown is not kept.
         self._external_cache = {}
         self._own_tenant = ""
 
@@ -908,6 +908,10 @@ class RealBackend:
         return "expired" if data is not None else "waiting"
 
     def login_finish(self):
+        # Another account may be signing in over the previous one, without a logout in between: what was learned
+        # about the previous account's tenant and its senders does not carry over.
+        self._external_cache = {}
+        self._own_tenant = ""
         self._auth = self._hub_auth(None)
         try:
             self._qr.finish(self._auth)
@@ -1580,27 +1584,31 @@ class RealBackend:
         """For each user id, True when the sender is outside the company directory (an external contact or guest),
         False when a colleague of the signed-in account, and left out when the lookup cannot tell. Reads the chatter
         records through chatters.PullChattersByIdsRequest (entities.Chatter.tenantId / isGuest) and compares their
-        tenant with the signed-in user's own; results are cached for EXTERNAL_TTL_SECONDS."""
+        tenant with the signed-in user's own. A True or False answer is reused for EXTERNAL_TTL_SECONDS; one the lookup
+        cannot tell is not kept and is asked again on the next call. An answer that arrives after the account changed
+        is dropped."""
         ids = [str(u).strip() for u in users or () if re.fullmatch(r"[1-9][0-9]*", str(u or "").strip())]
         ids = list(dict.fromkeys(ids))
-        if not ids or self._client is None or self._auth is None:
+        auth, client = self._auth, self._client
+        if not ids or client is None or auth is None:
             return {}
         now = time.time()
         out, missing = {}, []
         for uid in ids:
             hit = self._external_cache.get(uid)
             if hit and now - hit[0] < EXTERNAL_TTL_SECONDS:
-                if hit[1] is not None:
-                    out[uid] = hit[1]
+                out[uid] = hit[1]
             else:
                 missing.append(uid)
         if not missing:
             return out
-        me = str(self._auth.user_id or "")
+        me = str(auth.user_id or "")
         need = list(missing)
         if me and not self._own_tenant and me not in need:
             need.append(me)
-        resp = self._client.api("chatters.PullChattersByIdsRequest", {"chatterIds": need}) or {}
+        resp = client.api("chatters.PullChattersByIdsRequest", {"chatterIds": need}) or {}
+        if self._auth is not auth:
+            return {}  # signed out or another account signed in meanwhile: this answer is about the previous one
         chatters = resp.get("chatters") if isinstance(resp, dict) else None
         by_id = {}
         if isinstance(chatters, dict):
@@ -1617,8 +1625,8 @@ class RealBackend:
         own = self._own_tenant
         for uid in missing:
             value = _chatter_external(by_id.get(uid), own)
-            self._external_cache[uid] = (now, value)
             if value is not None:
+                self._external_cache[uid] = (now, value)
                 out[uid] = value
         return out
 
