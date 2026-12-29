@@ -59,7 +59,7 @@ type notificationEntry struct {
 	sessionID            string
 	conversationTitle    string
 	todoID               string
-	inboxItemID          string // the inbox item a needs-you alert is about (inbox_needs_you_alert.go)
+	inboxItemID          string // the inbox item a needs-you alert is about (inbox_store.go)
 	taskID               string
 	taskTitle            string
 	runID                string

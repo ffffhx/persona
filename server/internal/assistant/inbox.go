@@ -241,11 +241,12 @@ type InboxItem struct {
 	// own page carries what shownMailBodyTruncated makes of it, beside the context it describes.
 	MailBodyTruncated *bool `json:"mail_body_truncated,omitempty"`
 	// NeedsYouAlert is the alert decision made when the item entered "Needs you" with the messages it names
-	// (inbox_needs_you_alert.go). Persisted, never listed: the chain carries what the owner reads.
-	NeedsYouAlert *inboxNeedsYouAlert `json:"needs_you_alert,omitempty"`
+	// (inboxcontext.RunNeedsYouAlerts). Persisted, never listed: the chain carries what the owner reads.
+	NeedsYouAlert *inboxcontext.NeedsYouAlertMark `json:"needs_you_alert,omitempty"`
 	// SenderExternal is the connector's word on whoever sent the item's newest message (connectorwire.InboxThing
 	// SenderExternal): true outside the owner's organization, false a colleague, nil not known. The needs-you alert
-	// reads it (inbox_needs_you_alert.go). Persisted, never listed.
+	// reads it. The item keeps its own copy with that move; a move never inherits the word on the move before it.
+	// Persisted, never listed.
 	SenderExternal *bool `json:"sender_external,omitempty"`
 }
 

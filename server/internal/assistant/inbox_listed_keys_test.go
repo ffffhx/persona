@@ -39,7 +39,7 @@ var listedDrops = map[string]string{
 	"chain_seq":               "bookkeeping: numbers the chain's entries",
 	"suggest_seq":             "bookkeeping: the last suggestion's version",
 	"reply_policy":            "bookkeeping: latest server-side reply-policy classification (inbox_reply_policy.go)",
-	"needs_you_alert":         "bookkeeping: the alert decision for the messages the item held when it entered Needs you (inbox_needs_you_alert.go)",
+	"needs_you_alert":         "bookkeeping: the alert decision for the messages the item held when it entered Needs you (inboxcontext.RunNeedsYouAlerts)",
 	"sender_external":         "bookkeeping: the connector's word on whether the newest message's sender is outside the owner's organization, read by the needs-you alert",
 	"reply_content_sources":   "#11901: internal member-text provenance for reply-policy scope after merge and Undo",
 	"reply_context_truncated": "#11901: internal incomplete-classification-input marker, not client content",

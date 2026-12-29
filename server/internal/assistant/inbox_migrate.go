@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
+	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -330,7 +331,7 @@ func fillMigrated(it *InboxItem, t connector.InboxThing) {
 	it.Kind, it.Title, it.Sender, it.Preview, it.Context = t.Kind, t.Title, t.Sender, t.Preview, t.Context
 	it.UpdatedAt, it.Last, it.LastAlias, it.Rules = t.At, t.Last, "", t.Rules
 	it.lastText, it.lastTextOf, it.lastMentioned = cleanExternalText(t.LastText, inboxLastTextMax), t.Last, t.Mentioned
-	it.SenderExternal = senderExternalOf(t)
+	it.SenderExternal = inboxreconcile.CopyRecord(t.SenderExternal)
 	it.Avatar, it.Count = t.Extra.Avatar, max(t.Extra.Count, 1)
 	setBlocks(it, t.Extra)
 	if where := whereOf(t.Tags); where != "" {

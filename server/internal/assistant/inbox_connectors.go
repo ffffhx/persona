@@ -460,7 +460,7 @@ func fillConnectorItem(it *InboxItem, t connector.InboxThing) {
 	it.Kind, it.Title, it.Sender, it.Preview, it.Context = t.Kind, t.Title, t.Sender, t.Preview, t.Context
 	it.UpdatedAt, it.Last, it.LastAlias, it.Rules = t.At, t.Last, "", t.Rules
 	it.lastText, it.lastTextOf, it.lastMentioned = cleanExternalText(t.LastText, inboxLastTextMax), t.Last, t.Mentioned
-	it.SenderExternal = senderExternalOf(t)
+	it.SenderExternal = inboxreconcile.CopyRecord(t.SenderExternal)
 	// A connector may use the existing document block while it is still a
 	// generic connector source (lark-cli does this for read-only comments). The
 	// generic connector block remains present for source/thread bookkeeping, but
@@ -476,13 +476,6 @@ func fillConnectorItem(it *InboxItem, t connector.InboxThing) {
 	if t.Tier != "" {
 		setRuleTier(it, t)
 	}
-}
-
-// senderExternalOf is what a thing says of its newest move's sender (connectorwire.InboxThing.SenderExternal), as the
-// item keeps it with that move: the item's own copy, nil when the thing does not say. A move never inherits the word
-// on the move before it.
-func senderExternalOf(t connector.InboxThing) *bool {
-	return inboxreconcile.CopyRecord(t.SenderExternal)
 }
 
 // setRuleTier gives an item the tier its connector's rules decided: triage leaves it alone (it is triaged at this

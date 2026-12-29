@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
+	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -328,7 +331,87 @@ func (s *Service) inboxChanged(ctx context.Context, items []assistantwire.InboxC
 	}
 	s.hub.InboxChanged(ctx, assistantwire.InboxChanged{Items: items})
 	s.tellInboxNeedsYou()
-	s.alertInboxNeedsYou(ctx) // inbox_needs_you_alert.go
+	s.alertInboxNeedsYou(ctx)
+}
+
+// alertInboxNeedsYou starts a needs-you alert pass after an inbox change: the rules, the marker and the chain entry
+// are inboxcontext's (RunNeedsYouAlerts), the items, their lock and the push are handed to it here. Off unless the
+// environment names a mode. It never holds its caller up: the pass runs on its own goroutine.
+func (s *Service) alertInboxNeedsYou(ctx context.Context) {
+	b, mode := &s.inbox, inboxcontext.ParseNeedsYouAlertMode(os.Getenv(inboxcontext.NeedsYouAlertEnv))
+	if mode == inboxcontext.NeedsYouAlertModeOff || !b.loaded.Load() {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	quiet := inboxcontext.ParseNeedsYouAlertQuietList(os.Getenv(inboxcontext.NeedsYouAlertQuietEnv))
+	go inboxcontext.RunNeedsYouAlerts(mode, quiet, s.born, inboxcontext.NeedsYouAlertHost[*InboxItem]{
+		Lock: b.mu.Lock, Unlock: b.mu.Unlock, Now: time.Now, Lang: b.userLang, SourceName: b.sourceName,
+		Items: func() map[string]*InboxItem { return b.items },
+		View:  needsYouAlertView,
+		Owner: func() string { return s.hello(ctx).Owner },
+		Own:   func(it *InboxItem, owner string) bool { return isSelfAuthoredInboxItem(it, owner, nil) },
+		Muted: func(it *InboxItem) bool { return b.mutedBy(it) != nil },
+		OwnerActed: func(it *InboxItem, since time.Time) bool {
+			return inboxcontext.ChainStepSince(it.Chain, since, inboxChainStep,
+				ChainSent, ChainSelfReplied, ChainConfirmed, ChainRejected, ChainInstructed, ChainDone, ChainReopened)
+		},
+		Hidden: func(now time.Time) map[string]bool {
+			cutoff := now.Add(-inboxKeepDone)
+			return b.larkDuplicates(cutoff, b.listedDoneCut(cutoff, true), true).hidden
+		},
+		Note: func(it *InboxItem, at time.Time, text, detail string) {
+			// A decision that repeats the entry before it moves that entry's time instead of adding one.
+			if n := len(it.Chain); n > 0 && it.Chain[n-1].Kind == inboxcontext.NeedsYouAlertChain && it.Chain[n-1].Text == text && it.Chain[n-1].Detail == detail {
+				b.listMemo.forget(it.ID)
+				it.Chain[n-1].At = at
+				return
+			}
+			b.chainAdd(it, InboxChainEntry{Kind: inboxcontext.NeedsYouAlertChain, At: at, Text: text, Detail: detail, Via: ViaAssistant})
+		},
+		Hub:   s.hub != nil,
+		Claim: func(id string) bool { return s.notifyLog().ClaimOnce(ctx, id) },
+		Push:  func(itemID string, n Notification) (string, string) { return pushInboxNeedsYouAlert(ctx, s, itemID, n) },
+		Save:  func(items []*InboxItem) { s.saveInbox(ctx, items) },
+	})
+}
+
+// needsYouAlertView is what a needs-you alert pass reads of it. Under b.mu.
+func needsYouAlertView(it *InboxItem) inboxcontext.NeedsYouAlertItem {
+	v := inboxcontext.NeedsYouAlertItem{
+		ID: it.ID, Last: it.Last, Source: it.Source, Kind: it.Kind, Lark: it.Lark, Group: it.Group, Connector: it.Connector,
+		Mail: it.Mail != nil, OtherBlock: it.Doc != nil || it.Moment != nil,
+		InNeedsYou: it.status() == StatusAction && (it.tiered() || it.Suggestion != nil || it.Handling != nil),
+		Open:       it.open(), ConversationTakes: it.handlesNewMessages(),
+		Read: it.Read, Excluded: it.VisibilityExcluded, AutoAgent: it.Agent != nil && it.Agent.AutoAgentNotify != nil,
+		OwnerResponse: it.OwnerResponse, SenderExternal: it.SenderExternal, ArrivedAt: it.ArrivedAt, UpdatedAt: it.UpdatedAt,
+		Title: it.Title, Sender: it.Sender, Preview: it.Preview, Summary: it.Summary, Mark: &it.NeedsYouAlert,
+	}
+	if it.Suggestion != nil {
+		v.DraftedAt = it.Suggestion.At
+	}
+	return v
+}
+
+// pushInboxNeedsYouAlert asks the hub for an alert's push through the one entry every push of the assistant's takes
+// (pushResult) and writes it to the notifications log whatever became of it. It names P0 outside the owner's quiet
+// hours and no level inside them (why: inboxcontext/needs_you_alert_pass.go). The record carries the item's id and
+// the item's chain entry carries the record's: each is found from the other.
+func pushInboxNeedsYouAlert(ctx context.Context, s *Service, itemID string, n Notification) (outcome, hubSaid string) {
+	if _, quiet := autopullInQuietHours(s.settings(ctx), time.Now()); !quiet {
+		n.Level = assistantwire.LevelP0
+	}
+	res, err := s.pushResult(withCard(ctx, cardInboxNeedsYou), n) // the card ledger counts it as an alert the owner subscribed to
+	outcome, hubSaid = inboxcontext.NeedsYouAlertPushOutcome(err, pushgrade.Missed(res), res.Reason)
+	entry := notificationEntry{id: n.ID, kind: assistantwire.NotificationKindNotifyUser, source: cardInboxNeedsYou,
+		title: n.Title, body: n.Body, pushLevel: n.Level, inboxItemID: itemID}
+	switch outcome {
+	case inboxcontext.NeedsYouAlertFailed:
+		entry.deliveryFailed, entry.deliveryReason = true, err.Error()
+	case inboxcontext.NeedsYouAlertHeld:
+		entry.held, entry.heldReason = res.Held, res.Reason
+	}
+	s.recordNotification(ctx, entry)
+	return outcome, hubSaid
 }
 
 // inboxTeller is tellInboxNeedsYou's state, under inboxBook.needsYouMu: a teller runs (telling), and the inbox changed

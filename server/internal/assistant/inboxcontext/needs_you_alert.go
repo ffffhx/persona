@@ -13,7 +13,8 @@ import (
 
 // Needs-you alerts: when an inbox item enters "Needs you" the inbox decides once, for the messages the item holds
 // then, whether the owner's devices are alerted, and writes that decision and its reason on the item's handling chain.
-// This file holds the rules and the copy; the inbox (inbox_needs_you_alert.go in the root) holds the state.
+// This file holds the rules and the copy, needs_you_alert_pass.go the pass; the inbox holds the items and hands
+// them to the pass.
 //
 // Scope, first version: a direct chat with a person, and a group message that mentions the owner by name. Everything
 // else is recorded with the reason it stayed quiet.
