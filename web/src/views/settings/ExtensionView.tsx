@@ -7,8 +7,8 @@
 // extension; extension_ui {invalidate} draws the view on screen again (one off screen when it comes back). A view with
 // refresh_after is drawn again while it is on screen. Logic in lib/extension-ui.ts.
 import { pickFiles, uploadFiles, uploadProblem, type UploadProgress } from "../../lib/extension-upload";
-import { knownPlace } from "../../lib/extension-slots";
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { knownPlace, useExtensionPlaceLookup } from "../../lib/extension-slots";
+import { Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ApiError, credentialOwner, errorText, getToken, onCredentialChange, subscribeCredentialOwner } from "../../lib/api";
 import { browserStorage } from "../../lib/compatibility";
 import { BASE, stripBase } from "../../lib/base";
@@ -56,6 +56,13 @@ import { currentLanguage, t } from "../../i18n";
 import { HEALTH_INTAKE_UI, STRENGTH_EVENT } from "../../lib/health-intake-ui";
 import { SUBSCRIPTIONS_UI } from "../../lib/subscriptions-ui";
 import { ExtensionOwnerScope } from "../../lib/extension-owner";
+import { MergedTabsContext } from "../extensions/merged-tabs-context";
+import { MergedExtensionTabHost } from "../extensions/MergedExtensionTabHost";
+
+/** Companion extension nav_pages merged into a primary extension page's tab bar. */
+const MERGED_COMPANION_BY_PAGE: Readonly<Record<string, { extension: string; ui: string }>> = {
+  "homeassistant/home": { extension: "qinlin", ui: "qinlin-door" },
+};
 
 const fieldBaseClass =
   "h-8 rounded-control bg-field px-2.5 text-meta text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60";
@@ -207,13 +214,20 @@ type ExtensionUIProps = Parameters<typeof LegacyExtensionUI>[0] & {
   webBundlePlace?: Pick<UIPlace, "web_bundle" | "fallback_ui" | "icon" | "nav_icon_url">;
   /** Called by a custom Web bundle page when its authorized sandbox host enters or leaves active full-viewport mode. */
   onFullViewport?: (active: boolean) => void;
+  /** Internal flag used by MergedExtensionTabHost to avoid recursive wrapping. */
+  skipMergedCompanion?: boolean;
 };
 
-export function ExtensionUI({ client, manager, webBundlePlace, onFullViewport, ...props }: ExtensionUIProps) {
+export function ExtensionUI({ client, manager, webBundlePlace, onFullViewport, skipMergedCompanion, ...props }: ExtensionUIProps) {
   const defaultId = useKnownDefault();
   const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, () => "offline");
   const explicit = client?.managerId ?? manager;
   const target = explicit ?? (defaultId || undefined);
+  const findPlace = useExtensionPlaceLookup(explicit);
+  const companionSpec = !skipMergedCompanion && !props.embedded && !props.compact
+    ? MERGED_COMPANION_BY_PAGE[`${props.extension}/${props.ui}`]
+    : undefined;
+  const companionPlace = companionSpec ? findPlace(companionSpec.extension, companionSpec.ui) : undefined;
   const firstDefault = useRef(defaultId);
   if (!firstDefault.current) firstDefault.current = defaultId;
   // The first roster can name the default after an implicit HTTP page was already edited.
@@ -221,6 +235,27 @@ export function ExtensionUI({ client, manager, webBundlePlace, onFullViewport, .
   const hub = globalThis.location?.origin + BASE;
   const partition = JSON.stringify([hub, owner, target]);
   const key = JSON.stringify([hub, owner, mountManager, client?.key, props.extension, props.ui, props.state ?? ""]);
+  if (companionPlace) {
+    return (
+      <MergedExtensionTabHost
+        extension={props.extension}
+        ui={props.ui}
+        title={props.title}
+        place={webBundlePlace}
+        companionPlace={companionPlace}
+        manager={explicit}
+        setupOwner={props.setupOwner}
+        state={props.state}
+        bare={props.bare}
+        remember={props.remember}
+        missingView={props.missingView}
+        openPage={props.openPage}
+        onTitle={props.onTitle}
+        onFullViewport={onFullViewport}
+        renderExtension={ExtensionUI as unknown as React.ComponentType<Record<string, unknown>>}
+      />
+    );
+  }
   if (webBundlePlace?.web_bundle) {
     return (
       <PageBoundary page={`extension:${props.extension}/${props.ui}`}>
@@ -346,9 +381,18 @@ function firstVisibleItem(view: UIView | null, model = view?.model) {
  *  which titles the page itself. `compact`: a card's (#11091), its sections laid out as the drawing's own in the card's
  *  column (`contents`), "Updating" for screen readers only: the card's heading marks it (OverviewCard, by `data-kept-view`). */
 function KeptView({ view, native, compact, bare, title, onWide, onTitle }: { view: UIView; native: boolean; compact?: boolean; bare?: boolean; title?: string; onWide?: (wide: boolean) => void; onTitle?: (title: string | undefined) => void }) {
+  const mergedTabs = useContext(MergedTabsContext);
   const wide = wideView(view);
   useEffect(() => onWide?.(wide), [wide, onWide]);
   useEffect(() => onTitle?.(view.title), [view.title, onTitle]);
+  useLayoutEffect(() => {
+    if (!mergedTabs || compact) return;
+    if (!view.tabs) {
+      mergedTabs.reportTabs(null);
+      return;
+    }
+    mergedTabs.reportTabs({ tabs: view.tabs, value: view.tabs.value, disabled: true, onChoose: NOOP });
+  }, [mergedTabs, compact, view.tabs]);
   const values = useMemo(() => fieldValues(view), [view]);
   const first = firstVisibleItem(view);
   const titled = view.title || title;
@@ -377,7 +421,7 @@ function KeptView({ view, native, compact, bare, title, onWide, onTitle }: { vie
         {native ? (
           <>
             {view.title !== undefined && <h2 className="text-xl font-semibold text-ink">{view.title}</h2>}
-            {view.tabs && <NativeTabs name={view.tabs.name} items={view.tabs.items} value={view.tabs.value} disabled onChoose={NOOP} />}
+            {!mergedTabs?.hideTabs && view.tabs && <NativeTabs name={view.tabs.name} items={view.tabs.items} value={view.tabs.value} disabled onChoose={NOOP} />}
             {(view.search || view.filter) && (
               <div className="flex flex-wrap items-center gap-2">
                 {view.search && (
@@ -410,7 +454,7 @@ function KeptView({ view, native, compact, bare, title, onWide, onTitle }: { vie
                 <h2 className="min-w-0 flex-1 truncate text-card-title font-semibold text-ink">{heading}</h2>
               </div>
             )}
-            {view.tabs && <Tabs tabs={view.tabs} value={view.tabs.value} busy="" onChoose={NOOP} />}
+            {!mergedTabs?.hideTabs && view.tabs && <Tabs tabs={view.tabs} value={view.tabs.value} busy="" onChoose={NOOP} />}
             {(view.search || view.filter) && (
               <SearchFilterBar search={view.search} filter={view.filter} query={view.search?.value ?? ""} filterValue={filterValue} busy="" onQuery={NOOP} onFilter={NOOP} />
             )}
@@ -1199,6 +1243,34 @@ export function LegacyExtensionUI({
     const content = Sections ? <Sections {...sectionProps} /> : <ViewSections {...sectionProps} />;
     return <SectionsBoundary key={`${targetKey}/${pageKey}`} resetKey={currentView}>{content}</SectionsBoundary>;
   };
+  const mergedTabs = useContext(MergedTabsContext);
+  const chooseTab = (v: string) => {
+    const tb = view?.tabs;
+    if (!tb || busy || v === (values[tb.name] ?? tb.value)) return;
+    setEdits((old) => ({ ...old, [tb.name]: v }));
+    void run(tb.action, { ...listValues(), [tb.name]: v });
+  };
+  const chooseTabRef = useRef(chooseTab);
+  chooseTabRef.current = chooseTab;
+  useLayoutEffect(() => {
+    if (!mergedTabs || light) return;
+    if (!view && placeholder) return;
+    if (!view?.tabs) {
+      mergedTabs.reportTabs(null);
+      return;
+    }
+    const tb = view.tabs;
+    mergedTabs.reportTabs({
+      tabs: tb,
+      value: values[tb.name] ?? tb.value,
+      busy,
+      onChoose: (v) => chooseTabRef.current(v),
+    });
+  }, [mergedTabs, light, view, placeholder, values, busy]);
+  useEffect(() => {
+    if (!mergedTabs || light) return;
+    return () => mergedTabs.reportTabs(null);
+  }, [mergedTabs, light]);
   const formRestrained = !light && isFormStackView(view);
   return (
     <div ref={pageRoot} data-form-layout={formRestrained ? "restrained" : undefined} className={cx("flex flex-col", compact ? "gap-1" : embedded ? "gap-3" : "gap-6", formRestrained && "mx-auto w-full max-w-[760px]")}>
@@ -1220,17 +1292,12 @@ export function LegacyExtensionUI({
           {loading && view && <Spinner />}
         </div>
       )}
-      {view?.tabs && (
+      {!mergedTabs?.hideTabs && view?.tabs && (
         <Tabs
           tabs={view.tabs}
           value={values[view.tabs.name] ?? view.tabs.value}
           busy={busy}
-          onChoose={(v) => {
-            const tb = view.tabs!;
-            if (busy || v === (values[tb.name] ?? tb.value)) return;
-            setEdits((old) => ({ ...old, [tb.name]: v }));
-            void run(tb.action, { ...listValues(), [tb.name]: v });
-          }}
+          onChoose={chooseTab}
         />
       )}
       {view && (view.search || view.filter) && (

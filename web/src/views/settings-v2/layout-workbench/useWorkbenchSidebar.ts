@@ -18,6 +18,7 @@ import {
   useHiddenNavPages,
   useSidebarRowDisplay,
   useSyncedSidebarVisibility,
+  withDefaultOmittedNavPages,
   type SidebarRowDisplayKey,
 } from "../../../lib/sidebar-display";
 import { useSidebarIconMode } from "../../../lib/sidebar-icons";
@@ -135,9 +136,11 @@ export function useWorkbenchSidebar(sidebarPrefs: SidebarPrefs, applyLocalEdit: 
 
   const combinedHiddenPages = useMemo(
     () =>
-      localHiddenPages.size
-        ? readSidebarOmitted([...localHiddenPages, ...sharedOmittedPages])
-        : sharedOmittedPages,
+      withDefaultOmittedNavPages(
+        localHiddenPages.size
+          ? readSidebarOmitted([...localHiddenPages, ...sharedOmittedPages])
+          : sharedOmittedPages,
+      ),
     [localHiddenPages, sharedOmittedPages],
   );
 

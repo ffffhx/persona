@@ -101,7 +101,7 @@ describe("更多 in the sidebar", () => {
     expect(pageLinks()).not.toContain("待办");
     act(() => more.click());
     expect(more.getAttribute("aria-expanded")).toBe("true");
-    expect(moreRows()).toEqual(["收件箱", "待办", "外部评审", "定时任务", "知识库", "资源", "设置"]);
+    expect(moreRows()).toEqual(["收件箱", "待办", "定时任务", "知识库", "资源", "设置"]);
     expect(localStorage.getItem("fold:pages:more")).toBe("0");
     // the head's assistant menu lists no pages, only its own Settings row
     const head = await headMenuRows();
@@ -165,8 +165,8 @@ describe("更多 in the sidebar", () => {
     const labels = [...host.querySelectorAll("nav a")].map((a) => a.getAttribute("aria-label"));
     expect(labels).not.toContain("收件箱");
     const more = host.querySelector<HTMLButtonElement>('nav button[aria-haspopup="menu"]')!;
-    // Inbox, put away, and the pages used now and then
-    expect(more.getAttribute("aria-label")).toBe("更多（6 个页面）");
+    // Inbox, put away, and the pages used now and then (review-center is omitted by default)
+    expect(more.getAttribute("aria-label")).toBe("更多（5 个页面）");
     act(() => more.click());
     await flush();
     expect(menuRows()).toContain("收件箱");

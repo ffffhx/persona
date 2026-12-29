@@ -375,17 +375,17 @@ describe("sidebar display options (#27527): the rows' button in the sidebar, the
     const extHref = href({ name: "extension", extension: "demo-ext", ui: "dashboard" });
 
     expect(group().querySelector("[data-group-title]")?.textContent).toBe(t("sidebar-display.nav_header"));
-    // every page has its check, on by default, and nothing to reset yet
-    expect(check("review-center").getAttribute("aria-checked")).toBe("true");
+    // default-omitted pages start unchecked; regular built-in and extension pages start checked
+    expect(check("review-center").getAttribute("aria-checked")).toBe("false");
+    expect(check("routines").getAttribute("aria-checked")).toBe("true");
     expect(check(extKey).getAttribute("aria-checked")).toBe("true");
     expect(check(extKey).textContent).toContain("Demo Board");
-    expect(resetButton()).toBeUndefined();
 
     // the extensions' pages come under their own heading, after the built-in ones
     const heading = [...group().querySelectorAll("h3")].find((h) => h.textContent === t("sidebar-display.extensions_group"))!;
     expect(heading).toBeDefined();
     expect(heading.compareDocumentPosition(check(extKey)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(heading.compareDocumentPosition(check("review-center")) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    expect(heading.compareDocumentPosition(check("routines")) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
 
     // Settings is required: checked, disabled, says so, and a click changes nothing
     expect(check("settings").getAttribute("aria-checked")).toBe("true");
@@ -396,46 +396,46 @@ describe("sidebar display options (#27527): the rows' button in the sidebar, the
     expect(check("settings").getAttribute("aria-checked")).toBe("true");
     expect(localStorage.getItem(HIDDEN_NAV_PAGES_KEY)).toBeNull();
 
-    // External Reviews and the extension's page are under More by default
+    // Scheduled tasks and the extension's page are under More by default (review-center is omitted by default)
     act(() => moreFold()!.querySelector<HTMLButtonElement>(":scope > button[aria-expanded]")!.click());
     await flush();
-    expect(moreLinks()).toContain("/review-center");
+    expect(moreLinks()).not.toContain("/review-center");
+    expect(moreLinks()).toContain("/routines");
     expect(moreLinks()).toContain(extHref);
 
     // unchecking them in Settings takes them out of the sidebar at once
-    act(() => check("review-center").click());
+    act(() => check("routines").click());
     act(() => check(extKey).click());
     await flush();
-    expect(check("review-center").getAttribute("aria-checked")).toBe("false");
+    expect(check("routines").getAttribute("aria-checked")).toBe("false");
     expect(check(extKey).getAttribute("aria-checked")).toBe("false");
-    expect(moreLinks()).not.toContain("/review-center");
+    expect(moreLinks()).not.toContain("/routines");
     expect(moreLinks()).not.toContain(extHref);
     // ⌘K Quick Search and direct routes still have them
-    expect(latestNav!.all.some((p) => p.k === "review-center")).toBe(true);
+    expect(latestNav!.all.some((p) => p.k === "routines")).toBe(true);
     expect(latestNav!.all.some((p) => p.k === extKey)).toBe(true);
     // the same browser storage as before the move
-    expect(localStorage.getItem(HIDDEN_NAV_PAGES_KEY)).toContain("review-center");
+    expect(localStorage.getItem(HIDDEN_NAV_PAGES_KEY)).toContain("routines");
     expect(localStorage.getItem(HIDDEN_NAV_PAGES_KEY)).toContain(extKey);
     expect(resetButton()).toBeDefined();
 
     // with Settings moved to the list and the rest of More hidden, More goes away
     act(() => setPageShown("settings", true));
     await flush();
-    for (const k of ["routines", "kb", "machines"]) act(() => check(k).click());
+    for (const k of ["kb", "machines"]) act(() => check(k).click());
     await flush();
     expect(moreFold()).toBeNull();
 
     // checking one again brings More back
-    act(() => check("review-center").click());
+    act(() => check("routines").click());
     await flush();
     expect(moreFold()).not.toBeNull();
 
-    // Reset to defaults shows every page again, and Undo hides them again
+    // Reset to defaults shows user-hidden pages again, and Undo hides them again
     act(() => resetButton()!.click());
     await flush();
     expect(localStorage.getItem(HIDDEN_NAV_PAGES_KEY)).toBeNull();
     expect(check(extKey).getAttribute("aria-checked")).toBe("true");
-    expect(resetButton()).toBeUndefined();
     if (!moreLinks().length) act(() => moreFold()!.querySelector<HTMLButtonElement>(":scope > button[aria-expanded]")!.click());
     await flush();
     expect(moreLinks()).toContain(extHref);

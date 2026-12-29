@@ -42,8 +42,16 @@ export const DEFAULT_ROW_DISPLAY: SidebarRowDisplayPrefs = Object.freeze({
 
 const ROW_KEYS = Object.keys(DEFAULT_ROW_DISPLAY) as SidebarRowDisplayKey[];
 
-/** Core navigation keys that cannot be hidden from the sidebar / More list so essential recovery paths stay reachable. */
 export const PROTECTED_NAV_PAGES: ReadonlySet<string> = new Set(["settings"]);
+export const DEFAULT_OMITTED_NAV_PAGES: ReadonlySet<string> = new Set([
+  "p:qinlin/qinlin-door",
+  "p:profilepilot/profilepilot",
+  "workspace-board",
+  "review-center",
+  "meetings",
+]);
+export const withDefaultOmittedNavPages = (hidden: ReadonlySet<string>): ReadonlySet<string> =>
+  new Set([...hidden, ...DEFAULT_OMITTED_NAV_PAGES]);
 
 export const isProtectedNavPage = (k: string): boolean => PROTECTED_NAV_PAGES.has(k);
 

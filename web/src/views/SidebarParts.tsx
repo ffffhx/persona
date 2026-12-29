@@ -13,7 +13,7 @@ import { enabledNavItems, useModuleStates } from "../core/module-host";
 import { NAV_PAGES, extensionNavKey, sidebarActiveKey, sidebarRoute } from "../lib/persona-nav";
 import { handoffFrom, sidebarPageOf } from "../lib/handoff";
 import { arrangeSections, readSidebarOmitted, useSidebarOmitted, useSidebarPrefs } from "../lib/sidebar-pages";
-import { useHiddenNavPages, useSyncedSidebarVisibility } from "../lib/sidebar-display";
+import { useHiddenNavPages, useSyncedSidebarVisibility, withDefaultOmittedNavPages } from "../lib/sidebar-display";
 import { useStartPageCheck } from "../lib/start-page";
 import { useExtensionSlot } from "../lib/extension-slots";
 import type { UIPlace } from "../lib/extension-ui-slots";
@@ -252,7 +252,7 @@ export function useNavPages(readInboxBadge = true) {
   const local = useHiddenNavPages();
   const omitted = useSidebarOmitted();
   const syncedVisibility = useSyncedSidebarVisibility();
-  const hiddenNavPages = syncedVisibility ? omitted : readSidebarOmitted([...local]);
+  const hiddenNavPages = withDefaultOmittedNavPages(syncedVisibility ? omitted : readSidebarOmitted([...local]));
   const prefs = useSidebarPrefs();
   const { sections, more, keys: order } = arrangeSections(all, prefs, hiddenNavPages);
   const pages = sections.flatMap((s) => s.pages);

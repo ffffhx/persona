@@ -1,5 +1,5 @@
 // Shared native renderer; only an explicitly supplied, authenticated app adapter activates it.
-import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
 import type { Action, UIStreamEvent, UIStreamSnapshot, UIStreamValue } from "../../lib/extension-wire";
 import { literalAction } from "../../lib/extension-wire-bindable";
 import { ExtensionUIStreamSession, nativeStreamGap, nativeStreamSlots, same, streamPageKey, type StreamPageIdentity } from "../../lib/extension-ui-stream";
@@ -17,6 +17,7 @@ import { NativeMediaContext } from "./native-media";
 import { t } from "../../i18n";
 import { mergeBoundModel, RefreshAnchor } from "./extension-refresh";
 import { evaluateActionValues } from "../../lib/view-expr";
+import { MergedTabsContext } from "./merged-tabs-context";
 import "./ExtensionSheet.css";
 const reviewCaches = new WeakMap<ExtensionUIStreamSession, { epoch: string; lines: Map<string, LineCache> }>();
 
@@ -235,6 +236,31 @@ function StreamPage({ session, displayed, handlers: h, active, embedded, compact
     // publish before the bubbling onChange. Use the next task, after the draft commits.
     setTimeout(() => { if (target.isConnected) rememberFocus(target); }, 0);
   };
+  const mergedTabs = useContext(MergedTabsContext);
+  const chooseNativeTab = (value: string) => {
+    if (!view.tabs) return;
+    setTab(value);
+    void h.onNativeAct?.(view.tabs.action, { ...queryValues, [view.tabs.name]: value });
+  };
+  const chooseNativeTabRef = useRef(chooseNativeTab);
+  chooseNativeTabRef.current = chooseNativeTab;
+  useLayoutEffect(() => {
+    if (!mergedTabs || compact || embedded) return;
+    if (!view.tabs) {
+      mergedTabs.reportTabs(null);
+      return;
+    }
+    mergedTabs.reportTabs({
+      tabs: view.tabs,
+      value: tab,
+      disabled: h.locked,
+      onChoose: (value) => chooseNativeTabRef.current(value),
+    });
+  }, [mergedTabs, compact, embedded, view.tabs, tab, h.locked]);
+  useEffect(() => {
+    if (!mergedTabs || compact || embedded) return;
+    return () => mergedTabs.reportTabs(null);
+  }, [mergedTabs, compact, embedded]);
   const isReview = reviewing(view);
   return <div ref={ref} className={NATIVE.page} data-native-key={displayed.root_key}
     onFocusCapture={(e) => rememberFocus(e.target as HTMLInputElement)}
@@ -250,7 +276,7 @@ function StreamPage({ session, displayed, handlers: h, active, embedded, compact
     }}>
     {!compact && !embedded && !bare && view.title !== undefined && <h2 className="text-xl font-semibold text-ink">{view.title}</h2>}
     <RefreshAnchor root={ref} view={view} />
-    {view.tabs && <NativeTabs name={view.tabs.name} items={view.tabs.items} value={tab} disabled={h.locked} onChoose={(value) => { setTab(value); void h.onNativeAct?.(view.tabs!.action, { ...queryValues, [view.tabs!.name]: value }); }} />}
+    {!mergedTabs?.hideTabs && view.tabs && <NativeTabs name={view.tabs.name} items={view.tabs.items} value={tab} disabled={h.locked} onChoose={chooseNativeTab} />}
     {(view.search || view.filter) && <div className="flex flex-wrap items-center gap-2">
       {view.search && <input type="search" aria-label={view.search.placeholder ?? t("settings-extensionview.search")} placeholder={view.search.placeholder} className={NATIVE.field} value={q} disabled={h.locked} onChange={(e) => {
         const value = e.target.value; setQ(value); clearTimeout(searchTimer.current);
