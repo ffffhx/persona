@@ -83,9 +83,6 @@ func (m NeedsYouAlertMark) At() time.Time { return m.state.At }
 // AlertedAt is when the item last alerted the owner, zero when it has not.
 func (m NeedsYouAlertMark) AlertedAt() time.Time { return m.state.AlertedAt }
 
-// Handled says the owner was seen to deal with the item since it alerted them.
-func (m NeedsYouAlertMark) Handled() bool { return m.state.Handled }
-
 // NeedsYouAlertItem is what a pass reads of one inbox item, as the item is under the inbox's lock. Its fields are
 // private (the domain rules' app-exported-record): NeedsYouAlertOf starts one, Blocks hands over the item's source
 // blocks as they are, and every other step adds the one value its name says, so no two values of a kind sit side

@@ -51,7 +51,7 @@ func storedMarks() map[string]struct {
 // sameMark says the marker reads, method by method, as the old struct's fields.
 func sameMark(m NeedsYouAlertMark, old oldNeedsYouAlertMark) bool {
 	return m.Of() == old.Of && m.Reason() == old.Reason && m.Outcome() == old.Outcome && m.NotificationID() == old.NotificationID &&
-		m.At().Equal(old.At) && m.AlertedAt().Equal(old.AlertedAt) && m.Handled() == old.Handled
+		m.At().Equal(old.At) && m.AlertedAt().Equal(old.AlertedAt) && m.state.Handled == old.Handled
 }
 
 // The marker is stored as it was while its fields were exported, both ways: what the old struct wrote is read to the
@@ -141,7 +141,7 @@ func TestNeedsYouAlertMarkReadsOverAnOlderOne(t *testing.T) {
 	if err := json.Unmarshal([]byte(stored), &old); err != nil {
 		t.Fatalf("reading over the old struct: %v", err)
 	}
-	if !sameMark(m, old) || m.Of() != "101" || m.NotificationID() != "n" || !m.Handled() {
+	if !sameMark(m, old) || m.Of() != "101" || m.NotificationID() != "n" || !m.state.Handled {
 		t.Fatalf("read over: %+v, want what the old struct holds: %+v", m, old)
 	}
 }

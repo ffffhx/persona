@@ -587,7 +587,7 @@ func TestNeedsYouAlertPassCooldown(t *testing.T) {
 		b, _ := alerted(t)
 		b.items["dm"].read = true
 		b.pass()
-		if !b.items["dm"].mark.Handled() {
+		if !b.items["dm"].mark.state.Handled {
 			t.Fatal("the pass did not note that the owner read the alerted item")
 		}
 		b.next("dm", "101") // unread again
