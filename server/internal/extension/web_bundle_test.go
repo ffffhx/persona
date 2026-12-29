@@ -1334,9 +1334,13 @@ func TestNonInstallWebBundleBackendDriftAcrossLoadReenableAndDevRestart(t *testi
 		static := strings.Replace(webUIItem("nav_page", webBundleDeclaration("static", "index.html", webFileDeclaration("index.html", entry))), `"id":"page"`, `"id":"help"`, 1)
 		writeWebTestFile(t, root, ManifestFile, webTestManifest("1.0.0", privileged+","+static, true))
 		installed, _ := installWebFixture(t, reg, root)
+		spec, err := ParseMarket(Official.Spec)
+		if err != nil {
+			t.Fatal(err)
+		}
 		reg.mu.Lock()
 		live := reg.extensions[installed.Record.ID]
-		live.Record.Origin = MarketOrigin(officialMarketID(), installed.Record.ID)
+		live.Record.Origin = MarketOrigin(MarketID(spec), installed.Record.ID)
 		live.Record.MarketKey = Official.SigningKey
 		rowCopy := live.Record
 		reg.mu.Unlock()
