@@ -100,7 +100,12 @@ func needsYouAlertForConversation(it *InboxItem) bool {
 	return inboxcontext.NeedsYouAlertForConversation(it.open(), it.handlesNewMessages(), inScope)
 }
 
-// needsYouAlertIDs are the ids the owner's do-not-alert list is matched against: the sender's and the chat's.
+// needsYouAlertIDs are the ids the owner's do-not-alert list is matched against: the sender's and the chat's. The
+// sender is the newest message's. In a group mention that is the last speaker, who need not be the one who mentioned
+// the owner: a listed contact who answers a colleague's mention keeps the item quiet, and a listed contact's mention
+// that somebody else answered is not kept quiet by the sender's id (the chat's id is the one that always holds).
+// The list is the owner's own and is matched as it was; telling the two apart needs the mentioner's id from the
+// connector.
 func needsYouAlertIDs(it *InboxItem) []string {
 	var ids []string
 	if it.Lark != nil {
@@ -171,7 +176,7 @@ func (b *inboxBook) decideNeedsYouAlert(it *InboxItem, owner string, quiet map[s
 		it.VisibilityExcluded,
 		isSelfAuthoredInboxItem(it, owner, nil),
 		ownerAnswered(it), // inbox_owner_response.go: the reply was reported before this decision was made
-		inboxcontext.NeedsYouAlertSenderExternal(it.SenderExternal),
+		inboxcontext.NeedsYouAlertSenderExternal(reason, it.SenderExternal), // a direct chat only: a group's last speaker is not who mentioned the owner
 		inboxcontext.NeedsYouAlertOnQuietList(quiet, needsYouAlertIDs(it)...),
 		entered.Before(born),
 		it.Read,

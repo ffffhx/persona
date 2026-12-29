@@ -607,22 +607,23 @@ func TestNeedsYouAlertQuietOnceTheOwnerReplied(t *testing.T) {
 	}
 }
 
-// Only colleagues ring: a sender the connector says is outside the owner's organization stays quiet, in a direct chat
-// and in a mention alike, and the chain says why. A connector that does not say leaves the sender not known, which
-// rings as it did before the field: nothing is lost by a connector that cannot tell.
-func TestNeedsYouAlertRingsOnlyForColleagues(t *testing.T) {
+// A direct chat stays quiet when the connector identifies the sender as external, and the chain says why. An unknown
+// sender remains eligible: a connector that does not say leaves the sender not known, which rings as it did before the
+// field, an outside contact too. A kind the scope already keeps quiet keeps its own reason.
+// Group mentions are not judged by this word: TestNeedsYouAlertGroupMentionIsNotJudgedByTheLastSpeaker.
+func TestNeedsYouAlertDirectChatStaysQuietForAnExternalSender(t *testing.T) {
 	s, f := newAlertService(t, "on", "")
 	alertPut(s,
 		alertChatItem("outside", "larkx", "dm", func(it *InboxItem) { it.SenderExternal = alertBool(true) }),
-		alertChatItem("outside-mention", "larkx", "mention", func(it *InboxItem) { it.SenderExternal = alertBool(true) }),
 		alertChatItem("colleague", "larkx", "dm", func(it *InboxItem) { it.SenderExternal = alertBool(false) }),
 		alertChatItem("unknown", "larkx", "dm", nil),
+		alertChatItem("named-bot", "larkcli", "bot", func(it *InboxItem) { it.SenderExternal = alertBool(true) }),
 	)
 	for id, want := range map[string]struct{ outcome, reason string }{
-		"outside":         {inboxcontext.NeedsYouAlertSkipped, inboxcontext.NeedsYouAlertExternal},
-		"outside-mention": {inboxcontext.NeedsYouAlertSkipped, inboxcontext.NeedsYouAlertExternal},
-		"colleague":       {inboxcontext.NeedsYouAlertSent, inboxcontext.NeedsYouAlertDM},
-		"unknown":         {inboxcontext.NeedsYouAlertSent, inboxcontext.NeedsYouAlertDM},
+		"outside":   {inboxcontext.NeedsYouAlertSkipped, inboxcontext.NeedsYouAlertExternal},
+		"colleague": {inboxcontext.NeedsYouAlertSent, inboxcontext.NeedsYouAlertDM},
+		"unknown":   {inboxcontext.NeedsYouAlertSent, inboxcontext.NeedsYouAlertDM},
+		"named-bot": {inboxcontext.NeedsYouAlertSkipped, inboxcontext.NeedsYouAlertBot},
 	} {
 		if mark := waitAlertMarker(t, s, id, "100"); mark.Outcome != want.outcome || mark.Reason != want.reason {
 			t.Errorf("%s: decided %s/%s, want %s/%s", id, mark.Outcome, mark.Reason, want.outcome, want.reason)
@@ -640,6 +641,117 @@ func TestNeedsYouAlertRingsOnlyForColleagues(t *testing.T) {
 	s.inbox.mu.Unlock()
 	if listed.SenderExternal != nil {
 		t.Fatal("sender_external is listed")
+	}
+}
+
+// A group mention is not judged by who spoke last. The connector's word is about the newest message's sender, and a
+// group item is a mention for any unanswered message that mentions the owner, so the stories below reach the inbox as
+// the same item with a different last speaker. Each is written down as a mention, never as an outside sender: a
+// colleague's mention that an outside contact answered is not lost.
+//
+// What this does not do is tell an outside contact's mention apart. The rows marked "gap" are mentions the owner
+// should not be alerted for, and they are written down as alerts all the same: this is no exclusion of outside
+// contacts, and it stays one until a connector says who mentioned the owner. The test runs in record mode, the only
+// mode the rule is meant for meanwhile.
+func TestNeedsYouAlertGroupMentionIsNotJudgedByTheLastSpeaker(t *testing.T) {
+	s, f := newAlertService(t, "record", "")
+	mention := func(id string, lastSpeakerOutside *bool) *InboxItem {
+		return alertChatItem(id, "larkx", "mention", func(it *InboxItem) { it.SenderExternal = lastSpeakerOutside })
+	}
+	alertPut(s,
+		mention("colleague-then-outside", alertBool(true)),  // a colleague mentions the owner, an outside contact speaks next
+		mention("outside-then-colleague", alertBool(false)), // gap: an outside contact mentions the owner, a colleague speaks next
+		mention("both-mention", alertBool(true)),            // a colleague and an outside contact both mention the owner
+		mention("outside-alone", alertBool(true)),           // gap: the only message is an outside contact's mention
+		mention("not-known", nil),                           // the connector does not say who the last speaker is
+	)
+	for _, id := range []string{"colleague-then-outside", "outside-then-colleague", "both-mention", "outside-alone", "not-known"} {
+		mark := waitAlertMarker(t, s, id, "100")
+		if mark.Outcome != inboxcontext.NeedsYouAlertRecorded || mark.Reason != inboxcontext.NeedsYouAlertMention || mark.NotificationID != "" {
+			t.Errorf("%s: marker %+v, want recorded/mention without a notification", id, mark)
+		}
+		if entries := alertEntries(s, id); len(entries) != 1 || entries[0].Detail != alertWhy(s, inboxcontext.NeedsYouAlertMention) {
+			t.Errorf("%s: chain entries %+v, want one saying the owner was mentioned", id, entries)
+		}
+	}
+
+	// The other order of events: the mention was decided before the next speaker wrote. Their message is one more of
+	// an item that just alerted, and is quiet for that, not for who wrote it.
+	s.inbox.mu.Lock()
+	s.inbox.items["not-known"].SenderExternal = alertBool(true)
+	s.inbox.mu.Unlock()
+	alertNextMessage(s, "not-known", "101")
+	if mark := waitAlertMarker(t, s, "not-known", "101"); mark.Outcome != inboxcontext.NeedsYouAlertSkipped || mark.Reason != inboxcontext.NeedsYouAlertRecent {
+		t.Errorf("an outside contact's answer after the decision: decided %s/%s, want skipped/recent", mark.Outcome, mark.Reason)
+	}
+	if pushes := alertPushes(f); len(pushes) != 0 {
+		t.Fatalf("record mode pushed %+v", pushes)
+	}
+}
+
+// The same holds for a message that joins an item its processing conversation takes new messages for
+// (TestNeedsYouAlertDecidesAMentionThatJoinsAHandledItem): a mention is decided as a mention whoever spoke last, and
+// a direct message from an outside contact stays quiet.
+func TestNeedsYouAlertJudgesAJoiningMessageBySenderOnlyInADirectChat(t *testing.T) {
+	s, f := newAlertService(t, "record", "")
+	before := time.Now().Add(-time.Hour).UTC()
+	// The item's earlier messages (up to 100) were decided before and its conversation concluded it as FYI; 101 just
+	// joined, and the connector says its sender is an outside contact.
+	concluded := func(it *InboxItem) {
+		it.Last, it.TriagedAt = "101", "101"
+		it.NeedsYouAlert = &inboxNeedsYouAlert{Of: "100", Reason: inboxcontext.NeedsYouAlertGroupNoMention,
+			Outcome: inboxcontext.NeedsYouAlertSkipped, At: before}
+		it.Tier = TierFYI
+		it.Agent = &InboxAgent{State: AgentSkipped, MachineID: "server", SessionID: "s-" + it.ID}
+		it.Handling = &InboxHandling{Owner: HandlingOwner, State: HandlingDone, MachineID: "server", SessionID: "s-" + it.ID}
+		it.Suggestion = &InboxSuggestion{Version: 1, Kind: SuggestConclusion, Text: "Nothing to do"}
+		it.SuggestSeq = 1
+		it.SenderExternal = alertBool(true)
+	}
+	alertPut(s,
+		alertChatItem("concluded-mention", "larkx", "mention", concluded),
+		alertChatItem("concluded-dm", "larkx", "dm", concluded),
+	)
+	s.inbox.mu.Lock()
+	for _, id := range []string{"concluded-mention", "concluded-dm"} {
+		if got := s.inbox.items[id].status(); got != StatusFYI {
+			t.Errorf("%s: status %q, want %q: the case must stay outside Needs you", id, got, StatusFYI)
+		}
+	}
+	s.inbox.mu.Unlock()
+	for id, want := range map[string]struct{ outcome, reason string }{
+		"concluded-mention": {inboxcontext.NeedsYouAlertRecorded, inboxcontext.NeedsYouAlertMention},
+		"concluded-dm":      {inboxcontext.NeedsYouAlertSkipped, inboxcontext.NeedsYouAlertExternal},
+	} {
+		if mark := waitAlertMarker(t, s, id, "101"); mark.Outcome != want.outcome || mark.Reason != want.reason {
+			t.Errorf("%s: decided %s/%s, want %s/%s for the message that joined", id, mark.Outcome, mark.Reason, want.outcome, want.reason)
+		}
+	}
+	if pushes := alertPushes(f); len(pushes) != 0 {
+		t.Fatalf("record mode pushed %+v", pushes)
+	}
+}
+
+// The do-not-alert list is matched in a group mention as it was: by the chat's id, and by the id of the newest
+// message's sender. That sender is the last speaker again and need not be the one who mentioned the owner
+// (needsYouAlertIDs); the list is the owner's own, and nothing it kept quiet alerts now. An outside last speaker who
+// is not listed leaves the mention an alert.
+func TestNeedsYouAlertQuietListInAGroupMention(t *testing.T) {
+	s, _ := newAlertService(t, "record", "chat-listed-chat, sender-listed-speaker")
+	outside := func(it *InboxItem) { it.SenderExternal = alertBool(true) }
+	alertPut(s,
+		alertChatItem("listed-chat", "larkx", "mention", outside),
+		alertChatItem("listed-speaker", "larkx", "mention", outside),
+		alertChatItem("unlisted", "larkx", "mention", outside),
+	)
+	for id, want := range map[string]struct{ outcome, reason string }{
+		"listed-chat":    {inboxcontext.NeedsYouAlertSkipped, inboxcontext.NeedsYouAlertListed},
+		"listed-speaker": {inboxcontext.NeedsYouAlertSkipped, inboxcontext.NeedsYouAlertListed},
+		"unlisted":       {inboxcontext.NeedsYouAlertRecorded, inboxcontext.NeedsYouAlertMention},
+	} {
+		if mark := waitAlertMarker(t, s, id, "100"); mark.Outcome != want.outcome || mark.Reason != want.reason {
+			t.Errorf("%s: decided %s/%s, want %s/%s", id, mark.Outcome, mark.Reason, want.outcome, want.reason)
+		}
 	}
 }
 

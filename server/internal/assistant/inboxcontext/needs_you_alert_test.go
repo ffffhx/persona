@@ -77,19 +77,29 @@ func TestNeedsYouAlertBlock(t *testing.T) {
 	}
 }
 
-// Only a sender the connector says is outside the owner's organization counts as external: a connector that does not
-// say (nil, which a missing field and a JSON null both read as) leaves the sender not known, and that still alerts.
+// Only a direct chat is judged by the connector's word on the newest sender, and only when it says the sender is
+// outside the owner's organization: a connector that does not say (nil, which a missing field and a JSON null both
+// read as) leaves the sender not known, and that still alerts. A group mention is never kept quiet by it: its newest
+// sender is whoever spoke last, who need not be the one who mentioned the owner.
 func TestNeedsYouAlertSenderExternal(t *testing.T) {
 	yes, no := true, false
 	for name, c := range map[string]struct {
-		in   *bool
-		want bool
+		reason string
+		in     *bool
+		want   bool
 	}{
-		"not known":       {nil, false},
-		"a colleague":     {&no, false},
-		"outside contact": {&yes, true},
+		"direct chat, not known":                 {NeedsYouAlertDM, nil, false},
+		"direct chat, a colleague":               {NeedsYouAlertDM, &no, false},
+		"direct chat, outside contact":           {NeedsYouAlertDM, &yes, true},
+		"mention, last speaker not known":        {NeedsYouAlertMention, nil, false},
+		"mention, last speaker a colleague":      {NeedsYouAlertMention, &no, false},
+		"mention, last speaker outside":          {NeedsYouAlertMention, &yes, false},
+		"out of scope, whatever the sender":      {NeedsYouAlertGroupNoMention, &yes, false},
+		"no scope reason, whatever the sender":   {"", &yes, false},
+		"a bot's chat, named so by a connector":  {NeedsYouAlertBot, &yes, false},
+		"a mention not attested, outside sender": {NeedsYouAlertMentionUnverified, &yes, false},
 	} {
-		if got := NeedsYouAlertSenderExternal(c.in); got != c.want {
+		if got := NeedsYouAlertSenderExternal(c.reason, c.in); got != c.want {
 			t.Errorf("%s: %v, want %v", name, got, c.want)
 		}
 	}

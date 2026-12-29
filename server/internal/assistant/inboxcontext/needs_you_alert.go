@@ -22,9 +22,17 @@ import (
 // and never sorted again, so the item's section alone would never say that the owner was just asked something
 // (NeedsYouAlertForConversation).
 //
-// Only colleagues ring: a connector may say that the sender of the newest message is outside the owner's
-// organization (connectorwire.InboxThing.SenderExternal), and such an item stays quiet with NeedsYouAlertExternal. A
-// connector that does not say leaves the sender not known, which alerts as it did before the field.
+// A direct chat stays quiet when the connector identifies the sender as external: a connector may say that the sender
+// of the newest message is outside the owner's organization (connectorwire.InboxThing.SenderExternal), and a direct
+// chat with such a sender is written down with NeedsYouAlertExternal. An unknown sender remains eligible: a connector
+// that does not say leaves the sender not known, which alerts as it did before the field, whoever the sender is.
+//
+// A group mention is never judged by that word (NeedsYouAlertSenderExternal). It is about whoever spoke last, and a
+// group item is a mention for any unanswered message that mentions the owner, so the last speaker need not be the one
+// who mentioned them: staying quiet for an outside speaker would lose a colleague's mention that an outside contact
+// answered, and a colleague speaking last does not make the mention a colleague's. Until a connector says who
+// mentioned the owner, a group mention alerts whoever wrote it, an outside contact too. That is a known gap, not an
+// exclusion: record mode writes such an item down as a mention, and the do-not-alert list is what keeps a chat quiet.
 //
 // An item whose newest message the owner already answered in the source stays quiet too (NeedsYouAlertReplied): the
 // connector's report of the reply can arrive before the decision is made.
@@ -77,7 +85,7 @@ const (
 	NeedsYouAlertListed            = "listed"
 	NeedsYouAlertOwn               = "own"
 	NeedsYouAlertReplied           = "replied"  // the owner answered the newest message in the source already
-	NeedsYouAlertExternal          = "external" // the connector says the sender is outside the owner's organization
+	NeedsYouAlertExternal          = "external" // a direct chat whose sender the connector says is outside the owner's organization
 	NeedsYouAlertOld               = "old"
 	NeedsYouAlertRead              = "read"
 	NeedsYouAlertMuted             = "muted"
@@ -195,16 +203,20 @@ func NeedsYouAlertForConversation(open, conversationTakesNewMessages, inScope bo
 	return open && conversationTakesNewMessages && inScope
 }
 
-// NeedsYouAlertSenderExternal reads a connector's word on the newest message's sender: true only when it says the
-// sender is outside the owner's organization. Not known (nil) is not external.
-func NeedsYouAlertSenderExternal(senderExternal *bool) bool {
-	return senderExternal != nil && *senderExternal
+// NeedsYouAlertSenderExternal says whether a connector's word on the newest message's sender keeps an item quiet.
+// scopeReason is the scope's answer for the item (NeedsYouAlertScope). Only a direct chat is judged by it, where the
+// newest sender is the other side of the chat, and only when the connector says that sender is outside the owner's
+// organization: not known (nil) is not external. In a group mention the newest sender may be someone answering the
+// one who mentioned the owner, so the word decides nothing there, whatever it says.
+func NeedsYouAlertSenderExternal(scopeReason string, senderExternal *bool) bool {
+	return scopeReason == NeedsYouAlertDM && senderExternal != nil && *senderExternal
 }
 
 // NeedsYouAlertBlock is the first state that keeps an in-scope item quiet, "" when none does: the source's visibility
 // boundary excludes it, its newest content is the owner's or Persona's own, the owner answered its newest message in
-// the source already, its sender is known to be outside the owner's organization, its sender or chat is on the
-// owner's do-not-alert list, it waited since before this process started (a restart or the first rollout never
+// the source already, it is a direct chat whose sender is known to be outside the owner's organization
+// (NeedsYouAlertSenderExternal), its sender or chat is on the owner's do-not-alert list, it waited since before this
+// process started (a restart or the first rollout never
 // alerts for what was already there), it was read elsewhere, it is muted, the alert of an auto-started Agent's
 // result covers it, or it alerted moments ago and the owner has not dealt with it yet (NeedsYouAlertIsRecent).
 func NeedsYouAlertBlock(excluded, own, replied, external, listed, old, read, muted, autoAgent, recent bool) string {
