@@ -2695,6 +2695,10 @@ class Connector:
                 if thing:
                     things.append(thing)
                     if not thing.get("done") and thing.get("tier") != "noise" and thing.get("kind") in REACTION_KINDS:
+                        if recent[-1]["mine"]:
+                            # Still asking although the last message is the user's: the thing was built from the
+                            # thread cut at a waiting mention, and its candidates are the messages it shows.
+                            recent = self._mention_my_quote_leaves_open(chat, root, recent) or recent
                         asking.append((thing, _unanswered(recent)[:REACTION_CANDIDATES]))
             # The question's original topic has nothing else in the window: it is reported all the same.
             things.extend(answered.values())

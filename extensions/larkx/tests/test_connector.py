@@ -1066,6 +1066,19 @@ class ConnectorTest(unittest.TestCase):
         self.backend.chat_read_states = lambda ids: {c: {"id": c, "unreadable": True} for c in ids}
         self.assertEqual(self.settle("g1"), {"g1": "gone"})
 
+    def test_my_reaction_on_the_waiting_mention_is_reported_like_on_any_asking_thread(self):
+        # The same mention alone in the thread, and with the user's quote of an unrelated message after it.
+        seen = []
+        for quote in (False, True):
+            self.setUp()
+            self.group_with_a_mention()
+            self.backend.owner_reacted["q1"] = ["OK"]
+            if quote:
+                self.say("mx", 3, 40, "细节稍后发", parent="x")
+            evidence = self.thing("g1").get("owner_response") or {}
+            seen.append((evidence.get("kind"), evidence.get("on")))
+        self.assertEqual(seen, [("reaction", "q1"), ("reaction", "q1")])
+
     def test_my_quote_of_the_earlier_mention_itself_answers_it(self):
         self.sign_in()
         self.backend.chats["g1"] = {"name": "项目群", "last_position": 0, "mute": "normal"}
