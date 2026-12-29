@@ -49,7 +49,7 @@ func lockWebBundlePage(ctx context.Context, tx pgx.Tx, ref extwire.PageSnapshotR
 	return p, err
 }
 
-func writeWebBundleSnapshot(ctx context.Context, tx pgx.Tx, snapshot extwire.PageSnapshot, previous extwire.WebBundleActivationID) (next webBundlePage, revoked extwire.WebBundleGrantID, err error) {
+func writeWebBundleSnapshot(ctx context.Context, tx pgx.Tx, snapshot extwire.PageSnapshot, previous extwire.WebBundleActivationID) (next webBundlePage, revoked extwire.WebBundleGrantID, wrote bool, err error) {
 	next.PageSnapshotActivation = extwire.PageSnapshotActivation{ActivationID: extwire.WebBundleActivationID(rand.Text()), PageRevision: extwire.PageRevision(rand.Text())}
 	next.snapshot = snapshot
 	args := append(webBundlePageArgs(snapshot.Identity.PageSnapshotRef), next.ActivationID, next.PageRevision, snapshot)
@@ -61,19 +61,20 @@ func writeWebBundleSnapshot(ctx context.Context, tx pgx.Tx, snapshot extwire.Pag
 			if err == nil && !next.matches(snapshot) {
 				err = ErrWebBundleStale
 			}
+			return next, "", false, err
 		}
-		return next, "", err
+		return next, "", err == nil, err
 	}
 	tag, err := tx.Exec(ctx, `UPDATE web_bundle_pages SET activation_id=$5,page_revision=$6,snapshot=$7 WHERE `+
 		webBundlePageKey+` AND activation_id=$8`, append(args, previous)...)
 	if err != nil {
-		return next, "", err
+		return next, "", false, err
 	}
 	if tag.RowsAffected() != 1 {
-		return next, "", ErrWebBundleStale
+		return next, "", false, ErrWebBundleStale
 	}
 	revoked, err = revokeWebBundleGrant(ctx, tx, previous)
-	return next, revoked, err
+	return next, revoked, err == nil, err
 }
 
 func retireWebBundlePage(ctx context.Context, tx pgx.Tx, ref extwire.PageSnapshotRef, activation extwire.WebBundleActivationID) (extwire.WebBundleGrantID, error) {
@@ -298,9 +299,15 @@ func (d *DB) WebBundleOwnerCommand(ctx context.Context, caller devicewire.Caller
 			return ErrOwnerAdmission
 		}
 		if !p.matches(*current) {
-			p, revoked, err = writeWebBundleSnapshot(ctx, tx, *current, p.ActivationID)
+			var wrote bool
+			p, revoked, wrote, err = writeWebBundleSnapshot(ctx, tx, *current, p.ActivationID)
 			if err != nil {
 				return err
+			}
+			if wrote && current.RequireApproval {
+				if err := p.saveConsent(ctx, tx, true); err != nil {
+					return err
+				}
 			}
 		}
 		if op != extwire.WebBundleQuery && (p.PageRevision != intent.PageRevision || p.snapshot.Digest != intent.Digest) {

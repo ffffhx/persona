@@ -84,6 +84,7 @@
   "frame_title": "{extension} · {page} (Sandboxed Web View)",
   "state_disabled": "Disabled",
   "reenable_cta": "Enable again",
+  "reenable_stale_grant": "This page’s authorization is out of date because the extension program or bundle changed. Refresh the page or toggle the extension in Settings and try again.",
   "review_prompt_intro": "Please perform a read-only security review of this Persona extension custom Web page and tell me in plain language whether it is safe to enable.",
   "review_prompt_extension": "Extension",
   "review_prompt_page": "Page",

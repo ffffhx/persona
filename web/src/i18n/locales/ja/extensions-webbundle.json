@@ -84,6 +84,7 @@
   "frame_title": "{extension} · {page}（サンドボックス Web ビュー）",
   "state_disabled": "無効",
   "reenable_cta": "再度有効にする",
+  "reenable_stale_grant": "拡張機能のプログラムまたはバンドルが変更されたため、このページの承認は最新ではありません。ページを更新するか、設定で拡張機能をオフ・オンしてからもう一度お試しください。",
   "review_prompt_intro": "この Persona 拡張機能のカスタム Web ページを読み取り専用で安全チェックし、安心して有効化できるかを分かりやすく教えてください。",
   "review_prompt_extension": "拡張機能",
   "review_prompt_page": "ページ",

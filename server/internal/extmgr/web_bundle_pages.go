@@ -31,6 +31,8 @@ func (h *Manager) webBundleRoutes(api *http.ServeMux) {
 	}
 }
 
+var errWebBundleBackendDrifted = errors.New("web bundle backend artifact drifted")
+
 func (h *Manager) webBundleOwner(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	p := extwire.WebBundleOwnerCommand{Proof: r.Header.Get(extwire.HeaderWebBundleOwnerProof)}
@@ -45,27 +47,47 @@ func (h *Manager) webBundleOwner(w http.ResponseWriter, r *http.Request) {
 	var out extwire.WebBundleOwnerReply
 	lang := h.requestLang(r)
 	ctx := i18n.With(r.Context(), lang)
-	err := h.extensions.reg.WithWebBundleExtension(r.PathValue("id"), func(ext *extension.Extension) error {
-		if ext != nil {
-			p.Current = ext.WebBundleOwnerSnapshot(h.webBundleManagerID(), r.PathValue("page"), h.verifiedProvenance(ctx, ext.Record))
-		}
-		var err error
-		out, err = buswire.Call(r.Context(), h.opts.Hub, extwire.WebBundleOwnerMethod, p)
-		if err == nil && p.Current != nil {
-			out.Status.ExtensionName = ext.L10n.Name(lang, ext.Full.Name)
-			out.Status.ExtensionVersion = ext.Record.Version
-			if ext.Dir != "" {
-				out.Status.PackageDir = ext.Dir
+	id, page := r.PathValue("id"), r.PathValue("page")
+	run := func(allowDrift bool) error {
+		return h.extensions.reg.WithWebBundleExtension(id, func(ext *extension.Extension) error {
+			if ext != nil {
+				if !h.extensions.reg.WebBundleBackendMatches(ext, page) {
+					if allowDrift {
+						return errWebBundleBackendDrifted
+					}
+					return webBundleStale()
+				}
+				p.Current = ext.WebBundleOwnerSnapshot(h.webBundleManagerID(), page, h.verifiedProvenance(ctx, ext.Record))
+			} else {
+				p.Current = nil
 			}
-			for _, item := range ext.Full.WebBundleItems() {
-				if item.ID == r.PathValue("page") {
-					out.Status.PageTitle = ext.L10n.UITitle(lang, item.ID, item.Title)
-					break
+			var err error
+			out, err = buswire.Call(r.Context(), h.opts.Hub, extwire.WebBundleOwnerMethod, p)
+			if err == nil && p.Current != nil {
+				out.Status.ExtensionName = ext.L10n.Name(lang, ext.Full.Name)
+				out.Status.ExtensionVersion = ext.Record.Version
+				if ext.Dir != "" {
+					out.Status.PackageDir = ext.Dir
+				}
+				for _, item := range ext.Full.WebBundleItems() {
+					if item.ID == page {
+						out.Status.PageTitle = ext.L10n.UITitle(lang, item.ID, item.Title)
+						break
+					}
 				}
 			}
+			return err
+		})
+	}
+	err := run(true)
+	if errors.Is(err, errWebBundleBackendDrifted) {
+		if recErr := h.extensions.reg.ReconcileWebBundleBackend(r.Context(), id, page); recErr != nil {
+			h.webBundleUses.cancelExtension(id)
+			writeWebBundleError(w, r, webBundleStale())
+			return
 		}
-		return err
-	})
+		err = run(false)
+	}
 	if err != nil {
 		writeWebBundleError(w, r, err)
 		return

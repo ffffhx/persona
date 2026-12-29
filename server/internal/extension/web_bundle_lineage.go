@@ -2,9 +2,12 @@ package extension
 
 import (
 	"cmp"
+	"context"
+	"errors"
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -17,11 +20,12 @@ type webBundleLineage struct {
 }
 
 type webBundlePageLineage struct {
-	Revision    string                   `json:"revision"`
-	PriorDigest extwire.PageDigest       `json:"prior_digest,omitempty"`
-	Diff        []extwire.PageFileChange `json:"diff"`
-	Actions     extwire.PageActionDiff   `json:"actions,omitzero"`
-	Queries     extwire.PageActionDiff   `json:"queries,omitzero"`
+	Revision        string                   `json:"revision"`
+	PriorDigest     extwire.PageDigest       `json:"prior_digest,omitempty"`
+	Diff            []extwire.PageFileChange `json:"diff"`
+	Actions         extwire.PageActionDiff   `json:"actions,omitzero"`
+	Queries         extwire.PageActionDiff   `json:"queries,omitzero"`
+	RequireApproval bool                     `json:"require_approval,omitempty"`
 }
 
 func nextWebBundleLineage(prior *Extension, signedBy string, sealed webBundleSnapshots) webBundleLineage {
@@ -99,6 +103,98 @@ func (r *Registry) WithWebBundleExtension(id string, use func(*Extension) error)
 	return use(p)
 }
 
+// WebBundleBackendMatches checks whether page's sealed privileged backend
+// artifact still matches the on-disk executable for this registry's platform.
+// Inactive or static pages do not bind a backend artifact and return true.
+func (r *Registry) WebBundleBackendMatches(p *Extension, page string) bool {
+	if p == nil {
+		return true
+	}
+	s := p.ActiveWebBundle(page)
+	if s == nil || s.Tier() != wire.WebBundleTierPrivileged {
+		return true
+	}
+	return p.WebBundleBackendMatches(s, r.platform)
+}
+
+// ReconcileWebBundleBackend re-verifies and re-seals an enabled extension's
+// web bundles when its on-disk privileged backend executable changed out of
+// band. Changed pages receive a new lineage revision with RequireApproval so
+// stale grants are retired and the owner must explicitly re-authorize the new
+// digest. If a signed market package drifted on disk, its verified market
+// provenance is dropped before re-sealing.
+func (r *Registry) ReconcileWebBundleBackend(ctx context.Context, id, page string) error {
+	unlock, err := r.beginOperation()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	prior := r.Snapshot(id)
+	if prior == nil || prior.Record.ID != id || r.WebBundleBackendMatches(prior, page) {
+		return nil
+	}
+	var sealed webBundleSnapshots
+	switch {
+	case prior.Record.Source == SourceInstalled && prior.Dir != "" && prior.Record.Remote == nil:
+		sealed, err = verifyWebPackageFor(ctx, prior.Full, prior.Dir, r.platform, restorePackage)
+	case prior.Record.Source == SourceDev && prior.Dir != "":
+		var webDirs []string
+		webDirs, err = checkedWebDirs(prior.Full, prior.Dir)
+		if err == nil {
+			sealed, err = sealWebBundles(ctx, prior.Full, prior.Dir, r.platform, webDirs, admitPackage)
+		}
+	default:
+		return errors.New("web bundle backend artifact changed and cannot be reconciled")
+	}
+	if err != nil {
+		return err
+	}
+	if refreshed := sealed[page]; refreshed == nil || !prior.WebBundleBackendMatches(refreshed, r.platform) {
+		return errors.New("reconciled web bundle backend does not match disk")
+	}
+	row := prior.Record
+	if row.Source == SourceInstalled && row.MarketKey != "" {
+		row.MarketKey = ""
+		row.PackageDigest = ""
+	}
+	lineage := nextWebBundleLineage(prior, row.MarketKey, sealed)
+	for pageID, after := range sealed {
+		before := prior.WebBundleSnapshot(pageID)
+		if before == nil || before.Digest() != after.Digest() || prior.Record.MarketKey != row.MarketKey {
+			pageLineage := lineage.Pages[pageID]
+			pageLineage.RequireApproval = true
+			lineage.Pages[pageID] = pageLineage
+		}
+	}
+	row.WebBundleLineage = lineage
+	mutation := r.settingsWrite(id)
+	defer mutation.finish()
+	if row.Source == SourceInstalled {
+		row.ExpectedUpdatedAt = prior.Record.UpdatedAt
+		revision, err := r.put(ctx, row)
+		if err != nil {
+			return err
+		}
+		row.UpdatedAt = revision
+	} else {
+		row.UpdatedAt = r.revisionAfter(prior.Record.UpdatedAt)
+	}
+	r.mu.Lock()
+	if cur := r.extensions[id]; cur != nil {
+		updated := snapshotExtension(cur)
+		updated.Record.MarketKey = row.MarketKey
+		updated.Record.PackageDigest = row.PackageDigest
+		updated.Record.WebBundleLineage = row.WebBundleLineage
+		updated.Record.UpdatedAt = row.UpdatedAt
+		updated.webBundles = sealed
+		r.extensions[id] = updated
+	}
+	r.mu.Unlock()
+	unlock()
+	mutation.changed(Change{ID: id, Kind: "config", Old: prior})
+	return nil
+}
+
 // WebBundleOwnerSnapshot projects the package verifier's sealed data for the
 // Hub to bind to its enrolled owner. It never reopens bundle files.
 func (p *Extension) WebBundleOwnerSnapshot(manager, page string, source VerifiedProvenance) *extwire.PageSnapshot {
@@ -114,7 +210,7 @@ func (p *Extension) WebBundleOwnerSnapshot(manager, page string, source Verified
 		SourceRevision: lineage.Revision, Digest: extwire.PageDigest(s.Digest()), Tier: extwire.WebBundleTier(s.Tier()),
 		ConsentDigest: extwire.PageDigest(s.ConsentDigest()), Provenance: source.kind,
 		PriorDigest: lineage.PriorDigest,
-		Entry:       s.Entry(), BackendArtifactDigest: extwire.PageDigest(s.backend), UpgradeDiff: lineage.Diff, UpgradeActions: lineage.Actions,
+		Entry:       s.Entry(), BackendArtifactDigest: extwire.PageDigest(s.backend), RequireApproval: lineage.RequireApproval, UpgradeDiff: lineage.Diff, UpgradeActions: lineage.Actions,
 		Publisher:      MarketKeyID(p.Record.MarketKey),
 		ActionContract: extwire.NewPageActionContract(s.contract.AllowedActions).WithMetadata(s.contract.ActionMetadata),
 		AllowedQueries: s.AllowedQueries(), UpgradeQueries: lineage.Queries,

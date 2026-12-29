@@ -5,6 +5,7 @@ import { errorText } from "../../lib/api";
 import {
   defaultWebBundleClient,
   isWebBundleEnabled,
+  isWebBundleStaleError,
   isWebBundleUseRejected,
   webBundlePublisherLabel,
   WEB_BUNDLE_GRANT_REVOKED,
@@ -410,11 +411,23 @@ export function ExtensionWebBundleView({
   const [error, setError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   const [revoked, setRevoked] = useState<ReadonlySet<string>>(() => new Set());
+  const revokedRef = useRef(revoked);
+  revokedRef.current = revoked;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const status = snapshot?.grant_id && revoked.has(snapshot.grant_id) ? withoutGrant(snapshot) : snapshot;
   const current = useRef(status);
   useLayoutEffect(() => { current.current = status; }, [status]);
   const rememberRevocation = useCallback((grantId: string) => {
-    setRevoked((seen) => seen.has(grantId) ? seen : new Set(seen).add(grantId));
+    setRevoked((seen) => {
+      if (seen.has(grantId)) return seen;
+      const next = new Set(seen).add(grantId);
+      revokedRef.current = next;
+      return next;
+    });
   }, []);
 
   const pause = useCallback((grantId: string) => {
@@ -462,7 +475,9 @@ export function ExtensionWebBundleView({
       .then((next) => {
         if (!cancelled) {
           setStatus(next);
-          setError(null);
+          setError(next.grant_id && revokedRef.current.has(next.grant_id)
+            ? t("extensions-webbundle.reenable_stale_grant")
+            : null);
           setLoading(false);
         }
       })
@@ -508,11 +523,34 @@ export function ExtensionWebBundleView({
         revision: status.revision,
         manager,
       });
+      if (!mountedRef.current) return;
+      if (next.grant_id && revokedRef.current.has(next.grant_id)) {
+        setStatus((prev) => prev === snapshot ? next : prev);
+        setError(t("extensions-webbundle.reenable_stale_grant"));
+        return;
+      }
       setStatus((prev) => prev === snapshot ? next : prev);
     } catch (e: unknown) {
-      setError(errorText(e));
+      if (!mountedRef.current) return;
+      if (isWebBundleStaleError(e)) {
+        const conflictMessage = errorText(e);
+        setPayload(null);
+        setError(conflictMessage);
+        try {
+          const fresh = await client.getStatus(extensionId, pageId, manager);
+          if (!mountedRef.current) return;
+          setStatus(fresh);
+          if (fresh.grant_id && revokedRef.current.has(fresh.grant_id)) {
+            setError(t("extensions-webbundle.reenable_stale_grant"));
+          }
+        } catch (refreshError: unknown) {
+          if (mountedRef.current) setError(errorText(refreshError));
+        }
+      } else {
+        setError(errorText(e));
+      }
     } finally {
-      setAuthorizing(false);
+      if (mountedRef.current) setAuthorizing(false);
     }
   }, [status, snapshot, client, extensionId, pageId, manager]);
 

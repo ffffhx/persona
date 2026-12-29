@@ -187,3 +187,49 @@ func TestWebBundleConcurrentFirstOpen(t *testing.T) {
 		}
 	}
 }
+
+func TestWebBundleRequireApprovalForcesExplicitOwnerAuthorize(t *testing.T) {
+	database := open(t)
+	owner := webBundleDevice(t, database, "owner-device", true)
+	page := webBundleSnapshot(owner.OwnerSubject, "assistant")
+	page.Provenance = extwire.WebBundleUnsigned
+
+	first, _, err := database.WebBundleOwnerCommand(t.Context(), owner, page.Identity.PageSnapshotRef, &page, extwire.WebBundleQuery, extwire.WebBundleIntent{})
+	if err != nil || first.Status.State != extwire.WebBundlePendingOwner {
+		t.Fatalf("initial query: %+v %v", first.Status, err)
+	}
+	enabled, _, err := database.WebBundleOwnerCommand(t.Context(), owner, page.Identity.PageSnapshotRef, &page, extwire.WebBundleAuthorize, first.Status.WebBundleIntent)
+	if err != nil || enabled.Status.State != extwire.WebBundleEnabled || enabled.Status.Grant == nil {
+		t.Fatalf("initial authorize: %+v %v", enabled.Status, err)
+	}
+	oldIntent := enabled.Status.WebBundleIntent
+	oldGrant := enabled.Status.Grant.ID
+
+	// Out-of-band backend drift reconciles to a new digest with RequireApproval=true.
+	// Neither a stale authorize nor repeated GETs may resurrect or auto-issue a grant.
+	drifted := page
+	drifted.Digest = extwire.PageDigest(strings.Repeat("b", 64))
+	drifted.BackendArtifactDigest = extwire.PageDigest(strings.Repeat("d", 64))
+	drifted.SourceRevision = "reconciled-rev"
+	drifted.RequireApproval = true
+
+	staleReply, revoked, err := database.WebBundleOwnerCommand(t.Context(), owner, drifted.Identity.PageSnapshotRef, &drifted, extwire.WebBundleAuthorize, oldIntent)
+	if !errors.Is(err, ErrWebBundleStale) || revoked != oldGrant || staleReply.Status.Grant != nil {
+		t.Fatalf("stale authorize must fail with ErrWebBundleStale and revoke old grant: reply=%+v revoked=%q err=%v", staleReply, revoked, err)
+	}
+	for i := range 2 {
+		pending, _, err := database.WebBundleOwnerCommand(t.Context(), owner, drifted.Identity.PageSnapshotRef, &drifted, extwire.WebBundleQuery, extwire.WebBundleIntent{})
+		if err != nil || pending.Status.State != extwire.WebBundlePendingOwner || pending.Status.Grant != nil || !pending.Status.Revoked {
+			t.Fatalf("GET #%d after drift must remain pending owner approval: %+v %v", i+1, pending.Status, err)
+		}
+		if pending.Status.Digest != drifted.Digest || pending.Status.PageRevision == oldIntent.PageRevision {
+			t.Fatalf("GET #%d did not expose updated digest/revision: %+v", i+1, pending.Status)
+		}
+		if i == 1 {
+			reapproved, _, err := database.WebBundleOwnerCommand(t.Context(), owner, drifted.Identity.PageSnapshotRef, &drifted, extwire.WebBundleAuthorize, pending.Status.WebBundleIntent)
+			if err != nil || reapproved.Status.State != extwire.WebBundleEnabled || reapproved.Status.Grant == nil || reapproved.Status.Grant.ID == oldGrant {
+				t.Fatalf("fresh authorize must mint a brand-new grant: %+v %v", reapproved.Status, err)
+			}
+		}
+	}
+}

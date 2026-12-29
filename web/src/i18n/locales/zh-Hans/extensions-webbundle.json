@@ -84,6 +84,7 @@
   "frame_title": "{extension} · {page}（沙箱 Web 视图）",
   "state_disabled": "已停用",
   "reenable_cta": "重新启用",
+  "reenable_stale_grant": "该页面的授权已失效（扩展程序或资源包可能已变更）。请刷新页面或在设置中重新开关该扩展后再试。",
   "review_prompt_intro": "请帮我对这个 Persona 扩展的自定义网页做一次只读安全检查，并用通俗简明的语言告诉我是否可以放心启用。",
   "review_prompt_extension": "扩展",
   "review_prompt_page": "页面",

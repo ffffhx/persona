@@ -168,3 +168,19 @@ func (s *webBundleUses) cancel(grant extwire.WebBundleGrantID) {
 		}
 	}
 }
+
+func (s *webBundleUses) cancelExtension(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for ref, entry := range s.copies {
+		if string(entry.use.Identity.ExtensionID) == id {
+			s.dropCopyLocked(ref)
+		}
+	}
+	for l := range s.active {
+		if string(l.use.Identity.ExtensionID) == id {
+			l.cancel()
+			delete(s.active, l)
+		}
+	}
+}
