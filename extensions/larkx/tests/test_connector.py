@@ -951,6 +951,121 @@ class ConnectorTest(unittest.TestCase):
         self.assertEqual(settled(bot_chat)["on"], "x")
         self.assertEqual(settled(reply_inside_a_topic, "g1:t")["on"], "x")  # replies inside a topic are not judged here
 
+    def settle(self, *threads):
+        return self.c.inbox_settle({"threads": list(threads)})["settled"]
+
+    def collect_then_settle_keeps_asking(self, thread, last):
+        """inbox.collect and then inbox.settle for the same thread, twice: still asking, and not settled."""
+        for _ in range(2):
+            self.assert_still_asks(thread, last)
+            self.assertEqual(self.settle(thread), {})
+
+    def test_settle_leaves_open_what_collect_still_shows_as_asking(self):
+        def only_the_newer_mention(second):
+            self.group_with_a_mention()
+            self.say("q2", 3, 60, "那什么时候", sender=second, at_me=True)
+            self.say("m2", 4, 90, "明天", parent="q2")
+            return "g1", "1"
+
+        def unrelated_quote(mute="normal"):
+            self.group_with_a_mention()
+            self.backend.chats["g1"]["mute"] = mute
+            self.say("mx", 3, 40, "细节稍后发", parent="x")
+            return "g1", "1"
+
+        def thread_of_quotes():
+            self.sign_in()
+            self.backend.chats["g1"] = {"name": "项目群", "last_position": 0, "mute": "normal"}
+            self.base = time.time() - 3600
+            self.say("o", 1, -900, "旧消息", sender="u_c")
+            self.say("q1", 2, 0, "预算", sender="u_a", at_me=True, root="o", parent="o")
+            self.say("x", 3, 20, "无关", sender="u_c", root="o", parent="o")
+            self.say("mx", 4, 40, "细节稍后发", root="o", parent="x")
+            return "g1:o", "2"
+
+        def my_message_under_another_topic(mute="normal", later=False):
+            self.group_with_a_mention()
+            self.backend.chats["g1"]["mute"] = mute
+            self.say("mx", 3, 40, "细节稍后发", root="x", parent="x")  # filed under x, not in the main timeline
+            if later:
+                self.say("y", 4, 60, "还有一件", sender="u_b")
+            return "g1", "4" if later else "1"
+
+        cases = {
+            "only the newer mention answered, another person asked it": lambda: only_the_newer_mention("u_b"),
+            "only the newer mention answered, the same person asked it": lambda: only_the_newer_mention("u_a"),
+            "my quote of an unrelated message": unrelated_quote,
+            "my quote of an unrelated message, muted group": lambda: unrelated_quote("muted"),
+            "my quote of an unrelated message in a thread of quotes": thread_of_quotes,
+            "my message under another topic": my_message_under_another_topic,
+            "my message under another topic, muted group, a later message": lambda: my_message_under_another_topic(
+                "muted", later=True),
+        }
+        for name, build in cases.items():
+            with self.subTest(name):
+                self.setUp()
+                thread, last = build()
+                self.collect_then_settle_keeps_asking(thread, last)
+
+    def test_settle_reports_replied_once_the_shown_mention_is_answered(self):
+        # In the main timeline: only the newer of two mentions first, then the one the thread still shows.
+        self.group_with_a_mention()
+        self.say("q2", 3, 60, "那什么时候", sender="u_b", at_me=True)
+        self.say("m2", 4, 90, "明天", parent="q2")
+        self.collect_then_settle_keeps_asking("g1", "1")
+        self.say("m1", 5, 120, "预算下周定", parent="q1")
+        self.assertEqual(self.thing("g1")["done"], "replied")
+        self.assertEqual(self.settle("g1"), {"g1": "replied"})
+        # In a thread of quotes.
+        self.setUp()
+        self.sign_in()
+        self.backend.chats["g1"] = {"name": "项目群", "last_position": 0, "mute": "normal"}
+        self.base = time.time() - 3600
+        self.say("o", 1, -900, "旧消息", sender="u_c")
+        self.say("q1", 2, 0, "预算", sender="u_a", at_me=True, root="o", parent="o")
+        self.say("x", 3, 20, "无关", sender="u_c", root="o", parent="o")
+        self.say("mx", 4, 40, "细节稍后发", root="o", parent="x")
+        self.collect_then_settle_keeps_asking("g1:o", "2")
+        self.say("m1", 5, 60, "预算下周定", root="o", parent="q1")
+        self.assertEqual(self.thing("g1:o")["done"], "replied")
+        self.assertEqual(self.settle("g1:o"), {"g1:o": "replied"})
+
+    def test_settle_is_as_before_where_no_mention_waits(self):
+        # A message that names nothing answers what came before it.
+        self.group_with_a_mention()
+        self.say("m", 3, 40, "预算下周定")
+        self.assertEqual(self.settle("g1"), {"g1": "replied"})
+        # A group with no mention: the user's quote settles it, and a muted one with nothing for the user is muted.
+        self.setUp()
+        self.sign_in()
+        self.backend.chats["g1"] = {"name": "项目群", "last_position": 0, "mute": "muted"}
+        self.base = time.time() - 3600
+        self.say("p1", 1, 0, "早上的通知", sender="u_a")
+        self.say("x", 2, 20, "无关", sender="u_c")
+        self.c.inbox_collect({})  # reads the mute state, as a poll does
+        self.assertEqual(self.settle("g1"), {"g1": "muted"})
+        self.say("mx", 3, 40, "好的", parent="x")
+        self.assertEqual(self.settle("g1"), {"g1": "replied"})
+        # A direct chat: the user's last message settles it whatever it quotes.
+        self.setUp()
+        self.sign_in()
+        self.base = time.time() - 3600
+        self.c.on_message(message("q1", "c1", 1, at_me=True, text="预算", at=self.base))
+        self.c.on_message(message("x", "c1", 2, text="无关", at=self.base + 20))
+        self.c.on_message(message("mx", "c1", 3, sender=ME, text="好的", parent="x", at=self.base + 40))
+        self.assertEqual(self.settle("c1"), {"c1": "replied"})
+
+    def test_settle_keeps_its_other_reasons_for_a_thread_that_still_asks(self):
+        # Read in Feishu, and no longer readable: decided as before, whatever the thread shows.
+        self.group_with_a_mention()
+        self.say("mx", 3, 40, "细节稍后发", parent="x")
+        self.assertEqual(self.settle("g1"), {})
+        self.backend.chat_read_states = lambda ids: {c: {"id": c, "kind": "group", "unread": 0, "read_position": 3,
+                                                         "last_position": 3} for c in ids}
+        self.assertEqual(self.settle("g1"), {"g1": "read"})
+        self.backend.chat_read_states = lambda ids: {c: {"id": c, "unreadable": True} for c in ids}
+        self.assertEqual(self.settle("g1"), {"g1": "gone"})
+
     def test_my_quote_of_the_earlier_mention_itself_answers_it(self):
         self.sign_in()
         self.backend.chats["g1"] = {"name": "项目群", "last_position": 0, "mute": "normal"}

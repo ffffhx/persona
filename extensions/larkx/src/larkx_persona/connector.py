@@ -2951,6 +2951,8 @@ class Connector:
                 self._log("reading chat states for settle failed: %s" % type(e).__name__)
 
         settled = {}
+        shown = {}  # chat id -> the threads inbox.collect shows for it, read once
+        since = time.time() - INBOX_DAYS * 86400
         for thread, chat, root in parsed:
             st = states.get(chat) if isinstance(states, dict) else None
             row = self.store.chat(chat) or {}
@@ -2962,6 +2964,17 @@ class Connector:
                 continue
             recent = (self.store.topic_messages(chat, root, 0, CONTEXT_LINES) if root
                       else [m for m in self.store.messages(chat, 0, CONTEXT_LINES) if m["type"] != "SYSTEM"])
+            if row and row.get("kind") != "dm":
+                # A group thread is judged on what inbox.collect shows for it, by the same rule: the main timeline
+                # without what is filed under other topics, and cut at a mention the user's last message leaves
+                # without an answer. Otherwise a thread collect still reports as asking would be settled here.
+                if chat not in shown:
+                    shown[chat] = self.store.inbox_topics(chat, since, CONTEXT_LINES)
+                scope = shown[chat].get(root)
+                if scope:
+                    recent = scope
+                    if recent[-1]["mine"]:
+                        recent = self._mention_my_quote_leaves_open(row, root, recent) or recent
             if recent and recent[-1]["mine"]:
                 settled[thread] = "replied"
                 continue
