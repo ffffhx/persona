@@ -402,15 +402,7 @@ func pushInboxNeedsYouAlert(ctx context.Context, s *Service, itemID string, n No
 	}
 	res, err := s.pushResult(withCard(ctx, cardInboxNeedsYou), n) // the card ledger counts it as an alert the owner subscribed to
 	outcome, hubSaid = inboxcontext.NeedsYouAlertPushOutcome(err, pushgrade.Missed(res), res.Reason)
-	entry := notificationEntry{id: n.ID, kind: assistantwire.NotificationKindNotifyUser, source: cardInboxNeedsYou,
-		title: n.Title, body: n.Body, pushLevel: n.Level, inboxItemID: itemID}
-	switch outcome {
-	case inboxcontext.NeedsYouAlertFailed:
-		entry.deliveryFailed, entry.deliveryReason = true, err.Error()
-	case inboxcontext.NeedsYouAlertHeld:
-		entry.held, entry.heldReason = res.Held, res.Reason
-	}
-	s.recordNotification(ctx, entry)
+	s.notifyLog().Record(ctx, inboxcontext.NeedsYouAlertRecord(n, itemID, cardInboxNeedsYou, outcome, err, res.Held, res.Reason), false)
 	return outcome, hubSaid
 }
 

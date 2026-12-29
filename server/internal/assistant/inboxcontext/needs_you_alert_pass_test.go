@@ -354,6 +354,36 @@ func TestNeedsYouAlertPushOutcome(t *testing.T) {
 	}
 }
 
+// The log's record of an alert names the item and says what became of the push: a failed request with its error, a
+// push kept back with the hub's word, a delivered one with neither.
+func TestNeedsYouAlertRecord(t *testing.T) {
+	n := assistantwire.Notification{ID: "inbox-needs-you-item-1-abc", Title: "Needs you: Example chat", Body: "Ann: hello", Level: assistantwire.LevelP0}
+	for name, c := range map[string]struct {
+		outcome      string
+		err          error
+		held         bool
+		hubReason    string
+		wantHeld     bool
+		wantReason   string
+		wantFailed   bool
+		wantDelivery string
+	}{
+		"sent":                        {NeedsYouAlertSent, nil, false, "", false, "", false, ""},
+		"held by the hub":             {NeedsYouAlertHeld, nil, true, "ln_p1", true, "ln_p1", false, ""},
+		"missed, not held by grading": {NeedsYouAlertHeld, nil, false, "muted", false, "muted", false, ""},
+		"request failed":              {NeedsYouAlertFailed, errors.New("the hub is away"), false, "", false, "", true, "the hub is away"},
+	} {
+		rec := NeedsYouAlertRecord(n, "item-1", "inbox_needs_you", c.outcome, c.err, c.held, c.hubReason)
+		if string(rec.ID) != n.ID || rec.Kind != assistantwire.NotificationKindNotifyUser || rec.Source != "inbox_needs_you" ||
+			rec.Title != n.Title || rec.Body != n.Body || rec.PushLevel != assistantwire.LevelP0 || rec.InboxItemID != "item-1" || !rec.At.IsZero() {
+			t.Errorf("%s: record %+v, want the push's id, words and level, and the item's id", name, rec)
+		}
+		if rec.Held != c.wantHeld || rec.HeldReason != c.wantReason || rec.DeliveryFailed != c.wantFailed || rec.DeliveryReason != c.wantDelivery {
+			t.Errorf("%s: record %+v, want held %v (%q) failed %v (%q)", name, rec, c.wantHeld, c.wantReason, c.wantFailed, c.wantDelivery)
+		}
+	}
+}
+
 // The alert opens its item: the push carries the item's page as its link, for an id with a colon too (a connector
 // item's "<source>:<hex>"), and never a link the hub would drop.
 func TestNeedsYouAlertPassOpensTheItem(t *testing.T) {

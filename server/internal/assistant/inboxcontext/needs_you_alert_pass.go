@@ -340,6 +340,22 @@ func NeedsYouAlertPushOutcome(err error, missed, hubReason string) (outcome, hub
 	return NeedsYouAlertSent, ""
 }
 
+// NeedsYouAlertRecord is the notifications log's record of an alert's push n, whatever became of it (outcome, as
+// NeedsYouAlertPushOutcome says it): a failed request is written down with its error, a push kept back with the hub's
+// own word on it (held, hubReason). The record carries the item's id and the item's chain entry carries the
+// record's, so each is found from the other. source names the alert in the log.
+func NeedsYouAlertRecord(n assistantwire.Notification, itemID, source, outcome string, err error, held bool, hubReason string) assistantwire.NotificationRecord {
+	rec := assistantwire.NotificationRecord{ID: assistantwire.NotificationID(n.ID), Kind: assistantwire.NotificationKindNotifyUser, Source: source,
+		Title: n.Title, Body: n.Body, PushLevel: n.Level, InboxItemID: assistantwire.ExternalInboxItemID(itemID)}
+	switch outcome {
+	case NeedsYouAlertFailed:
+		rec.DeliveryFailed, rec.DeliveryReason = true, err.Error()
+	case NeedsYouAlertHeld:
+		rec.Held, rec.HeldReason = held, hubReason
+	}
+	return rec
+}
+
 // NeedsYouAlertNotification is the push for an item: the chat's name, who wrote and the newest message's preview. It
 // is the owner's to decide (the decision gate lets it through when push grading is off), keyed by its own id so the
 // hub's same-subject rules never fold two batches of messages into one, and it opens the item where the hub and the
