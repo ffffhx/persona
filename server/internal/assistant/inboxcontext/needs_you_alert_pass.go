@@ -3,6 +3,7 @@ package inboxcontext
 import (
 	"cmp"
 	"encoding/json"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -85,66 +86,200 @@ func (m NeedsYouAlertMark) AlertedAt() time.Time { return m.state.AlertedAt }
 // Handled says the owner was seen to deal with the item since it alerted them.
 func (m NeedsYouAlertMark) Handled() bool { return m.state.Handled }
 
-// NeedsYouAlertItem is what a pass reads of one inbox item, as the item is under the inbox's lock.
+// NeedsYouAlertItem is what a pass reads of one inbox item, as the item is under the inbox's lock. Its fields are
+// private (the domain rules' app-exported-record): NeedsYouAlertOf starts one, Blocks hands over the item's source
+// blocks as they are, and every other step adds the one value its name says, so no two values of a kind sit side
+// by side in a call.
 type NeedsYouAlertItem struct {
-	ID, Last, Source, Kind string
-	Lark                   *assistantwire.InboxLark
-	Group                  *assistantwire.InboxGroup
-	Connector              *assistantwire.InboxConnector
-	Mail, OtherBlock       bool // a mail block; a document or feed block
-	// InNeedsYou: the item is in "Needs you" for content that was sorted or worked on (an item still waiting for its
-	// first triage is not). Open and ConversationTakes: it is open, and a processing conversation takes its new
+	id, last, source, kind string
+	lark                   *assistantwire.InboxLark
+	group                  *assistantwire.InboxGroup
+	connector              *assistantwire.InboxConnector
+	mail, otherBlock       bool // a mail block; a document or feed block
+	// inNeedsYou: the item is in "Needs you" for content that was sorted or worked on (an item still waiting for its
+	// first triage is not). open and conversationTakes: it is open, and a processing conversation takes its new
 	// messages instead of triage.
-	InNeedsYou, Open, ConversationTakes bool
-	Read, Excluded, AutoAgent           bool // read elsewhere; outside the source's visibility boundary; an auto-started Agent's result alert covers it
-	OwnerResponse                       *connectorwire.OwnerResponse
-	SenderExternal                      *bool
-	ArrivedAt, UpdatedAt, DraftedAt     time.Time // DraftedAt: its suggestion's time, zero without one
-	Title, Sender, Preview, Summary     string
-	// Mark is where the item keeps its marker: nil in it while no decision was made.
-	Mark **NeedsYouAlertMark
+	inNeedsYou, open, conversationTakes bool
+	read, excluded, autoAgent           bool // read elsewhere; outside the source's visibility boundary; an auto-started Agent's result alert covers it
+	ownerResponse                       *connectorwire.OwnerResponse
+	senderExternal                      *bool
+	arrivedAt, updatedAt, draftedAt     time.Time // draftedAt: its suggestion's time, zero without one
+	title, sender, preview, summary     string
+	// mark is where the item keeps its marker: nil in it while no decision was made.
+	mark **NeedsYouAlertMark
 }
 
-// NeedsYouAlertHost is the inbox as a pass uses it. T is the inbox's item. Every function but Owner, Claim, Push
-// and Save is called with the lock held; those four are called without it.
+// NeedsYouAlertOf is the item id, with where it keeps its marker (nil in it while no decision was made).
+func NeedsYouAlertOf(id string, mark **NeedsYouAlertMark) NeedsYouAlertItem {
+	return NeedsYouAlertItem{id: id, mark: mark}
+}
+
+// Blocks adds the item's Lark, group and connector blocks, nil without one.
+func (v NeedsYouAlertItem) Blocks(lark *assistantwire.InboxLark, group *assistantwire.InboxGroup, connector *assistantwire.InboxConnector) NeedsYouAlertItem {
+	v.lark, v.group, v.connector = lark, group, connector
+	return v
+}
+
+// Newest adds the position of the item's newest message.
+func (v NeedsYouAlertItem) Newest(last string) NeedsYouAlertItem { v.last = last; return v }
+
+// From adds the item's source.
+func (v NeedsYouAlertItem) From(source string) NeedsYouAlertItem { v.source = source; return v }
+
+// OfKind adds the item's kind.
+func (v NeedsYouAlertItem) OfKind(kind string) NeedsYouAlertItem { v.kind = kind; return v }
+
+// HasMail says whether the item has a mail block.
+func (v NeedsYouAlertItem) HasMail(mail bool) NeedsYouAlertItem { v.mail = mail; return v }
+
+// HasOtherBlock says whether the item has a document or feed block.
+func (v NeedsYouAlertItem) HasOtherBlock(other bool) NeedsYouAlertItem {
+	v.otherBlock = other
+	return v
+}
+
+// InNeedsYou says whether the item is in "Needs you" for content that was sorted or worked on.
+func (v NeedsYouAlertItem) InNeedsYou(in bool) NeedsYouAlertItem { v.inNeedsYou = in; return v }
+
+// Open says whether the item is open.
+func (v NeedsYouAlertItem) Open(open bool) NeedsYouAlertItem { v.open = open; return v }
+
+// ConversationTakes says whether a processing conversation takes the item's new messages instead of triage.
+func (v NeedsYouAlertItem) ConversationTakes(takes bool) NeedsYouAlertItem {
+	v.conversationTakes = takes
+	return v
+}
+
+// Read says whether the item was read elsewhere.
+func (v NeedsYouAlertItem) Read(read bool) NeedsYouAlertItem { v.read = read; return v }
+
+// Excluded says whether the item is outside its source's visibility boundary.
+func (v NeedsYouAlertItem) Excluded(excluded bool) NeedsYouAlertItem { v.excluded = excluded; return v }
+
+// AutoAgent says whether an auto-started Agent's result alert covers the item.
+func (v NeedsYouAlertItem) AutoAgent(covers bool) NeedsYouAlertItem { v.autoAgent = covers; return v }
+
+// Answered adds the owner's response the connector reported, nil without one.
+func (v NeedsYouAlertItem) Answered(response *connectorwire.OwnerResponse) NeedsYouAlertItem {
+	v.ownerResponse = response
+	return v
+}
+
+// SenderExternal adds the connector's word on the newest message's sender: nil when it is not known.
+func (v NeedsYouAlertItem) SenderExternal(external *bool) NeedsYouAlertItem {
+	v.senderExternal = external
+	return v
+}
+
+// Arrived adds when the item's newest content arrived.
+func (v NeedsYouAlertItem) Arrived(at time.Time) NeedsYouAlertItem { v.arrivedAt = at; return v }
+
+// Updated adds when the item was last updated.
+func (v NeedsYouAlertItem) Updated(at time.Time) NeedsYouAlertItem { v.updatedAt = at; return v }
+
+// Drafted adds the time of the item's reply suggestion.
+func (v NeedsYouAlertItem) Drafted(at time.Time) NeedsYouAlertItem { v.draftedAt = at; return v }
+
+// Titled adds the item's title.
+func (v NeedsYouAlertItem) Titled(title string) NeedsYouAlertItem { v.title = title; return v }
+
+// SentBy adds the newest message's sender as the source names it.
+func (v NeedsYouAlertItem) SentBy(sender string) NeedsYouAlertItem { v.sender = sender; return v }
+
+// Previewed adds the item's preview.
+func (v NeedsYouAlertItem) Previewed(preview string) NeedsYouAlertItem { v.preview = preview; return v }
+
+// Summarized adds the item's summary.
+func (v NeedsYouAlertItem) Summarized(summary string) NeedsYouAlertItem {
+	v.summary = summary
+	return v
+}
+
+// NeedsYouAlertHost is the inbox as a pass uses it. T is the inbox's item. Its fields are private (the domain rules'
+// app-exported-record) and it is built in groups that follow the lock: NeedsYouAlertInbox, Reads, Judges, Hides and
+// Notes take what a pass calls with the lock held, Outside and Hub what it calls without it. The clock is the one
+// that is called both ways: without the lock for the time of a pass's decisions, and with it held when an alert's
+// push has been answered and its outcome is written down.
 type NeedsYouAlertHost[T comparable] struct {
-	Lock, Unlock func()
-	Now          func() time.Time
-	Lang         func() i18n.Lang
-	SourceName   func(source string) string
-	Items        func() map[string]T
-	View         func(T) NeedsYouAlertItem
-	// Owner is the owner's name, Own whether an item's newest content is the owner's or Persona's own, Muted whether
-	// a mute covers it, OwnerActed whether its chain holds a step of the owner's from since on: a reply (here or in
-	// the source), a decision on a suggestion, the item filed or reopened.
-	Owner      func() string
-	Own        func(it T, owner string) bool
-	Muted      func(T) bool
-	OwnerActed func(it T, since time.Time) bool
-	// Hidden are the ids of the duplicates the list hides at now: not rows of their own, their survivor is decided.
-	Hidden func(now time.Time) map[string]bool
-	// Note writes one decision on an item's chain.
-	Note func(it T, at time.Time, text, detail string)
-	// Hub: the assistant has a hub to ask. Claim takes a notification id in the notifications log, false when the
-	// log already holds it. Push asks the hub for the push and writes it to the log whatever became of it; it
-	// answers with the outcome and what the hub said (NeedsYouAlertPushOutcome).
-	Hub   bool
-	Claim func(notificationID string) bool
-	Push  func(itemID string, n assistantwire.Notification) (outcome, hubSaid string)
-	Save  func([]T)
+	lock       sync.Locker
+	now        func() time.Time
+	lang       func() i18n.Lang
+	sourceName func(source string) string
+	items      func() map[string]T
+	view       func(T) NeedsYouAlertItem
+	owner      func() string
+	own        func(it T, owner string) bool
+	muted      func(T) bool
+	ownerActed func(it T, since time.Time) bool
+	hidden     func(now time.Time) map[string]bool
+	note       func(it T, at time.Time, text, detail string)
+	hub        bool
+	claim      func(notificationID string) bool
+	push       func(itemID string, n assistantwire.Notification) (outcome, hubSaid string)
+	save       func([]T)
+}
+
+// NeedsYouAlertInbox is the inbox's items behind their lock: items is the inbox's map and view what a pass reads of
+// one item, both called with lock held.
+func NeedsYouAlertInbox[T comparable](lock sync.Locker, items func() map[string]T, view func(T) NeedsYouAlertItem) NeedsYouAlertHost[T] {
+	return NeedsYouAlertHost[T]{lock: lock, items: items, view: view}
+}
+
+// Reads adds the clock, the owner's language and a source's name as the owner sees it. The language and the name
+// are asked for with the lock held. The clock is asked for both without the lock (the time of a pass's decisions)
+// and with it held (the time an alert's outcome is written down), so it must not take the lock itself.
+func (h NeedsYouAlertHost[T]) Reads(now func() time.Time, lang func() i18n.Lang, sourceName func(source string) string) NeedsYouAlertHost[T] {
+	h.now, h.lang, h.sourceName = now, lang, sourceName
+	return h
+}
+
+// Judges adds what a decision asks of an item: own whether its newest content is the owner's or Persona's own, muted
+// whether a mute covers it, ownerActed whether its chain holds a step of the owner's from since on (a reply, here or
+// in the source, a decision on a suggestion, the item filed or reopened). With the lock held.
+func (h NeedsYouAlertHost[T]) Judges(own func(it T, owner string) bool, muted func(T) bool, ownerActed func(it T, since time.Time) bool) NeedsYouAlertHost[T] {
+	h.own, h.muted, h.ownerActed = own, muted, ownerActed
+	return h
+}
+
+// Hides adds the ids of the duplicates the list hides at now: not rows of their own, their survivor is decided.
+// With the lock held.
+func (h NeedsYouAlertHost[T]) Hides(hidden func(now time.Time) map[string]bool) NeedsYouAlertHost[T] {
+	h.hidden = hidden
+	return h
+}
+
+// Notes adds what writes one decision on an item's chain. With the lock held.
+func (h NeedsYouAlertHost[T]) Notes(note func(it T, at time.Time, text, detail string)) NeedsYouAlertHost[T] {
+	h.note = note
+	return h
+}
+
+// Outside adds the owner's name and what saves the items a pass changed. Both are called without the lock.
+func (h NeedsYouAlertHost[T]) Outside(owner func() string, save func([]T)) NeedsYouAlertHost[T] {
+	h.owner, h.save = owner, save
+	return h
+}
+
+// Hub adds the push: has says the assistant has a hub to ask, claim takes a notification id in the notifications
+// log (false when the log already holds it), and push asks the hub for the push and writes it to the log whatever
+// became of it, answering with the outcome and what the hub said (NeedsYouAlertPushOutcome). claim and push are
+// called without the lock.
+func (h NeedsYouAlertHost[T]) Hub(has bool, claim func(notificationID string) bool, push func(itemID string, n assistantwire.Notification) (outcome, hubSaid string)) NeedsYouAlertHost[T] {
+	h.hub, h.claim, h.push = has, claim, push
+	return h
 }
 
 // of is what an alert decision is made for: the item's newest message.
 func (v NeedsYouAlertItem) of() string {
-	if v.Last == "" {
+	if v.last == "" {
 		return "-"
 	}
-	return v.Last
+	return v.last
 }
 
 // scope is the scope's answer for the item as it is now (NeedsYouAlertScope).
 func (v NeedsYouAlertItem) scope() (alert bool, reason string) {
-	return NeedsYouAlertScope(v.Source, v.Kind, v.Lark, v.Mail, v.OtherBlock)
+	return NeedsYouAlertScope(v.source, v.kind, v.lark, v.mail, v.otherBlock)
 }
 
 // due: no decision was made for the messages the item holds, and either it is in "Needs you" or a processing
@@ -152,12 +287,12 @@ func (v NeedsYouAlertItem) scope() (alert bool, reason string) {
 // a colleague's mention that joins an item the conversation already concluded as FYI, or one it is still working
 // on, would otherwise never ring.
 func (v NeedsYouAlertItem) due() bool {
-	if !v.InNeedsYou {
-		if inScope, _ := v.scope(); !NeedsYouAlertForConversation(v.Open, v.ConversationTakes, inScope) {
+	if !v.inNeedsYou {
+		if inScope, _ := v.scope(); !NeedsYouAlertForConversation(v.open, v.conversationTakes, inScope) {
 			return false
 		}
 	}
-	return *v.Mark == nil || (*v.Mark).state.Of != v.of()
+	return *v.mark == nil || (*v.mark).state.Of != v.of()
 }
 
 // quietIDs are the ids the owner's do-not-alert list is matched against: the sender's and the chat's. The sender is
@@ -168,15 +303,15 @@ func (v NeedsYouAlertItem) due() bool {
 // connector.
 func (v NeedsYouAlertItem) quietIDs() []string {
 	var ids []string
-	if v.Lark != nil {
-		ids = append(ids, v.Lark.SenderID, v.Lark.FeedID)
+	if v.lark != nil {
+		ids = append(ids, v.lark.SenderID, v.lark.FeedID)
 	}
-	if v.Group != nil {
-		ids = append(ids, v.Group.Thread)
+	if v.group != nil {
+		ids = append(ids, v.group.Thread)
 	}
-	if v.Connector != nil {
-		ids = append(ids, v.Connector.Thread)
-		for _, tag := range v.Connector.Tags {
+	if v.connector != nil {
+		ids = append(ids, v.connector.Thread)
+		for _, tag := range v.connector.Tags {
 			if tag.Key == connectorwire.TagSender || tag.Key == connectorwire.TagChat {
 				ids = append(ids, tag.Value)
 			}
@@ -189,7 +324,7 @@ func (v NeedsYouAlertItem) quietIDs() []string {
 // be undone by the next message before that message is decided, so it is noted when seen. The note is saved with
 // the item's next save; the chain is the evidence that survives without one.
 func (v NeedsYouAlertItem) noteHandled() {
-	if a := *v.Mark; a != nil && !a.state.Handled && !a.state.AlertedAt.IsZero() && (v.Read || !v.Open) {
+	if a := *v.mark; a != nil && !a.state.Handled && !a.state.AlertedAt.IsZero() && (v.read || !v.open) {
 		a.state.Handled = true
 	}
 }
@@ -214,7 +349,7 @@ func ChainStepSince[E any](chain []E, since time.Time, stepOf func(E) ChainStep,
 // needsYouAlertHandledSince says whether the owner dealt with the item since it last alerted them: a pass saw it
 // read or filed (noteHandled), or the chain holds a step of the owner's from then on.
 func needsYouAlertHandledSince[T comparable](h NeedsYouAlertHost[T], it T, v NeedsYouAlertItem, a *NeedsYouAlertMark) bool {
-	return a.state.Handled || v.Read || !v.Open || h.OwnerActed(it, a.state.AlertedAt)
+	return a.state.Handled || v.read || !v.open || h.ownerActed(it, a.state.AlertedAt)
 }
 
 // decideNeedsYouAlert is the decision for the item as it is now: whether the owner is alerted, and the reason. born
@@ -224,27 +359,27 @@ func decideNeedsYouAlert[T comparable](h NeedsYouAlertHost[T], it T, v NeedsYouA
 	if !alert {
 		return false, reason
 	}
-	entered := v.ArrivedAt
+	entered := v.arrivedAt
 	if entered.IsZero() {
-		entered = v.UpdatedAt
+		entered = v.updatedAt
 	}
-	if v.DraftedAt.After(entered) {
-		entered = v.DraftedAt
+	if v.draftedAt.After(entered) {
+		entered = v.draftedAt
 	}
 	recent := false
-	if a := *v.Mark; a != nil {
+	if a := *v.mark; a != nil {
 		recent = NeedsYouAlertIsRecent(now, a.state.AlertedAt, needsYouAlertHandledSince(h, it, v, a))
 	}
 	block := NeedsYouAlertBlock(
-		v.Excluded,
-		h.Own(it, owner),
-		NeedsYouAlertOwnerReplied(v.OwnerResponse),            // the reply was reported before this decision was made
-		NeedsYouAlertSenderExternal(reason, v.SenderExternal), // a direct chat only: a group's last speaker is not who mentioned the owner
+		v.excluded,
+		h.own(it, owner),
+		NeedsYouAlertOwnerReplied(v.ownerResponse),            // the reply was reported before this decision was made
+		NeedsYouAlertSenderExternal(reason, v.senderExternal), // a direct chat only: a group's last speaker is not who mentioned the owner
 		NeedsYouAlertOnQuietList(quiet, v.quietIDs()...),
 		entered.Before(born),
-		v.Read,
-		h.Muted(it),
-		v.AutoAgent,
+		v.read,
+		h.muted(it),
+		v.autoAgent,
 		recent,
 	)
 	if block != "" {
@@ -268,39 +403,39 @@ type needsYouAlertSend[T comparable] struct {
 // that overlap decide each item once: the marker is set under the lock. quiet is the owner's do-not-alert list,
 // born when this process started.
 func RunNeedsYouAlerts[T comparable](mode string, quiet map[string]bool, born time.Time, h NeedsYouAlertHost[T]) {
-	h.Lock()
+	h.lock.Lock()
 	due := false
-	for _, it := range h.Items() {
-		v := h.View(it)
+	for _, it := range h.items() {
+		v := h.view(it)
 		v.noteHandled()
 		due = due || v.due()
 	}
-	h.Unlock()
+	h.lock.Unlock()
 	if !due {
 		return
 	}
-	owner := h.Owner() // not under the lock
-	now := h.Now().UTC()
+	owner := h.owner() // not under the lock
+	now := h.now().UTC()
 	var decided []T
 	var sends []needsYouAlertSend[T]
-	h.Lock()
-	hidden := h.Hidden(now)
-	for _, it := range h.Items() {
-		v := h.View(it)
-		if !v.due() || hidden[v.ID] {
+	h.lock.Lock()
+	hidden := h.hidden(now)
+	for _, it := range h.items() {
+		v := h.view(it)
+		if !v.due() || hidden[v.id] {
 			continue
 		}
 		alert, reason := decideNeedsYouAlert(h, it, v, owner, quiet, born, now)
-		prev := *v.Mark
+		prev := *v.mark
 		mark := &NeedsYouAlertMark{state: needsYouAlertMark{Of: v.of(), Reason: reason, Outcome: NeedsYouAlertSkipped, At: now}}
-		*v.Mark = mark
+		*v.mark = mark
 		switch {
 		case alert && mode == NeedsYouAlertModeOn:
 			// Claimed here, under the lock, so no other pass alerts for these messages; settled when the hub answered.
 			mark.state.Outcome, mark.state.AlertedAt = NeedsYouAlertPending, now
-			mark.state.NotificationID = NeedsYouAlertID(v.ID, mark.state.Of)
-			sends = append(sends, needsYouAlertSend[T]{item: it, id: v.ID, slot: v.Mark, mark: mark,
-				n: NeedsYouAlertNotification(h.Lang(), v.ID, v.Title, v.Sender, v.Preview, v.Summary, h.SourceName(v.Source), mark.state.NotificationID)})
+			mark.state.NotificationID = NeedsYouAlertID(v.id, mark.state.Of)
+			sends = append(sends, needsYouAlertSend[T]{item: it, id: v.id, slot: v.mark, mark: mark,
+				n: NeedsYouAlertNotification(h.lang(), v.id, v.title, v.sender, v.preview, v.summary, h.sourceName(v.source), mark.state.NotificationID)})
 			continue
 		case alert:
 			mark.state.Outcome, mark.state.AlertedAt = NeedsYouAlertRecorded, now
@@ -311,10 +446,10 @@ func RunNeedsYouAlerts[T comparable](mode string, quiet map[string]bool, born ti
 		noteNeedsYouAlert(h, it, now, mark.state.Outcome, reason, "", "")
 		decided = append(decided, it)
 	}
-	h.Unlock()
+	h.lock.Unlock()
 	for _, send := range sends {
 		outcome, duplicate, hubSaid := askNeedsYouAlertPush(h, send.id, send.n)
-		h.Lock()
+		h.lock.Lock()
 		send.mark.state.Outcome = outcome
 		if duplicate { // the only outcome that changes why: sent, held and failed keep the decision's reason
 			send.mark.state.Reason = NeedsYouAlertDuplicate
@@ -327,14 +462,14 @@ func RunNeedsYouAlerts[T comparable](mode string, quiet map[string]bool, born ti
 			}
 			send.mark.state.AlertedAt = time.Time{}
 		}
-		if h.Items()[send.id] == send.item {
-			noteNeedsYouAlert(h, send.item, h.Now().UTC(), outcome, send.mark.state.Reason, hubSaid, send.n.ID)
+		if h.items()[send.id] == send.item {
+			noteNeedsYouAlert(h, send.item, h.now().UTC(), outcome, send.mark.state.Reason, hubSaid, send.n.ID)
 			decided = append(decided, send.item)
 		}
-		h.Unlock()
+		h.lock.Unlock()
 	}
 	if len(decided) > 0 {
-		h.Save(decided)
+		h.save(decided)
 	}
 }
 
@@ -342,21 +477,21 @@ func RunNeedsYouAlerts[T comparable](mode string, quiet map[string]bool, born ti
 // before it instead of adding one when the decision repeats it (another batch of a group that still does not mention
 // the owner).
 func noteNeedsYouAlert[T comparable](h NeedsYouAlertHost[T], it T, at time.Time, outcome, reason, hubSaid, notificationID string) {
-	text, detail := NeedsYouAlertChainCopy(h.Lang(), outcome, reason, hubSaid, notificationID)
-	h.Note(it, at, text, detail)
+	text, detail := NeedsYouAlertChainCopy(h.lang(), outcome, reason, hubSaid, notificationID)
+	h.note(it, at, text, detail)
 }
 
 // askNeedsYouAlertPush asks for one alert's push and says what became of it: sent, held (with the hub's reason: push
 // grading, an attention mode, a mute, no device), failed, or skipped as a duplicate when the log already holds this
 // alert (duplicate: the one outcome that replaces the decision's reason).
 func askNeedsYouAlertPush[T comparable](h NeedsYouAlertHost[T], itemID string, n assistantwire.Notification) (outcome string, duplicate bool, hubSaid string) {
-	if !h.Hub {
+	if !h.hub {
 		return NeedsYouAlertFailed, false, "no_hub"
 	}
-	if !h.Claim(n.ID) {
+	if !h.claim(n.ID) {
 		return NeedsYouAlertSkipped, true, ""
 	}
-	outcome, hubSaid = h.Push(itemID, n)
+	outcome, hubSaid = h.push(itemID, n)
 	return outcome, false, hubSaid
 }
 

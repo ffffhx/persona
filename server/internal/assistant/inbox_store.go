@@ -344,22 +344,20 @@ func (s *Service) alertInboxNeedsYou(ctx context.Context) {
 	}
 	ctx = context.WithoutCancel(ctx)
 	quiet := inboxcontext.ParseNeedsYouAlertQuietList(os.Getenv(inboxcontext.NeedsYouAlertQuietEnv))
-	go inboxcontext.RunNeedsYouAlerts(mode, quiet, s.born, inboxcontext.NeedsYouAlertHost[*InboxItem]{
-		Lock: b.mu.Lock, Unlock: b.mu.Unlock, Now: time.Now, Lang: b.userLang, SourceName: b.sourceName,
-		Items: func() map[string]*InboxItem { return b.items },
-		View:  needsYouAlertView,
-		Owner: func() string { return s.hello(ctx).Owner },
-		Own:   func(it *InboxItem, owner string) bool { return isSelfAuthoredInboxItem(it, owner, nil) },
-		Muted: func(it *InboxItem) bool { return b.mutedBy(it) != nil },
-		OwnerActed: func(it *InboxItem, since time.Time) bool {
-			return inboxcontext.ChainStepSince(it.Chain, since, inboxChainStep,
-				ChainSent, ChainSelfReplied, ChainConfirmed, ChainRejected, ChainInstructed, ChainDone, ChainReopened)
-		},
-		Hidden: func(now time.Time) map[string]bool {
+	go inboxcontext.RunNeedsYouAlerts(mode, quiet, s.born, inboxcontext.NeedsYouAlertInbox(&b.mu,
+		func() map[string]*InboxItem { return b.items }, needsYouAlertView).
+		Reads(time.Now, b.userLang, b.sourceName).
+		Judges(func(it *InboxItem, owner string) bool { return isSelfAuthoredInboxItem(it, owner, nil) },
+			func(it *InboxItem) bool { return b.mutedBy(it) != nil },
+			func(it *InboxItem, since time.Time) bool {
+				return inboxcontext.ChainStepSince(it.Chain, since, inboxChainStep,
+					ChainSent, ChainSelfReplied, ChainConfirmed, ChainRejected, ChainInstructed, ChainDone, ChainReopened)
+			}).
+		Hides(func(now time.Time) map[string]bool {
 			cutoff := now.Add(-inboxKeepDone)
 			return b.larkDuplicates(cutoff, b.listedDoneCut(cutoff, true), true).hidden
-		},
-		Note: func(it *InboxItem, at time.Time, text, detail string) {
+		}).
+		Notes(func(it *InboxItem, at time.Time, text, detail string) {
 			// A decision that repeats the entry before it moves that entry's time instead of adding one.
 			if n := len(it.Chain); n > 0 && it.Chain[n-1].Kind == inboxcontext.NeedsYouAlertChain && it.Chain[n-1].Text == text && it.Chain[n-1].Detail == detail {
 				b.listMemo.forget(it.ID)
@@ -367,27 +365,23 @@ func (s *Service) alertInboxNeedsYou(ctx context.Context) {
 				return
 			}
 			b.chainAdd(it, InboxChainEntry{Kind: inboxcontext.NeedsYouAlertChain, At: at, Text: text, Detail: detail, Via: ViaAssistant})
-		},
-		Hub:   s.hub != nil,
-		Claim: func(id string) bool { return s.notifyLog().ClaimOnce(ctx, id) },
-		Push:  func(itemID string, n Notification) (string, string) { return pushInboxNeedsYouAlert(ctx, s, itemID, n) },
-		Save:  func(items []*InboxItem) { s.saveInbox(ctx, items) },
-	})
+		}).
+		Outside(func() string { return s.hello(ctx).Owner }, func(items []*InboxItem) { s.saveInbox(ctx, items) }).
+		Hub(s.hub != nil, func(id string) bool { return s.notifyLog().ClaimOnce(ctx, id) },
+			func(itemID string, n Notification) (string, string) { return pushInboxNeedsYouAlert(ctx, s, itemID, n) }))
 }
 
 // needsYouAlertView is what a needs-you alert pass reads of it. Under b.mu.
 func needsYouAlertView(it *InboxItem) inboxcontext.NeedsYouAlertItem {
-	v := inboxcontext.NeedsYouAlertItem{
-		ID: it.ID, Last: it.Last, Source: it.Source, Kind: it.Kind, Lark: it.Lark, Group: it.Group, Connector: it.Connector,
-		Mail: it.Mail != nil, OtherBlock: it.Doc != nil || it.Moment != nil,
-		InNeedsYou: it.status() == StatusAction && (it.tiered() || it.Suggestion != nil || it.Handling != nil),
-		Open:       it.open(), ConversationTakes: it.handlesNewMessages(),
-		Read: it.Read, Excluded: it.VisibilityExcluded, AutoAgent: it.Agent != nil && it.Agent.AutoAgentNotify != nil,
-		OwnerResponse: it.OwnerResponse, SenderExternal: it.SenderExternal, ArrivedAt: it.ArrivedAt, UpdatedAt: it.UpdatedAt,
-		Title: it.Title, Sender: it.Sender, Preview: it.Preview, Summary: it.Summary, Mark: &it.NeedsYouAlert,
-	}
+	v := inboxcontext.NeedsYouAlertOf(it.ID, &it.NeedsYouAlert).Blocks(it.Lark, it.Group, it.Connector).
+		Newest(it.Last).From(it.Source).OfKind(it.Kind).HasMail(it.Mail != nil).HasOtherBlock(it.Doc != nil || it.Moment != nil).
+		InNeedsYou(it.status() == StatusAction && (it.tiered() || it.Suggestion != nil || it.Handling != nil)).
+		Open(it.open()).ConversationTakes(it.handlesNewMessages()).
+		Read(it.Read).Excluded(it.VisibilityExcluded).AutoAgent(it.Agent != nil && it.Agent.AutoAgentNotify != nil).
+		Answered(it.OwnerResponse).SenderExternal(it.SenderExternal).Arrived(it.ArrivedAt).Updated(it.UpdatedAt).
+		Titled(it.Title).SentBy(it.Sender).Previewed(it.Preview).Summarized(it.Summary)
 	if it.Suggestion != nil {
-		v.DraftedAt = it.Suggestion.At
+		v = v.Drafted(it.Suggestion.At)
 	}
 	return v
 }

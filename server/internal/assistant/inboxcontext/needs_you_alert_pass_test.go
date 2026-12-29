@@ -58,71 +58,72 @@ func newAlertBook(t *testing.T, mode, quiet string) *alertBook {
 		claimed: map[string]bool{}, saved: map[string]int{}}
 }
 
+// alertLock is the fake inbox's lock: it notes whether it is held.
+type alertLock struct{ b *alertBook }
+
+func (l alertLock) Lock()   { l.b.mu.Lock(); l.b.locked = true }
+func (l alertLock) Unlock() { l.b.locked = false; l.b.mu.Unlock() }
+
 func (b *alertBook) host() NeedsYouAlertHost[*alertItem] {
 	under := func(what string, want bool) {
 		if b.locked != want {
 			b.t.Errorf("%s ran with the lock held: %v, want %v", what, b.locked, want)
 		}
 	}
-	return NeedsYouAlertHost[*alertItem]{
-		Lock:       func() { b.mu.Lock(); b.locked = true },
-		Unlock:     func() { b.locked = false; b.mu.Unlock() },
-		Now:        time.Now,
-		Lang:       func() i18n.Lang { return i18n.En },
-		SourceName: func(source string) string { return "source " + source },
-		Items:      func() map[string]*alertItem { under("Items", true); return b.items },
-		View: func(it *alertItem) NeedsYouAlertItem {
+	return NeedsYouAlertInbox(alertLock{b},
+		func() map[string]*alertItem { under("Items", true); return b.items },
+		func(it *alertItem) NeedsYouAlertItem {
 			under("View", true)
-			return NeedsYouAlertItem{ID: it.id, Last: it.last, Source: it.source, Kind: it.kind, Connector: it.connector, Mail: it.mail,
-				InNeedsYou: it.inNeedsYou && !it.done, Open: !it.done, ConversationTakes: it.takes,
-				Read: it.read, Excluded: it.excluded, AutoAgent: it.autoAgent, OwnerResponse: it.ownerResponse, SenderExternal: it.senderExternal,
-				UpdatedAt: it.updatedAt, DraftedAt: it.draftedAt, Title: it.title, Sender: it.sender, Preview: it.preview, Mark: &it.mark}
-		},
-		Owner: func() string { under("Owner", false); return "owner" },
-		Own:   func(it *alertItem, owner string) bool { under("Own", true); return it.own && owner == "owner" },
-		Muted: func(it *alertItem) bool { under("Muted", true); return it.muted },
-		OwnerActed: func(it *alertItem, since time.Time) bool {
-			under("OwnerActed", true)
-			return ChainStepSince(it.chain, since, func(e alertEntry) ChainStep { return ChainStep{kind: e.kind, at: e.at} },
-				"sent", "self_replied", "confirmed", "rejected", "instructed", "done", "reopened")
-		},
-		Hidden: func(time.Time) map[string]bool { under("Hidden", true); return b.hidden },
-		Note: func(it *alertItem, at time.Time, text, detail string) {
+			return NeedsYouAlertItem{id: it.id, last: it.last, source: it.source, kind: it.kind, connector: it.connector, mail: it.mail,
+				inNeedsYou: it.inNeedsYou && !it.done, open: !it.done, conversationTakes: it.takes,
+				read: it.read, excluded: it.excluded, autoAgent: it.autoAgent, ownerResponse: it.ownerResponse, senderExternal: it.senderExternal,
+				updatedAt: it.updatedAt, draftedAt: it.draftedAt, title: it.title, sender: it.sender, preview: it.preview, mark: &it.mark}
+		}).
+		Reads(time.Now, func() i18n.Lang { return i18n.En }, func(source string) string { return "source " + source }).
+		Judges(func(it *alertItem, owner string) bool { under("Own", true); return it.own && owner == "owner" },
+			func(it *alertItem) bool { under("Muted", true); return it.muted },
+			func(it *alertItem, since time.Time) bool {
+				under("OwnerActed", true)
+				return ChainStepSince(it.chain, since, func(e alertEntry) ChainStep { return ChainStep{kind: e.kind, at: e.at} },
+					"sent", "self_replied", "confirmed", "rejected", "instructed", "done", "reopened")
+			}).
+		Hides(func(time.Time) map[string]bool { under("Hidden", true); return b.hidden }).
+		Notes(func(it *alertItem, at time.Time, text, detail string) {
 			under("Note", true)
 			if n := len(it.chain); n > 0 && it.chain[n-1].kind == NeedsYouAlertChain && it.chain[n-1].text == text && it.chain[n-1].detail == detail {
 				it.chain[n-1].at = at
 				return
 			}
 			it.chain = append(it.chain, alertEntry{kind: NeedsYouAlertChain, at: at, text: text, detail: detail})
-		},
-		Hub: b.hub,
-		Claim: func(id string) bool {
-			under("Claim", false)
-			if b.claimed[id] {
-				return false
-			}
-			b.claimed[id] = true
-			return true
-		},
-		Push: func(_ string, n assistantwire.Notification) (string, string) {
-			under("Push", false)
-			if b.failNext > 0 {
-				b.failNext--
-				return NeedsYouAlertPushOutcome(errors.New("the hub is away"), "", "")
-			}
-			b.pushes = append(b.pushes, n) // a push the hub keeps back is one it took
-			if b.held != "" {
-				return NeedsYouAlertPushOutcome(nil, "held", b.held)
-			}
-			return NeedsYouAlertPushOutcome(nil, "", "")
-		},
-		Save: func(items []*alertItem) {
-			under("Save", false)
-			for _, it := range items {
-				b.saved[it.id]++
-			}
-		},
-	}
+		}).
+		Outside(func() string { under("Owner", false); return "owner" },
+			func(items []*alertItem) {
+				under("Save", false)
+				for _, it := range items {
+					b.saved[it.id]++
+				}
+			}).
+		Hub(b.hub,
+			func(id string) bool {
+				under("Claim", false)
+				if b.claimed[id] {
+					return false
+				}
+				b.claimed[id] = true
+				return true
+			},
+			func(_ string, n assistantwire.Notification) (string, string) {
+				under("Push", false)
+				if b.failNext > 0 {
+					b.failNext--
+					return NeedsYouAlertPushOutcome(errors.New("the hub is away"), "", "")
+				}
+				b.pushes = append(b.pushes, n) // a push the hub keeps back is one it took
+				if b.held != "" {
+					return NeedsYouAlertPushOutcome(nil, "held", b.held)
+				}
+				return NeedsYouAlertPushOutcome(nil, "", "")
+			})
 }
 
 // pass runs one pass, as an inbox change starts one.
@@ -880,5 +881,114 @@ func TestNeedsYouAlertPassStaysQuietForWhatWasThereBeforeARestart(t *testing.T) 
 	}
 	if len(b.pushes) != 0 {
 		t.Fatalf("a restart pushed %+v", b.pushes)
+	}
+}
+
+// NeedsYouAlertOf and its steps put each value in its own field. Every step is checked alone against an item that
+// differs in that field only, so a value that landed in another field of its kind shows; then all of them together,
+// in two orders.
+func TestNeedsYouAlertOfPutsEachValueInItsField(t *testing.T) {
+	lark, group, conn := &assistantwire.InboxLark{}, &assistantwire.InboxGroup{}, &assistantwire.InboxConnector{}
+	response, external := &connectorwire.OwnerResponse{}, new(bool)
+	var slot *NeedsYouAlertMark
+	arrived := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	updated, drafted := arrived.Add(time.Minute), arrived.Add(2*time.Minute)
+	base := NeedsYouAlertOf("id", &slot)
+	with := func(change func(*NeedsYouAlertItem)) NeedsYouAlertItem {
+		v := NeedsYouAlertItem{id: "id", mark: &slot}
+		change(&v)
+		return v
+	}
+	if base != with(func(*NeedsYouAlertItem) {}) {
+		t.Fatalf("NeedsYouAlertOf = %+v, want the id and the marker's place and nothing else", base)
+	}
+	for name, c := range map[string]struct{ got, want NeedsYouAlertItem }{
+		"Blocks":            {base.Blocks(lark, group, conn), with(func(v *NeedsYouAlertItem) { v.lark, v.group, v.connector = lark, group, conn })},
+		"Newest":            {base.Newest("last"), with(func(v *NeedsYouAlertItem) { v.last = "last" })},
+		"From":              {base.From("source"), with(func(v *NeedsYouAlertItem) { v.source = "source" })},
+		"OfKind":            {base.OfKind("kind"), with(func(v *NeedsYouAlertItem) { v.kind = "kind" })},
+		"HasMail":           {base.HasMail(true), with(func(v *NeedsYouAlertItem) { v.mail = true })},
+		"HasOtherBlock":     {base.HasOtherBlock(true), with(func(v *NeedsYouAlertItem) { v.otherBlock = true })},
+		"InNeedsYou":        {base.InNeedsYou(true), with(func(v *NeedsYouAlertItem) { v.inNeedsYou = true })},
+		"Open":              {base.Open(true), with(func(v *NeedsYouAlertItem) { v.open = true })},
+		"ConversationTakes": {base.ConversationTakes(true), with(func(v *NeedsYouAlertItem) { v.conversationTakes = true })},
+		"Read":              {base.Read(true), with(func(v *NeedsYouAlertItem) { v.read = true })},
+		"Excluded":          {base.Excluded(true), with(func(v *NeedsYouAlertItem) { v.excluded = true })},
+		"AutoAgent":         {base.AutoAgent(true), with(func(v *NeedsYouAlertItem) { v.autoAgent = true })},
+		"Answered":          {base.Answered(response), with(func(v *NeedsYouAlertItem) { v.ownerResponse = response })},
+		"SenderExternal":    {base.SenderExternal(external), with(func(v *NeedsYouAlertItem) { v.senderExternal = external })},
+		"Arrived":           {base.Arrived(arrived), with(func(v *NeedsYouAlertItem) { v.arrivedAt = arrived })},
+		"Updated":           {base.Updated(updated), with(func(v *NeedsYouAlertItem) { v.updatedAt = updated })},
+		"Drafted":           {base.Drafted(drafted), with(func(v *NeedsYouAlertItem) { v.draftedAt = drafted })},
+		"Titled":            {base.Titled("title"), with(func(v *NeedsYouAlertItem) { v.title = "title" })},
+		"SentBy":            {base.SentBy("sender"), with(func(v *NeedsYouAlertItem) { v.sender = "sender" })},
+		"Previewed":         {base.Previewed("preview"), with(func(v *NeedsYouAlertItem) { v.preview = "preview" })},
+		"Summarized":        {base.Summarized("summary"), with(func(v *NeedsYouAlertItem) { v.summary = "summary" })},
+		"a yes taken back":  {base.Read(true).Read(false), base},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s: %+v, want %+v", name, c.got, c.want)
+		}
+	}
+	want := NeedsYouAlertItem{id: "id", last: "last", source: "source", kind: "kind", lark: lark, group: group, connector: conn,
+		mail: true, otherBlock: true, inNeedsYou: true, open: true, conversationTakes: true, read: true, excluded: true, autoAgent: true,
+		ownerResponse: response, senderExternal: external, arrivedAt: arrived, updatedAt: updated, draftedAt: drafted,
+		title: "title", sender: "sender", preview: "preview", summary: "summary", mark: &slot}
+	for name, got := range map[string]NeedsYouAlertItem{
+		"in the order the inbox uses": base.Blocks(lark, group, conn).Newest("last").From("source").OfKind("kind").HasMail(true).HasOtherBlock(true).
+			InNeedsYou(true).Open(true).ConversationTakes(true).Read(true).Excluded(true).AutoAgent(true).
+			Answered(response).SenderExternal(external).Arrived(arrived).Updated(updated).
+			Titled("title").SentBy("sender").Previewed("preview").Summarized("summary").Drafted(drafted),
+		"in another order": base.Drafted(drafted).Summarized("summary").Previewed("preview").SentBy("sender").Titled("title").
+			Updated(updated).Arrived(arrived).SenderExternal(external).Answered(response).
+			AutoAgent(true).Excluded(true).Read(true).ConversationTakes(true).Open(true).InNeedsYou(true).
+			HasOtherBlock(true).HasMail(true).OfKind("kind").From("source").Newest("last").Blocks(lark, group, conn),
+	} {
+		if got != want {
+			t.Errorf("%s: %+v, want %+v", name, got, want)
+		}
+	}
+}
+
+// The host's groups keep each function they are given in its own place: every one says its name when called, and
+// the host calls them by the names a pass uses. The lock is the one handed over, and Hub keeps its yes or no.
+func TestNeedsYouAlertHostGroupsKeepWhatTheyAreGiven(t *testing.T) {
+	var called []string
+	say := func(name string) { called = append(called, name) }
+	var mu sync.Mutex
+	h := NeedsYouAlertInbox(&mu,
+		func() map[string]string { say("items"); return nil },
+		func(string) NeedsYouAlertItem { say("view"); return NeedsYouAlertItem{} }).
+		Reads(func() time.Time { say("now"); return time.Time{} }, func() i18n.Lang { say("lang"); return i18n.En },
+			func(string) string { say("sourceName"); return "" }).
+		Judges(func(string, string) bool { say("own"); return false }, func(string) bool { say("muted"); return false },
+			func(string, time.Time) bool { say("ownerActed"); return false }).
+		Hides(func(time.Time) map[string]bool { say("hidden"); return nil }).
+		Notes(func(string, time.Time, string, string) { say("note") }).
+		Outside(func() string { say("owner"); return "" }, func([]string) { say("save") }).
+		Hub(true, func(string) bool { say("claim"); return false },
+			func(string, assistantwire.Notification) (string, string) { say("push"); return "", "" })
+	h.items()
+	h.view("")
+	h.now()
+	h.lang()
+	h.sourceName("")
+	h.own("", "")
+	h.muted("")
+	h.ownerActed("", time.Time{})
+	h.hidden(time.Time{})
+	h.note("", time.Time{}, "", "")
+	h.owner()
+	h.save(nil)
+	h.claim("")
+	h.push("", assistantwire.Notification{})
+	if got, want := strings.Join(called, " "), "items view now lang sourceName own muted ownerActed hidden note owner save claim push"; got != want {
+		t.Errorf("the host called %q, want %q", got, want)
+	}
+	if h.lock != sync.Locker(&mu) || !h.hub {
+		t.Errorf("the host's lock is %v and hub %v, want the lock handed over and a hub", h.lock, h.hub)
+	}
+	if NeedsYouAlertInbox[string](&mu, nil, nil).Hub(false, nil, nil).hub {
+		t.Error("a host told it has no hub says it has one")
 	}
 }
