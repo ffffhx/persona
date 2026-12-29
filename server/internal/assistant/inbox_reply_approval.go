@@ -58,7 +58,10 @@ func (state inboxApprovalState) current(b *inboxBook, it *InboxItem) bool {
 
 // Drafts already have one home in Inbox Needs you. Make an old one urgent there,
 // with a source-linked explanation, and notify the owner; never create a second
-// decision, change the draft text, or send it to the other person.
+// decision, change the draft text, or send it to the other person. An item whose
+// newest message the owner already answered in the source (ownerAnswered) is left
+// alone: nobody has been waiting on that draft, and a mark made before the reply
+// was known is taken back (clearStaleReplyApprovals).
 func (s *Service) checkInboxReplyApprovals(ctx context.Context, now time.Time) {
 	b := &s.inbox
 	if !b.loaded.Load() {
@@ -85,7 +88,7 @@ func (s *Service) checkInboxReplyApprovals(ctx context.Context, now time.Time) {
 		g := currentSuggestion(it)
 		receipt := it.ReplyApproval
 		if !it.open() || it.Tier == TierNoise || g == nil || g.Kind != SuggestReply ||
-			g.At.IsZero() || now.Before(g.At.Add(inboxReplyApprovalAfter)) {
+			g.At.IsZero() || now.Before(g.At.Add(inboxReplyApprovalAfter)) || ownerAnswered(it) {
 			continue
 		}
 		notified := receipt != nil && receipt.Version == g.Version && receipt.Notified
@@ -217,7 +220,8 @@ func (s *Service) clearStaleReplyApprovals(ctx context.Context) {
 	for _, it := range b.items {
 		r := it.ReplyApproval
 		g := currentSuggestion(it)
-		if r == nil || it.open() && it.Tier != TierNoise && g != nil && g.Kind == SuggestReply && g.Version == r.Version {
+		if r == nil || it.open() && it.Tier != TierNoise && g != nil && g.Kind == SuggestReply && g.Version == r.Version &&
+			!ownerAnswered(it) {
 			continue
 		}
 		old := cleared{it: it, receipt: r, urgent: it.Urgent, reason: it.Reason, chain: slices.Clone(it.Chain)}

@@ -4,12 +4,14 @@ package assistant
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 )
 
@@ -545,4 +547,252 @@ func TestNeedsYouAlertCooldown(t *testing.T) {
 			t.Fatalf("decided %s/%s, want a new alert", second.Outcome, second.Reason)
 		}
 	})
+}
+
+// alertBool is a connector's word on a sender: true outside the owner's organization, false a colleague.
+func alertBool(v bool) *bool { return &v }
+
+// alertReply is the owner's own reply in the source, as the inbox keeps it on an item once a connector reported it.
+func alertReply(position string) *connectorwire.OwnerResponse {
+	return &connectorwire.OwnerResponse{Kind: connectorwire.OwnerResponseReply, Text: "On it", Position: position}
+}
+
+// alertMarkerOf is the item's alert marker as it is now, nil for none.
+func alertMarkerOf(s *Service, id string) *inboxNeedsYouAlert {
+	s.inbox.mu.Lock()
+	defer s.inbox.mu.Unlock()
+	if it := s.inbox.items[id]; it != nil && it.NeedsYouAlert != nil {
+		mark := *it.NeedsYouAlert
+		return &mark
+	}
+	return nil
+}
+
+// An item whose newest message the owner already answered in the source does not ring: the connector's report of the
+// reply can reach the inbox before the item is decided (someone asks, the owner answers within seconds). The chain
+// says why. A reaction is not an answer and rings as before; once the other side writes again the reply is off the
+// item (takeOwnerResponse) and the new message rings as any other.
+func TestNeedsYouAlertQuietOnceTheOwnerReplied(t *testing.T) {
+	s, f := newAlertService(t, "on", "")
+	alertPut(s,
+		alertChatItem("answered", "larkx", "mention", func(it *InboxItem) { it.OwnerResponse = alertReply("101") }),
+		alertChatItem("reacted", "larkx", "mention", func(it *InboxItem) {
+			it.OwnerResponse = &connectorwire.OwnerResponse{Kind: connectorwire.OwnerResponseReaction, Reaction: "OK", Position: "reaction:m1:OK"}
+		}),
+	)
+	if mark := waitAlertMarker(t, s, "answered", "100"); mark.Outcome != inboxcontext.NeedsYouAlertSkipped ||
+		mark.Reason != inboxcontext.NeedsYouAlertReplied || mark.NotificationID != "" || !mark.AlertedAt.IsZero() {
+		t.Fatalf("answered: marker %+v, want skipped/replied without a notification", mark)
+	}
+	if entries := alertEntries(s, "answered"); len(entries) != 1 || entries[0].Detail != alertWhy(s, inboxcontext.NeedsYouAlertReplied) {
+		t.Fatalf("answered: chain entries %+v, want one saying the owner already replied", entries)
+	}
+	if mark := waitAlertMarker(t, s, "reacted", "100"); mark.Outcome != inboxcontext.NeedsYouAlertSent || mark.Reason != inboxcontext.NeedsYouAlertMention {
+		t.Fatalf("reacted: marker %+v, want sent/mention: a reaction is not an answer", mark)
+	}
+	if pushes := alertPushes(f); len(pushes) != 1 || pushes[0].ID != inboxcontext.NeedsYouAlertID("reacted", "100") {
+		t.Fatalf("pushed %+v, want the reacted item alone", pushes)
+	}
+
+	// The other side mentions the owner again: the reply went with the new message.
+	s.inbox.mu.Lock()
+	s.inbox.items["answered"].OwnerResponse = nil
+	s.inbox.mu.Unlock()
+	alertNextMessage(s, "answered", "102")
+	if mark := waitAlertMarker(t, s, "answered", "102"); mark.Outcome != inboxcontext.NeedsYouAlertSent || mark.Reason != inboxcontext.NeedsYouAlertMention {
+		t.Fatalf("the next mention decided %s/%s, want sent/mention", mark.Outcome, mark.Reason)
+	}
+	if pushes := alertPushes(f); len(pushes) != 2 {
+		t.Fatalf("pushed %+v, want the next mention too", pushes)
+	}
+}
+
+// Only colleagues ring: a sender the connector says is outside the owner's organization stays quiet, in a direct chat
+// and in a mention alike, and the chain says why. A connector that does not say leaves the sender not known, which
+// rings as it did before the field: nothing is lost by a connector that cannot tell.
+func TestNeedsYouAlertRingsOnlyForColleagues(t *testing.T) {
+	s, f := newAlertService(t, "on", "")
+	alertPut(s,
+		alertChatItem("outside", "larkx", "dm", func(it *InboxItem) { it.SenderExternal = alertBool(true) }),
+		alertChatItem("outside-mention", "larkx", "mention", func(it *InboxItem) { it.SenderExternal = alertBool(true) }),
+		alertChatItem("colleague", "larkx", "dm", func(it *InboxItem) { it.SenderExternal = alertBool(false) }),
+		alertChatItem("unknown", "larkx", "dm", nil),
+	)
+	for id, want := range map[string]struct{ outcome, reason string }{
+		"outside":         {inboxcontext.NeedsYouAlertSkipped, inboxcontext.NeedsYouAlertExternal},
+		"outside-mention": {inboxcontext.NeedsYouAlertSkipped, inboxcontext.NeedsYouAlertExternal},
+		"colleague":       {inboxcontext.NeedsYouAlertSent, inboxcontext.NeedsYouAlertDM},
+		"unknown":         {inboxcontext.NeedsYouAlertSent, inboxcontext.NeedsYouAlertDM},
+	} {
+		if mark := waitAlertMarker(t, s, id, "100"); mark.Outcome != want.outcome || mark.Reason != want.reason {
+			t.Errorf("%s: decided %s/%s, want %s/%s", id, mark.Outcome, mark.Reason, want.outcome, want.reason)
+		}
+	}
+	if entries := alertEntries(s, "outside"); len(entries) != 1 || entries[0].Detail != alertWhy(s, inboxcontext.NeedsYouAlertExternal) {
+		t.Errorf("outside: chain entries %+v, want one saying the sender is outside the organization", entries)
+	}
+	if pushes := alertPushes(f); len(pushes) != 2 {
+		t.Fatalf("pushed %+v, want the colleague and the sender not known", pushes)
+	}
+	// The connector's word is the inbox's bookkeeping: the list never carries it.
+	s.inbox.mu.Lock()
+	listed := s.inbox.items["outside"].listed()
+	s.inbox.mu.Unlock()
+	if listed.SenderExternal != nil {
+		t.Fatal("sender_external is listed")
+	}
+}
+
+// What a connector says of the newest message's sender reaches the item with that message, and only what it says: a
+// thing without the field, or with a null, leaves the sender not known, whatever an earlier message said.
+func TestConnectorThingSenderExternalReachesTheItem(t *testing.T) {
+	for name, c := range map[string]struct {
+		raw  string
+		want *bool
+	}{
+		"left out":  {`{"thread":"chat-1","kind":"dm","last":"2"}`, nil},
+		"null":      {`{"thread":"chat-1","kind":"dm","last":"2","sender_external":null}`, nil},
+		"outside":   {`{"thread":"chat-1","kind":"dm","last":"2","sender_external":true}`, alertBool(true)},
+		"colleague": {`{"thread":"chat-1","kind":"dm","last":"2","sender_external":false}`, alertBool(false)},
+	} {
+		var thing connector.InboxThing
+		if err := json.Unmarshal([]byte(c.raw), &thing); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		it := &InboxItem{ID: "example:1", Source: "example", Last: "1", SenderExternal: alertBool(true)} // the message before
+		fillConnectorItem(it, thing)
+		got := it.SenderExternal
+		if (got == nil) != (c.want == nil) || got != nil && *got != *c.want {
+			t.Errorf("%s: the item holds %v, want %v", name, got, c.want)
+		}
+		if got != nil && got == thing.SenderExternal {
+			t.Errorf("%s: the item shares the thing's value instead of keeping its own", name)
+		}
+	}
+}
+
+// A new mention or direct message that joins an item its processing conversation takes new messages for is decided
+// once, whatever tier the item had: triage never sorts that message, so the item's section does not move for it, and
+// it used never to ring. A colleague's mention on an item the conversation had concluded as FYI rings; so does a
+// direct message on one it is still working on. Group talk that does not mention the owner stays as it was, and so
+// does an FYI item no conversation holds: its new message is sorted by triage, and rings if that makes it Needs you.
+func TestNeedsYouAlertDecidesAMentionThatJoinsAHandledItem(t *testing.T) {
+	s, f := newAlertService(t, "on", "")
+	before := time.Now().Add(-time.Hour).UTC()
+	// The item's earlier messages (up to 100) were decided before; 101 is the message that just joined.
+	joined := func(it *InboxItem) {
+		it.Last, it.TriagedAt = "101", "101"
+		it.NeedsYouAlert = &inboxNeedsYouAlert{Of: "100", Reason: inboxcontext.NeedsYouAlertGroupNoMention,
+			Outcome: inboxcontext.NeedsYouAlertSkipped, At: before}
+	}
+	concluded := func(it *InboxItem) {
+		joined(it)
+		it.Tier = TierFYI
+		it.Agent = &InboxAgent{State: AgentSkipped, MachineID: "server", SessionID: "s-" + it.ID}
+		it.Handling = &InboxHandling{Owner: HandlingOwner, State: HandlingDone, MachineID: "server", SessionID: "s-" + it.ID}
+		it.Suggestion = &InboxSuggestion{Version: 1, Kind: SuggestConclusion, Text: "Nothing to do"}
+		it.SuggestSeq = 1
+	}
+	alertPut(s,
+		alertChatItem("concluded-mention", "larkx", "mention", concluded),
+		alertChatItem("working-dm", "larkx", "dm", func(it *InboxItem) {
+			joined(it)
+			it.Agent = &InboxAgent{State: AgentRunning, MachineID: "server", SessionID: "s-working"}
+			it.Handling = &InboxHandling{Owner: HandlingOwner, State: HandlingLooking, MachineID: "server", SessionID: "s-working"}
+		}),
+		alertChatItem("concluded-group", "larkx", "group", concluded),
+		alertChatItem("fyi-mention", "larkx", "mention", func(it *InboxItem) {
+			joined(it)
+			it.Tier = TierFYI
+		}),
+	)
+	s.inbox.mu.Lock()
+	for id, want := range map[string]string{"concluded-mention": StatusFYI, "working-dm": StatusWorking, "concluded-group": StatusFYI, "fyi-mention": StatusFYI} {
+		if got := s.inbox.items[id].status(); got != want {
+			t.Errorf("%s: status %q, want %q: the case must stay outside Needs you", id, got, want)
+		}
+	}
+	s.inbox.mu.Unlock()
+
+	for id, reason := range map[string]string{"concluded-mention": inboxcontext.NeedsYouAlertMention, "working-dm": inboxcontext.NeedsYouAlertDM} {
+		mark := waitAlertMarker(t, s, id, "101")
+		if mark.Outcome != inboxcontext.NeedsYouAlertSent || mark.Reason != reason || mark.NotificationID != inboxcontext.NeedsYouAlertID(id, "101") {
+			t.Errorf("%s: marker %+v, want sent/%s for the message that joined", id, mark, reason)
+		}
+	}
+	inboxNeedsYouAlertPasses.Wait()
+	for _, id := range []string{"concluded-group", "fyi-mention"} {
+		if mark := alertMarkerOf(s, id); mark == nil || mark.Of != "100" || !mark.At.Equal(before) || len(alertEntries(s, id)) != 0 {
+			t.Errorf("%s: decided again (%+v, entries %+v), want it left as it was", id, mark, alertEntries(s, id))
+		}
+	}
+	if pushes := alertPushes(f); len(pushes) != 2 {
+		t.Fatalf("pushed %+v, want the mention and the direct message that joined", pushes)
+	}
+
+	// The same messages saved again decide nothing more.
+	s.inbox.mu.Lock()
+	it := s.inbox.items["concluded-mention"]
+	it.Title = "Example chat, renamed"
+	s.inbox.mu.Unlock()
+	s.saveInbox(context.Background(), []*InboxItem{it})
+	inboxNeedsYouAlertPasses.Wait()
+	if pushes := alertPushes(f); len(pushes) != 2 || len(alertEntries(s, "concluded-mention")) != 1 {
+		t.Fatalf("the same messages were decided again: pushes %+v, entries %+v", pushes, alertEntries(s, "concluded-mention"))
+	}
+}
+
+// A new version alerts nobody for what was already there. An item that only the new rule makes due (a mention on an
+// item its conversation concluded) is decided once as old. An item alerted before the restart that holds the owner's
+// reply is judged again after it (the settle pass forgot its verdicts): filed, or given a to-do. Neither moves its
+// newest message, so neither is decided again, and nothing rings.
+func TestNeedsYouAlertStaysQuietForWhatWasThereBeforeARestart(t *testing.T) {
+	s, f := newAlertService(t, "on", "")
+	s.born = time.Now().Add(time.Hour) // everything below was in the inbox before this process started
+	before := time.Now().Add(-time.Hour).UTC()
+	alerted := func(it *InboxItem) {
+		it.NeedsYouAlert = &inboxNeedsYouAlert{Of: "100", Reason: inboxcontext.NeedsYouAlertDM, Outcome: inboxcontext.NeedsYouAlertSent,
+			NotificationID: inboxcontext.NeedsYouAlertID(it.ID, "100"), At: before, AlertedAt: before}
+		it.OwnerResponse = alertReply("101")
+		it.Suggestion = &InboxSuggestion{Version: 1, Kind: SuggestReply, Text: "A draft from before the reply", At: before}
+		it.SuggestSeq = 1
+	}
+	alertPut(s,
+		alertChatItem("concluded", "larkx", "mention", func(it *InboxItem) {
+			it.Tier = TierFYI
+			it.Agent = &InboxAgent{State: AgentSkipped, MachineID: "server", SessionID: "s1"}
+			it.Handling = &InboxHandling{Owner: HandlingOwner, State: HandlingDone, MachineID: "server", SessionID: "s1"}
+			it.Suggestion = &InboxSuggestion{Version: 1, Kind: SuggestConclusion, Text: "Nothing to do"}
+			it.SuggestSeq = 1
+		}),
+		alertChatItem("answered", "larkx", "dm", alerted),
+		alertChatItem("promised", "larkx", "dm", alerted),
+	)
+	if mark := waitAlertMarker(t, s, "concluded", "100"); mark.Outcome != inboxcontext.NeedsYouAlertSkipped || mark.Reason != inboxcontext.NeedsYouAlertOld {
+		t.Fatalf("concluded: decided %s/%s, want skipped/old", mark.Outcome, mark.Reason)
+	}
+	inboxNeedsYouAlertPasses.Wait()
+
+	// The reply each item holds is judged again: one is filed on it, the other gets the to-do the owner took on.
+	now := time.Now()
+	s.inbox.mu.Lock()
+	answered, promised := s.inbox.items["answered"], s.inbox.items["promised"]
+	s.inbox.settleItem(answered, SettledReplied, "", "101", "101", now)
+	offered := s.inbox.offerFollowUpTodo(promised, "Send the draft tomorrow", now)
+	answeredOpen, promisedStatus := answered.open(), promised.status()
+	s.inbox.mu.Unlock()
+	if answeredOpen || !offered || promisedStatus != StatusAction {
+		t.Fatalf("the cases are not what they say: answered open %v, to-do offered %v, promised status %q", answeredOpen, offered, promisedStatus)
+	}
+	s.saveInbox(context.Background(), []*InboxItem{answered, promised})
+	inboxNeedsYouAlertPasses.Wait()
+
+	for _, id := range []string{"answered", "promised"} {
+		if mark := alertMarkerOf(s, id); mark == nil || mark.Of != "100" || !mark.At.Equal(before) || len(alertEntries(s, id)) != 0 {
+			t.Errorf("%s: decided again after its reply was judged (%+v, entries %+v)", id, mark, alertEntries(s, id))
+		}
+	}
+	if pushes := alertPushes(f); len(pushes) != 0 {
+		t.Fatalf("a restart pushed %+v", pushes)
+	}
 }

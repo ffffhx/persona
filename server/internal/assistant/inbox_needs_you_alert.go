@@ -17,6 +17,9 @@ import (
 // Needs-you alerts (rules and copy: inboxcontext/needs_you_alert.go). After every inbox change the items that entered
 // "Needs you" are decided once for the messages they hold: the decision and its reason go on the item's handling
 // chain (ChainAlert) and into its marker, so the same item and messages are never decided twice, across restarts too.
+// So is an open item outside "Needs you" whose processing conversation takes its new messages, for a new direct
+// message or mention of the owner: triage never sorts that message, so the item's section would not move for it
+// (needsYouAlertForConversation).
 //
 // The mode comes from the assistant's environment, off unless set, so that a rollout can record for a while before
 // it alerts anybody: PERSONA_INBOX_NEEDS_YOU_ALERT is "record" (decide and write the chain, alert nobody) or "on"
@@ -72,13 +75,29 @@ func needsYouAlertOf(it *InboxItem) string {
 	return it.Last
 }
 
-// needsYouAlertDue: the item is in "Needs you" for content that was sorted or worked on, and no decision was made
-// for the messages it holds. An item still waiting for its first triage is not due yet. Under b.mu.
+// needsYouAlertDue: no decision was made for the messages the item holds, and either it is in "Needs you" for content
+// that was sorted or worked on, or a processing conversation takes its new direct message or mention
+// (needsYouAlertForConversation). An item still waiting for its first triage is not due yet. Under b.mu.
 func needsYouAlertDue(it *InboxItem) bool {
-	if it.status() != StatusAction || !(it.tiered() || it.Suggestion != nil || it.Handling != nil) {
+	inNeedsYou := it.status() == StatusAction && (it.tiered() || it.Suggestion != nil || it.Handling != nil)
+	if !inNeedsYou && !needsYouAlertForConversation(it) {
 		return false
 	}
 	return it.NeedsYouAlert == nil || it.NeedsYouAlert.Of != needsYouAlertOf(it)
+}
+
+// needsYouAlertScope is the scope's answer for it as it is now (inboxcontext.NeedsYouAlertScope). Under b.mu.
+func needsYouAlertScope(it *InboxItem) (alert bool, reason string) {
+	return inboxcontext.NeedsYouAlertScope(it.Source, it.Kind, it.Lark, it.Mail != nil, it.Doc != nil || it.Moment != nil)
+}
+
+// needsYouAlertForConversation: an open item whose new messages go to its processing conversation instead of triage
+// (handlesNewMessages; triageInbox stamps them sorted without asking), holding a direct message or a mention of the
+// owner. Whatever tier the item had, such a message is decided once: a colleague's mention that joins an item the
+// conversation already concluded as FYI, or one it is still working on, would otherwise never ring. Under b.mu.
+func needsYouAlertForConversation(it *InboxItem) bool {
+	inScope, _ := needsYouAlertScope(it)
+	return inboxcontext.NeedsYouAlertForConversation(it.open(), it.handlesNewMessages(), inScope)
 }
 
 // needsYouAlertIDs are the ids the owner's do-not-alert list is matched against: the sender's and the chat's.
@@ -133,7 +152,7 @@ func noteNeedsYouAlertHandled(it *InboxItem) {
 // decideNeedsYouAlert is the decision for it as it is now: whether the owner is alerted, and the reason. born is
 // when this process started: an item that entered "Needs you" before it is old. Under b.mu.
 func (b *inboxBook) decideNeedsYouAlert(it *InboxItem, owner string, quiet map[string]bool, born, now time.Time) (alert bool, reason string) {
-	alert, reason = inboxcontext.NeedsYouAlertScope(it.Source, it.Kind, it.Lark, it.Mail != nil, it.Doc != nil || it.Moment != nil)
+	alert, reason = needsYouAlertScope(it)
 	if !alert {
 		return false, reason
 	}
@@ -151,6 +170,8 @@ func (b *inboxBook) decideNeedsYouAlert(it *InboxItem, owner string, quiet map[s
 	block := inboxcontext.NeedsYouAlertBlock(
 		it.VisibilityExcluded,
 		isSelfAuthoredInboxItem(it, owner, nil),
+		ownerAnswered(it), // inbox_owner_response.go: the reply was reported before this decision was made
+		inboxcontext.NeedsYouAlertSenderExternal(it.SenderExternal),
 		inboxcontext.NeedsYouAlertOnQuietList(quiet, needsYouAlertIDs(it)...),
 		entered.Before(born),
 		it.Read,

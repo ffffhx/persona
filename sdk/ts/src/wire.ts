@@ -7393,6 +7393,12 @@ export interface ConnectorInboxThing {
   label?: string;
   title?: string;
   sender?: string;
+  /**
+   * Whether whoever made the newest move is outside the owner's organization: true an outside contact, false a
+   * colleague. Left out when the connector cannot tell: the hub then treats the sender as it did before the field.
+   * The needs-you alert stays quiet for an outside sender. Optional: an older hub ignores it.
+   */
+  sender_external?: boolean;
   preview_media?: ConnectorThreadMedia[];
   preview?: string;
   /**

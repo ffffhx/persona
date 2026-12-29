@@ -17,13 +17,25 @@ import (
 // Scope, first version: a direct chat with a person, and a group message that mentions the owner by name. Everything
 // else is recorded with the reason it stayed quiet.
 //
+// Besides entering "Needs you", an open item that a processing conversation takes new messages for is decided for
+// each new direct message or mention it receives, whatever tier it had: such a message is handed to the conversation
+// and never sorted again, so the item's section alone would never say that the owner was just asked something
+// (NeedsYouAlertForConversation).
+//
+// Only colleagues ring: a connector may say that the sender of the newest message is outside the owner's
+// organization (connectorwire.InboxThing.SenderExternal), and such an item stays quiet with NeedsYouAlertExternal. A
+// connector that does not say leaves the sender not known, which alerts as it did before the field.
+//
+// An item whose newest message the owner already answered in the source stays quiet too (NeedsYouAlertReplied): the
+// connector's report of the reply can arrive before the decision is made.
+//
 // What the stored item cannot tell, and what follows from it:
-//   - No field says whether the other side belongs to the owner's organization, on the item or in what a connector
-//     hands over; and a chat connector may write every one-to-one chat as a direct message, a bot's too (larkx does:
-//     only its group readers know a member is a bot). The owner therefore keeps a do-not-alert list of sender and
-//     chat ids (ParseNeedsYouAlertQuietList, read by the inbox from its configuration, empty by default): a listed
-//     one stays quiet with NeedsYouAlertListed. An external contact or a bot that is not listed is alerted like a
-//     colleague; record mode shows which chats belong on the list before anything rings.
+//   - A chat connector may write every one-to-one chat as a direct message, a bot's too (larkx does: only its group
+//     readers know a member is a bot), and a connector that does not report SenderExternal leaves every sender not
+//     known. The owner therefore keeps a do-not-alert list of sender and chat ids (ParseNeedsYouAlertQuietList, read
+//     by the inbox from its configuration, empty by default): a listed one stays quiet with NeedsYouAlertListed. A
+//     sender not known to be external, or a bot that is not listed, is alerted like a colleague; record mode shows
+//     which chats belong on the list before anything rings.
 //   - A personal mention is known from the Lark block (AtMe; AtAll is the at-all), or from a connector whose
 //     "mention" kind is the owner's own mention and never an at-all (needsYouMentionSources). Any other item whose
 //     connector calls it a mention may be an at-all, so it stays quiet (NeedsYouAlertMentionUnverified).
@@ -64,6 +76,8 @@ const (
 	NeedsYouAlertExcluded          = "excluded"
 	NeedsYouAlertListed            = "listed"
 	NeedsYouAlertOwn               = "own"
+	NeedsYouAlertReplied           = "replied"  // the owner answered the newest message in the source already
+	NeedsYouAlertExternal          = "external" // the connector says the sender is outside the owner's organization
 	NeedsYouAlertOld               = "old"
 	NeedsYouAlertRead              = "read"
 	NeedsYouAlertMuted             = "muted"
@@ -174,17 +188,35 @@ func NeedsYouAlertOnQuietList(list map[string]bool, ids ...string) bool {
 	return false
 }
 
+// NeedsYouAlertForConversation says whether an open item that is not in "Needs you" is still decided for its newest
+// message: a processing conversation takes the item's new messages (so none of them is sorted into a tier again) and
+// the item's shape is one the owner is alerted for (NeedsYouAlertScope: a direct message, or a mention of the owner).
+func NeedsYouAlertForConversation(open, conversationTakesNewMessages, inScope bool) bool {
+	return open && conversationTakesNewMessages && inScope
+}
+
+// NeedsYouAlertSenderExternal reads a connector's word on the newest message's sender: true only when it says the
+// sender is outside the owner's organization. Not known (nil) is not external.
+func NeedsYouAlertSenderExternal(senderExternal *bool) bool {
+	return senderExternal != nil && *senderExternal
+}
+
 // NeedsYouAlertBlock is the first state that keeps an in-scope item quiet, "" when none does: the source's visibility
-// boundary excludes it, its newest content is the owner's or Persona's own, its sender or chat is on the owner's
-// do-not-alert list, it waited since before this process started (a restart or the first rollout never
+// boundary excludes it, its newest content is the owner's or Persona's own, the owner answered its newest message in
+// the source already, its sender is known to be outside the owner's organization, its sender or chat is on the
+// owner's do-not-alert list, it waited since before this process started (a restart or the first rollout never
 // alerts for what was already there), it was read elsewhere, it is muted, the alert of an auto-started Agent's
 // result covers it, or it alerted moments ago and the owner has not dealt with it yet (NeedsYouAlertIsRecent).
-func NeedsYouAlertBlock(excluded, own, listed, old, read, muted, autoAgent, recent bool) string {
+func NeedsYouAlertBlock(excluded, own, replied, external, listed, old, read, muted, autoAgent, recent bool) string {
 	switch {
 	case excluded:
 		return NeedsYouAlertExcluded
 	case own:
 		return NeedsYouAlertOwn
+	case replied:
+		return NeedsYouAlertReplied
+	case external:
+		return NeedsYouAlertExternal
 	case listed:
 		return NeedsYouAlertListed
 	case old:
@@ -255,6 +287,10 @@ func needsYouAlertWhy(l i18n.Lang, reason string) string {
 		return i18n.T(l, "assistant-inbox_chain.alert_why_listed")
 	case NeedsYouAlertOwn:
 		return i18n.T(l, "assistant-inbox_chain.alert_why_own")
+	case NeedsYouAlertReplied:
+		return i18n.T(l, "assistant-inbox_chain.alert_why_replied")
+	case NeedsYouAlertExternal:
+		return i18n.T(l, "assistant-inbox_chain.alert_why_external")
 	case NeedsYouAlertOld:
 		return i18n.T(l, "assistant-inbox_chain.alert_why_old")
 	case NeedsYouAlertRead:

@@ -52,25 +52,63 @@ func TestNeedsYouAlertScope(t *testing.T) {
 
 // The first state that keeps an in-scope item quiet names the reason; none lets it alert.
 func TestNeedsYouAlertBlock(t *testing.T) {
-	type in struct{ excluded, own, listed, old, read, muted, autoAgent, recent bool }
+	type in struct{ excluded, own, replied, external, listed, old, read, muted, autoAgent, recent bool }
 	for name, c := range map[string]struct {
 		in   in
 		want string
 	}{
 		"nothing":            {in{}, ""},
 		"excluded":           {in{excluded: true, own: true, listed: true}, NeedsYouAlertExcluded},
-		"own":                {in{own: true, listed: true, read: true}, NeedsYouAlertOwn},
+		"own":                {in{own: true, replied: true, listed: true, read: true}, NeedsYouAlertOwn},
+		"answered already":   {in{replied: true, external: true, listed: true, old: true}, NeedsYouAlertReplied},
+		"an outside sender":  {in{external: true, listed: true, old: true, read: true}, NeedsYouAlertExternal},
 		"on the quiet list":  {in{listed: true, old: true, read: true, muted: true}, NeedsYouAlertListed},
 		"old":                {in{old: true, read: true}, NeedsYouAlertOld},
 		"read":               {in{read: true, muted: true}, NeedsYouAlertRead},
 		"muted":              {in{muted: true, autoAgent: true}, NeedsYouAlertMuted},
 		"auto agent":         {in{autoAgent: true, recent: true}, NeedsYouAlertAutoAgent},
 		"alerted just now":   {in{recent: true}, NeedsYouAlertRecent},
-		"everything at once": {in{true, true, true, true, true, true, true, true}, NeedsYouAlertExcluded},
+		"everything at once": {in{true, true, true, true, true, true, true, true, true, true}, NeedsYouAlertExcluded},
 	} {
-		got := NeedsYouAlertBlock(c.in.excluded, c.in.own, c.in.listed, c.in.old, c.in.read, c.in.muted, c.in.autoAgent, c.in.recent)
+		got := NeedsYouAlertBlock(c.in.excluded, c.in.own, c.in.replied, c.in.external, c.in.listed, c.in.old, c.in.read, c.in.muted, c.in.autoAgent, c.in.recent)
 		if got != c.want {
 			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+}
+
+// Only a sender the connector says is outside the owner's organization counts as external: a connector that does not
+// say (nil, which a missing field and a JSON null both read as) leaves the sender not known, and that still alerts.
+func TestNeedsYouAlertSenderExternal(t *testing.T) {
+	yes, no := true, false
+	for name, c := range map[string]struct {
+		in   *bool
+		want bool
+	}{
+		"not known":       {nil, false},
+		"a colleague":     {&no, false},
+		"outside contact": {&yes, true},
+	} {
+		if got := NeedsYouAlertSenderExternal(c.in); got != c.want {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+// An item outside "Needs you" is decided for its newest message only while it is open, a processing conversation
+// takes its new messages, and it is a direct message or a mention of the owner.
+func TestNeedsYouAlertForConversation(t *testing.T) {
+	for name, c := range map[string]struct {
+		open, conversation, inScope bool
+		want                        bool
+	}{
+		"a mention handed to the conversation": {true, true, true, true},
+		"filed":                                {false, true, true, false},
+		"no conversation takes new messages":   {true, false, true, false},
+		"group talk without a mention":         {true, true, false, false},
+	} {
+		if got := NeedsYouAlertForConversation(c.open, c.conversation, c.inScope); got != c.want {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
 		}
 	}
 }

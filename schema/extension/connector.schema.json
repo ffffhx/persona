@@ -967,6 +967,7 @@
         "label": {"type": "string"},
         "title": {"type": "string"},
         "sender": {"type": "string"},
+        "sender_external": {"type": "boolean", "x-go-pointer": true, "description": "Whether whoever made the newest move is outside the owner's organization: true an outside contact, false a colleague. Left out when the connector cannot tell: the hub then treats the sender as it did before the field. The needs-you alert stays quiet for an outside sender. Optional: an older hub ignores it."},
         "preview_media": {"type": "array", "items": {"$ref": "#/$defs/ConnectorThreadMedia"}},
         "preview": {"type": "string"},
         "last_text": {"type": "string", "maxLength": 4000, "description": "The newest message's full text, at most 4000 characters, for matching watch-rule keywords; preview stays the short display line. Without it the hub matches against preview."},

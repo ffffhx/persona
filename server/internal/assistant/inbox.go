@@ -98,6 +98,13 @@ type InboxItem struct {
 	// lastTextOf the Last it belongs to; noteReceived drops both, so they are never stored or listed.
 	lastText, lastTextOf string
 	lastMentioned        bool
+	// answeredTold: the owner's reply (its OwnerResponse position) each conversation was told about when its reply
+	// draft was refused, by session id (refuseAnsweredDraft). Memory only: after a restart it is told once more.
+	answeredTold map[string]string
+	// draftWithdrawnFor: the owner's reply (its OwnerResponse position) a reply draft was withdrawn for
+	// (withdrawAnsweredDraft), so the conversation that wrote the draft is still told when that reply files the item
+	// (tellAnsweredClose). Memory only.
+	draftWithdrawnFor string
 	// Agent is the AI twin's work on the item: judged by model 2, handled and drafted by the agent (inbox_agent.go).
 	Agent *InboxAgent `json:"agent,omitempty"`
 	// TodoForward records deterministic PR/Issue auto-forwarding of this item to a bound open to-do (#12492, inbox_forward.go).
@@ -243,6 +250,10 @@ type InboxItem struct {
 	// NeedsYouAlert is the alert decision made when the item entered "Needs you" with the messages it names
 	// (inbox_needs_you_alert.go). Persisted, never listed: the chain carries what the owner reads.
 	NeedsYouAlert *inboxNeedsYouAlert `json:"needs_you_alert,omitempty"`
+	// SenderExternal is the connector's word on whoever sent the item's newest message (connectorwire.InboxThing
+	// SenderExternal): true outside the owner's organization, false a colleague, nil not known. The needs-you alert
+	// reads it (inbox_needs_you_alert.go). Persisted, never listed.
+	SenderExternal *bool `json:"sender_external,omitempty"`
 }
 
 type inboxTaskEventMark struct {
@@ -362,7 +373,7 @@ func (it *InboxItem) listed() InboxItem {
 	c.ChainSeq, c.SuggestSeq = 0, 0
 	c.ReplyApproval = nil
 	c.ReplyPolicy = nil
-	c.NeedsYouAlert = nil
+	c.NeedsYouAlert, c.SenderExternal = nil, nil
 	c.ReplyContentSources, c.ReplyContextTruncated, c.MailBodyTruncated = nil, false, nil
 	c.ReplyInstruction, c.RejectedReplyDraft, c.RejectedReplyDrafts, c.HandedDrafts, c.HandedCards = nil, "", nil, nil, nil
 	c.Status = it.status()

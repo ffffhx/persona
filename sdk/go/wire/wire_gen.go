@@ -7271,12 +7271,16 @@ type ConnectorInboxThing struct {
 	// The connector's stable key of the thread.
 	Thread string `json:"thread"`
 	// One of the manifest's kinds.
-	Kind         string                 `json:"kind"`
-	Label        string                 `json:"label,omitempty"`
-	Title        string                 `json:"title,omitempty"`
-	Sender       string                 `json:"sender,omitempty"`
-	PreviewMedia []ConnectorThreadMedia `json:"preview_media,omitempty"`
-	Preview      string                 `json:"preview,omitempty"`
+	Kind   string `json:"kind"`
+	Label  string `json:"label,omitempty"`
+	Title  string `json:"title,omitempty"`
+	Sender string `json:"sender,omitempty"`
+	// Whether whoever made the newest move is outside the owner's organization: true an outside contact, false a
+	// colleague. Left out when the connector cannot tell: the hub then treats the sender as it did before the field. The
+	// needs-you alert stays quiet for an outside sender. Optional: an older hub ignores it.
+	SenderExternal *bool                  `json:"sender_external,omitempty"`
+	PreviewMedia   []ConnectorThreadMedia `json:"preview_media,omitempty"`
+	Preview        string                 `json:"preview,omitempty"`
 	// The newest message's full text, at most 4000 characters, for matching watch-rule keywords; preview stays the short
 	// display line. Without it the hub matches against preview.
 	LastText string `json:"last_text,omitempty"`
