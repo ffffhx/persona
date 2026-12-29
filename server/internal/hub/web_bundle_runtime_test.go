@@ -3,6 +3,8 @@ package hub
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -15,14 +17,21 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/coder/websocket"
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/serve"
+	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/moduleswitch"
 )
 
 func TestWebBundlePrivilegedBackendProcess(t *testing.T) {
@@ -607,6 +616,267 @@ func TestWebBundleInPlaceBackendReplacementReconcilesAndRequiresReapproval(t *te
 	}
 	if code, body := request(http.MethodPost, ownerPath+"/authorize", reenabled.WebBundleIntent); code != http.StatusConflict || !strings.Contains(body, extwire.CodeWebBundleStale) {
 		t.Fatalf("POST /authorize with missing backend binary must return 409 web_bundle_stale: %d %s", code, body)
+	}
+}
+
+func TestWebBundleRestartBeforeGetAfterSignedBinarySwapRequiresReapproval(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fixture uses a shell launcher")
+	}
+	h, srv, store := newBusHub(t)
+	ctx := t.Context()
+	h.cfg.Token = "fixture-master-token"
+	if err := h.initHubID(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ownerToken := randomToken()
+	device := "dev_" + hashToken(ownerToken)[:12]
+	if err := store.CreateDeviceToken(ctx, db.DeviceToken{ID: device, Role: roleFull, Name: "Fixture device", Kind: "ios"}, hashToken(ownerToken)); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := store.CreateOwnerSubject(ctx, h.hubID(), "Fixture owner", "fixture-admin", "Test enrollment")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnrollOwner(ctx, h.hubID(), device, owner.Subject, "fixture-admin", "Test enrollment", 0); err != nil {
+		t.Fatal(err)
+	}
+
+	mgrStore, err := db.Open(ctx, os.Getenv("PERSONA_TEST_DATABASE_URL"), db.ManagerSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgrStore.Close)
+	const extID = "fixture-privileged"
+	t.Cleanup(func() {
+		_ = mgrStore.DeleteExtension(context.Background(), extID)
+		_ = mgrStore.PutSetting(context.Background(), "extension_sandbox", map[string]any{"seeded": true})
+	})
+	_ = mgrStore.DeleteExtension(ctx, extID)
+	// Test backend process launches the Go test executable outside the package directory.
+	if err := mgrStore.PutSetting(ctx, "extension_sandbox", map[string]any{"seeded": true, "on": map[string]bool{extID: false}}); err != nil {
+		t.Fatal(err)
+	}
+
+	mgrDir := t.TempDir()
+	extRoot := filepath.Join(mgrDir, "extensions")
+	pkgDir := t.TempDir()
+	const entry = `<button id="solve">Solve</button>`
+	writeFile := func(root, name, content string, mode os.FileMode) {
+		t.Helper()
+		p := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	launcher := fmt.Sprintf("#!/bin/sh\nPERSONA_TEST_WEB_BUNDLE_BACKEND=1 exec %q -test.run=^TestWebBundlePrivilegedBackendProcess$\n", self)
+	writeFile(pkgDir, "web/privileged/page/index.html", entry, 0o600)
+	writeFile(pkgDir, "bin/backend", launcher, 0o700)
+	manifest := fmt.Sprintf(`{"manifest_version":1,"id":%q,"name":"Fixture signed","version":"1.0.0",
+		"engines":{"plugin_protocol":1},"runtime":{"command":{%q:"bin/backend"}},"activation_events":["on_startup"],"clients":["web"],
+		"contributes":{"ui":[{"id":"page","title":"Custom page","placement":"extension_page","clients":["web"],
+		"web_bundle":{"tier":"privileged","entry":"index.html","allowed_actions":["solve"],"allowed_queries":["read"],"files":[
+		{"path":"index.html","sha256":"%x","bytes":%d}]}}]}}`,
+		extID, runtime.GOOS+"-"+runtime.GOARCH, sha256.Sum256([]byte(entry)), len(entry))
+	writeFile(pkgDir, extension.ManifestFile, manifest, 0o600)
+
+	// Seed a real signed market record in Postgres so Manager verifies the package's signed provenance on load.
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marketKey := extension.FormatSigningKey(pub)
+	marketKeyID := extension.KeyID(pub)
+	catalogPayload, _ := json.Marshal(map[string]any{"market_version": 1, "name": "Signed fixture market", "extensions": []any{}})
+	signedCatalog, err := extension.SignCatalog(catalogPayload, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const marketID = "fixture-signed-market"
+	now := time.Now().UTC()
+	if err := mgrStore.PutExtensionMarket(ctx, extension.MarketRecord{
+		ID:          marketID,
+		Spec:        "https://market.example.com/signed/",
+		Name:        "Signed fixture market",
+		TrustedKeys: []string{marketKey},
+		Signature:   extension.MarketSignature{State: extension.SigSigned, KeyID: marketKeyID},
+		Index:       signedCatalog,
+		AddedAt:     now,
+		FetchedAt:   &now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgrStore.DeleteExtensionMarket(context.Background(), marketID) })
+
+	// Install the package and mark it signed by that market with its real PackageDigest and persisted BackendArtifactDigest.
+	seedReg := extension.NewRegistry(extRoot, mgrStore, nil, 0)
+	pv, err := seedReg.Preview(ctx, pkgDir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed, err := seedReg.Install(ctx, pv.ID, pv.Digest, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	signedRow := installed.Record
+	signedRow.Origin = extension.MarketOrigin(marketID, extID)
+	signedRow.MarketKey = marketKey
+	if err := mgrStore.PutExtension(ctx, signedRow); err != nil {
+		t.Fatal(err)
+	}
+
+	startManager := func() func() {
+		t.Helper()
+		token := busToken(t, h, assistantwire.AssistantID, assistantwire.AssistantID)
+		var mgr atomic.Pointer[extmgr.Manager]
+		peer := dialRawBusWith(t, srv, token, func(ctx context.Context, method string, params json.RawMessage) (any, error) {
+			if m := mgr.Load(); m != nil {
+				if out, handled, err := m.Request(ctx, method, params); handled {
+					return out, err
+				}
+			}
+			return nil, errors.New("unexpected manager call")
+		})
+		m := extmgr.New(extmgr.Options{
+			Dir:       mgrDir,
+			Config:    &extmgr.Config{},
+			Store:     mgrStore,
+			ManagerID: assistantwire.AssistantID,
+			Hub:       peer.peer,
+			Modules:   moduleswitch.Off(moduleswitch.Modules("builtinext.RegisterStandard")...),
+			DialRelay: func(ctx context.Context, q string) (*websocket.Conn, error) {
+				return bus.DialAt(ctx, srv.URL, token, srv.Client(), devicewire.RelayPath, q)
+			},
+		})
+		mgr.Store(m)
+		runCtx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- m.Run(runCtx) }()
+		select {
+		case <-m.Started():
+		case <-time.After(10 * time.Second):
+			t.Fatal("manager did not start")
+		}
+		if err := peer.call("manager.hello", map[string]string{"id": assistantwire.AssistantID}, nil); err != nil {
+			t.Fatal(err)
+		}
+		stopped := false
+		stop := func() {
+			if stopped {
+				return
+			}
+			stopped = true
+			cancel()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Errorf("manager stop: %v", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Errorf("manager did not stop")
+			}
+			_ = peer.ws.CloseNow()
+		}
+		t.Cleanup(stop)
+		return stop
+	}
+
+	request := func(method, path string, body any) (int, string) {
+		t.Helper()
+		var data []byte
+		if body != nil {
+			data, _ = json.Marshal(body)
+		}
+		r, err := http.NewRequestWithContext(ctx, method, srv.URL+path, bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header = http.Header{"Authorization": {"Bearer " + ownerToken}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Accept-Language": {"en"}}
+		r.Header.Set(ManagerHeader, assistantwire.AssistantID)
+		resp, err := srv.Client().Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		out, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, string(out)
+	}
+
+	const base = "/api/v1/extensions/" + extID
+	const ownerPath = base + "/-/web-bundles/page"
+	const queryPath = base + "/web-bundles/page/queries/"
+
+	// 1. Start Manager #1: signed page is verified, owner authorizes it, and runtime query succeeds.
+	stopFirst := startManager()
+	code, body := request(http.MethodGet, ownerPath, nil)
+	var firstPending extwire.WebBundleStatus
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &firstPending) != nil ||
+		firstPending.Provenance != extwire.WebBundleThirdPartySigned ||
+		firstPending.Publisher != marketKeyID ||
+		firstPending.State != extwire.WebBundlePendingOwner || firstPending.Grant != nil {
+		t.Fatalf("expected signed pending status before initial authorize: %d %s", code, body)
+	}
+	code, body = request(http.MethodPost, ownerPath+"/authorize", firstPending.WebBundleIntent)
+	var initial extwire.WebBundleStatus
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &initial) != nil ||
+		initial.Provenance != extwire.WebBundleThirdPartySigned ||
+		initial.State != extwire.WebBundleEnabled || initial.Grant == nil {
+		t.Fatalf("expected signed enabled status after initial authorize: %d %s", code, body)
+	}
+	query := extwire.WebBundleDataQueryRequest{WebBundleInstance: initial.Instance(), Params: json.RawMessage(`{"ok":true}`)}
+	if code, body := request(http.MethodPost, queryPath+"read", query); code != http.StatusOK || body != `{"data":{"ok":true}}` {
+		t.Fatalf("initial runtime query: %d %s", code, body)
+	}
+
+	// 2. Stop Manager #1, replace binary A with binary B on disk in place, and restart Manager #2 BEFORE any GET.
+	stopFirst()
+	writeFile(installed.Dir, "bin/backend", launcher+"# swapped on disk before manager restart\n", 0o700)
+	stopSecond := startManager()
+	defer stopSecond()
+
+	// Runtime query with the old grant must fail closed with 409 web_bundle_stale.
+	if code, body := request(http.MethodPost, queryPath+"read", query); code != http.StatusConflict || !strings.Contains(body, extwire.CodeWebBundleStale) {
+		t.Fatalf("old grant must be rejected after restart: %d %s", code, body)
+	}
+
+	// GET status must show unsigned downgrade + pending explicit owner approval (NEVER auto-granted HTTP 200 with verified signature).
+	var pending extwire.WebBundleStatus
+	for i := range 2 {
+		code, body = request(http.MethodGet, ownerPath, nil)
+		if code != http.StatusOK || json.Unmarshal([]byte(body), &pending) != nil {
+			t.Fatalf("GET #%d after restart: %d %s", i+1, code, body)
+		}
+		if pending.Provenance != extwire.WebBundleUnsigned || pending.Publisher != "unsigned" ||
+			pending.State != extwire.WebBundlePendingOwner || pending.Grant != nil || !pending.Revoked {
+			t.Fatalf("GET #%d after restart must downgrade to unsigned and demand explicit owner re-approval: %+v", i+1, pending)
+		}
+		if pending.BackendArtifactDigest == initial.BackendArtifactDigest ||
+			pending.Digest == initial.Digest || pending.PageRevision == initial.PageRevision {
+			t.Fatalf("GET #%d did not advance digest/revision/backend: before=%+v after=%+v", i+1, initial, pending)
+		}
+	}
+
+	// 3. Explicit owner approval on the NEW unsigned digest/revision mints a fresh grant and unblocks runtime queries.
+	code, body = request(http.MethodPost, ownerPath+"/authorize", pending.WebBundleIntent)
+	var reapproved extwire.WebBundleStatus
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &reapproved) != nil ||
+		reapproved.Provenance != extwire.WebBundleUnsigned ||
+		reapproved.State != extwire.WebBundleEnabled || reapproved.Grant == nil || reapproved.Grant.ID == initial.Grant.ID {
+		t.Fatalf("explicit re-approval after restart must mint a new unsigned grant: %d %s", code, body)
+	}
+	query.WebBundleInstance = reapproved.Instance()
+	if code, body := request(http.MethodPost, queryPath+"read", query); code != http.StatusOK || body != `{"data":{"ok":true}}` {
+		t.Fatalf("runtime query with re-approved grant must succeed: %d %s", code, body)
 	}
 }
 

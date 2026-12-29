@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"time"
 
@@ -20,12 +21,13 @@ type webBundleLineage struct {
 }
 
 type webBundlePageLineage struct {
-	Revision        string                   `json:"revision"`
-	PriorDigest     extwire.PageDigest       `json:"prior_digest,omitempty"`
-	Diff            []extwire.PageFileChange `json:"diff"`
-	Actions         extwire.PageActionDiff   `json:"actions,omitzero"`
-	Queries         extwire.PageActionDiff   `json:"queries,omitzero"`
-	RequireApproval bool                     `json:"require_approval,omitempty"`
+	Revision              string                   `json:"revision"`
+	PriorDigest           extwire.PageDigest       `json:"prior_digest,omitempty"`
+	BackendArtifactDigest extwire.PageDigest       `json:"backend_artifact_digest,omitempty"`
+	Diff                  []extwire.PageFileChange `json:"diff"`
+	Actions               extwire.PageActionDiff   `json:"actions,omitzero"`
+	Queries               extwire.PageActionDiff   `json:"queries,omitzero"`
+	RequireApproval       bool                     `json:"require_approval,omitempty"`
 }
 
 func nextWebBundleLineage(prior *Extension, signedBy string, sealed webBundleSnapshots) webBundleLineage {
@@ -46,7 +48,11 @@ func nextWebBundleLineage(prior *Extension, signedBy string, sealed webBundleSna
 			before = prior.WebBundleSnapshot(id)
 		}
 		if before != nil && before.Digest() == after.Digest() && prior.Record.MarketKey == signedBy {
-			next.Pages[id] = prior.webBundlePageLineage(id, before)
+			pageLineage := prior.webBundlePageLineage(id, before)
+			if after.backend != "" && pageLineage.BackendArtifactDigest == "" {
+				pageLineage.BackendArtifactDigest = extwire.PageDigest(after.backend)
+			}
+			next.Pages[id] = pageLineage
 			continue
 		}
 		next.Pages[id] = describeWebBundleChange(newID(), before, after)
@@ -85,7 +91,142 @@ func describeWebBundleChange(revision string, before, after *WebBundleSnapshot) 
 	if before != nil {
 		lineage.PriorDigest = extwire.PageDigest(before.Digest())
 	}
+	if after != nil && after.backend != "" {
+		lineage.BackendArtifactDigest = extwire.PageDigest(after.backend)
+	}
 	return lineage
+}
+
+func cloneWebBundleLineage(prior *Extension) webBundleLineage {
+	lineage := prior.Record.WebBundleLineage
+	if lineage.InstallID == "" {
+		lineage.InstallID = prior.webBundleInstallID()
+	}
+	if lineage.Pages != nil {
+		lineage.Pages = maps.Clone(lineage.Pages)
+	} else {
+		lineage.Pages = make(map[string]webBundlePageLineage)
+	}
+	return lineage
+}
+
+// reconcileSealedWebBundles detects unexpected on-disk web bundle or privileged
+// backend binary changes outside an explicit install, upgrade, or rollback
+// (startup load, re-enable, dev restart, and runtime owner reconciliation).
+// On drift it downgrades signed provenance to unsigned, rotates affected page
+// revisions, records the new backend artifact digest, and sets RequireApproval
+// so the Hub pauses prior consent and demands explicit owner re-approval.
+// For clean legacy rows that predate persisted backend digests, it verifies
+// PackageDigest when present and backfills BackendArtifactDigest without
+// rotating revisions or requiring re-approval.
+func reconcileSealedWebBundles(prior *Extension, sealed webBundleSnapshots) (row Record, drifted, changed bool) {
+	row = prior.Record
+	if len(sealed) == 0 {
+		return row, false, false
+	}
+	driftedPages := make(map[string]bool)
+	var legacyFPChecked bool
+	var legacyFPDrifted bool
+	needsBackfill := false
+	for id, after := range sealed {
+		before := prior.WebBundleSnapshot(id)
+		prev, hasPrev := prior.Record.WebBundleLineage.Pages[id]
+		if before != nil && (before.backend != after.backend || before.Digest() != after.Digest()) {
+			driftedPages[id] = true
+			continue
+		}
+		if after.backend != "" {
+			if hasPrev && prev.BackendArtifactDigest != "" {
+				if string(prev.BackendArtifactDigest) != after.backend {
+					driftedPages[id] = true
+				}
+				continue
+			}
+			if before == nil && row.Source == SourceInstalled && row.PackageDigest != "" && prior.Dir != "" {
+				if !legacyFPChecked {
+					fp, err := packageFingerprint(prior.Dir, sealed)
+					legacyFPDrifted = err != nil || fp != row.PackageDigest
+					legacyFPChecked = true
+				}
+				if legacyFPDrifted {
+					driftedPages[id] = true
+					continue
+				}
+			}
+			needsBackfill = true
+		}
+	}
+	if len(driftedPages) == 0 {
+		if !needsBackfill {
+			return row, false, false
+		}
+		lineage := cloneWebBundleLineage(prior)
+		for id, after := range sealed {
+			if after.backend == "" {
+				continue
+			}
+			if page, ok := lineage.Pages[id]; ok {
+				if page.BackendArtifactDigest == "" {
+					page.BackendArtifactDigest = extwire.PageDigest(after.backend)
+					lineage.Pages[id] = page
+					changed = true
+				}
+			} else {
+				lineage.Pages[id] = describeWebBundleChange("", nil, after)
+				changed = true
+			}
+		}
+		if changed {
+			row.WebBundleLineage = lineage
+		}
+		return row, false, changed
+	}
+
+	provenanceDowngraded := false
+	if row.Source == SourceInstalled && (row.MarketKey != "" || row.PackageDigest != "") {
+		provenanceDowngraded = row.MarketKey != ""
+		row.MarketKey = ""
+		row.PackageDigest = ""
+	}
+	lineage := cloneWebBundleLineage(prior)
+	if lineage.InstallID == "" {
+		lineage.InstallID = extwire.WebBundleInstallID(newID())
+	}
+	for id, after := range sealed {
+		before := prior.WebBundleSnapshot(id)
+		prev, hasPrev := prior.Record.WebBundleLineage.Pages[id]
+		if !driftedPages[id] && !provenanceDowngraded {
+			if hasPrev {
+				if after.backend != "" && prev.BackendArtifactDigest == "" {
+					prev.BackendArtifactDigest = extwire.PageDigest(after.backend)
+				}
+				lineage.Pages[id] = prev
+			} else if before != nil {
+				lineage.Pages[id] = prior.webBundlePageLineage(id, before)
+			} else {
+				lineage.Pages[id] = describeWebBundleChange(newID(), nil, after)
+			}
+			continue
+		}
+		var next webBundlePageLineage
+		switch {
+		case before != nil:
+			next = describeWebBundleChange(newID(), before, after)
+		case hasPrev && (prev.BackendArtifactDigest != "" || after.backend == ""):
+			next = webBundlePageLineage{
+				Revision:              newID(),
+				PriorDigest:           extwire.PageDigest(digestWebBundle(after.contract, string(prev.BackendArtifactDigest))),
+				BackendArtifactDigest: extwire.PageDigest(after.backend),
+				Diff:                  []extwire.PageFileChange{},
+			}
+		default:
+			next = describeWebBundleChange(newID(), nil, after)
+		}
+		next.RequireApproval = true
+		lineage.Pages[id] = next
+	}
+	row.WebBundleLineage = lineage
+	return row, true, true
 }
 
 // WithWebBundleExtension keeps package replacement and owner decisions in
@@ -152,21 +293,10 @@ func (r *Registry) ReconcileWebBundleBackend(ctx context.Context, id, page strin
 	if refreshed := sealed[page]; refreshed == nil || !prior.WebBundleBackendMatches(refreshed, r.platform) {
 		return errors.New("reconciled web bundle backend does not match disk")
 	}
-	row := prior.Record
-	if row.Source == SourceInstalled && row.MarketKey != "" {
-		row.MarketKey = ""
-		row.PackageDigest = ""
+	row, drifted, _ := reconcileSealedWebBundles(prior, sealed)
+	if !drifted {
+		return nil
 	}
-	lineage := nextWebBundleLineage(prior, row.MarketKey, sealed)
-	for pageID, after := range sealed {
-		before := prior.WebBundleSnapshot(pageID)
-		if before == nil || before.Digest() != after.Digest() || prior.Record.MarketKey != row.MarketKey {
-			pageLineage := lineage.Pages[pageID]
-			pageLineage.RequireApproval = true
-			lineage.Pages[pageID] = pageLineage
-		}
-	}
-	row.WebBundleLineage = lineage
 	mutation := r.settingsWrite(id)
 	defer mutation.finish()
 	if row.Source == SourceInstalled {

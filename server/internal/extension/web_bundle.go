@@ -12,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -404,17 +405,17 @@ func sealWebBundles(ctx context.Context, m *Manifest, root, platform string, she
 	return out, nil
 }
 
-func webBundleBackendDigest(runtime *Runtime, root, platform string) (string, error) {
-	if runtime == nil {
+func webBundleBackendDigest(rt *Runtime, root, platform string) (string, error) {
+	if rt == nil {
 		return "", webPackageError("invalid_path", "runtime")
 	}
-	if runtime.IsDeno() {
-		if _, err := CheckSourceBundleIntegrity(root, runtime.Source); err != nil {
+	if rt.IsDeno() {
+		if _, err := CheckSourceBundleIntegrity(root, rt.Source); err != nil {
 			return "", err
 		}
-		return runtime.Source.SHA256, nil
+		return rt.Source.SHA256, nil
 	}
-	name, ok := runtime.Command.For(platform)
+	name, ok := rt.Command.For(platform)
 	if !ok || !sourcePath(name) {
 		return "", webPackageError("invalid_path", name)
 	}
@@ -424,12 +425,13 @@ func webBundleBackendDigest(runtime *Runtime, root, platform string) (string, er
 	}
 	defer file.Close()
 	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || !singlePackageLink(file, info) {
+	if err != nil || !info.Mode().IsRegular() || !singlePackageLink(file, info) ||
+		info.Size() <= 0 || (runtime.GOOS != "windows" && info.Mode()&0o111 == 0) {
 		return "", webPackageError("invalid_path", name)
 	}
 	hash := sha256.New()
 	n, err := io.Copy(hash, io.LimitReader(file, PackageMost+1))
-	if err != nil || n != info.Size() || n > PackageMost {
+	if err != nil || n != info.Size() || n <= 0 || n > PackageMost {
 		return "", webPackageError("file_integrity", name)
 	}
 	return fmt.Sprintf("%x", hash.Sum(nil)), nil

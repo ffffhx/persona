@@ -1261,12 +1261,14 @@ func TestReconcileWebBundleBackendInstalledAndSignedDowngrade(t *testing.T) {
 	writeWebTestFile(t, root, ManifestFile, webTestManifest("1.0.0", privileged+","+static, true))
 
 	installed, _ := installWebFixture(t, reg, root)
-	// Simulate a market-signed installed record so we also verify provenance downgrade on in-place tamper.
+	// Simulate a market-signed installed record (preserving its real PackageDigest) so we also verify provenance downgrade on in-place tamper.
 	reg.mu.Lock()
 	live := reg.extensions[installed.Record.ID]
 	live.Record.Origin = MarketOrigin("example-market", installed.Record.ID)
 	live.Record.MarketKey = Official.SigningKey
-	live.Record.PackageDigest = strings.Repeat("a", 64)
+	if live.Record.PackageDigest == "" {
+		t.Fatal("expected install to record PackageDigest")
+	}
 	rowCopy := live.Record
 	reg.mu.Unlock()
 	if err := store.PutExtension(t.Context(), rowCopy); err != nil {
@@ -1318,5 +1320,194 @@ func TestReconcileWebBundleBackendInstalledAndSignedDowngrade(t *testing.T) {
 	if persisted.Record.MarketKey != "" || persistedPage == nil || !persistedPage.RequireApproval ||
 		persistedPage.Digest != afterPage.Digest || persistedPage.SourceRevision != afterPage.SourceRevision {
 		t.Fatalf("reconciled lineage did not survive registry reload: %+v", persistedPage)
+	}
+}
+
+func TestNonInstallWebBundleBackendDriftAcrossLoadReenableAndDevRestart(t *testing.T) {
+	const entry = "<main>Example</main>"
+	makeSignedPackage := func(t *testing.T) (*Registry, *memStore, *Extension) {
+		t.Helper()
+		reg, store, _ := newTestRegistry(t)
+		root := webPackageFixture(t, "1.0.0", "privileged", map[string]string{"index.html": entry}, "open")
+		writeWebTestFile(t, root, "web/static/help/index.html", entry)
+		privileged := webUIItem("nav_page", webBundleDeclaration("privileged", "index.html", webFileDeclaration("index.html", entry), "open"))
+		static := strings.Replace(webUIItem("nav_page", webBundleDeclaration("static", "index.html", webFileDeclaration("index.html", entry))), `"id":"page"`, `"id":"help"`, 1)
+		writeWebTestFile(t, root, ManifestFile, webTestManifest("1.0.0", privileged+","+static, true))
+		installed, _ := installWebFixture(t, reg, root)
+		reg.mu.Lock()
+		live := reg.extensions[installed.Record.ID]
+		live.Record.Origin = MarketOrigin(officialMarketID(), installed.Record.ID)
+		live.Record.MarketKey = Official.SigningKey
+		rowCopy := live.Record
+		reg.mu.Unlock()
+		if err := store.PutExtension(t.Context(), rowCopy); err != nil {
+			t.Fatal(err)
+		}
+		return reg, store, reg.Snapshot(installed.Record.ID)
+	}
+
+	t.Run("startup Load detects in-place swap before GET and downgrades signed identity", func(t *testing.T) {
+		reg, store, before := makeSignedPackage(t)
+		beforePage := before.WebBundleOwnerSnapshot("assistant", "page", OfficialSigned())
+		beforeHelp := before.WebBundleOwnerSnapshot("assistant", "help", OfficialSigned())
+		if before.Record.WebBundleLineage.Pages["page"].BackendArtifactDigest == "" {
+			t.Fatal("expected BackendArtifactDigest to be persisted at install")
+		}
+
+		// Replace backend binary on disk in place and reload BEFORE any GET/Reconcile call.
+		writeWebTestFile(t, before.Dir, "example", "#!/bin/sh\n# swapped before restart\nexit 0\n")
+		reloaded := NewRegistry(reg.dir, store, reg.seal, reg.build)
+		if err := reloaded.Load(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		after := reloaded.Snapshot(before.Record.ID)
+		if after.Record.MarketKey != "" || after.Record.PackageDigest != "" {
+			t.Fatalf("startup Load must clear signed provenance on backend drift: key=%q digest=%q", after.Record.MarketKey, after.Record.PackageDigest)
+		}
+		afterPage := after.WebBundleOwnerSnapshot("assistant", "page", Unsigned())
+		if afterPage == nil || !afterPage.RequireApproval ||
+			afterPage.BackendArtifactDigest == beforePage.BackendArtifactDigest ||
+			afterPage.Digest == beforePage.Digest ||
+			afterPage.SourceRevision == beforePage.SourceRevision ||
+			afterPage.PriorDigest != beforePage.Digest {
+			t.Fatalf("startup Load did not rotate privileged lineage with RequireApproval: before=%+v after=%+v", beforePage, afterPage)
+		}
+		afterHelp := after.WebBundleOwnerSnapshot("assistant", "help", Unsigned())
+		if afterHelp == nil || !afterHelp.RequireApproval || afterHelp.SourceRevision == beforeHelp.SourceRevision {
+			t.Fatalf("signed downgrade on startup Load must also require re-approval on sibling pages: before=%+v after=%+v", beforeHelp, afterHelp)
+		}
+		// Persisted downgrade & lineage must survive a second reload without re-rotating.
+		second := NewRegistry(reg.dir, store, reg.seal, reg.build)
+		if err := second.Load(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		secondSnap := second.Snapshot(before.Record.ID)
+		secondPage := secondSnap.WebBundleOwnerSnapshot("assistant", "page", Unsigned())
+		if secondSnap.Record.MarketKey != "" || secondPage == nil || !secondPage.RequireApproval ||
+			secondPage.SourceRevision != afterPage.SourceRevision || secondPage.Digest != afterPage.Digest {
+			t.Fatalf("persisted startup reconciliation did not survive second reload: %+v", secondPage)
+		}
+	})
+
+	t.Run("legacy rows backfill cleanly when untampered and downgrade when tampered", func(t *testing.T) {
+		reg, store, before := makeSignedPackage(t)
+		beforePage := before.WebBundleOwnerSnapshot("assistant", "page", OfficialSigned())
+		// Simulate a legacy pre-fix DB row with empty BackendArtifactDigest.
+		legacy := before.Record
+		pageLineage := legacy.WebBundleLineage.Pages["page"]
+		pageLineage.BackendArtifactDigest = ""
+		legacy.WebBundleLineage.Pages = maps.Clone(legacy.WebBundleLineage.Pages)
+		legacy.WebBundleLineage.Pages["page"] = pageLineage
+		if err := store.PutExtension(t.Context(), legacy); err != nil {
+			t.Fatal(err)
+		}
+		cleanReload := NewRegistry(reg.dir, store, reg.seal, reg.build)
+		if err := cleanReload.Load(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		clean := cleanReload.Snapshot(before.Record.ID)
+		cleanPage := clean.WebBundleOwnerSnapshot("assistant", "page", OfficialSigned())
+		if clean.Record.MarketKey != Official.SigningKey || cleanPage == nil || cleanPage.RequireApproval ||
+			cleanPage.SourceRevision != beforePage.SourceRevision ||
+			clean.Record.WebBundleLineage.Pages["page"].BackendArtifactDigest != beforePage.BackendArtifactDigest {
+			t.Fatalf("clean legacy row should preserve signed provenance and backfill backend digest: %+v", cleanPage)
+		}
+
+		// Now clear BackendArtifactDigest again, tamper with binary on disk, and reload.
+		if err := store.PutExtension(t.Context(), legacy); err != nil {
+			t.Fatal(err)
+		}
+		writeWebTestFile(t, before.Dir, "example", "#!/bin/sh\n# tampered legacy row\nexit 0\n")
+		tamperedReload := NewRegistry(reg.dir, store, reg.seal, reg.build)
+		if err := tamperedReload.Load(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		tampered := tamperedReload.Snapshot(before.Record.ID)
+		tamperedPage := tampered.WebBundleOwnerSnapshot("assistant", "page", Unsigned())
+		if tampered.Record.MarketKey != "" || tampered.Record.PackageDigest != "" ||
+			tamperedPage == nil || !tamperedPage.RequireApproval || tamperedPage.SourceRevision == beforePage.SourceRevision {
+			t.Fatalf("tampered legacy signed row must downgrade and require approval: %+v", tamperedPage)
+		}
+	})
+
+	t.Run("disable then binary swap then re-enable downgrades and requires approval", func(t *testing.T) {
+		reg, _, before := makeSignedPackage(t)
+		beforePage := before.WebBundleOwnerSnapshot("assistant", "page", OfficialSigned())
+		if err := reg.SetEnabled(t.Context(), before.Record.ID, false, "test"); err != nil {
+			t.Fatal(err)
+		}
+		writeWebTestFile(t, before.Dir, "example", "#!/bin/sh\n# swapped while disabled\nexit 0\n")
+		if err := reg.SetEnabled(t.Context(), before.Record.ID, true, "test"); err != nil {
+			t.Fatal(err)
+		}
+		after := reg.Snapshot(before.Record.ID)
+		afterPage := after.WebBundleOwnerSnapshot("assistant", "page", Unsigned())
+		if after.Record.MarketKey != "" || after.Record.PackageDigest != "" ||
+			afterPage == nil || !afterPage.RequireApproval ||
+			afterPage.BackendArtifactDigest == beforePage.BackendArtifactDigest ||
+			afterPage.SourceRevision == beforePage.SourceRevision {
+			t.Fatalf("re-enable after binary swap must downgrade and require explicit approval: %+v", afterPage)
+		}
+	})
+
+	t.Run("dev RestartDevContext after binary swap forces RequireApproval", func(t *testing.T) {
+		reg, _, _ := newTestRegistry(t)
+		dir := webPackageFixture(t, "1.0.0", "privileged", map[string]string{"index.html": entry}, "open")
+		devExt, err := reg.AddDevContext(t.Context(), dir, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := devExt.WebBundleOwnerSnapshot("assistant", "page", Unsigned())
+		if before == nil || before.RequireApproval {
+			t.Fatalf("unexpected initial dev snapshot: %+v", before)
+		}
+		writeWebTestFile(t, dir, "example", "#!/bin/sh\n# rebuilt dev binary\nexit 0\n")
+		if err := reg.RestartDevContext(t.Context(), devExt.Record.ID); err != nil {
+			t.Fatal(err)
+		}
+		after := reg.Snapshot(devExt.Record.ID).WebBundleOwnerSnapshot("assistant", "page", Unsigned())
+		if after == nil || !after.RequireApproval ||
+			after.BackendArtifactDigest == before.BackendArtifactDigest ||
+			after.SourceRevision == before.SourceRevision {
+			t.Fatalf("RestartDevContext after binary swap must rotate revision and set RequireApproval: before=%+v after=%+v", before, after)
+		}
+	})
+}
+
+func TestWebBundleBackendDigestRejectsEmptyAndNonExecutable(t *testing.T) {
+	reg, _, _ := newTestRegistry(t)
+	root := webPackageFixture(t, "1.0.0", "privileged", map[string]string{"index.html": "<main>Example</main>"}, "open")
+	installed, _ := installWebFixture(t, reg, root)
+	snap := reg.Snapshot(installed.Record.ID)
+	binPath := filepath.Join(snap.Dir, "example")
+	if !reg.WebBundleBackendMatches(snap, "page") {
+		t.Fatal("expected initial executable backend to match")
+	}
+
+	// Removing execute permission must fail closed on Unix.
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(binPath, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if reg.WebBundleBackendMatches(snap, "page") {
+			t.Fatal("non-executable backend binary must not match")
+		}
+		if err := reg.ReconcileWebBundleBackend(t.Context(), installed.Record.ID, "page"); err == nil {
+			t.Fatal("reconciling a non-executable backend binary must fail closed")
+		}
+		if err := os.Chmod(binPath, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Truncating backend binary to 0 bytes must fail closed.
+	if err := os.Truncate(binPath, 0); err != nil {
+		t.Fatal(err)
+	}
+	if reg.WebBundleBackendMatches(snap, "page") {
+		t.Fatal("0-byte backend binary must not match")
+	}
+	if err := reg.ReconcileWebBundleBackend(t.Context(), installed.Record.ID, "page"); err == nil {
+		t.Fatal("reconciling a 0-byte backend binary must fail closed")
 	}
 }

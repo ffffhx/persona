@@ -492,6 +492,7 @@ func (r *Registry) Load(ctx context.Context) error {
 	clear(r.dormant)
 	clear(r.refSchemes)
 	persisted := make(map[string]bool, len(rows))
+	var reconcileWrites []*Extension
 	for _, row := range rows {
 		persisted[row.ID] = true
 		persisted[row.StorageKey()] = true
@@ -512,16 +513,26 @@ func (r *Registry) Load(ctx context.Context) error {
 			r.loadBuiltinRow(cur, row)
 			mutation.finishLocked()
 		case row.Source == SourceInstalled && cur != nil && cur.Record.Source == SourceBuiltin && r.handoffs[row.ID]:
-			r.loadHandoff(ctx, cur, row)
+			if p, persist := r.loadHandoff(ctx, cur, row); persist {
+				reconcileWrites = append(reconcileWrites, p)
+			}
 		case row.Source == SourceInstalled && cur == nil:
 			mutation := r.settingsWriteLocked(row.ID)
-			r.extensions[row.ID] = r.loadInstalledRow(ctx, row)
+			p, persist := r.loadInstalledRow(ctx, row)
+			r.extensions[row.ID] = p
 			mutation.finishLocked()
+			if persist {
+				reconcileWrites = append(reconcileWrites, p)
+			}
 		case row.Source == SourceInstalled && r.yielding(cur):
 			mutation := r.settingsWriteLocked(row.ID)
 			r.yielded[row.ID] = cur
-			r.extensions[row.ID] = r.loadInstalledRow(ctx, row)
+			p, persist := r.loadInstalledRow(ctx, row)
+			r.extensions[row.ID] = p
 			mutation.finishLocked()
+			if persist {
+				reconcileWrites = append(reconcileWrites, p)
+			}
 		}
 	}
 	for id, p := range r.extensions {
@@ -532,6 +543,7 @@ func (r *Registry) Load(ctx context.Context) error {
 		}
 	}
 	r.mu.Unlock()
+	r.persistReconciledWebBundles(ctx, reconcileWrites)
 	err = r.prepareStandardBuiltins(ctx, rows)
 	r.refreshAllReferences(ctx)
 	return err
@@ -686,17 +698,46 @@ func (r *Registry) loadBuiltinSettings(p *Extension, row Record) {
 	p.Record.InstalledAt, p.Record.UpdatedAt = row.InstalledAt, row.UpdatedAt
 }
 
-func (r *Registry) loadInstalledRow(ctx context.Context, row Record) *Extension {
+func (r *Registry) loadInstalledRow(ctx context.Context, row Record) (*Extension, bool) {
 	p := r.fromRow(row)
+	var persist bool
 	if p.Problem == "" && len(p.Full.WebBundleItems()) > 0 {
 		sealed, err := verifyWebPackageFor(ctx, p.Full, p.Dir, r.platform, restorePackage)
 		if err != nil {
 			p.Warnings = append(p.Warnings, err.Error())
 		} else {
+			reconciled, _, changed := reconcileSealedWebBundles(p, sealed)
+			if changed {
+				p.Record = reconciled
+				persist = true
+			}
 			p.webBundles = sealed
 		}
 	}
-	return p
+	return p, persist
+}
+
+func (r *Registry) persistReconciledWebBundles(ctx context.Context, targets []*Extension) {
+	for _, p := range targets {
+		r.mu.Lock()
+		if r.extensions[p.Record.ID] != p {
+			r.mu.Unlock()
+			continue
+		}
+		writeRow := snapshotExtension(p).Record
+		writeRow.ExpectedUpdatedAt = p.Record.UpdatedAt
+		r.mu.Unlock()
+		revision, err := r.put(ctx, writeRow)
+		if err != nil {
+			r.logf("extensions: %s: persist reconciled web bundle lineage: %v", writeRow.ID, err)
+			continue
+		}
+		r.mu.Lock()
+		if r.extensions[p.Record.ID] == p {
+			p.Record.UpdatedAt = revision
+		}
+		r.mu.Unlock()
+	}
 }
 
 // fromRow is an installed plugin as its row says.
@@ -842,6 +883,9 @@ func snapshotExtension(p *Extension) *Extension {
 	}
 	out.Record.DisabledContributions = slices.Clone(p.Record.DisabledContributions)
 	out.Record.PackOff = slices.Clone(p.Record.PackOff)
+	if p.Record.WebBundleLineage.Pages != nil {
+		out.Record.WebBundleLineage.Pages = maps.Clone(p.Record.WebBundleLineage.Pages)
+	}
 	if p.Record.Remote != nil {
 		remote := *p.Record.Remote
 		out.Record.Remote = &remote
@@ -1167,10 +1211,10 @@ func (m *settingsMutation) changed(c Change) {
 }
 
 // loadHandoff restores the signed successor and keeps the compiled rollback target. The caller holds r.mu.
-func (r *Registry) loadHandoff(ctx context.Context, cur *Extension, row Record) {
+func (r *Registry) loadHandoff(ctx context.Context, cur *Extension, row Record) (*Extension, bool) {
 	// A pre-existing, unrelated install keeps its own slot. It has no
 	// authority to restore or expose a built-in under its identity.
-	next := r.loadInstalledRow(ctx, row)
+	next, persist := r.loadInstalledRow(ctx, row)
 	if _, module := r.moduleHolds[row.ID]; module && cur.Record.standardBuiltin && !row.BuiltinPredecessor {
 		var supersede bool
 		var err error
@@ -1184,25 +1228,25 @@ func (r *Registry) loadHandoff(ctx context.Context, cur *Extension, row Record) 
 				cur.Record.superseded = &row
 				r.loadBuiltinSettings(cur, row)
 				r.extensions[row.ID] = cur
-			} else {
-				delete(r.handoffs, row.ID)
-				r.extensions[row.ID] = next
+				return nil, false
 			}
-			return
+			delete(r.handoffs, row.ID)
+			r.extensions[row.ID] = next
+			return next, persist
 		}
 		// A refusal follows the normal identity conflict and recovery path.
 	}
 	r.yielded[row.ID] = cur
-	if !row.VerifiedBuiltinPredecessor() || r.keptOff[row.ID] != nil {
+	if !next.Record.VerifiedBuiltinPredecessor() || r.keptOff[row.ID] != nil {
 		next.Problem = ErrIdentity.Error()
 		next.problemErr = ErrIdentity
 		next.Record.Enabled = false
 		if r.Logf != nil {
 			// Stored provenance is diagnostic only. It cannot authorize a handoff.
 			source := "unofficial_or_unsigned"
-			if row.hasOfficialMarketKey() {
+			if next.Record.hasOfficialMarketKey() {
 				source = "official_market"
-				if !row.BuiltinPredecessor {
+				if !next.Record.BuiltinPredecessor {
 					source = "legacy_official_market"
 				}
 			}
@@ -1210,4 +1254,5 @@ func (r *Registry) loadHandoff(ctx context.Context, cur *Extension, row Record) 
 		}
 	}
 	r.extensions[row.ID] = next
+	return next, persist
 }

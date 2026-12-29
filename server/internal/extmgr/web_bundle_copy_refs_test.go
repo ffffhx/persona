@@ -3,7 +3,14 @@ package extmgr
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -120,4 +127,80 @@ func TestWebBundleCopyExpiryAndRevocation(t *testing.T) {
 			t.Fatal("late reply after revocation created a reference")
 		}
 	})
+}
+
+type noopHost struct{}
+
+func (noopHost) Call(context.Context, string, any, any) error { return nil }
+func (noopHost) Notify(string, any) error                     { return nil }
+
+func TestWebBundleOwnerSecondCheckFailureCancelsExtensionLeases(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script backend fixture")
+	}
+	dir := t.TempDir()
+	const entry = "<main>Example</main>"
+	write := func(rel, content string, mode os.FileMode) {
+		t.Helper()
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("web/privileged/page/index.html", entry, 0o600)
+	write("bin/backend", "#!/bin/sh\nexit 0\n", 0o700)
+	manifest := fmt.Sprintf(`{"manifest_version":1,"id":"fixture-second-check","name":"Fixture","version":"1.0.0",
+		"engines":{"plugin_protocol":1},"runtime":{"command":{%q:"bin/backend"}},"activation_events":["on_startup"],"clients":["web"],
+		"contributes":{"ui":[{"id":"page","title":"Page","placement":"extension_page","clients":["web"],
+		"web_bundle":{"tier":"privileged","entry":"index.html","allowed_actions":["solve"],"files":[
+		{"path":"index.html","sha256":"%x","bytes":%d}]}}]}}`,
+		runtime.GOOS+"-"+runtime.GOARCH, sha256.Sum256([]byte(entry)), len(entry))
+	write(extension.ManifestFile, manifest, 0o600)
+
+	reg := extension.NewRegistry(t.TempDir(), nil, nil, 0)
+	if _, err := reg.AddDevContext(t.Context(), dir, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	manager := &Manager{
+		opts:       Options{Hub: noopHost{}},
+		extensions: &extensions{reg: reg},
+	}
+	// Replace binary on disk once before webBundleOwner, and replace it again inside OnChange
+	// right after ReconcileWebBundleBackend finishes so the second on-disk verification check fails.
+	write("bin/backend", "#!/bin/sh\n# drift 1\nexit 0\n", 0o700)
+	reg.OnChange = func(c extension.Change) {
+		if c.ID == "fixture-second-check" {
+			write("bin/backend", "#!/bin/sh\n# drift 2 before second check\nexit 0\n", 0o700)
+		}
+	}
+
+	leaseCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	lease := &WebBundleLease{manager: manager, ctx: leaseCtx, cancel: cancel}
+	lease.use.Identity.ExtensionID = "fixture-second-check"
+	lease.use.GrantID = "grant-1"
+	manager.webBundleUses.active = map[*WebBundleLease]struct{}{lease: {}}
+	if manager.webBundleUses.storeCopy(lease, []byte(`{"value":"secret-code"}`)) == nil {
+		t.Fatal("failed to seed protected copy")
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/extensions/fixture-second-check/-/web-bundles/page", nil)
+	req.SetPathValue("id", "fixture-second-check")
+	req.SetPathValue("page", "page")
+	req.Header.Set(extwire.HeaderWebBundleOwnerProof, "proof")
+	w := httptest.NewRecorder()
+	manager.webBundleOwner(w, req)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), extwire.CodeWebBundleStale) {
+		t.Fatalf("second-check failure must return 409 web_bundle_stale: %d %s", w.Code, w.Body.String())
+	}
+	if leaseCtx.Err() == nil {
+		t.Fatal("second-check failure must cancel active extension leases via cancelExtension")
+	}
+	if len(manager.webBundleUses.active) != 0 || len(manager.webBundleUses.copies) != 0 {
+		t.Fatalf("second-check failure left active leases or copies: active=%d copies=%d",
+			len(manager.webBundleUses.active), len(manager.webBundleUses.copies))
+	}
 }
