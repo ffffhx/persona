@@ -9,10 +9,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
+	"github.com/nwverse/persona/server/internal/assistant/notifylog"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	w "github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
@@ -61,6 +63,12 @@ func newAlertWiring(t *testing.T, mode string, st *draftServiceMemStore) (*assis
 	t.Helper()
 	t.Setenv(inboxcontext.NeedsYouAlertEnv, mode)
 	t.Setenv(inboxcontext.NeedsYouAlertQuietEnv, "")
+	return startAlertWiring(t, st)
+}
+
+// startAlertWiring is the assistant of newAlertWiring, with the alert's mode as the environment has it.
+func startAlertWiring(t *testing.T, st *draftServiceMemStore) (*assistant.Service, *alertHub) {
+	t.Helper()
 	hub := &alertHub{draftServiceHub: draftServiceHub{hello: assistant.Hello{Owner: "owner", Locale: "en", Assistant: w.Placement{MachineID: "mac"}}}}
 	svc := assistant.New(assistant.Options{Hub: hub, Store: func() assistant.Store { return st }, Logf: func(string, ...any) {}})
 	stopAssistant(t, svc)
@@ -88,27 +96,62 @@ func collectAlertThings(t *testing.T, svc *assistant.Service, things ...connecto
 	assistant.WaitInbox(svc)
 }
 
+// readAlertItem is the stored item of thread as the store holds it now, without waiting.
+func readAlertItem(st *draftServiceMemStore, thread string) (found assistant.InboxItem, ok bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for _, raw := range st.inbox {
+		var it assistant.InboxItem
+		if json.Unmarshal(raw, &it) == nil && it.Connector != nil && it.Connector.Thread == thread {
+			found, ok = it, true
+		}
+	}
+	return found, ok
+}
+
 // storedAlertItem is the stored item of thread once settled says its alert decision is the one waited for. The pass
 // runs on its own goroutine after the inbox changed, so the store is read until it has saved.
 func storedAlertItem(t *testing.T, st *draftServiceMemStore, thread string, settled func(assistant.InboxItem) bool) assistant.InboxItem {
 	t.Helper()
 	var last assistant.InboxItem
 	found := false
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		st.mu.Lock()
-		for _, raw := range st.inbox {
-			var it assistant.InboxItem
-			if json.Unmarshal(raw, &it) == nil && it.Connector != nil && it.Connector.Thread == thread {
-				last, found = it, true
-			}
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if it, ok := readAlertItem(st, thread); ok {
+			last, found = it, true
 		}
-		st.mu.Unlock()
 		if found && settled(last) {
 			return last
 		}
+		select {
+		case <-tick.C:
+		case <-deadline.C:
+			t.Fatalf("thread %s: no stored item with the decision waited for (found %v): marker %+v, chain %+v", thread, found, last.NeedsYouAlert, last.Chain)
+			return last
+		}
 	}
-	t.Fatalf("thread %s: no stored item with the decision waited for (found %v): marker %+v, chain %+v", thread, found, last.NeedsYouAlert, last.Chain)
-	return last
+}
+
+// alertClockPast waits until the clock reads later than every one of times. An assistant started then counts what
+// arrived by those times as having waited since before its start, whatever the clock's resolution.
+func alertClockPast(t *testing.T, times ...time.Time) {
+	t.Helper()
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for _, at := range times {
+		for !time.Now().After(at) {
+			select {
+			case <-tick.C:
+			case <-deadline.C:
+				t.Fatalf("the clock did not pass %v within the wait", at)
+			}
+		}
+	}
 }
 
 // alertDecided says the item's messages up to of have a settled decision.
@@ -154,6 +197,25 @@ func alertRecords(t *testing.T, svc *assistant.Service) map[string]w.Notificatio
 	for _, rec := range list.Notifications {
 		if strings.HasPrefix(string(rec.ID), "inbox-needs-you-") {
 			out[string(rec.ID)] = rec
+		}
+	}
+	return out
+}
+
+// savedAlertRecords are the needs-you alert records the notifications log has saved in the store. It reads the
+// store's memory and no service, so it also works once the assistant has stopped.
+func savedAlertRecords(t *testing.T, st *draftServiceMemStore) []w.NotificationRecord {
+	t.Helper()
+	var saved struct {
+		Items []w.NotificationRecord `json:"items"`
+	}
+	if _, err := st.Setting(context.Background(), notifylog.LogSettingKey, &saved); err != nil {
+		t.Fatalf("the saved notifications log: %v", err)
+	}
+	var out []w.NotificationRecord
+	for _, rec := range saved.Items {
+		if strings.HasPrefix(string(rec.ID), "inbox-needs-you-") {
+			out = append(out, rec)
 		}
 	}
 	return out
@@ -206,6 +268,22 @@ func TestNeedsYouAlertRingsThroughTheAssistantsPushEntry(t *testing.T) {
 	recs := alertRecords(t, svc)
 	if len(recs) != 2 {
 		t.Fatalf("notification records %+v, want one for each push", recs)
+	}
+	saved := savedAlertRecords(t, st)
+	if len(saved) != 2 {
+		t.Fatalf("saved notification records %+v, want the two the list gives", saved)
+	}
+	savedItems := map[string]string{} // notification id → item id, as the store holds them
+	for _, rec := range saved {
+		if _, twice := savedItems[string(rec.ID)]; twice {
+			t.Errorf("the saved log holds notification %s twice: %+v", rec.ID, saved)
+		}
+		savedItems[string(rec.ID)] = string(rec.InboxItemID)
+	}
+	for id, item := range records {
+		if got, ok := savedItems[id]; !ok || got != item {
+			t.Errorf("saved record of %s names item %q (found %v), want item %s", id, got, ok, item)
+		}
 	}
 	for id, item := range records {
 		if rec, ok := recs[id]; !ok || string(rec.InboxItemID) != item || rec.Source != "inbox_needs_you" || rec.Held || rec.DeliveryFailed {
@@ -316,20 +394,57 @@ func TestNeedsYouAlertRecordModeAndTheConnectorsWordOnTheSender(t *testing.T) {
 	}
 }
 
-// Off (the default) decides nothing and writes nothing. A restart alerts nobody for what was already there: with
-// the alert switched on over the same store, the item that waited is written down as old, an item decided before
-// stays as it was, and only what comes in afterwards rings.
-func TestNeedsYouAlertOffByDefaultAndQuietAfterARestart(t *testing.T) {
+// Off (the default) decides nothing, writes nothing and asks for no push. The assistant runs in a synctest bubble
+// with a store of its own. synctest.Wait returns once every other goroutine in the bubble has exited or is blocked,
+// so a pass, had the round started one, has run by then. A timer may still fire after that, so what was stored and
+// pushed is read once more after the bubble has ended, when every goroutine in it has exited: nothing was written
+// late either: no marker, no chain entry, no saved notification record, no push. Outside the bubble only the
+// store's and the hub's own memory is read, under their locks.
+func TestNeedsYouAlertOffByDefault(t *testing.T) {
+	t.Setenv(inboxcontext.NeedsYouAlertEnv, "")
+	t.Setenv(inboxcontext.NeedsYouAlertQuietEnv, "")
 	st := newDraftServiceMemStore()
-	off, hub := newAlertWiring(t, "", st)
+	var hub *alertHub
+	undecided := func(t *testing.T, when string) { // t is the test that calls it: the bubble has its own
+		t.Helper()
+		waited, ok := readAlertItem(st, "waited")
+		if !ok {
+			t.Fatalf("%s: the item that came in is not stored", when)
+		}
+		if waited.NeedsYouAlert != nil || len(alertChainEntries(waited)) != 0 || len(hub.alerts()) != 0 {
+			t.Fatalf("%s: off decided %+v, wrote %+v, pushed %+v", when, waited.NeedsYouAlert, alertChainEntries(waited), hub.alerts())
+		}
+		if recs := savedAlertRecords(t, st); len(recs) != 0 {
+			t.Fatalf("%s: off saved notification records %+v", when, recs)
+		}
+	}
+	synctest.Test(t, func(t *testing.T) {
+		var off *assistant.Service
+		off, hub = startAlertWiring(t, st)
+		collectAlertThings(t, off, alertThing("waited", assistant.KindDM, "100", nil))
+		synctest.Wait()
+		undecided(t, "once the round's goroutines have run")
+		if recs := alertRecords(t, off); len(recs) != 0 {
+			t.Fatalf("off wrote notification records %+v", recs)
+		}
+	})
+	undecided(t, "after every goroutine of the assistant has exited")
+}
+
+// A restart alerts nobody for what was already there: with the alert switched on over the same store, the item that
+// came in while it was off is written down as old, an item decided before stays as it was, and only what comes in
+// afterwards rings.
+func TestNeedsYouAlertQuietAfterARestart(t *testing.T) {
+	st := newDraftServiceMemStore()
+	off, _ := newAlertWiring(t, "", st)
 	collectAlertThings(t, off, alertThing("waited", assistant.KindDM, "100", nil))
 	waited := storedAlertItem(t, st, "waited", func(assistant.InboxItem) bool { return true })
-	time.Sleep(200 * time.Millisecond) // a pass, if one had started, would have saved by now
-	waited = storedAlertItem(t, st, "waited", func(assistant.InboxItem) bool { return true })
-	if waited.NeedsYouAlert != nil || len(alertChainEntries(waited)) != 0 || len(hub.alerts()) != 0 {
-		t.Fatalf("off decided %+v, wrote %+v, pushed %+v", waited.NeedsYouAlert, alertChainEntries(waited), hub.alerts())
+	if waited.NeedsYouAlert != nil || len(alertChainEntries(waited)) != 0 {
+		t.Fatalf("off decided %+v, wrote %+v", waited.NeedsYouAlert, alertChainEntries(waited))
 	}
 
+	// Each process below starts after what came in before it: once the clock reads later than those arrivals.
+	alertClockPast(t, waited.ArrivedAt, waited.UpdatedAt)
 	recorded, _ := newAlertWiring(t, "record", st)
 	collectAlertThings(t, recorded, alertThing("decided", assistant.KindDM, "100", nil))
 	decided := storedAlertItem(t, st, "decided", alertDecided("100"))
@@ -337,7 +452,7 @@ func TestNeedsYouAlertOffByDefaultAndQuietAfterARestart(t *testing.T) {
 		t.Fatalf("decided: %+v, want recorded before the restart", mark)
 	}
 
-	time.Sleep(20 * time.Millisecond) // the next process starts after everything above came in
+	alertClockPast(t, waited.ArrivedAt, waited.UpdatedAt, decided.ArrivedAt, decided.UpdatedAt)
 	on, hub := newAlertWiring(t, "on", st)
 	collectAlertThings(t, on, alertThing("new", assistant.KindDM, "100", nil))
 	if mark := storedAlertItem(t, st, "new", alertDecided("100")).NeedsYouAlert; mark.Outcome != inboxcontext.NeedsYouAlertSent || mark.Reason != inboxcontext.NeedsYouAlertDM {
