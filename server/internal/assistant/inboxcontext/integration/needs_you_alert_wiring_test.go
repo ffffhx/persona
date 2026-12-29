@@ -186,6 +186,36 @@ func alertGet(t *testing.T, svc *assistant.Service, path string) []byte {
 	return rec.Body.Bytes()
 }
 
+// alertListedItems are the items an inbox list carries, by id, each as the keys the list wrote for it.
+func alertListedItems(t *testing.T, list string) map[string]map[string]json.RawMessage {
+	t.Helper()
+	var got struct {
+		Items []map[string]json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(list), &got); err != nil {
+		t.Fatalf("the inbox list %s: %v", list, err)
+	}
+	items := map[string]map[string]json.RawMessage{}
+	for _, it := range got.Items {
+		var id string
+		if err := json.Unmarshal(it["id"], &id); err != nil || id == "" {
+			t.Fatalf("a listed item without an id (%v): %s", err, list)
+		}
+		items[id] = it
+	}
+	return items
+}
+
+// alertListedIDs are the ids of the items an inbox list carries.
+func alertListedIDs(t *testing.T, list string) map[string]bool {
+	t.Helper()
+	ids := map[string]bool{}
+	for id := range alertListedItems(t, list) {
+		ids[id] = true
+	}
+	return ids
+}
+
 // alertRecords are the notifications log's records of needs-you alerts, by notification id, as its list gives them.
 func alertRecords(t *testing.T, svc *assistant.Service) map[string]w.NotificationRecord {
 	t.Helper()
@@ -286,13 +316,31 @@ func TestNeedsYouAlertRingsThroughTheAssistantsPushEntry(t *testing.T) {
 		}
 	}
 	for id, item := range records {
-		if rec, ok := recs[id]; !ok || string(rec.InboxItemID) != item || rec.Source != "inbox_needs_you" || rec.Held || rec.DeliveryFailed {
-			t.Errorf("record of %s: %+v, want one that names item %s", id, rec, item)
+		// Outside quiet hours the inbox names P0, and the record is written with the level the inbox named.
+		if rec, ok := recs[id]; !ok || string(rec.InboxItemID) != item || rec.Source != "inbox_needs_you" || rec.Held || rec.DeliveryFailed ||
+			rec.PushLevel != w.LevelP0 {
+			t.Errorf("record of %s: %+v, want one at P0 that names item %s", id, rec, item)
 		}
 	}
-	if list := string(alertGet(t, svc, "/api/v1/inbox")); !strings.Contains(list, "Example chat") ||
-		strings.Contains(list, "needs_you_alert") || strings.Contains(list, "sender_external") {
-		t.Errorf("the list carries the alert's bookkeeping, or no item at all: %s", list)
+	// These items are a connector's: the list of all sources carries them (inbox_api.go, sources=all) and the
+	// default list goes on leaving them out. Neither carries the alert's bookkeeping.
+	all, byDefault := string(alertGet(t, svc, "/api/v1/inbox?sources=all")), string(alertGet(t, svc, "/api/v1/inbox"))
+	listed := alertListedIDs(t, all)
+	for _, item := range records {
+		if !listed[item] {
+			t.Errorf("the list of all sources lacks the alerted item %s: %s", item, all)
+		}
+	}
+	if !strings.Contains(all, "Example chat") {
+		t.Errorf("the list of all sources does not name the chat: %s", all)
+	}
+	if shown := alertListedIDs(t, byDefault); len(shown) != 0 {
+		t.Errorf("the default list shows a connector's items: %s", byDefault)
+	}
+	for name, list := range map[string]string{"of all sources": all, "by default": byDefault} {
+		if strings.Contains(list, "needs_you_alert") || strings.Contains(list, "sender_external") {
+			t.Errorf("the list %s carries the alert's bookkeeping: %s", name, list)
+		}
 	}
 
 	// A further message inside the quiet time pushes nothing; the chain says the item alerted moments ago.
@@ -356,6 +404,7 @@ func TestNeedsYouAlertRecordModeAndTheConnectorsWordOnTheSender(t *testing.T) {
 		alertThing("unknown", assistant.KindDM, "100", nil),
 		alertThing("mention", assistant.KindMention, "100", func(thing *connector.InboxThing) { thing.SenderExternal = &outside }),
 	)
+	withWord := map[string]string{} // thread → id of an item stored with the connector's word on its sender and a marker
 	for thread, want := range map[string]struct {
 		outcome, reason string
 		external        *bool
@@ -375,8 +424,30 @@ func TestNeedsYouAlertRecordModeAndTheConnectorsWordOnTheSender(t *testing.T) {
 		if entries := alertChainEntries(it); len(entries) != 1 || entries[0].Text == "" || entries[0].Detail == "" || entries[0].Via != assistant.ViaAssistant {
 			t.Errorf("%s: chain entries %+v, want one with text and reason", thread, entries)
 		}
+		if it.SenderExternal != nil && it.NeedsYouAlert != nil {
+			withWord[thread] = it.ID
+		}
 	}
 
+	// The list of all sources carries these items without the alert's bookkeeping, and here the check has something
+	// to catch: the store holds a marker and the connector's word on the sender for each of them (read above), so a
+	// list that forgot to leave either out would show its key. Leaving out what is empty would not hide it.
+	if len(withWord) != 3 {
+		t.Fatalf("items stored with the connector's word and a marker: %v, want the three the connector spoke of", withWord)
+	}
+	listed := alertListedItems(t, string(alertGet(t, svc, "/api/v1/inbox?sources=all")))
+	for thread, id := range withWord {
+		keys, ok := listed[id]
+		if !ok {
+			t.Errorf("%s: the list of all sources lacks item %s", thread, id)
+			continue
+		}
+		for _, key := range []string{"sender_external", "needs_you_alert"} {
+			if _, has := keys[key]; has {
+				t.Errorf("%s: the listed item %s carries %q: %s", thread, id, key, keys[key])
+			}
+		}
+	}
 	// The outside contact's chat moves on with a message the connector says nothing of.
 	collectAlertThings(t, svc, alertThing("outside", assistant.KindDM, "101", nil))
 	next := storedAlertItem(t, st, "outside", alertDecided("101"))
@@ -519,9 +590,17 @@ func TestNeedsYouAlertNamesNoP0InsideQuietHours(t *testing.T) {
 	if len(pushes) != 1 || pushes[0].Level == w.LevelP0 {
 		t.Fatalf("pushes %+v, want one that is not P0 inside quiet hours (%s UTC)", pushes, window)
 	}
+	// Two levels, told apart. The inbox names none inside quiet hours. The push entry takes the notification by
+	// value and its quiet-hours rule holds a push that is not P0 to P2 (one with no level counts as P1), so P2 is what
+	// the hub is asked for.
+	if pushes[0].Level != w.LevelP2 {
+		t.Fatalf("the hub was asked for level %q, want %q: the quiet-hours rule's cap on a push the inbox gave no level", pushes[0].Level, w.LevelP2)
+	}
+	// The record is written from what the inbox named, so it has no level: the push entry's cap does not come back
+	// to the caller. The notifications log fills a level in later only from a delivery receipt, and none came here.
 	rec, ok := alertRecords(t, svc)[pushes[0].ID]
-	if !ok || rec.PushLevel == w.LevelP0 || rec.PushLevel != pushes[0].Level || string(rec.InboxItemID) != it.ID {
-		t.Fatalf("notification record %+v (found %v), want the push's level %q and item %s", rec, ok, pushes[0].Level, it.ID)
+	if !ok || rec.PushLevel != "" || string(rec.InboxItemID) != it.ID || rec.Source != "inbox_needs_you" || rec.Held || rec.DeliveryFailed {
+		t.Fatalf("notification record %+v (found %v), want one with no level named, for item %s, neither held nor failed", rec, ok, it.ID)
 	}
 }
 
