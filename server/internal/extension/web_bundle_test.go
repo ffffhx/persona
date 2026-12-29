@@ -1430,6 +1430,63 @@ func TestNonInstallWebBundleBackendDriftAcrossLoadReenableAndDevRestart(t *testi
 		}
 	})
 
+	t.Run("legacy rows with empty BackendArtifactDigest and empty PackageDigest fail closed", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			signed bool
+		}{
+			{"signed", true},
+			{"unsigned", false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				reg, store, before := makeSignedPackage(t)
+				beforePage := before.WebBundleOwnerSnapshot("assistant", "page", OfficialSigned())
+				beforeHelp := before.WebBundleOwnerSnapshot("assistant", "help", OfficialSigned())
+				legacy := before.Record
+				legacy.PackageDigest = ""
+				if !tc.signed {
+					legacy.MarketKey = ""
+					legacy.Origin = ""
+				}
+				pageLineage := legacy.WebBundleLineage.Pages["page"]
+				pageLineage.BackendArtifactDigest = ""
+				legacy.WebBundleLineage.Pages = maps.Clone(legacy.WebBundleLineage.Pages)
+				legacy.WebBundleLineage.Pages["page"] = pageLineage
+				if err := store.PutExtension(t.Context(), legacy); err != nil {
+					t.Fatal(err)
+				}
+
+				reloaded := NewRegistry(reg.dir, store, reg.seal, reg.build)
+				if err := reloaded.Load(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				after := reloaded.Snapshot(before.Record.ID)
+				afterPage := after.WebBundleOwnerSnapshot("assistant", "page", Unsigned())
+				if after.Record.MarketKey != "" || after.Record.PackageDigest != "" ||
+					afterPage == nil || !afterPage.RequireApproval ||
+					afterPage.SourceRevision == beforePage.SourceRevision ||
+					after.Record.WebBundleLineage.Pages["page"].BackendArtifactDigest != beforePage.BackendArtifactDigest {
+					t.Fatalf("legacy row without any digest must fail closed: record=%+v page=%+v", after.Record, afterPage)
+				}
+				afterHelp := after.WebBundleOwnerSnapshot("assistant", "help", Unsigned())
+				if tc.signed && (afterHelp == nil || !afterHelp.RequireApproval || afterHelp.SourceRevision == beforeHelp.SourceRevision) {
+					t.Fatalf("signed legacy fail-closed must also require approval on sibling pages: %+v", afterHelp)
+				}
+
+				// Once reconciled and persisted, a subsequent reload keeps the persisted digest and revision stable.
+				second := NewRegistry(reg.dir, store, reg.seal, reg.build)
+				if err := second.Load(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				secondPage := second.Snapshot(before.Record.ID).WebBundleOwnerSnapshot("assistant", "page", Unsigned())
+				if secondPage == nil || !secondPage.RequireApproval ||
+					secondPage.SourceRevision != afterPage.SourceRevision || secondPage.Digest != afterPage.Digest {
+					t.Fatalf("second reload after legacy fail-closed did not stay stable: %+v", secondPage)
+				}
+			})
+		}
+	})
+
 	t.Run("disable then binary swap then re-enable downgrades and requires approval", func(t *testing.T) {
 		reg, _, before := makeSignedPackage(t)
 		beforePage := before.WebBundleOwnerSnapshot("assistant", "page", OfficialSigned())
