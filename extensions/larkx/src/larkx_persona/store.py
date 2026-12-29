@@ -310,6 +310,27 @@ class Store:
             chat, topic, asker or "", asker or "",
             first["at"], first["at"], first["seq"], second["at"], second["at"], second["seq"]) is not None
 
+    def open_mentions_before(self, chat, topic, question, since):
+        """The incoming messages that mention the user, written under root topic ("" for the main timeline) since the
+        given time and before message question, that the user wrote nothing after in that same place; oldest first.
+        An answer written elsewhere is not looked at here."""
+        rows = self._all(
+            "SELECT * FROM messages AS m WHERE m.history_only = 0 AND m.chat = ? AND m.mine = 0 AND m.at_me = 1"
+            " AND m.type != 'SYSTEM' AND (CASE WHEN m.root IN ('', '0') THEN '' ELSE m.root END) = ? AND m.at >= ?"
+            " AND (m.at < ? OR (m.at = ? AND m.seq < ?))"
+            " AND NOT EXISTS (SELECT 1 FROM messages AS o WHERE o.chat = m.chat AND o.mine = 1 AND o.type != 'SYSTEM'"
+            " AND (CASE WHEN o.root IN ('', '0') THEN '' ELSE o.root END) = ?"
+            " AND (o.at > m.at OR (o.at = m.at AND o.seq > m.seq))) ORDER BY m.at, m.seq",
+            chat, topic, float(since), question["at"], question["at"], question["seq"], topic)
+        return [_message(r) for r in rows]
+
+    def first_reply_naming(self, chat, message):
+        """The user's first message after message that names it as both its parent and the root of its topic."""
+        return _message(self._one(
+            "SELECT * FROM messages WHERE chat = ? AND mine = 1 AND type != 'SYSTEM' AND root = ? AND parent = ?"
+            " AND (at > ? OR (at = ? AND seq > ?)) ORDER BY at, seq LIMIT 1",
+            chat, message["id"], message["id"], message["at"], message["at"], message["seq"]))
+
     def topic_after(self, chat, topic, after, limit):
         """Up to limit messages written under root topic ("" for the main timeline) after message after, oldest first."""
         rows = self._all(

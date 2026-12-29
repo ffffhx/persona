@@ -2709,8 +2709,11 @@ class Connector:
         done=replied, so the original topic's thing is replaced by this one. Reported only while the question is still
         the newest incoming message of its original topic, only for a reply that names the question itself (both its
         parent and the root of its topic: one that quotes another message there, or names none, answers something
-        else or nothing that can be told), and only when nobody but the asker wrote in the new topic before the
-        reply; where incoming messages are filed does not change."""
+        else or nothing that can be told), only when nobody but the asker wrote in the new topic before the reply,
+        and only when no earlier message of the original topic that mentions the user is left without an answer (one
+        the user wrote nothing after in that place and did not answer under itself): the thing settles the whole
+        thread, so one answered question must not close another. Otherwise the thread stays as it is. Where incoming
+        messages are filed does not change."""
         out = {}
         is_bot = bool(chat.get("bot") or chat.get("kind") == "bot")
         for reply in self.store.own_messages(chat["id"], since):
@@ -2730,6 +2733,9 @@ class Connector:
             newest = self.store.original_topic_newest_incoming(chat["id"], original)
             if newest is None or newest["id"] != question["id"]:
                 continue
+            if any(not self._answered_under_itself(chat["id"], m)
+                   for m in self.store.open_mentions_before(chat["id"], original, question, since)):
+                continue  # an earlier mention there has no answer of its own: settling the thread would hide it
             mine = [reply]
             for m in self.store.topic_after(chat["id"], topic, reply, CONTEXT_LINES):
                 if not m["mine"] or _clean_ref(m.get("parent")) != topic:
@@ -2746,6 +2752,14 @@ class Connector:
                     "position": str(last["position"] if last["position"] > 0 else last["id"])},
             }, "fyi")
         return out
+
+    def _answered_under_itself(self, chat_id, mention):
+        """Whether the user answered mention in the topic under it: a reply that names mention as both its parent and
+        the root of its topic, with nobody but the asker writing there in between (the same evidence a reported
+        cross-topic reply needs)."""
+        reply = self.store.first_reply_naming(chat_id, mention)
+        return reply is not None and not self.store.incoming_between(
+            chat_id, mention["id"], mention, reply, mention["sender"])
 
     def _attach_reactions(self, asking, now):
         """Hands the user's own reaction on a conversation's unanswered messages to the hub as evidence (owner_response):
