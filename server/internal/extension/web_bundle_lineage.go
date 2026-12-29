@@ -117,8 +117,10 @@ func cloneWebBundleLineage(prior *Extension) webBundleLineage {
 // revisions, records the new backend artifact digest, and sets RequireApproval
 // so the Hub pauses prior consent and demands explicit owner re-approval.
 // For clean legacy rows that predate persisted backend digests, it verifies
-// PackageDigest when present and backfills BackendArtifactDigest without
-// rotating revisions or requiring re-approval.
+// PackageDigest and backfills BackendArtifactDigest without rotating revisions
+// or requiring re-approval; if neither BackendArtifactDigest nor PackageDigest
+// is present, it fails closed (downgrading any signed provenance and requiring
+// explicit owner re-approval).
 func reconcileSealedWebBundles(prior *Extension, sealed webBundleSnapshots) (row Record, drifted, changed bool) {
 	row = prior.Record
 	if len(sealed) == 0 {
@@ -142,7 +144,11 @@ func reconcileSealedWebBundles(prior *Extension, sealed webBundleSnapshots) (row
 				}
 				continue
 			}
-			if before == nil && row.Source == SourceInstalled && row.PackageDigest != "" && prior.Dir != "" {
+			if before == nil && row.Source == SourceInstalled {
+				if row.PackageDigest == "" || prior.Dir == "" {
+					driftedPages[id] = true
+					continue
+				}
 				if !legacyFPChecked {
 					fp, err := packageFingerprint(prior.Dir, sealed)
 					legacyFPDrifted = err != nil || fp != row.PackageDigest
