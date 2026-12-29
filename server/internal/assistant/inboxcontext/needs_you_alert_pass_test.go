@@ -83,7 +83,7 @@ func (b *alertBook) host() NeedsYouAlertHost[*alertItem] {
 		Muted: func(it *alertItem) bool { under("Muted", true); return it.muted },
 		OwnerActed: func(it *alertItem, since time.Time) bool {
 			under("OwnerActed", true)
-			return ChainStepSince(it.chain, since, func(e alertEntry) ChainStep { return ChainStep{Kind: e.kind, At: e.at} },
+			return ChainStepSince(it.chain, since, func(e alertEntry) ChainStep { return ChainStep{kind: e.kind, at: e.at} },
 				"sent", "self_replied", "confirmed", "rejected", "instructed", "done", "reopened")
 		},
 		Hidden: func(time.Time) map[string]bool { under("Hidden", true); return b.hidden },
@@ -610,8 +610,8 @@ func TestNeedsYouAlertPassCooldown(t *testing.T) {
 func TestChainStepSince(t *testing.T) {
 	t0 := time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC)
 	stepOf := func(s ChainStep) ChainStep { return s }
-	chain := []ChainStep{{Kind: "sent", At: t0}, {Kind: "received", At: t0.Add(time.Minute)}, {Kind: "alert", At: t0.Add(2 * time.Minute)},
-		{Kind: "done", At: t0.Add(3 * time.Minute)}, {Kind: "received", At: t0.Add(4 * time.Minute)}}
+	chain := []ChainStep{{kind: "sent", at: t0}, {kind: "received", at: t0.Add(time.Minute)}, {kind: "alert", at: t0.Add(2 * time.Minute)},
+		{kind: "done", at: t0.Add(3 * time.Minute)}, {kind: "received", at: t0.Add(4 * time.Minute)}}
 	for name, c := range map[string]struct {
 		since time.Time
 		kinds []string

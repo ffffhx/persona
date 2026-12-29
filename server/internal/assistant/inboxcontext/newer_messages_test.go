@@ -78,19 +78,19 @@ func TestNewerMessages(t *testing.T) {
 	}{
 		"nothing": {nil, nil, ""},
 		"two messages of one batch, the second with its own time and sender": {
-			[]ChainStep{{Sender: "Ann", At: t0, Count: 2, Messages: []assistantwire.InboxChainMessage{{Text: "Can it be Wednesday?"}, {Sender: "Bo", Text: "Noon at the latest.", At: &own}}}},
+			[]ChainStep{{sender: "Ann", at: t0, count: 2, messages: []assistantwire.InboxChainMessage{{Text: "Can it be Wednesday?"}, {Sender: "Bo", Text: "Noon at the latest.", At: &own}}}},
 			[]string{"Ann|Can it be Wednesday?|<nil>|0s", "Bo|Noon at the latest.|<nil>|1m30s"}, "Bo: Noon at the latest.",
 		},
 		"a batch the chain keeps no message of is one row with its count, and nothing is quoted": {
-			[]ChainStep{{Sender: "Ann", At: t0, Messages: []assistantwire.InboxChainMessage{{Text: "First."}}}, {Sender: "Ann", At: t0.Add(time.Minute), Count: 3}},
+			[]ChainStep{{sender: "Ann", at: t0, messages: []assistantwire.InboxChainMessage{{Text: "First."}}}, {sender: "Ann", at: t0.Add(time.Minute), count: 3}},
 			[]string{"Ann|First.|<nil>|0s", "Ann|<nil>|3|1m0s"}, "",
 		},
-		"a countless batch counts as one": {[]ChainStep{{At: t0}}, []string{"|<nil>|1|0s"}, ""},
+		"a countless batch counts as one": {[]ChainStep{{at: t0}}, []string{"|<nil>|1|0s"}, ""},
 		"a message without a sender is quoted bare": {
-			[]ChainStep{{At: t0, Messages: []assistantwire.InboxChainMessage{{Text: "Hello?"}}}}, []string{"|Hello?|<nil>|0s"}, "Hello?",
+			[]ChainStep{{at: t0, messages: []assistantwire.InboxChainMessage{{Text: "Hello?"}}}}, []string{"|Hello?|<nil>|0s"}, "Hello?",
 		},
 		"a newest message without words is not quoted": {
-			[]ChainStep{{Sender: "Ann", At: t0, Messages: []assistantwire.InboxChainMessage{{Text: "First."}, {Text: ""}}}}, []string{"Ann|First.|<nil>|0s", "Ann||<nil>|0s"}, "",
+			[]ChainStep{{sender: "Ann", at: t0, messages: []assistantwire.InboxChainMessage{{Text: "First."}, {Text: ""}}}}, []string{"Ann|First.|<nil>|0s", "Ann||<nil>|0s"}, "",
 		},
 	} {
 		newer, latest := NewerMessages(c.batches)
@@ -103,7 +103,7 @@ func TestNewerMessages(t *testing.T) {
 	for i := range NewerMessagesMax + 3 {
 		many = append(many, assistantwire.InboxChainMessage{Text: fmt.Sprint("m", i)})
 	}
-	newer, latest := NewerMessages([]ChainStep{{Sender: "Ann", At: t0, Messages: many}})
+	newer, latest := NewerMessages([]ChainStep{{sender: "Ann", at: t0, messages: many}})
 	if len(newer) != NewerMessagesMax {
 		t.Fatalf("more than the cap: %d rows, want the newest %d", len(newer), NewerMessagesMax)
 	}
@@ -119,7 +119,7 @@ func TestNameNewerMessages(t *testing.T) {
 	draft := t0.Add(5 * time.Minute)
 	stepOf := func(s ChainStep) ChainStep { return s }
 	plain := func() map[string]any { return map[string]any{"code": "reply_target_changed", "error": "plain"} }
-	base := []ChainStep{{Kind: "received", At: t0, Sender: "Ann", Messages: []assistantwire.InboxChainMessage{{Text: "Estimate?"}}}, {Kind: "handling", At: draft}}
+	base := []ChainStep{{kind: "received", at: t0, sender: "Ann", messages: []assistantwire.InboxChainMessage{{Text: "Estimate?"}}}, {kind: "handling", at: draft}}
 
 	body := plain()
 	NameNewerMessages(i18n.En, body, base, draft, stepOf, "received", "handling")
@@ -128,8 +128,8 @@ func TestNameNewerMessages(t *testing.T) {
 	}
 
 	body = plain()
-	NameNewerMessages(i18n.En, body, append(slices.Clone(base[:1]), ChainStep{Kind: "received", At: draft.Add(time.Minute), Sender: "Ann",
-		Messages: []assistantwire.InboxChainMessage{{Text: "Later."}}}), draft, stepOf, "received", "handling")
+	NameNewerMessages(i18n.En, body, append(slices.Clone(base[:1]), ChainStep{kind: "received", at: draft.Add(time.Minute), sender: "Ann",
+		messages: []assistantwire.InboxChainMessage{{Text: "Later."}}}), draft, stepOf, "received", "handling")
 	if _, named := body["newer_messages"]; named || body["error"] != "plain" {
 		t.Errorf("the draft's entry is gone, so the chain cannot tell: %v", body)
 	}
@@ -139,8 +139,8 @@ func TestNameNewerMessages(t *testing.T) {
 	const first = "Can it be Wednesday instead?"
 	for _, latest := range []string{"Wednesday noon at the latest.", "Wednesday noon, at the latest: OK?"} {
 		body = plain()
-		NameNewerMessages(i18n.En, body, append(slices.Clone(base), ChainStep{Kind: "alert", At: draft}, ChainStep{Kind: "received", At: draft.Add(time.Minute),
-			Sender: "Ann", Count: 2, Messages: []assistantwire.InboxChainMessage{{Text: first}, {Text: latest}}}), draft, stepOf, "received", "handling")
+		NameNewerMessages(i18n.En, body, append(slices.Clone(base), ChainStep{kind: "alert", at: draft}, ChainStep{kind: "received", at: draft.Add(time.Minute),
+			sender: "Ann", count: 2, messages: []assistantwire.InboxChainMessage{{Text: first}, {Text: latest}}}), draft, stepOf, "received", "handling")
 		newer, _ := body["newer_messages"].([]map[string]any)
 		if len(newer) != 2 {
 			t.Fatalf("two messages since the draft, the latest %q: %v", latest, body)
@@ -154,8 +154,27 @@ func TestNameNewerMessages(t *testing.T) {
 	}
 
 	body = plain()
-	NameNewerMessages(i18n.En, body, append(slices.Clone(base), ChainStep{Kind: "received", At: draft.Add(time.Minute), Sender: "Ann", Count: 2}), draft, stepOf, "received", "handling")
+	NameNewerMessages(i18n.En, body, append(slices.Clone(base), ChainStep{kind: "received", at: draft.Add(time.Minute), sender: "Ann", count: 2}), draft, stepOf, "received", "handling")
 	if newer, _ := body["newer_messages"].([]map[string]any); len(newer) != 1 || newer[0]["count"] != 2 || body["error"] != "plain" {
 		t.Errorf("a batch with no kept message is listed and nothing is quoted: %v", body)
+	}
+}
+
+// ChainStepOf and Batch put each value in its own field: the kind and the time where every entry has them, the
+// sender, the count and the messages where a received batch has them. The kind and the sender are different words
+// here, so one that landed in the other's field shows.
+func TestChainStepOfPutsEachValueInItsField(t *testing.T) {
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	kept := []assistantwire.InboxChainMessage{{Sender: "Bo", Text: "First."}, {Text: "Second."}}
+	bare := ChainStepOf("received", at)
+	if bare.kind != "received" || !bare.at.Equal(at) || bare.sender != "" || bare.count != 0 || bare.messages != nil {
+		t.Errorf("ChainStepOf = %+v, want the kind and the time and nothing else", bare)
+	}
+	full := bare.Batch("Ann", 3, kept)
+	if full.kind != "received" || !full.at.Equal(at) || full.sender != "Ann" || full.count != 3 || !slices.Equal(full.messages, kept) {
+		t.Errorf("Batch = %+v, want received at %v from Ann, 3, with the two messages", full, at)
+	}
+	if bare.sender != "" || bare.count != 0 || bare.messages != nil {
+		t.Errorf("Batch changed the step it was called on: %+v", bare)
 	}
 }

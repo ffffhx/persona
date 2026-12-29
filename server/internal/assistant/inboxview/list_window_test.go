@@ -20,9 +20,29 @@ func windowRow(r ListRow) ListRow { return r }
 func windowItems(rows ...ListRow) map[string]ListRow {
 	items := map[string]ListRow{}
 	for _, r := range rows {
-		items[r.ID] = r
+		items[r.id] = r
 	}
 	return items
+}
+
+// RowOf and its two steps put each value in its own field: the id and the done time as given, and each yes or no
+// in the field its step names, whichever step comes first. A row not told either is neither.
+func TestRowOfPutsEachValueInItsField(t *testing.T) {
+	at := windowAt(7)
+	if got, want := RowOf("a", at), (ListRow{id: "a", doneAt: at}); got != want {
+		t.Errorf("RowOf = %+v, want %+v", got, want)
+	}
+	for name, c := range map[string]struct{ got, want ListRow }{
+		"a member, not a connector's": {RowOf("a", at).InMergedRow(true).FromConnector(false), ListRow{id: "a", doneAt: at, merged: true}},
+		"a connector's, not a member": {RowOf("a", at).InMergedRow(false).FromConnector(true), ListRow{id: "a", doneAt: at, connector: true}},
+		"the connector step first":    {RowOf("a", at).FromConnector(true).InMergedRow(false), ListRow{id: "a", doneAt: at, connector: true}},
+		"both":                        {RowOf("b", nil).FromConnector(true).InMergedRow(true), ListRow{id: "b", merged: true, connector: true}},
+		"a step taken back":           {RowOf("a", at).InMergedRow(true).InMergedRow(false), ListRow{id: "a", doneAt: at}},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s: %+v, want %+v", name, c.got, c.want)
+		}
+	}
 }
 
 // A list shows an open item, and a done one from cutoff on that the cut does not leave out. A member of a merged row
@@ -36,24 +56,24 @@ func TestListRowShows(t *testing.T) {
 		all  bool
 		want bool
 	}{
-		"open":                                   {ListRow{ID: "a"}, DoneCut{}, false, true},
-		"open, with a cut":                       {ListRow{ID: "a"}, cut, false, true},
-		"open, merged into another":              {ListRow{ID: "a", Merged: true}, DoneCut{}, true, false},
-		"done, merged into another":              {ListRow{ID: "a", DoneAt: windowAt(20), Merged: true}, DoneCut{}, true, false},
-		"a connector's, not a list of all":       {ListRow{ID: "a", Connector: true}, DoneCut{}, false, false},
-		"a connector's, a list of all":           {ListRow{ID: "a", Connector: true}, DoneCut{}, true, true},
-		"a connector's done one, not all":        {ListRow{ID: "a", DoneAt: windowAt(20), Connector: true}, DoneCut{}, false, false},
-		"a connector's done one, all":            {ListRow{ID: "a", DoneAt: windowAt(20), Connector: true}, DoneCut{}, true, true},
-		"done before the cutoff":                 {ListRow{ID: "a", DoneAt: windowAt(-1)}, DoneCut{}, false, false},
-		"done a nanosecond before the cutoff":    {ListRow{ID: "a", DoneAt: ptrTime(cutoff.Add(-time.Nanosecond))}, DoneCut{}, false, false},
-		"done at the cutoff":                     {ListRow{ID: "a", DoneAt: windowAt(0)}, DoneCut{}, false, true},
-		"done after the cutoff, no cut":          {ListRow{ID: "a", DoneAt: windowAt(1)}, DoneCut{}, false, true},
-		"newer than the cut":                     {ListRow{ID: "a", DoneAt: windowAt(11)}, cut, false, true},
-		"the cut itself":                         {ListRow{ID: "m", DoneAt: windowAt(10)}, cut, false, true},
-		"the cut's moment, a later id":           {ListRow{ID: "n", DoneAt: windowAt(10)}, cut, false, true},
-		"the cut's moment, an earlier id":        {ListRow{ID: "l", DoneAt: windowAt(10)}, cut, false, false},
-		"older than the cut":                     {ListRow{ID: "z", DoneAt: windowAt(9)}, cut, false, false},
-		"older than the cut and the cutoff both": {ListRow{ID: "z", DoneAt: windowAt(-5)}, cut, true, false},
+		"open":                                   {ListRow{id: "a"}, DoneCut{}, false, true},
+		"open, with a cut":                       {ListRow{id: "a"}, cut, false, true},
+		"open, merged into another":              {ListRow{id: "a", merged: true}, DoneCut{}, true, false},
+		"done, merged into another":              {ListRow{id: "a", doneAt: windowAt(20), merged: true}, DoneCut{}, true, false},
+		"a connector's, not a list of all":       {ListRow{id: "a", connector: true}, DoneCut{}, false, false},
+		"a connector's, a list of all":           {ListRow{id: "a", connector: true}, DoneCut{}, true, true},
+		"a connector's done one, not all":        {ListRow{id: "a", doneAt: windowAt(20), connector: true}, DoneCut{}, false, false},
+		"a connector's done one, all":            {ListRow{id: "a", doneAt: windowAt(20), connector: true}, DoneCut{}, true, true},
+		"done before the cutoff":                 {ListRow{id: "a", doneAt: windowAt(-1)}, DoneCut{}, false, false},
+		"done a nanosecond before the cutoff":    {ListRow{id: "a", doneAt: ptrTime(cutoff.Add(-time.Nanosecond))}, DoneCut{}, false, false},
+		"done at the cutoff":                     {ListRow{id: "a", doneAt: windowAt(0)}, DoneCut{}, false, true},
+		"done after the cutoff, no cut":          {ListRow{id: "a", doneAt: windowAt(1)}, DoneCut{}, false, true},
+		"newer than the cut":                     {ListRow{id: "a", doneAt: windowAt(11)}, cut, false, true},
+		"the cut itself":                         {ListRow{id: "m", doneAt: windowAt(10)}, cut, false, true},
+		"the cut's moment, a later id":           {ListRow{id: "n", doneAt: windowAt(10)}, cut, false, true},
+		"the cut's moment, an earlier id":        {ListRow{id: "l", doneAt: windowAt(10)}, cut, false, false},
+		"older than the cut":                     {ListRow{id: "z", doneAt: windowAt(9)}, cut, false, false},
+		"older than the cut and the cutoff both": {ListRow{id: "z", doneAt: windowAt(-5)}, cut, true, false},
 	} {
 		if got := c.row.Shows(cutoff, c.cut, c.all); got != c.want {
 			t.Errorf("%s: Shows = %v, want %v", name, got, c.want)
@@ -81,7 +101,7 @@ func TestListedDoneCut(t *testing.T) {
 			t.Fatalf("cut {%v %s}, want {%v %s}", cut.at, cut.id, *at, id)
 		}
 	}
-	done := func(id string, minutes int) ListRow { return ListRow{ID: id, DoneAt: windowAt(minutes)} }
+	done := func(id string, minutes int) ListRow { return ListRow{id: id, doneAt: windowAt(minutes)} }
 
 	t.Run("no items", func(t *testing.T) {
 		noCut(t, ListedDoneCut(map[string]ListRow{}, windowRow, cutoff, true, 2))
@@ -99,8 +119,8 @@ func TestListedDoneCut(t *testing.T) {
 	})
 	t.Run("what is not counted", func(t *testing.T) {
 		items := windowItems(done("a", 1), done("b", 2),
-			ListRow{ID: "open"}, ListRow{ID: "open-connector", Connector: true},
-			done("before", -1), ListRow{ID: "connector", DoneAt: windowAt(3), Connector: true})
+			ListRow{id: "open"}, ListRow{id: "open-connector", connector: true},
+			done("before", -1), ListRow{id: "connector", doneAt: windowAt(3), connector: true})
 		noCut(t, ListedDoneCut(items, windowRow, cutoff, false, 2))
 		// A list of all counts the connector's done item: it is the newest, so b is the oldest carried.
 		wantCut(t, ListedDoneCut(items, windowRow, cutoff, true, 2), windowAt(2), "b")
@@ -111,7 +131,7 @@ func TestListedDoneCut(t *testing.T) {
 		noCut(t, ListedDoneCut(windowItems(done("edge", 0), done("a", 1)), windowRow, cutoff, true, 2))
 	})
 	t.Run("a merged member is counted", func(t *testing.T) {
-		items := windowItems(done("a", 1), done("b", 2), ListRow{ID: "member", DoneAt: windowAt(3), Merged: true})
+		items := windowItems(done("a", 1), done("b", 2), ListRow{id: "member", doneAt: windowAt(3), merged: true})
 		wantCut(t, ListedDoneCut(items, windowRow, cutoff, true, 2), windowAt(2), "b")
 	})
 	t.Run("the same moment is ordered by id", func(t *testing.T) {
@@ -126,7 +146,7 @@ func TestListedDoneCut(t *testing.T) {
 	})
 	t.Run("the list then carries exactly the limit", func(t *testing.T) {
 		const limit = 200 // the inbox's
-		items := map[string]ListRow{"open": {ID: "open"}}
+		items := map[string]ListRow{"open": {id: "open"}}
 		for i := range limit + 37 {
 			id := fmt.Sprintf("item-%03d", i)
 			items[id] = done(id, i/3) // three share each moment
@@ -140,7 +160,7 @@ func TestListedDoneCut(t *testing.T) {
 			cut := ListedDoneCut(some, windowRow, cutoff, true, limit)
 			shown := 0
 			for _, r := range some {
-				if r.DoneAt != nil && r.Shows(cutoff, cut, true) {
+				if r.doneAt != nil && r.Shows(cutoff, cut, true) {
 					shown++
 				}
 			}
@@ -153,11 +173,11 @@ func TestListedDoneCut(t *testing.T) {
 		type stored struct{ row ListRow }
 		items := map[string]*stored{}
 		for _, r := range []ListRow{done("a", 1), done("b", 2), done("c", 3)} {
-			items[r.ID] = &stored{row: r}
+			items[r.id] = &stored{row: r}
 		}
 		cut := ListedDoneCut(items, func(s *stored) ListRow { return s.row }, cutoff, true, 2)
 		wantCut(t, cut, windowAt(2), "b")
-		if len(items) != 3 || items["a"].row.ID != "a" || !items["c"].row.DoneAt.Equal(*windowAt(3)) {
+		if len(items) != 3 || items["a"].row.id != "a" || !items["c"].row.doneAt.Equal(*windowAt(3)) {
 			t.Errorf("the items changed: %+v", items)
 		}
 	})
@@ -165,7 +185,7 @@ func TestListedDoneCut(t *testing.T) {
 
 // Up to the limit nothing is allocated: a list of an inbox with few done items costs a count and no more.
 func TestListedDoneCutAllocatesNothingUpToTheLimit(t *testing.T) {
-	items := windowItems(ListRow{ID: "open"}, ListRow{ID: "a", DoneAt: windowAt(1)}, ListRow{ID: "b", DoneAt: windowAt(2)})
+	items := windowItems(ListRow{id: "open"}, ListRow{id: "a", doneAt: windowAt(1)}, ListRow{id: "b", doneAt: windowAt(2)})
 	if n := testing.AllocsPerRun(100, func() { ListedDoneCut(items, windowRow, windowBase, true, 2) }); n != 0 {
 		t.Errorf("%v allocations with as many done items as the limit, want none", n)
 	}

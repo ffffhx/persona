@@ -10,12 +10,23 @@ import (
 
 // ChainStep is what the rules of this package read of one entry of an item's handling chain. The inbox keeps the
 // entry itself and hands this view over (its kind, time, sender, count and the messages a received batch holds).
+// Its fields are private (the domain rules' app-exported-record): ChainStepOf starts one with what every entry has,
+// and Batch adds what a received batch holds, so the kind and the sender are never side by side in a call.
 type ChainStep struct {
-	Kind     string
-	At       time.Time
-	Sender   string
-	Count    int
-	Messages []assistantwire.InboxChainMessage
+	kind     string
+	at       time.Time
+	sender   string
+	count    int
+	messages []assistantwire.InboxChainMessage
+}
+
+// ChainStepOf is the entry of kind made at at.
+func ChainStepOf(kind string, at time.Time) ChainStep { return ChainStep{kind: kind, at: at} }
+
+// Batch adds what a received entry holds: who sent the batch, how many messages it counts and the ones it keeps.
+func (s ChainStep) Batch(sender string, count int, messages []assistantwire.InboxChainMessage) ChainStep {
+	s.sender, s.count, s.messages = sender, count, messages
+	return s
 }
 
 // NewerMessagesMax is how many of the messages that came in after a draft a refusal names, the newest.
@@ -27,7 +38,7 @@ const NewerMessagesMax = 10
 // own words are inserted as written: their punctuation stays (i18n.Verbatim). The body is left as it is when the
 // chain cannot tell which messages are newer (ReceivedAfterDraft): the refusal then says only that there are some.
 func NameNewerMessages[E any](l i18n.Lang, body map[string]any, chain []E, draftAt time.Time, stepOf func(E) ChainStep, received, handling string) {
-	after := ReceivedAfterDraft(chain, draftAt, func(e E) string { return stepOf(e).Kind }, func(e E) time.Time { return stepOf(e).At }, received, handling)
+	after := ReceivedAfterDraft(chain, draftAt, func(e E) string { return stepOf(e).kind }, func(e E) time.Time { return stepOf(e).at }, received, handling)
 	newer, latest := NewerMessages(MapSlice(after, stepOf))
 	if len(newer) == 0 {
 		return
@@ -43,12 +54,12 @@ func NameNewerMessages[E any](l i18n.Lang, body map[string]any, chain []E, draft
 // NewerMessagesMax rows are kept. latest is the newest message in words ("sender: text"), "" when it has no text.
 func NewerMessages(batches []ChainStep) (newer []map[string]any, latest string) {
 	for _, e := range batches {
-		if len(e.Messages) == 0 {
-			newer, latest = append(newer, map[string]any{"sender": e.Sender, "count": max(e.Count, 1), "at": e.At.UTC()}), ""
+		if len(e.messages) == 0 {
+			newer, latest = append(newer, map[string]any{"sender": e.sender, "count": max(e.count, 1), "at": e.at.UTC()}), ""
 			continue
 		}
-		for _, m := range e.Messages {
-			at, sender := e.At, cmp.Or(m.Sender, e.Sender)
+		for _, m := range e.messages {
+			at, sender := e.at, cmp.Or(m.Sender, e.sender)
 			if m.At != nil {
 				at = *m.At
 			}

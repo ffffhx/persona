@@ -28,7 +28,7 @@ func (b *inboxBook) listedDoneCut(cutoff time.Time, all bool) inboxDoneCut {
 
 // inboxWindowRow is what a list's window reads of the item (inboxview.ListRow has the rules).
 func inboxWindowRow(it *InboxItem) inboxview.ListRow {
-	return inboxview.ListRow{ID: it.ID, DoneAt: it.DoneAt, Merged: it.MergedInto != "", Connector: it.Connector != nil}
+	return inboxview.RowOf(it.ID, it.DoneAt).InMergedRow(it.MergedInto != "").FromConnector(it.Connector != nil)
 }
 
 // inboxShows says whether a list of all (or not) made with cutoff and cut shows the item.

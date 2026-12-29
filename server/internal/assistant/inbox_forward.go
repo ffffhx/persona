@@ -545,13 +545,13 @@ func isSelfAuthoredInboxItem(it *InboxItem, owner string, ownEmails []string) bo
 	if it == nil {
 		return true
 	}
-	v := inboxcontext.AuthoredItem{Post: it.Source == inboxPostSource, Kind: it.Kind, DoneBy: it.DoneBy, RepliedOf: it.RepliedOf,
-		Last: it.Last, Sender: it.Sender, Lark: it.Lark, Connector: it.Connector}
+	v := inboxcontext.Authored(it.Sender, it.Lark, it.Connector).OfKind(it.Kind, it.Source == inboxPostSource).
+		FiledBy(it.DoneBy).RepliedAt(it.RepliedOf).NewestAt(it.Last)
 	if it.Agent != nil {
-		v.SentOf = it.Agent.SentOf
+		v = v.SentAt(it.Agent.SentOf)
 	}
 	if it.Mail != nil {
-		v.MailAccount, v.MailFromEmail, v.MailFromName = it.AccountName, it.Mail.From.Email, it.Mail.From.Name
+		v = v.Mail(it.AccountName, it.Mail.From)
 	}
 	return inboxcontext.SelfAuthored(v, owner, ownEmails)
 }

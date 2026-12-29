@@ -167,11 +167,11 @@ func (v NeedsYouAlertItem) noteHandled() {
 func ChainStepSince[E any](chain []E, since time.Time, stepOf func(E) ChainStep, kinds ...string) bool {
 	for i := len(chain) - 1; i >= 0; i-- {
 		e := stepOf(chain[i])
-		if e.At.Before(since) {
+		if e.at.Before(since) {
 			break
 		}
 		for _, kind := range kinds {
-			if e.Kind == kind {
+			if e.kind == kind {
 				return true
 			}
 		}

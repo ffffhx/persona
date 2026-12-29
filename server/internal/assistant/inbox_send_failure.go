@@ -79,5 +79,5 @@ func (s *Service) writeInboxSendError(w http.ResponseWriter, r *http.Request, wh
 
 // inboxChainStep is what the chain rules of inboxcontext read of an entry.
 func inboxChainStep(e InboxChainEntry) inboxcontext.ChainStep {
-	return inboxcontext.ChainStep{Kind: e.Kind, At: e.At, Sender: e.Sender, Count: e.Count, Messages: e.Messages}
+	return inboxcontext.ChainStepOf(e.Kind, e.At).Batch(e.Sender, e.Count, e.Messages)
 }

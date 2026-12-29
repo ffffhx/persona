@@ -6,12 +6,29 @@ import (
 )
 
 // ListRow is what a list's window reads of one item: its id, when it was done (nil while open), whether it is a
-// member of a merged row, and whether a connector brought it.
+// member of a merged row, and whether a connector brought it. Its fields are private (the domain rules'
+// app-exported-record): RowOf starts one and InMergedRow and FromConnector each add one yes or no by name, so the
+// two are never side by side in a call.
 type ListRow struct {
-	ID        string
-	DoneAt    *time.Time
-	Merged    bool
-	Connector bool
+	id        string
+	doneAt    *time.Time
+	merged    bool
+	connector bool
+}
+
+// RowOf is the item id, done at doneAt (nil while open): not a member of a merged row, not a connector's.
+func RowOf(id string, doneAt *time.Time) ListRow { return ListRow{id: id, doneAt: doneAt} }
+
+// InMergedRow says whether the item is a member of a merged row.
+func (r ListRow) InMergedRow(merged bool) ListRow {
+	r.merged = merged
+	return r
+}
+
+// FromConnector says whether a connector brought the item.
+func (r ListRow) FromConnector(connector bool) ListRow {
+	r.connector = connector
+	return r
 }
 
 // DoneCut is the oldest done item a list still carries (by done_at, then id): a done item older than it is left
@@ -43,30 +60,30 @@ func ListedDoneCut[T any](items map[string]T, row func(T) ListRow, cutoff time.T
 	}
 	slices.SortFunc(done, func(x, y T) int {
 		rx, ry := row(x), row(y)
-		return DoneOrder(rx.DoneAt, rx.ID, ry.DoneAt, ry.ID)
+		return DoneOrder(rx.doneAt, rx.id, ry.doneAt, ry.id)
 	})
 	last := row(done[limit-1])
-	return DoneCut{at: *last.DoneAt, id: last.ID}
+	return DoneCut{at: *last.doneAt, id: last.id}
 }
 
 // doneWithin: a done item within cutoff that a list of all (or not) would show.
 func (r ListRow) doneWithin(cutoff time.Time, all bool) bool {
-	return r.DoneAt != nil && !r.DoneAt.Before(cutoff) && (all || !r.Connector)
+	return r.doneAt != nil && !r.doneAt.Before(cutoff) && (all || !r.connector)
 }
 
 // Shows says whether a list of all (or not) made with cutoff and cut shows the item.
 func (r ListRow) Shows(cutoff time.Time, cut DoneCut, all bool) bool {
-	if r.Merged { // a member of a merged row: its survivor shows
+	if r.merged { // a member of a merged row: its survivor shows
 		return false
 	}
-	if !all && r.Connector {
+	if !all && r.connector {
 		return false
 	}
-	if r.DoneAt == nil {
+	if r.doneAt == nil {
 		return true
 	}
-	if r.DoneAt.Before(cutoff) {
+	if r.doneAt.Before(cutoff) {
 		return false
 	}
-	return cut.at.IsZero() || DoneOrder(r.DoneAt, r.ID, &cut.at, cut.id) <= 0
+	return cut.at.IsZero() || DoneOrder(r.doneAt, r.id, &cut.at, cut.id) <= 0
 }
