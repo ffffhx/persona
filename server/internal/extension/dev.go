@@ -131,9 +131,15 @@ func (r *Registry) RestartDevContext(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
-		lineage := nextWebBundleLineage(prior, "", sealed)
+		reconciled, _, _ := reconcileSealedWebBundles(prior, sealed)
 		r.mu.Lock()
-		r.extensions[id].webBundles, r.extensions[id].Record.WebBundleLineage = sealed, lineage
+		if cur := r.extensions[id]; cur != nil {
+			updated := snapshotExtension(cur)
+			updated.Record.WebBundleLineage = reconciled.WebBundleLineage
+			updated.Record.UpdatedAt = r.revisionAfter(cur.Record.UpdatedAt)
+			updated.webBundles = sealed
+			r.extensions[id] = updated
+		}
 		r.mu.Unlock()
 		old = prior
 	}

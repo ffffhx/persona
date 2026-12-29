@@ -48,14 +48,11 @@ func (h *Manager) webBundleOwner(w http.ResponseWriter, r *http.Request) {
 	lang := h.requestLang(r)
 	ctx := i18n.With(r.Context(), lang)
 	id, page := r.PathValue("id"), r.PathValue("page")
-	run := func(allowDrift bool) error {
+	run := func() error {
 		return h.extensions.reg.WithWebBundleExtension(id, func(ext *extension.Extension) error {
 			if ext != nil {
 				if !h.extensions.reg.WebBundleBackendMatches(ext, page) {
-					if allowDrift {
-						return errWebBundleBackendDrifted
-					}
-					return webBundleStale()
+					return errWebBundleBackendDrifted
 				}
 				p.Current = ext.WebBundleOwnerSnapshot(h.webBundleManagerID(), page, h.verifiedProvenance(ctx, ext.Record))
 			} else {
@@ -79,14 +76,18 @@ func (h *Manager) webBundleOwner(w http.ResponseWriter, r *http.Request) {
 			return err
 		})
 	}
-	err := run(true)
+	err := run()
 	if errors.Is(err, errWebBundleBackendDrifted) {
 		if recErr := h.extensions.reg.ReconcileWebBundleBackend(r.Context(), id, page); recErr != nil {
 			h.webBundleUses.cancelExtension(id)
 			writeWebBundleError(w, r, webBundleStale())
 			return
 		}
-		err = run(false)
+		if err = run(); errors.Is(err, errWebBundleBackendDrifted) {
+			h.webBundleUses.cancelExtension(id)
+			writeWebBundleError(w, r, webBundleStale())
+			return
+		}
 	}
 	if err != nil {
 		writeWebBundleError(w, r, err)

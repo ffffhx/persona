@@ -983,4 +983,97 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
     }));
     expect(container.querySelector("iframe")).toBeTruthy();
   });
+
+  it("ignores a delayed getStatus response that resolves after a newer handleAuthorize succeeded", async () => {
+    const statusV1 = privileged();
+    const pendingV2 = baseStatus({
+      tier: "privileged",
+      digest: DIGEST_V2,
+      revision: "fixture-revision-2",
+      revoked: true,
+    });
+    const enabledV2 = enabledStatus({
+      tier: "privileged",
+      digest: DIGEST_V2,
+      revision: "fixture-revision-2",
+      grant_id: "active-grant-v2",
+      backend_artifact_digest: "backend-v2",
+    });
+    let resolveDelayedStatus!: (s: WebBundlePageStatus) => void;
+    const client = clientFor(statusV1);
+    vi.mocked(client.getStatus).mockImplementationOnce(
+      () => new Promise<WebBundlePageStatus>((resolve) => { resolveDelayedStatus = resolve; }),
+    );
+    vi.mocked(client.authorize).mockResolvedValueOnce(enabledV2);
+    vi.mocked(client.loadBundle)
+      .mockResolvedValueOnce(makePayload({ digest: DIGEST_V1, revision: "fixture-revision-1" }))
+      .mockResolvedValueOnce(makePayload({ digest: DIGEST_V2, revision: "fixture-revision-2" }));
+    vi.mocked(client.queryData).mockRejectedValueOnce(new ApiError(409, "The page changed.", { code: "web_bundle_stale" }));
+
+    mount(<ExtensionWebBundleView extensionId="steam" pageId="mahjong-table" initialStatus={statusV1} client={client} />);
+    await flushUi();
+    expect(container.querySelector("iframe")).toBeTruthy();
+
+    // Runtime query hits 409 -> pause starts an async getStatus that stays in flight.
+    const { send } = connectFrame();
+    await act(async () => { await send("query", { name: "read" }); });
+    await flushUi();
+    expect(client.getStatus).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("[data-extension-web-risk-card]")).toBeTruthy();
+
+    // User clicks Enable again while that getStatus is still in flight; authorize succeeds first.
+    await clickAsync(byTestId("ext-web-authorize-btn"));
+    await flushUi();
+    expect(container.querySelector("iframe")).toBeTruthy();
+
+    // Now the older delayed getStatus resolves with a stale pending status -> must NOT overwrite or bounce back!
+    await act(async () => {
+      resolveDelayedStatus(pendingV2);
+      await Promise.resolve();
+    });
+    await flushUi();
+    expect(container.querySelector("iframe")).toBeTruthy();
+    expect(container.querySelector("[data-extension-web-risk-card]")).toBeNull();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("ignores a delayed getStatus rejection that arrives after a newer handleAuthorize succeeded", async () => {
+    const statusV1 = privileged();
+    const enabledV2 = enabledStatus({
+      tier: "privileged",
+      digest: DIGEST_V2,
+      revision: "fixture-revision-2",
+      grant_id: "active-grant-v2",
+      backend_artifact_digest: "backend-v2",
+    });
+    let rejectDelayedStatus!: (err: Error) => void;
+    const client = clientFor(statusV1);
+    vi.mocked(client.getStatus).mockImplementationOnce(
+      () => new Promise<WebBundlePageStatus>((_resolve, reject) => { rejectDelayedStatus = reject; }),
+    );
+    vi.mocked(client.authorize).mockResolvedValueOnce(enabledV2);
+    vi.mocked(client.loadBundle)
+      .mockResolvedValueOnce(makePayload({ digest: DIGEST_V1, revision: "fixture-revision-1" }))
+      .mockResolvedValueOnce(makePayload({ digest: DIGEST_V2, revision: "fixture-revision-2" }));
+    vi.mocked(client.queryData).mockRejectedValueOnce(new ApiError(409, "The page changed.", { code: "web_bundle_stale" }));
+
+    mount(<ExtensionWebBundleView extensionId="steam" pageId="mahjong-table" initialStatus={statusV1} client={client} />);
+    await flushUi();
+
+    const { send } = connectFrame();
+    await act(async () => { await send("query", { name: "read" }); });
+    await flushUi();
+
+    await clickAsync(byTestId("ext-web-authorize-btn"));
+    await flushUi();
+    expect(container.querySelector("iframe")).toBeTruthy();
+
+    await act(async () => {
+      rejectDelayedStatus(new Error("delayed network timeout"));
+      await Promise.resolve();
+    });
+    await flushUi();
+    expect(container.querySelector("iframe")).toBeTruthy();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
 });

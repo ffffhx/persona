@@ -413,6 +413,7 @@ export function ExtensionWebBundleView({
   const [revoked, setRevoked] = useState<ReadonlySet<string>>(() => new Set());
   const revokedRef = useRef(revoked);
   revokedRef.current = revoked;
+  const statusSeqRef = useRef(0);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -435,6 +436,7 @@ export function ExtensionWebBundleView({
     flushSync(() => {
       rememberRevocation(grantId);
       if (active?.grant_id !== grantId) return;
+      statusSeqRef.current += 1;
       setPayload(null);
       setReload((n) => n + 1);
     });
@@ -464,6 +466,7 @@ export function ExtensionWebBundleView({
 
   // Load status on mount or target change.
   useEffect(() => {
+    const reqSeq = ++statusSeqRef.current;
     if (initialStatus && reload === 0) {
       setStatus(initialStatus);
       setLoading(false);
@@ -473,19 +476,17 @@ export function ExtensionWebBundleView({
     client
       .getStatus(extensionId, pageId, manager)
       .then((next) => {
-        if (!cancelled) {
-          setStatus(next);
-          setError(next.grant_id && revokedRef.current.has(next.grant_id)
-            ? t("extensions-webbundle.reenable_stale_grant")
-            : null);
-          setLoading(false);
-        }
+        if (cancelled || !mountedRef.current || reqSeq !== statusSeqRef.current) return;
+        setStatus(next);
+        setError(next.grant_id && revokedRef.current.has(next.grant_id)
+          ? t("extensions-webbundle.reenable_stale_grant")
+          : null);
+        setLoading(false);
       })
       .catch((e: unknown) => {
-        if (!cancelled) {
-          setError(errorText(e));
-          setLoading(false);
-        }
+        if (cancelled || !mountedRef.current || reqSeq !== statusSeqRef.current) return;
+        setError(errorText(e));
+        setLoading(false);
       });
     return () => {
       cancelled = true;
@@ -515,6 +516,7 @@ export function ExtensionWebBundleView({
 
   const handleAuthorize = useCallback(async () => {
     if (status?.state !== "reviewed_pending_owner") return;
+    const reqSeq = ++statusSeqRef.current;
     setAuthorizing(true);
     setError(null);
     try {
@@ -523,28 +525,28 @@ export function ExtensionWebBundleView({
         revision: status.revision,
         manager,
       });
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || reqSeq !== statusSeqRef.current) return;
       if (next.grant_id && revokedRef.current.has(next.grant_id)) {
-        setStatus((prev) => prev === snapshot ? next : prev);
+        setStatus(next);
         setError(t("extensions-webbundle.reenable_stale_grant"));
         return;
       }
-      setStatus((prev) => prev === snapshot ? next : prev);
+      setStatus(next);
     } catch (e: unknown) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || reqSeq !== statusSeqRef.current) return;
       if (isWebBundleStaleError(e)) {
         const conflictMessage = errorText(e);
         setPayload(null);
         setError(conflictMessage);
         try {
           const fresh = await client.getStatus(extensionId, pageId, manager);
-          if (!mountedRef.current) return;
+          if (!mountedRef.current || reqSeq !== statusSeqRef.current) return;
           setStatus(fresh);
           if (fresh.grant_id && revokedRef.current.has(fresh.grant_id)) {
             setError(t("extensions-webbundle.reenable_stale_grant"));
           }
         } catch (refreshError: unknown) {
-          if (mountedRef.current) setError(errorText(refreshError));
+          if (mountedRef.current && reqSeq === statusSeqRef.current) setError(errorText(refreshError));
         }
       } else {
         setError(errorText(e));
@@ -552,10 +554,11 @@ export function ExtensionWebBundleView({
     } finally {
       if (mountedRef.current) setAuthorizing(false);
     }
-  }, [status, snapshot, client, extensionId, pageId, manager]);
+  }, [status, client, extensionId, pageId, manager]);
 
   const handleRevoke = useCallback(async () => {
     if (!status) return;
+    const reqSeq = ++statusSeqRef.current;
     setRevoking(true);
     setError(null);
     setPayload(null);
@@ -563,15 +566,12 @@ export function ExtensionWebBundleView({
     try {
       const next = await client.revoke(extensionId, pageId, { digest: status.digest, revision: status.revision, manager });
       if (status.grant_id) rememberRevocation(status.grant_id);
-      setStatus((prev) =>
-        prev?.digest === status.digest && (!prev.grant_id || prev.grant_id === status.grant_id)
-          ? next
-          : prev,
-      );
+      if (!mountedRef.current || reqSeq !== statusSeqRef.current) return;
+      setStatus(next);
     } catch (e: unknown) {
-      setError(errorText(e));
+      if (mountedRef.current && reqSeq === statusSeqRef.current) setError(errorText(e));
     } finally {
-      setRevoking(false);
+      if (mountedRef.current) setRevoking(false);
     }
   }, [status, client, extensionId, pageId, manager, rememberRevocation]);
 

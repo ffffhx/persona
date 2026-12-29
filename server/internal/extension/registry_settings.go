@@ -231,9 +231,18 @@ func (r *Registry) prepareSwitch(ctx context.Context, id string, on bool, packOf
 		return enabledChange{}, held.why
 	}
 	sealed := p.webBundles
+	var reconciled Record
+	var useReconciled bool
 	if on && !p.Record.Enabled {
 		if sealed, err = r.prepareEnable(ctx, p); err != nil {
 			return enabledChange{}, err
+		}
+		if p.Record.Source == SourceInstalled && len(sealed) > 0 {
+			r.mu.Lock()
+			prior := snapshotExtension(p)
+			r.mu.Unlock()
+			reconciled, _, _ = reconcileSealedWebBundles(prior, sealed)
+			useReconciled = true
 		}
 	}
 	r.mu.Lock()
@@ -247,7 +256,13 @@ func (r *Registry) prepareSwitch(ctx context.Context, id string, on bool, packOf
 		row.adoptBuiltinManifest(p.Full)
 	}
 	if on && !p.Record.Enabled {
-		row.WebBundleLineage = nextWebBundleLineage(p, row.MarketKey, sealed)
+		if useReconciled {
+			row.MarketKey = reconciled.MarketKey
+			row.PackageDigest = reconciled.PackageDigest
+			row.WebBundleLineage = reconciled.WebBundleLineage
+		} else {
+			row.WebBundleLineage = nextWebBundleLineage(p, row.MarketKey, sealed)
+		}
 	}
 	if packOff != nil {
 		row.PackOff = slices.Clone(packOff)
@@ -266,6 +281,8 @@ func (change enabledChange) applyLocked(revision time.Time) {
 		p.Record.Version, p.Record.Manifest = row.Version, row.Manifest
 		p.Record.Granted, p.Record.GrantedDigest = row.Granted, row.GrantedDigest
 	}
+	p.Record.MarketKey = row.MarketKey
+	p.Record.PackageDigest = row.PackageDigest
 	p.Record.WebBundleLineage = row.WebBundleLineage
 	p.webBundles = change.sealed
 	p.Record.PackOff = row.PackOff
