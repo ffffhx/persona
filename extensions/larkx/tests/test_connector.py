@@ -832,19 +832,124 @@ class ConnectorTest(unittest.TestCase):
 
     def test_my_quote_of_an_unrelated_message_does_not_answer_the_earlier_mention(self):
         # In the quoted thread; in the main timeline with the quote filed there; and with the quote filed under x.
-        for original, quote_root, last in (("o", "o", "5"), ("", "", "4"), ("", "x", "2")):
+        for original, quote_root, last in (("o", "o", "5"), ("", "", "2"), ("", "x", "2")):
             with self.subTest(original=original, quote_root=quote_root):
                 self.setUp()
                 thread = self.mention_then_my_quote_of_something_else(original, quote_root)
                 things = {t["thread"]: t for t in self.c.inbox_collect({})["things"]}
                 reply = (things.get(thread) or {}).get("owner_response") or {}
                 self.assertNotEqual(reply.get("on"), "q2", things.get(thread))  # not settled by the answer to q2
-                if (original, quote_root) == ("", ""):
-                    # Not this check: what is left in the main timeline ends with the user's own message, and the
-                    # thread is settled by that message as it always was, whatever it quotes.
-                    self.assertEqual((things[thread]["done"], reply["on"], reply["text"]), ("replied", "x", "细节稍后发"))
-                else:
-                    self.assert_still_asks(thread, last)
+                self.assert_still_asks(thread, last)
+
+    def group_with_a_mention(self, kind="group", asker="u_a"):
+        """A mention q1 of the user and an unrelated message x after it, in the main timeline of a chat."""
+        self.sign_in()
+        self.backend.chats["g1"] = {"name": "项目群", "last_position": 0, "mute": "normal"}
+        self.base = time.time() - 3600
+        self.c.on_message(message("q1", "g1", 1, kind=kind, sender=asker, at_me=True, text="预算", at=self.base))
+        self.c.on_message(message("x", "g1", 2, kind=kind, sender="u_c", text="无关", at=self.base + 20))
+
+    def say(self, msg_id, position, after, text, parent="", sender=ME, at_me=False, kind="group", root="", in_topic=False):
+        self.c.on_message(message(msg_id, "g1", position, kind=kind, sender=sender, text=text, root=root, parent=parent,
+                                  at_me=at_me, at=self.base + after, in_topic=in_topic))
+
+    def test_my_quote_of_an_unrelated_message_leaves_the_mention_before_it_open(self):
+        # The quoted message is somebody else's, and the user's own earlier message.
+        for quoted in ("x", "mine"):
+            with self.subTest(quoted=quoted):
+                self.setUp()
+                self.group_with_a_mention()
+                if quoted == "mine":
+                    self.say("mine", 3, 30, "细节稍后发", parent="x")
+                self.say("mx", 4, 40, "补一句", parent=quoted)
+                self.assert_still_asks("g1", "1")  # the mention is what the thread shows and what a reply goes to
+                thing = self.thing("g1")
+                self.assertEqual((thing["kind"], thing["preview"]), ("mention", "预算"))
+                self.assertNotIn("owner_response", thing)
+                self.assertNotIn("无关", thing["context"])  # nothing after the question is passed off as its answer
+
+    def test_my_quote_of_only_the_newer_mention_leaves_the_earlier_one_open(self):
+        # The newer question is another person's, and the same person's.
+        for second in ("u_b", "u_a"):
+            with self.subTest(second=second):
+                self.setUp()
+                self.group_with_a_mention()
+                self.say("q2", 3, 60, "那什么时候", sender=second, at_me=True)
+                self.say("m2", 4, 90, "明天", parent="q2")
+                self.assert_still_asks("g1", "1")
+                # Answering the earlier one too, by quoting it, settles the thread as before.
+                self.say("m1", 5, 120, "预算下周定", parent="q1")
+                thing = self.thing("g1")
+                # The reply text is the user's run of messages at the end of the thread, joined as before.
+                self.assertEqual((thing["done"], thing["owner_response"]["on"], thing["owner_response"]["text"]),
+                                 ("replied", "q1", "明天\n预算下周定"))
+
+    def test_my_quote_in_a_thread_of_quotes_leaves_the_mention_before_it_open(self):
+        self.sign_in()
+        self.backend.chats["g1"] = {"name": "项目群", "last_position": 0, "mute": "normal"}
+        self.base = time.time() - 3600
+        self.say("o", 1, -900, "旧消息", sender="u_c")
+        self.say("q1", 2, 0, "预算", sender="u_a", at_me=True, root="o", parent="o")
+        self.say("x", 3, 20, "无关", sender="u_c", root="o", parent="o")
+        self.say("mx", 4, 40, "细节稍后发", root="o", parent="x")
+        self.assert_still_asks("g1:o", "2")
+        self.say("m1", 5, 60, "预算下周定", root="o", parent="q1")
+        self.assertEqual(self.thing("g1:o")["done"], "replied")
+
+    def test_what_settled_a_thread_before_still_settles_it(self):
+        def settled(build, thread="g1"):
+            self.setUp()
+            build()
+            thing = self.thing(thread)
+            self.assertEqual(thing.get("done"), "replied", thing)
+            return thing["owner_response"]
+
+        def plain_after_the_mention():
+            self.group_with_a_mention()
+            self.say("m", 3, 40, "预算下周定")  # names no message: answers what came before, as it always did
+
+        def quote_after_a_plain_answer():
+            self.group_with_a_mention()
+            self.say("m", 3, 40, "预算下周定")
+            self.say("mx", 4, 60, "细节稍后发", parent="x")  # the mention was answered already
+
+        def group_without_a_mention():
+            self.sign_in()
+            self.backend.chats["g1"] = {"name": "项目群", "last_position": 0, "mute": "normal"}
+            self.base = time.time() - 3600
+            self.say("p1", 1, 0, "早上的通知", sender="u_a")
+            self.say("x", 2, 20, "无关", sender="u_c")
+            self.say("mx", 3, 40, "好的", parent="x")
+
+        def direct_chat():
+            self.sign_in()
+            self.base = time.time() - 3600
+            self.c.on_message(message("q1", "g1", 1, at_me=True, text="预算", at=self.base))
+            self.c.on_message(message("x", "g1", 2, text="无关", at=self.base + 20))
+            self.c.on_message(message("mx", "g1", 3, sender=ME, text="好的", parent="x", at=self.base + 40))
+
+        def bot_chat():
+            self.sign_in()
+            self.base = time.time() - 3600
+            self.c.on_message(message("q1", "g1", 1, kind="bot", at_me=True, text="预算", at=self.base))
+            self.c.on_message(message("x", "g1", 2, kind="bot", text="无关", at=self.base + 20))
+            self.c.on_message(message("mx", "g1", 3, kind="bot", sender=ME, text="好的", parent="x", at=self.base + 40))
+
+        def reply_inside_a_topic():
+            self.sign_in()
+            self.backend.chats["g1"] = {"name": "项目群", "last_position": 0, "mute": "normal"}
+            self.base = time.time() - 3600
+            self.say("t", 1, 0, "话题里的回复", sender="u_c")
+            self.say("a1", -3, 20, "请确认", sender="u_a", at_me=True, root="t", parent="t", in_topic=True)
+            self.say("x", -3, 30, "无关", sender="u_c", root="t", parent="t", in_topic=True)
+            self.say("mx", -3, 40, "好的", root="t", parent="x", in_topic=True)
+
+        self.assertNotIn("on", settled(plain_after_the_mention))
+        self.assertEqual(settled(quote_after_a_plain_answer)["on"], "x")
+        self.assertEqual(settled(group_without_a_mention)["on"], "x")
+        self.assertEqual(settled(direct_chat)["on"], "x")
+        self.assertEqual(settled(bot_chat)["on"], "x")
+        self.assertEqual(settled(reply_inside_a_topic, "g1:t")["on"], "x")  # replies inside a topic are not judged here
 
     def test_my_quote_of_the_earlier_mention_itself_answers_it(self):
         self.sign_in()

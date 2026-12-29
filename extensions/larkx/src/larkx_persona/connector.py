@@ -2822,6 +2822,11 @@ class Connector:
         mentioned = any(m["at_me"] for m in unanswered)
         kind = "bot" if is_bot else ("dm" if dm else ("mention" if mentioned else "group"))
         if last["mine"]:
+            waiting = self._mention_my_quote_leaves_open(chat, root, recent)
+            if waiting is not None:
+                # The thread is still about that mention: it is reported as it stood when the mention came in, so
+                # neither the user's message nor the message it quotes is passed off as the answer.
+                return self._thing(chat, root, waiting)
             # Keep last absent on settlement: the hub uses it to recognize a reply it sent for a suggestion.
             # owner_response hands the reply itself to the hub, which may judge whether it settles the request.
             mine = []
@@ -2877,6 +2882,27 @@ class Connector:
         # The fallback tier (capability fallback): used only when the triage model can't be called.
         fallback_tier = "noise" if kind == "group" else ("fyi" if kind == "bot" else "action")
         return self._ruled(thing, fallback_tier)
+
+    def _mention_my_quote_leaves_open(self, chat, root, recent):
+        """recent cut at the newest mention of the user that the user's last message leaves without an answer, or None
+        when that message settles the thread as it always did.
+
+        Only a group's main-stream message that explicitly names another message is looked at: it answers the message
+        it names, not a mention written before it. A message that names nothing, one that names the thread's own
+        root, a reply inside a topic, a direct chat and a bot chat are left as they were. The mention is one the user
+        wrote nothing for afterwards in that place (store.open_mentions_before) and did not answer under itself."""
+        last = recent[-1]
+        if chat["kind"] == "dm" or chat.get("bot") or chat.get("kind") == "bot" or last.get("in_topic"):
+            return None
+        named = _clean_ref(last.get("parent"))
+        if not named or named == root:
+            return None
+        waiting = [m for m in self.store.open_mentions_before(chat["id"], root, last, time.time() - INBOX_DAYS * 86400)
+                   if not self._answered_under_itself(chat["id"], m)]
+        if not waiting:
+            return None
+        ids = [m["id"] for m in recent]
+        return recent[:ids.index(waiting[-1]["id"]) + 1] if waiting[-1]["id"] in ids else [waiting[-1]]
 
     def _ruled(self, thing, rule_tier):
         thing.setdefault("extra", {})["rule_tier"] = rule_tier
