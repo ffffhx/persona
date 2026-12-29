@@ -571,8 +571,9 @@ func seedAlertItem(t *testing.T, st *draftServiceMemStore, thread, kind string, 
 }
 
 // Inside the owner's quiet hours the alert names no level, so the rules every other push follows there decide;
-// outside them it is P0 (TestNeedsYouAlertRingsThroughTheAssistantsPushEntry). The push is still asked for, and its
-// record in the notifications log carries the level it went out with.
+// outside them it is P0 (TestNeedsYouAlertRingsThroughTheAssistantsPushEntry). The push is still asked for, at the
+// level those rules give it, and it opens the item. Its record in the notifications log names the same item and
+// carries the level the inbox named, which is none: not the level the hub was asked for.
 func TestNeedsYouAlertNamesNoP0InsideQuietHours(t *testing.T) {
 	st := newDraftServiceMemStore()
 	now := time.Now().UTC()
@@ -595,6 +596,10 @@ func TestNeedsYouAlertNamesNoP0InsideQuietHours(t *testing.T) {
 	// the hub is asked for.
 	if pushes[0].Level != w.LevelP2 {
 		t.Fatalf("the hub was asked for level %q, want %q: the quiet-hours rule's cap on a push the inbox gave no level", pushes[0].Level, w.LevelP2)
+	}
+	// The push opens the item, and the record below names that same item: both ends agree on which one it is.
+	if pushes[0].Link != "/inbox/"+it.ID || !w.PushLinkOK(pushes[0].Link) {
+		t.Fatalf("the push's link is %q, want one that opens item %s", pushes[0].Link, it.ID)
 	}
 	// The record is written from what the inbox named, so it has no level: the push entry's cap does not come back
 	// to the caller. The notifications log fills a level in later only from a delivery receipt, and none came here.
