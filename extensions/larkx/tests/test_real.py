@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -15,7 +16,8 @@ sys.path.insert(0, os.path.join(ROOT, "src"))
 UPSTREAM = os.environ.get("LARKX_UPSTREAM", "")
 DEPS = os.environ.get("LARKX_DEPS", "")
 
-from larkx_persona.real import RealBackend, SendPreparationError, SendRejectedError, mute_state, parse_markdown_rich_text
+from larkx_persona.real import (RealBackend, SendPreparationError, SendRejectedError, _chatter_external, mute_state,
+                               parse_markdown_rich_text)
 
 
 class OutboundMarkdownTest(unittest.TestCase):
@@ -177,6 +179,110 @@ class MuteStateTest(unittest.TestCase):
         for info, expected in cases:
             with self.subTest(info=info):
                 self.assertEqual(mute_state(info), expected)
+
+    def test_chatter_external_classifies_tenant_and_guest(self):
+        self.assertIs(_chatter_external({"id": "2", "tenantId": "t1", "type": 1}, "t1"), False)
+        self.assertIs(_chatter_external({"id": "2", "tenantId": "t2", "type": 1}, "t1"), True)
+        self.assertIs(_chatter_external({"id": "2", "tenantId": "t1", "isGuest": True, "type": 1}, "t1"), True)
+        self.assertIs(_chatter_external({"id": "2", "isGuest": True, "type": 1}, ""), True)
+        # Bots and records without enough fields are unknown, never guessed.
+        self.assertIsNone(_chatter_external({"id": "2", "tenantId": "t2", "type": 2}, "t1"))
+        self.assertIsNone(_chatter_external({"id": "2", "tenantId": "t2", "type": 3}, "t1"))
+        self.assertIsNone(_chatter_external({"id": "2", "tenantId": "t2", "botConfig": {}}, "t1"))
+        self.assertIsNone(_chatter_external({"id": "2", "tenantId": "t2", "type": 1}, ""))
+        self.assertIsNone(_chatter_external({"id": "2", "type": 1}, "t1"))
+        self.assertIsNone(_chatter_external(None, "t1"))
+
+    def test_sender_external_reads_chatters_once_and_caches_the_answer(self):
+        backend = RealBackend(ROOT, "", "test")
+        backend._client = mock.Mock()
+        backend._auth = mock.Mock(user_id="100")
+        backend._client.api.return_value = {"chatters": {
+            "100": {"id": "100", "tenantId": "t1", "type": 1},
+            "200": {"id": "200", "tenantId": "t2", "type": 1},
+            "300": {"id": "300", "tenantId": "t1", "isGuest": True, "type": 1},
+            "400": {"id": "400", "tenantId": "t1", "type": 1},
+            "500": {"id": "500", "tenantId": "t2", "type": 2},
+        }}
+        self.assertEqual(backend.sender_external(["200", "300", "400", "500", "bad", "200"]),
+                         {"200": True, "300": True, "400": False})
+        backend._client.api.assert_called_once_with(
+            "chatters.PullChattersByIdsRequest", {"chatterIds": ["200", "300", "400", "500", "100"]})
+        backend.sender_external(["200", "400"])
+        self.assertEqual(backend._client.api.call_count, 1)
+
+    def _fake_lark(self, clients):
+        """A stand-in for the LarkAgentX module: an auth object the QR login fills in, and one recording client per
+        user id. Nothing signs in and nothing is sent."""
+        class Auth:
+            def __init__(self, path):
+                self.region = types.SimpleNamespace(name="feishu", label="Feishu")
+                self.cookies, self.saved_at, self.device_id, self.app_key = {}, 0, "", ""
+                self.user_id, self.csrf_token, self.web_app_id = "", "", ""
+
+        return types.SimpleNamespace(LarkAuth=Auth, LarkClient=lambda auth: clients[str(auth.user_id)],
+                                     AuthExpired=type("AuthExpired", (Exception,), {}))
+
+    def _scan_as(self, backend, user):
+        """Finishes a QR login as user through RealBackend.login_finish, the way a scan does."""
+        backend._qr = mock.Mock()
+        backend._qr.finish.side_effect = lambda auth: setattr(auth, "user_id", user)
+        account, _ = backend.login_finish()
+        self.assertEqual(account["id"], user)
+
+    def test_another_account_signing_in_starts_without_the_previous_tenant_and_answers(self):
+        first, second = mock.Mock(), mock.Mock()
+        first.api.return_value = {"chatters": {
+            "100": {"id": "100", "tenantId": "t1", "type": 1}, "200": {"id": "200", "tenantId": "t2", "type": 1}}}
+        second.api.return_value = {"chatters": {
+            "900": {"id": "900", "tenantId": "t2", "type": 1}, "200": {"id": "200", "tenantId": "t2", "type": 1}}}
+        backend = RealBackend(ROOT, "", "test")
+        backend._lark = self._fake_lark({"100": first, "900": second})
+        self._scan_as(backend, "100")
+        self.assertEqual(backend.sender_external(["200"]), {"200": True})
+        # The second account signs in over the first, with no logout in between. The same person is its colleague.
+        self._scan_as(backend, "900")
+        self.assertEqual(backend.sender_external(["200"]), {"200": False})
+        second.api.assert_called_once_with("chatters.PullChattersByIdsRequest", {"chatterIds": ["200", "900"]})
+        self.assertEqual(first.api.call_count, 1)
+
+    def test_sender_external_asks_again_for_an_answer_it_could_not_tell(self):
+        client = mock.Mock()
+        backend = RealBackend(ROOT, "", "test")
+        backend._lark = self._fake_lark({"100": client})
+        self._scan_as(backend, "100")
+        # No tenant for the signed-in user yet, an empty answer, then no record for the sender: each is unknown and
+        # none is kept.
+        for answer in ({"chatters": {"200": {"id": "200", "tenantId": "t2", "type": 1}}}, None,
+                       {"chatters": {"100": {"id": "100", "tenantId": "t1", "type": 1}}}):
+            client.api.return_value = answer
+            self.assertEqual(backend.sender_external(["200"]), {})
+        self.assertEqual(client.api.call_count, 3)
+        client.api.return_value = {"chatters": {"200": {"id": "200", "tenantId": "t2", "type": 1}}}
+        self.assertEqual(backend.sender_external(["200"]), {"200": True})  # the own tenant was learned on the third call
+        self.assertEqual(client.api.call_count, 4)
+        backend.sender_external(["200"])
+        self.assertEqual(client.api.call_count, 4)
+
+    def test_sender_external_drops_an_answer_that_arrives_after_the_account_changed(self):
+        first, second = mock.Mock(), mock.Mock()
+        backend = RealBackend(ROOT, "", "test")
+        backend._lark = self._fake_lark({"100": first, "900": second})
+        self._scan_as(backend, "100")
+
+        def answer_while_another_account_signs_in(method, body):
+            self._scan_as(backend, "900")
+            return {"chatters": {"100": {"id": "100", "tenantId": "t1", "type": 1}, "200": {"id": "200", "tenantId": "t2", "type": 1}}}
+
+        first.api.side_effect = answer_while_another_account_signs_in
+        self.assertEqual(backend.sender_external(["200"]), {})
+        second.api.return_value = {"chatters": {
+            "900": {"id": "900", "tenantId": "t2", "type": 1}, "200": {"id": "200", "tenantId": "t2", "type": 1}}}
+        self.assertEqual(backend.sender_external(["200"]), {"200": False})
+        # Signing out forgets them too.
+        backend.logout()
+        self.assertEqual(backend.sender_external(["200"]), {})
+        self.assertEqual(second.api.call_count, 1)
 
     def test_chat_info_keeps_existing_fields_and_returns_the_mute_state(self):
         backend = RealBackend(ROOT, "", "test")

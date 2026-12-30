@@ -103,6 +103,8 @@ AGENT_FRESH_SECONDS = 600
 AGENT_CONTEXT_MESSAGES = 20
 MENTION_CONTEXT_MESSAGES = 50
 MEMBERS_CACHE_SECONDS = 300
+# How long a sender's external/colleague classification is reused (inbox things carry sender_external).
+EXTERNAL_CACHE_SECONDS = 3600
 # channel.receive's chat_members: a direct chat is the user and one other person; a group's or topic group's count
 # comes from its chat info, read at most once per chat every MEMBERS_CACHE_SECONDS (_chat_member_count).
 DIRECT_MEMBERS = 2
@@ -364,6 +366,12 @@ class Connector:
         # Group member counts for chat_members, keyed by chat id: (fetched_at, count), count 0 when unknown. Cleared
         # with the roster cache and guarded by the same _account_gen.
         self._member_counts = {}
+        # Sender external classification, keyed by user id: (fetched_at, True external / False colleague).
+        self._external_cache = {}
+        # Reporting sender_external on inbox things is off: the classification (Chatter.tenantId / isGuest) has not
+        # been checked against a real account yet. No setting turns it on; while off, nobody is looked up and the
+        # field is never written. Only the tests set this.
+        self.sender_external_enabled = False
         self._account_gen = 0
         self._recent_history = {}
         self._unreachable = False
@@ -476,6 +484,7 @@ class Connector:
             self._own_chats = {}
             self._members_cache = {}
             self._member_counts = {}
+            self._external_cache = {}
             self._account_gen += 1
         if self.messaging and not self.store.get_meta("messaging_owner"):
             self.store.set_meta("messaging_owner", self._account_id)
@@ -1155,6 +1164,35 @@ class Connector:
             if self._signed_in and self._account_gen == gen:
                 self._member_counts[chat_id] = (now, count)
         return count
+
+    def _sender_external(self, user):
+        """Whether user is outside the company directory (True), a colleague (False), or not known (None). The
+        backend answers through chatters.PullChattersByIdsRequest (entities.Chatter.tenantId / isGuest); a failed
+        lookup is unknown, never guessed, and is retried on the next poll instead of being cached."""
+        uid = str(user or "").strip()
+        if not uid or not self._signed_in or uid == self._account_id:
+            return None
+        now = time.time()
+        with self._lock:
+            hit = self._external_cache.get(uid)
+            if hit and now - hit[0] < EXTERNAL_CACHE_SECONDS:
+                return hit[1]
+            gen = self._account_gen
+        lookup = getattr(self.backend, "sender_external", None)
+        if not lookup:
+            return None
+        try:
+            found = lookup([uid]) or {}
+        except Exception as e:
+            self._log("looking up whether a sender is external failed: %s" % type(e).__name__)
+            return None
+        value = found.get(uid)
+        if type(value) is not bool:
+            return None
+        with self._lock:
+            if self._signed_in and self._account_gen == gen:
+                self._external_cache[uid] = (now, value)
+        return value
 
     def _agent_context(self, m, trigger=None):
         """Where the request was written, for the assistant: the chat (its name, or the other person in a direct chat),
@@ -1836,7 +1874,7 @@ class Connector:
         if name == "larkx_messages":
             chat = _required(args, "chat")
             limit = _limit(args, 20)
-            rows = self.store.messages(chat, 0, limit)
+            rows = self.store.recent_messages(chat, limit)
             if not rows and self._signed_in:
                 row = self.store.chat(chat) or {}
                 last_pos = int(row.get("last_position") or 0)
@@ -1854,7 +1892,7 @@ class Connector:
                                     self._store_history_message(m)
                         except Exception as e:
                             self._log("fetching latest messages failed: %s" % type(e).__name__)
-                    rows = self.store.messages(chat, 0, limit)
+                    rows = self.store.recent_messages(chat, limit)
             return {"text": "\n".join(_message_line(m) for m in rows) or "这个会话还没有消息。"}
         if name == "larkx_history":
             with self._history_lock:
@@ -2645,17 +2683,88 @@ class Connector:
                 continue
             if chat["kind"] == "dm":
                 recent = self.store.messages(chat["id"], 0, CONTEXT_LINES)
-                scopes = {"": [m for m in recent if m["type"] != "SYSTEM"]}
+                scopes, answered = {"": [m for m in recent if m["type"] != "SYSTEM"]}, {}
             else:
                 scopes = self.store.inbox_topics(chat["id"], since, CONTEXT_LINES)
+                answered = self._answered_elsewhere(chat, since)
             for root, recent in scopes.items():
                 thing = self._thing(chat, root, recent)
+                replied = answered.pop(root, None)
+                if replied and not (thing and thing.get("done")):
+                    thing = replied
                 if thing:
                     things.append(thing)
                     if not thing.get("done") and thing.get("tier") != "noise" and thing.get("kind") in REACTION_KINDS:
+                        if recent[-1]["mine"]:
+                            # Still asking although the last message is the user's: the thing was built from the
+                            # thread cut at a waiting mention, and its candidates are the messages it shows.
+                            recent = self._mention_my_quote_leaves_open(chat, root, recent) or recent
                         asking.append((thing, _unanswered(recent)[:REACTION_CANDIDATES]))
+            # The question's original topic has nothing else in the window: it is reported all the same.
+            things.extend(answered.values())
         self._attach_reactions(asking, now)
         return {"things": things}
+
+    def _answered_elsewhere(self, chat, since):
+        """The user's replies that the store files under another topic than their question: {the question's original
+        topic ("" for the main timeline): a done=replied thing for it}. A reply written in the topic that hangs under
+        a question files both under that new topic, while the hub's item stays where the question was written: the
+        main timeline, or the old message the question quotes. The hub takes a reply as evidence only with
+        done=replied, so the original topic's thing is replaced by this one. Reported only while the question is still
+        the newest incoming message of its original topic, only for a reply that names the question itself (both its
+        parent and the root of its topic: one that quotes another message there, or names none, answers something
+        else or nothing that can be told), only when nobody but the asker wrote in the new topic before the reply,
+        and only when no earlier message of the original topic that mentions the user is left without an answer (one
+        the user wrote nothing for after in that place, a message that names another one not counting, and did not
+        answer under itself): the thing settles the whole
+        thread, so one answered question must not close another. Otherwise the thread stays as it is. Where incoming
+        messages are filed does not change."""
+        out = {}
+        is_bot = bool(chat.get("bot") or chat.get("kind") == "bot")
+        for reply in self.store.own_messages(chat["id"], since):
+            topic = _clean_ref(reply.get("root"))
+            if not topic or _clean_ref(reply.get("parent")) != topic:
+                continue  # no target, or another message of the topic: never guessed to be the question's answer
+            question = self._same_chat_message(chat["id"], topic)  # the message the reply names and hangs under
+            if question is None or question["mine"] or question["type"] == "SYSTEM":
+                continue
+            if (question["at"], question["seq"]) >= (reply["at"], reply["seq"]):
+                continue
+            original = _clean_ref(question.get("root"))
+            if topic == original or original in out:
+                continue  # the same topic reports it already; the earliest reply to a question stands
+            if self.store.incoming_between(chat["id"], topic, question, reply, question["sender"]):
+                continue  # somebody other than the asker wrote in the new topic first: the reply may be to them
+            newest = self.store.original_topic_newest_incoming(chat["id"], original)
+            if newest is None or newest["id"] != question["id"]:
+                continue
+            if any(not self._answered_under_itself(chat["id"], m)
+                   for m in self.store.open_mentions_before(chat["id"], original, question, since)):
+                continue  # an earlier mention there has no answer of its own: settling the thread would hide it
+            mine = [reply]
+            for m in self.store.topic_after(chat["id"], topic, reply, CONTEXT_LINES):
+                if not m["mine"] or _clean_ref(m.get("parent")) != topic:
+                    break  # later messages answer whoever wrote in between, or another message, not the question
+                mine.append(m)
+            last = mine[-1]
+            kind = "bot" if is_bot else ("mention" if question["at_me"] else "group")
+            thread = "%s:%s" % (chat["id"], original) if original else chat["id"]
+            out[original] = self._ruled({
+                "thread": thread, "kind": kind, "done": "replied", "why": "你后来回复了",
+                "owner_response": {
+                    "kind": "reply", "text": "\n".join(m["text"] for m in mine if m["text"])[:OWNER_REPLY_MOST],
+                    "at": rfc3339(last["at"]), "on": question["id"],
+                    "position": str(last["position"] if last["position"] > 0 else last["id"])},
+            }, "fyi")
+        return out
+
+    def _answered_under_itself(self, chat_id, mention):
+        """Whether the user answered mention in the topic under it: a reply that names mention as both its parent and
+        the root of its topic, with nobody but the asker writing there in between (the same evidence a reported
+        cross-topic reply needs)."""
+        reply = self.store.first_reply_naming(chat_id, mention)
+        return reply is not None and not self.store.incoming_between(
+            chat_id, mention["id"], mention, reply, mention["sender"])
 
     def _attach_reactions(self, asking, now):
         """Hands the user's own reaction on a conversation's unanswered messages to the hub as evidence (owner_response):
@@ -2717,6 +2826,11 @@ class Connector:
         mentioned = any(m["at_me"] for m in unanswered)
         kind = "bot" if is_bot else ("dm" if dm else ("mention" if mentioned else "group"))
         if last["mine"]:
+            waiting = self._mention_my_quote_leaves_open(chat, root, recent)
+            if waiting is not None:
+                # The thread is still about that mention: it is reported as it stood when the mention came in, so
+                # neither the user's message nor the message it quotes is passed off as the answer.
+                return self._thing(chat, root, waiting)
             # Keep last absent on settlement: the hub uses it to recognize a reply it sent for a suggestion.
             # owner_response hands the reply itself to the hub, which may judge whether it settles the request.
             mine = []
@@ -2762,12 +2876,37 @@ class Connector:
             thing["last_text"] = last["text"][:LAST_TEXT_MOST]
         if last["sender"]:
             thing["tags"].append({"key": "sender", "value": last["sender"], "name": last["sender_name"]})
+            if self.sender_external_enabled and not is_bot and last.get("sender_type") != "bot":
+                external = self._sender_external(last["sender"])
+                if external is not None:
+                    thing["sender_external"] = external
         if kind == "group" and not opted_in and chat.get("mute") != "normal":
             # Unknown mute state keeps the old fixed fold. Confirmed normal groups use model triage instead.
             thing["tier"], thing["why"] = "noise", "规则：群消息，没有 @ 你"
         # The fallback tier (capability fallback): used only when the triage model can't be called.
         fallback_tier = "noise" if kind == "group" else ("fyi" if kind == "bot" else "action")
         return self._ruled(thing, fallback_tier)
+
+    def _mention_my_quote_leaves_open(self, chat, root, recent):
+        """recent cut at the newest mention of the user that the user's last message leaves without an answer, or None
+        when that message settles the thread as it always did.
+
+        Only a group's main-stream message that explicitly names another message is looked at: it answers the message
+        it names, not a mention written before it. A message that names nothing, one that names the thread's own
+        root, a reply inside a topic, a direct chat and a bot chat are left as they were. The mention is one the user
+        wrote nothing for afterwards in that place (store.open_mentions_before) and did not answer under itself."""
+        last = recent[-1]
+        if chat["kind"] == "dm" or chat.get("bot") or chat.get("kind") == "bot" or last.get("in_topic"):
+            return None
+        named = _clean_ref(last.get("parent"))
+        if not named or named == root:
+            return None
+        waiting = [m for m in self.store.open_mentions_before(chat["id"], root, last, time.time() - INBOX_DAYS * 86400)
+                   if not self._answered_under_itself(chat["id"], m)]
+        if not waiting:
+            return None
+        ids = [m["id"] for m in recent]
+        return recent[:ids.index(waiting[-1]["id"]) + 1] if waiting[-1]["id"] in ids else [waiting[-1]]
 
     def _ruled(self, thing, rule_tier):
         thing.setdefault("extra", {})["rule_tier"] = rule_tier
@@ -2816,6 +2955,8 @@ class Connector:
                 self._log("reading chat states for settle failed: %s" % type(e).__name__)
 
         settled = {}
+        shown = {}  # chat id -> the threads inbox.collect shows for it, read once
+        since = time.time() - INBOX_DAYS * 86400
         for thread, chat, root in parsed:
             st = states.get(chat) if isinstance(states, dict) else None
             row = self.store.chat(chat) or {}
@@ -2827,6 +2968,17 @@ class Connector:
                 continue
             recent = (self.store.topic_messages(chat, root, 0, CONTEXT_LINES) if root
                       else [m for m in self.store.messages(chat, 0, CONTEXT_LINES) if m["type"] != "SYSTEM"])
+            if row and row.get("kind") != "dm":
+                # A group thread is judged on what inbox.collect shows for it, by the same rule: the main timeline
+                # without what is filed under other topics, and cut at a mention the user's last message leaves
+                # without an answer. Otherwise a thread collect still reports as asking would be settled here.
+                if chat not in shown:
+                    shown[chat] = self.store.inbox_topics(chat, since, CONTEXT_LINES)
+                scope = shown[chat].get(root)
+                if scope:
+                    recent = scope
+                    if recent[-1]["mine"]:
+                        recent = self._mention_my_quote_leaves_open(row, root, recent) or recent
             if recent and recent[-1]["mine"]:
                 settled[thread] = "replied"
                 continue
@@ -3488,6 +3640,7 @@ class Connector:
                 self._own_chats = {}
                 self._members_cache = {}
                 self._member_counts = {}
+                self._external_cache = {}
                 self._history_chats_synced_at = 0.0
                 self._account_gen += 1
         return {}
@@ -3508,6 +3661,12 @@ def _unanswered(recent):
         if m.get("type") != "SYSTEM":
             out.append(m)
     return out
+
+
+def _clean_ref(value):
+    """A root or parent message id, "" when the message has none (Feishu also writes "0")."""
+    value = str(value or "").strip()
+    return "" if value == "0" else value
 
 
 def _title(chat):
