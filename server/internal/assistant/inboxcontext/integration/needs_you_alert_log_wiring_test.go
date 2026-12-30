@@ -173,35 +173,67 @@ func TestNeedsYouAlertDecisionsShownAreNeverStoredInTheChain(t *testing.T) {
 }
 
 // Entries an earlier version wrote into the stored chain stay as they are, and nothing they used to get in the way
-// of is held up by them: the next batch joins the received entry before them, and the stored chain gets no new one.
+// of is held up by them: the next batch joins the received entry before them, and the stored chain gets no new
+// decision. What the chain gets besides (the round sorts the item again, and that is an entry when it says something
+// new) is exactly what the same item without the earlier version's entry gets, which is seeded beside it.
 func TestNeedsYouAlertEntriesOfAnEarlierVersionStayAndDoNotBlock(t *testing.T) {
 	st := newDraftServiceMemStore()
-	seedAlertItem(t, st, "chat", assistant.KindDM, func(it *assistant.InboxItem) {
+	steps := func(it *assistant.InboxItem) {
 		it.Chain = []assistant.InboxChainEntry{
 			{ID: "c1", Kind: assistant.ChainReceived, Count: 1, At: it.StartedAt},
 			{ID: "c2", Kind: assistant.ChainTriaged, At: it.StartedAt},
 			{ID: "c3", Kind: assistant.ChainReceived, Count: 1, At: it.StartedAt},
-			{ID: "c4", Kind: inboxcontext.NeedsYouAlertChain, Text: "Recorded: would have alerted", Detail: "A direct message", At: it.StartedAt, Via: assistant.ViaAssistant},
 		}
+		it.ChainSeq = 3
+	}
+	seedAlertItem(t, st, "plain", assistant.KindDM, steps)
+	seedAlertItem(t, st, "chat", assistant.KindDM, func(it *assistant.InboxItem) {
+		steps(it)
+		it.Chain = append(it.Chain, assistant.InboxChainEntry{ID: "c4", Kind: inboxcontext.NeedsYouAlertChain,
+			Text: "Recorded: would have alerted", Detail: "A direct message", At: it.StartedAt, Via: assistant.ViaAssistant})
 		it.ChainSeq = 4
 	})
 	before, _ := readAlertItem(st, "chat")
 	old, _ := json.Marshal(before.Chain[3])
 	svc, _ := newAlertWiring(t, "record", st)
-	collectAlertThings(t, svc, alertThing("chat", assistant.KindDM, "101", nil))
+	collectAlertThings(t, svc, alertThing("chat", assistant.KindDM, "101", nil), alertThing("plain", assistant.KindDM, "101", nil))
 	it := storedAlertItem(t, st, "chat", alertDecided("101"))
-	var steps []string
-	for _, e := range it.Chain {
-		steps = append(steps, e.Kind+"/"+e.ID)
+	plain := storedAlertItem(t, st, "plain", alertDecided("101"))
+	// Both items keep their first three entries, by kind and id, and the one message this round brings joins c3: its
+	// count goes from 1 to exactly 2 in each, so a batch counted twice in both shows too.
+	for thread, got := range map[string]assistant.InboxItem{"chat": it, "plain": plain} {
+		var first []string
+		for _, e := range got.Chain[:min(3, len(got.Chain))] {
+			first = append(first, e.Kind+"/"+e.ID)
+		}
+		if !slices.Equal(first, []string{"received/c1", "triaged/c2", "received/c3"}) || got.Chain[0].Count != 1 || got.Chain[2].Count != 2 {
+			t.Fatalf("%s: stored %v: want c1, c2 and c3 as they were and the one new message joined to c3, its count 2", thread, storedSteps(got))
+		}
 	}
-	if !slices.Equal(steps, []string{"received/c1", "triaged/c2", "received/c3", "alert/c4"}) || it.Chain[2].Count <= before.Chain[2].Count {
-		t.Fatalf("stored %v: want the batch joined to c3 and the earlier version's entry where it was", storedSteps(it))
+	if len(it.Chain) < 4 || it.Chain[3].ID != "c4" || it.Chain[3].Kind != inboxcontext.NeedsYouAlertChain {
+		t.Fatalf("stored %v: want the earlier version's entry where it was, after c3", storedSteps(it))
 	}
 	if kept, _ := json.Marshal(it.Chain[3]); string(kept) != string(old) {
 		t.Errorf("the earlier version's entry changed: %s, was %s", kept, old)
 	}
-	if it.ChainSeq != 4 {
-		t.Errorf("%d chain ids used, want the four the item had", it.ChainSeq)
+	// Apart from that entry, the chain is the one the same item without it has: the same steps with the same counts,
+	// and as many chain ids used since.
+	kindsAndCounts := func(chain []assistant.InboxChainEntry) (out []string) {
+		for _, e := range chain {
+			out = append(out, e.Kind+"/"+strconv.Itoa(e.Count))
+		}
+		return out
+	}
+	if with, without := kindsAndCounts(slices.Delete(slices.Clone(it.Chain), 3, 4)), kindsAndCounts(plain.Chain); !slices.Equal(with, without) {
+		t.Errorf("stored %v beside the earlier version's entry, and %v without it: want the same steps", storedSteps(it), storedSteps(plain))
+	}
+	if used, plainUsed := it.ChainSeq-4, plain.ChainSeq-3; used != plainUsed {
+		t.Errorf("%d chain ids used since, %d by the same item without the earlier version's entry", used, plainUsed)
+	}
+	for _, e := range it.Chain[4:] {
+		if e.Kind == inboxcontext.NeedsYouAlertChain {
+			t.Errorf("a decision reached the stored chain: %v", storedSteps(it))
+		}
 	}
 	// The listing shows the earlier version's entry and the new decision, each once.
 	shown := alertChainEntries(it)
@@ -212,7 +244,8 @@ func TestNeedsYouAlertEntriesOfAnEarlierVersionStayAndDoNotBlock(t *testing.T) {
 
 // A done item is summed up in a list asked with chain=last by its last step, not by a decision: neither one the
 // marker keeps and the listing shows after that step, nor one an earlier version wrote into the stored chain. The
-// count is the number of entries the item's own listing shows.
+// count is the number of entries the item's own listing shows. The lists are asked for as the app asks: with since,
+// which is what makes the assistant heed chain=last for a list that is not filtered.
 func TestNeedsYouAlertDecisionIsNeverTheSummaryOfADoneItem(t *testing.T) {
 	st := newDraftServiceMemStore()
 	filed := time.Now().UTC().Add(-time.Minute)
@@ -239,23 +272,33 @@ func TestNeedsYouAlertDecisionIsNeverTheSummaryOfADoneItem(t *testing.T) {
 		it.ChainSeq = 3
 	})
 	svc, _ := newAlertWiring(t, "record", st)
-	lean := alertListedItems(t, string(alertGet(t, svc, "/api/v1/inbox?sources=all&chain=last")))
-	whole := alertListedItems(t, string(alertGet(t, svc, "/api/v1/inbox?sources=all")))
+	lean := alertListedItems(t, string(alertGet(t, svc, "/api/v1/inbox?since=0&sources=all&chain=last")))
+	whole := alertListedItems(t, string(alertGet(t, svc, "/api/v1/inbox?since=0&sources=all")))
+	// Each on its own: a decision the marker keeps, and an entry an earlier version stored. One failing does not
+	// stand for the other.
 	for _, thread := range []string{"kept", "earlier"} {
-		id := "larkx:" + thread
-		var summary, all []assistant.InboxChainEntry
-		if err := json.Unmarshal(lean[id]["chain"], &summary); err != nil || len(summary) != 1 {
-			t.Fatalf("%s: the done row lists chain %s (%v), want its one summary entry", thread, lean[id]["chain"], err)
-		}
-		if summary[0].ID != "c2" || summary[0].Kind != assistant.ChainDone {
-			t.Errorf("%s: the done row is summed up by %+v, want its filing", thread, summary[0])
-		}
-		if err := json.Unmarshal(whole[id]["chain"], &all); err != nil || len(all) != 3 || all[2].Kind != inboxcontext.NeedsYouAlertChain {
-			t.Fatalf("%s: the item's own listing shows chain %s (%v), want its two steps and then the decision", thread, whole[id]["chain"], err)
-		}
-		var count int
-		if err := json.Unmarshal(lean[id]["chain_count"], &count); err != nil || count != len(all) {
-			t.Errorf("%s: chain_count %s (%v), the item's own listing shows %d entries", thread, lean[id]["chain_count"], err, len(all))
-		}
+		t.Run(thread, func(t *testing.T) {
+			id := "larkx:" + thread
+			if lean[id] == nil || whole[id] == nil {
+				t.Fatalf("the done item is listed with chain=last: %v, and without: %v; want both", lean[id] != nil, whole[id] != nil)
+			}
+			var summary, all []assistant.InboxChainEntry
+			if err := json.Unmarshal(lean[id]["chain"], &summary); err != nil || len(summary) != 1 {
+				t.Fatalf("the done row lists chain %s (%v), want its one summary entry", lean[id]["chain"], err)
+			}
+			if summary[0].ID != "c2" || summary[0].Kind != assistant.ChainDone {
+				t.Errorf("the done row is summed up by %+v, want its filing", summary[0])
+			}
+			if err := json.Unmarshal(whole[id]["chain"], &all); err != nil || len(all) != 3 || all[2].Kind != inboxcontext.NeedsYouAlertChain {
+				t.Fatalf("the item's own listing shows chain %s (%v), want its two steps and then the decision", whole[id]["chain"], err)
+			}
+			if all[0].ID != "c1" || all[1].ID != "c2" || all[1].Kind != assistant.ChainDone {
+				t.Errorf("the item's own listing shows %s, want c1, its filing c2, then the decision", whole[id]["chain"])
+			}
+			var count int
+			if err := json.Unmarshal(lean[id]["chain_count"], &count); err != nil || count != len(all) {
+				t.Errorf("chain_count %s (%v), the item's own listing shows %d entries", lean[id]["chain_count"], err, len(all))
+			}
+		})
 	}
 }
