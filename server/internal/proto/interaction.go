@@ -103,6 +103,12 @@ func (ix Interaction) NeedsSendReconfirm(now time.Time) bool {
 	return ix.ReconfirmAfter != nil && !now.Before(*ix.ReconfirmAfter)
 }
 
+// ApprovedOnCardOnly reports whether a notification for this card offers no Allow button, so that approving happens on
+// the card itself: a secret handoff, and a send card that NeedsSendReconfirm at now.
+func (ix Interaction) ApprovedOnCardOnly(now time.Time) bool {
+	return ix.ToolName == SecretHandoffTool || ix.NeedsSendReconfirm(now)
+}
+
 // HasQuestionBody reports whether the card carries a non-blank preview to read before answering.
 func (ix Interaction) HasQuestionBody() bool {
 	return slices.ContainsFunc(ix.Questions, func(q Question) bool { return strings.TrimSpace(q.Body) != "" })

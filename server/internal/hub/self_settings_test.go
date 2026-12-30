@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extwire"
@@ -17,21 +16,6 @@ func TestSelfSettingsRedactsSecretsWithoutChangingDelivery(t *testing.T) {
 	payload := interactionPayload(proto.Interaction{Kind: proto.IxPermission, Fields: []proto.Field{{Key: "password", Secret: true}}}, "server")
 	if payload["aps"].(map[string]any)["category"] != "INTERACTION_INPUT" {
 		t.Fatal("notification offers quick approval")
-	}
-}
-
-// A push for a send card that already waited past its reconfirmation moment (the 30-minute reminder) offers no
-// Allow button: a tap opens the card, where the owner sees when it was drafted and confirms.
-func TestPushOffersNoQuickAllowForSendCardThatWaited(t *testing.T) {
-	past, ahead := time.Now().Add(-time.Minute), time.Now().Add(29*time.Minute)
-	for name, tc := range map[string]struct {
-		at   *time.Time
-		want string
-	}{"waited": {&past, "INTERACTION_INPUT"}, "fresh": {&ahead, "INTERACTION_PERMISSION"}, "ordinary": {nil, "INTERACTION_PERMISSION"}} {
-		ix := proto.Interaction{ID: "ix_send", Kind: proto.IxPermission, ToolName: "message_send", OutwardWrite: true, SessionID: "s1", ReconfirmAfter: tc.at}
-		if got := interactionPayload(ix, "server")["aps"].(map[string]any)["category"]; got != tc.want {
-			t.Errorf("%s send card's push category is %v, want %s", name, got, tc.want)
-		}
 	}
 }
 

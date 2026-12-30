@@ -23,6 +23,25 @@ func TestInteractionNeedsSendReconfirm(t *testing.T) {
 	}
 }
 
+// A notification offers no Allow button for a secret handoff or for a send card that waited past its moment (its
+// 30-minute reminder): a tap opens the card. A send card still inside its window keeps the button.
+func TestInteractionApprovedOnCardOnly(t *testing.T) {
+	at := time.Date(2026, 12, 29, 7, 30, 0, 0, time.UTC)
+	send := Interaction{Kind: IxPermission, ToolName: "message_send", OutwardWrite: true, ReconfirmAfter: &at}
+	if send.ApprovedOnCardOnly(at.Add(-time.Minute)) {
+		t.Fatal("a send card inside its window lost its notification Allow")
+	}
+	if !send.ApprovedOnCardOnly(at) || !send.ApprovedOnCardOnly(at.Add(6*time.Hour)) {
+		t.Fatal("a send card that waited keeps a notification Allow")
+	}
+	if !(Interaction{Kind: IxPermission, ToolName: SecretHandoffTool}).ApprovedOnCardOnly(at) {
+		t.Fatal("a secret handoff keeps a notification Allow")
+	}
+	if (Interaction{Kind: IxPermission, ToolName: "Bash"}).ApprovedOnCardOnly(at.Add(48 * time.Hour)) {
+		t.Fatal("an ordinary permission card lost its notification Allow")
+	}
+}
+
 func TestSendReconfirmWireFields(t *testing.T) {
 	yes := true
 	raw, err := json.Marshal(Resolution{Allow: &yes})

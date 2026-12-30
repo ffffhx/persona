@@ -94,7 +94,7 @@ func interactionPayloadAt(l i18n.Lang, ix proto.Interaction, machine, level stri
 	if len(ix.Fields) > 0 { // something to fill in first: no buttons on the notification, a tap opens the card
 		category = "INTERACTION_INPUT"
 		body += i18n.T(l, "push.fill_in_suffix")
-	} else if ix.ToolName == proto.SecretHandoffTool || ix.NeedsSendReconfirm(time.Now()) { // approved on the card only (secret_handoff.go, a send card that waited): a tap opens it
+	} else if ix.ApprovedOnCardOnly(time.Now()) { // approved on the card only (secret_handoff.go, a send card that waited): a tap opens it
 		category = "INTERACTION_INPUT"
 	}
 	out := map[string]any{
