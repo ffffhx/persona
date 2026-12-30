@@ -5,7 +5,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Item, Session } from "../../lib/types";
-import { initI18n } from "../../i18n";
+import { initI18n, t } from "../../i18n";
 import {
   acceptQueuedIds,
   ownQueuedSlice,
@@ -461,5 +461,39 @@ describe("ChatView queue-to-turn handoff continuity", () => {
     expect(host.querySelectorAll("[data-queue-row]")).toHaveLength(0);
     expect(host.querySelectorAll("[data-user-bubble]")).toHaveLength(0);
     expect(host.querySelector("[data-message-feedback]")).toBeNull();
+  });
+
+  it.each(["delivered", "queued"])("says a %s message is queued, not uncertain, while compaction holds its echo back for 90 seconds", async (receipt) => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    configureMessageFeedback({
+      getSession: (mid, sid) => (mid === "hub" && sid === "c1" ? captured.session : undefined),
+      onHubEvent: () => {}, send: vi.fn(), subscribe: () => () => {}, receiptsAllowed: () => true,
+    });
+    // Claude's own send answers with no `queued` flag, so both answers have to end the same way.
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL | Request) => Response.json(
+      String(url).endsWith("/messages") && receipt === "queued" ? { queued: true } : {},
+    )));
+    captured.session = { ...captured.session, state: "working", status: "working", failure_reason: undefined, queued: [] };
+    const render = () => root.render(<ChatView mid="hub" sid="c1" assistant />);
+    await act(async () => render());
+    await act(async () => { await vi.dynamicImportSettled(); });
+
+    const text = "Why does the progress list leave it out";
+    await act(async () => { expect(await captured.send!({ text, images: [] })).toBe(true); });
+    captured.session = { ...captured.session, queued: [text] };
+    await act(async () => render());
+    captured.session = { ...captured.session, queued: [] };
+    await act(async () => render());
+    expect(host.querySelector('[data-message-feedback="processing"]')).not.toBeNull();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
+    expect(host.querySelector('[data-message-feedback="queued"]')?.textContent).toBe(t("lib-outbox.delivery_queued"));
+    expect(host.textContent).not.toContain(t("lib-outbox.delivery_unknown"));
+    expect(host.querySelectorAll("[data-user-bubble]")).toHaveLength(1);
+
+    transcript.items = [{ id: "u-late#0", seq: 1, role: "user", kind: "text", text, queued: true, ts: new Date().toISOString() }];
+    await act(async () => render());
+    expect(host.querySelector('[data-message-feedback="queued"]')).toBeNull();
+    expect(host.querySelectorAll("[data-user-bubble]")).toHaveLength(1);
   });
 });

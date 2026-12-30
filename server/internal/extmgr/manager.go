@@ -175,6 +175,8 @@ type Options struct {
 
 // Manager is the extensions, connectors and bots as the manager runs them.
 type Manager struct {
+	// scopeGrant: one request for more scopes at a time (connector_scope_grant.go).
+	scopeGrant     sync.Mutex
 	connectorOAuth connectorOAuthStore
 	localUsage     machineUsageCache
 	// meetingsL: the meetings the assistant joins and books, at any provider (meetings_api.go).

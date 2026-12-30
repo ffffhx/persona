@@ -216,7 +216,8 @@ export async function brotliCopies(dir: string, files: string[]): Promise<{ file
 
 // The largest early catalog is about 12.8 KB br. 14.7 KB leaves about 15% room for first-screen copy and
 // translation growth while keeping most of the catalog off the main conversation's critical path.
-export const EARLY_CATALOG_BUDGET = 14_700;
+// Combined build only: v0.24.0's copy plus the fork's draft and quota strings is 14,799 B in Japanese.
+export const EARLY_CATALOG_BUDGET = 14_900;
 
 /** The actual transfer size of each early catalog, using the Brotli copy when the build wrote one. */
 export function earlyCatalogBytes(dir: string, catalogs: [string, string][]): Promise<[string, number][]> {
@@ -789,7 +790,9 @@ export function earlyCatalogBytes(dir: string, catalogs: [string, string][]): Pr
 // Fork first-screen accounting on v0.26.0: always-on sidebar horizontal quota card (`UsageBars` + `usage.*` early
 // namespaces), unpinned-send anti-jump scroll FSM, Health first-screen entry, and cancelled-task Progress badge filter
 // add +658 B over v0.26.0's 492,391 B ja baseline (measured en 491,060 B, ja 493,049 B, zh-Hans 491,728 B).
-export const FIRST_SCREEN_BUDGET = 493_150;
+// Combined build only: the queued-while-busy send state (message-send, ChatView, QueuePanel and its outbox string)
+// adds 101 B to a base measured at ja 493,140 B (measured en 491,247 B, ja 493,241 B, zh-Hans 491,918 B).
+export const FIRST_SCREEN_BUDGET = 493_350;
 // The hash in a built file's name: the 8 characters of Rollup's [hash] (url-safe base64) between "-" and the
 // extension, as vite.config.ts names every chunk and asset ("assets/[name]-[hash].js", "[name]-[hash][extname]").
 const NAME_HASH = /-([A-Za-z0-9_-]{8})\.[^./]+$/;

@@ -424,6 +424,37 @@ func (c *Connector) startLogin(ctx context.Context) (connectorwire.Prompt, error
 	return c.loginPrompt(p.Info(), ""), nil
 }
 
+// StartScopeLogin adds scopes to the signed-in account (connectorwire.ScopeGranter). A later sign-in from Settings
+// cancels it, as it does any other.
+func (c *Connector) StartScopeLogin(ctx context.Context, scopes []string) (connectorwire.ScopeLogin, error) {
+	c.mu.Lock()
+	pending := c.pending
+	c.mu.Unlock()
+	if pending != nil {
+		if done, _ := pending.Poll(); !done {
+			return connectorwire.ScopeLogin{}, connectorwire.ErrLoginPending
+		}
+	}
+	p, err := c.runner.StartScopeLogin(ctx, scopes)
+	if err != nil {
+		return connectorwire.ScopeLogin{}, err
+	}
+	c.mu.Lock()
+	c.pending = p
+	c.mu.Unlock()
+	failure := func() error { _, err := p.Poll(); return err }
+	return connectorwire.ScopeLogin{URL: p.Info().URL, Done: p.Done(), Err: failure, Cancel: p.Cancel}, nil
+}
+
+// ScopeAccount reads the signed-in account and its scopes from lark-cli (connectorwire.ScopeGranter).
+func (c *Connector) ScopeAccount(ctx context.Context) (connectorwire.ScopeAccount, error) {
+	a, err := c.runner.FreshAuthStatus(ctx)
+	if err != nil || !a.LoggedIn || a.Expired {
+		return connectorwire.ScopeAccount{}, err
+	}
+	return connectorwire.ScopeAccount{ID: connectorwire.ScopeAccountID(a.OpenID), App: a.AppID, Name: a.UserName, Scopes: a.GrantedScopes}, nil
+}
+
 func (c *Connector) pollLogin(ctx context.Context) (connectorwire.Prompt, error) {
 	c.mu.Lock()
 	p := c.pending

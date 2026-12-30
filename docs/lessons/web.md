@@ -145,6 +145,14 @@ mark `removing` once an authoritative queue edit actually starts (never blocking
 `flight.accepted()` so late HTTP failures after `Session.queued` admission never invent failed bubbles, and check
 `backgroundEnded` before putting background-round sends into silent queue mode.
 
+## A late transcript copy is not an uncertain delivery
+
+A message sent while Claude works is written to the transcript only when the running turn takes it. During automatic
+compaction that took 90 seconds, past the 60 seconds the web waits for an echo, so a message that had been accepted could
+read "Delivery is uncertain". When the wait runs out, first ask whether the message was accepted and the conversation is
+still busy: say it is queued then, start the wait again once the conversation rests, and keep the uncertain line for a
+send nothing has confirmed (`web/src/lib/message-send.ts`).
+
 ## A terminal already opened owns its connection state (#19589)
 
 A pane inventory read can fail while keeping its cached layout, and a session refresh can briefly project a live

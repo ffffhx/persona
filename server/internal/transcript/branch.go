@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -69,6 +70,7 @@ type treeLine struct {
 // treeRec is a line with a uuid, as the tree keeps it: prompt says it is one of the user's own messages, reply that it
 // is the assistant's, system that it is a system line and turnEnd a turn_duration one. Only Tail keeps raw for
 // visible-record replay; hasOutcome is false for a structural-only skipped tool result or compact summary.
+// notice: it is a user line that carries a background task's notification, not a message of the user's.
 // round: it is a supervision message sent as a round of the background supervisor (prompts.IsSuperviseRound, #7315).
 type treeRec struct {
 	uuid, parent string
@@ -80,6 +82,7 @@ type treeRec struct {
 	compact      bool
 	turnStart    bool
 	wake         bool
+	notice       bool
 	raw          []byte
 	errorLine    string
 	hasOutcome   bool
@@ -192,6 +195,14 @@ func (t *branchTree) add(r treeRec) (drop bool, newly []string) {
 			t.withdraw(prev)
 		}
 		t.lastRoot = r.uuid
+	}
+	if r.notice && r.parent != "" {
+		// A background event that began a turn beside the user's message, not under it: Claude had taken the message
+		// back by then, as when the next message is written there. Nothing else is worked out from a notification.
+		if prev := t.last[r.parent]; prev != "" && !t.hidden[prev] && !t.rounds[prev] && t.takenBack(prev) {
+			t.withdraw(prev)
+		}
+		return false, nil
 	}
 	if !(r.prompt || r.system) || r.parent == "" {
 		return false, nil
@@ -418,6 +429,12 @@ func isMessage(items []proto.Item) bool {
 	return false
 }
 
+// isNotice says a line in the user's place is one that woke the agent (a Monitor event, a finished task), parsed as a
+// system item. One absorbed by a running turn is a queued_command attachment instead, not a user line.
+func isNotice(items []proto.Item) bool {
+	return slices.ContainsFunc(items, func(it proto.Item) bool { return it.Wake })
+}
+
 // withoutLines drops the items of lines in gone.
 func withoutLines(items []proto.Item, gone map[string]bool) []proto.Item {
 	if len(gone) == 0 || len(items) == 0 {
@@ -533,6 +550,7 @@ func (tl treeLine) rec(items []proto.Item) treeRec {
 		system:  tl.system,
 		turnEnd: tl.turnEnd,
 		compact: tl.compact,
+		notice:  tl.user && !prompt && isNotice(items),
 		round:   prompt && isSuperviseRound(items),
 		preview: preview,
 		itemID:  primaryPromptItemID(items),

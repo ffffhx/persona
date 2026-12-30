@@ -51,3 +51,29 @@ func TestNodeRequestLarkSent(t *testing.T) {
 		t.Fatalf("crlf-only nodeSentCtx leaked EditReason = %+v ok=%v", meta, ok)
 	}
 }
+
+type scopeGrantExt struct {
+	*privacyExt
+	machines []string
+}
+
+func (e *scopeGrantExt) GrantConnectorScopes(_ context.Context, machine string, _ json.RawMessage) (any, error) {
+	e.machines = append(e.machines, machine)
+	return proto.LarkScopeGrantReply{Outcome: proto.LarkScopeDeclined}, nil
+}
+
+// Only the assistant's own machine may ask for scopes: another computer's lark-cli has its own account.
+func TestLarkScopeGrantOnlyFromTheAssistantMachine(t *testing.T) {
+	s, _, _, base := privacyService(t)
+	ext := &scopeGrantExt{privacyExt: base}
+	s.ext = ext
+	own := s.settings(t.Context()).MachineID
+	params := json.RawMessage(`{"session_id":"s","scopes":["drive:drive"]}`)
+	out, handled, err := s.NodeRequest(t.Context(), own, proto.MethodLarkScopeGrant, params)
+	if reply, _ := out.(proto.LarkScopeGrantReply); !handled || err != nil || reply.Outcome != proto.LarkScopeDeclined {
+		t.Fatalf("own machine %q: %v %v %v", own, out, handled, err)
+	}
+	if _, handled, err := s.NodeRequest(t.Context(), "work", proto.MethodLarkScopeGrant, params); !handled || err == nil || len(ext.machines) != 1 {
+		t.Fatalf("another machine: handled %v, err %v, asked %v", handled, err, ext.machines)
+	}
+}

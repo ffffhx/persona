@@ -36,5 +36,10 @@
   "doc_comment_label": "ドキュメントのコメント",
   "doc_comment_rule": "ルール：ドキュメントのコメントでメンションされた、または参加したスレッドへの返信です。",
   "doc_mention_placeholder": "@誰か",
-  "larkcli_name": "Lark · 自分のメッセージ"
+  "larkcli_name": "Lark · 自分のメッセージ",
+  "scope_grant_title": "Lark の認可：権限の追加",
+  "scope_grant_summary": "Persona アシスタントが、サインイン中の Lark アカウント「{account}」に次の権限を追加しようとしています：\n{scopes}\n\n許可すると認可用のリンクが届きます。開いて確認すると有効になります。サインイン中のアカウントは変わりません。",
+  "scope_grant_link_question": "リンクを開いて Lark の認可を完了してください",
+  "scope_grant_link_body": "[認可ページを開く]({url})\n\n追加する権限：\n{scopes}\n\n同じ Lark アカウントで確認してください。リンクの有効期間は 10 分です。完了するとこのカードは自動的に閉じます。",
+  "scope_grant_cancel": "認可をキャンセル"
 }

@@ -3489,7 +3489,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const handoffPending = prePromoteHandoff || shownPending.some((p) => p.handoff);
   const acceptedPending = !postingPending && shownPending.length > 0 && (state !== "working" || handoffPending) && !liveSeg;
   const feedbackOwnedByLive = Boolean(liveSeg);
-  const sendFeedbackShown = sendFeedback === "unknown" ? sendFeedback : feedbackOwnedByLive ? "" : sendFeedback;
+  const sendFeedbackShown = sendFeedback === "unknown" || sendFeedback === "queued" ? sendFeedback : feedbackOwnedByLive ? "" : sendFeedback;
   const hasFeedback = Boolean(
     (!feedbackOwnedByLive && (waitingPending || prePromoteHandoff)) ||
     (sendFeedback !== undefined ? Boolean(sendFeedbackShown) : (!feedbackOwnedByLive && (postingPending || acceptedPending || outbox.some((e) => e.state === "sending") || (starting && outgoing > 0)))),
@@ -5693,9 +5693,9 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
                 ) : (
                   <TurnStatusCapsule
                     mode={turnMode}
-                    phase={feedbackProcessing ? "processing" : "sending"}
+                    phase={feedbackProcessing || sendFeedbackShown === "queued" ? "processing" : "sending"}
                     tone="neutral"
-                    label={waitingPending ? t("ultracode.send_waits") : feedbackProcessing ? t("chat-segmentview.processing") : starting ? t("chat-chatview.preparing") : online ? t("chat-segmentview.sending") : t("chat-chatview.waiting_for_hub")}
+                    label={waitingPending ? t("ultracode.send_waits") : sendFeedbackShown === "queued" ? t("lib-outbox.delivery_queued") : feedbackProcessing ? t("chat-segmentview.processing") : starting ? t("chat-chatview.preparing") : online ? t("chat-segmentview.sending") : t("chat-chatview.waiting_for_hub")}
                   />
                 )}
               </div>
