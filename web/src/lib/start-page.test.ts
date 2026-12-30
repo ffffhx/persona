@@ -266,7 +266,7 @@ describe("sidebar entry visibility", () => {
     const { setNavPageHidden, getHiddenNavPages } = await import("./sidebar-display");
     setNavPageHidden("home", true);
     await client.hello(capable);
-    expect([...getSidebarOmitted()]).toEqual(["inbox", "settings", "kb", "routines", "machines", TODAY, "future"]);
+    expect([...getSidebarOmitted()]).toEqual(["inbox", "kb", "routines", "machines", TODAY, "future"]);
     expect(getSidebarPrefs()).toEqual(pages);
     client.openStartPage();
     expect(location.pathname).toBe("/inbox");
@@ -309,7 +309,7 @@ describe("sidebar entry visibility", () => {
     expect(puts).toEqual([]);
   });
 
-  it("negotiates edits, sends only one canonical operation including settings and sidebar_enabled without a pages write", async () => {
+  it("negotiates edits, protects settings, and sends only one canonical operation for sidebar_omitted and sidebar_enabled without a pages write", async () => {
     const client = await load();
     const { getSidebarEnabled, getSidebarOmitted } = await loadPages();
     await client.hello({ features: ["navigation_tabs"] });
@@ -322,6 +322,8 @@ describe("sidebar entry visibility", () => {
     expect(client.hasSidebarVisibility(features)).toBe(true);
     expect(client.hasSidebarVisibilityV2(features)).toBe(true);
     await expect(client.patchSidebarVisibility("omit_page", "")).rejects.toThrow();
+    await expect(client.patchSidebarVisibility("omit_page", "settings")).rejects.toThrow();
+    await expect(client.patchSidebarEnabled("disable_page", "settings")).rejects.toThrow();
     expect(fetch).toHaveBeenCalledTimes(1);
     const edits: unknown[] = [];
     vi.mocked(fetch).mockImplementation(async (url, init) => {
@@ -330,7 +332,7 @@ describe("sidebar entry visibility", () => {
       const body = JSON.parse(String(init?.body)) as { op: string; page: string };
       edits.push(body);
       if (body.op === "enable_page" || body.op === "disable_page") {
-        return Response.json({ sidebar_enabled: body.op === "enable_page" ? ["settings"] : [] });
+        return Response.json({ sidebar_enabled: body.op === "enable_page" ? ["inbox", "settings"] : ["settings"] });
       }
       return Response.json({ sidebar_omitted: body.op === "omit_page" ? ["future", body.page] : ["future"] });
     });
@@ -338,18 +340,15 @@ describe("sidebar entry visibility", () => {
     expect([...getSidebarOmitted()]).toEqual(["future", "kb"]);
     await client.patchSidebarVisibility("restore_page", "kb");
     expect([...getSidebarOmitted()]).toEqual(["future"]);
-    expect(await client.patchSidebarVisibility("omit_page", "settings")).toBe("saved");
-    expect([...getSidebarOmitted()]).toEqual(["future", "settings"]);
-    expect(await client.patchSidebarEnabled("enable_page", "settings")).toBe("saved");
+    expect(await client.patchSidebarEnabled("enable_page", "inbox")).toBe("saved");
+    expect([...getSidebarEnabled()]).toEqual(["inbox", "settings"]);
+    expect(await client.patchSidebarEnabled("disable_page", "inbox")).toBe("saved");
     expect([...getSidebarEnabled()]).toEqual(["settings"]);
-    expect(await client.patchSidebarEnabled("disable_page", "settings")).toBe("saved");
-    expect([...getSidebarEnabled()]).toEqual([]);
     expect(edits).toEqual([
       { op: "omit_page", page: "kb" },
       { op: "restore_page", page: "kb" },
-      { op: "omit_page", page: "settings" },
-      { op: "enable_page", page: "settings" },
-      { op: "disable_page", page: "settings" },
+      { op: "enable_page", page: "inbox" },
+      { op: "disable_page", page: "inbox" },
     ]);
   });
 

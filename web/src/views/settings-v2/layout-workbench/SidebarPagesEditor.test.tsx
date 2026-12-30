@@ -11,6 +11,7 @@ import * as extensionSlots from "../../../lib/extension-slots";
 import { resetManagerChoice } from "../../../lib/manager-choice";
 import { resetRoster } from "../../../lib/managers";
 import {
+  DEFAULT_ENABLED_BUILT_IN_PAGES,
   getHiddenNavPages,
   getLocalEnabledNavPages,
   getSidebarRowDisplay,
@@ -247,7 +248,7 @@ afterEach(async () => {
 });
 
 describe("SidebarPagesEditor & PreviewSidebar (Phase 10-7 + 11-9)", () => {
-  it("shares opt-in built-in visibility with Appearance and keeps settings toggleable", async () => {
+  it("shares opt-in built-in visibility with Appearance and keeps settings protected", async () => {
     const hub = await connectHub({
       features: ["navigation_sidebar_visibility_v1", "navigation_sidebar_visibility_v2"],
       initialEnabled: ["kb"],
@@ -255,8 +256,8 @@ describe("SidebarPagesEditor & PreviewSidebar (Phase 10-7 + 11-9)", () => {
     await act(async () => root.render(<><SidebarPagesGroup /><EditorHarness /></>));
     const option = (key: string, state: "sidebar" | "more" | "hidden") =>
       host.querySelector<HTMLButtonElement>(`[data-placement-control="${key}"] [data-placement-option="${state}"]`)!;
-    expect(option("settings", "hidden").disabled).toBe(false);
-    expect(option("settings", "hidden").getAttribute("aria-checked")).toBe("true");
+    expect(option("settings", "hidden").disabled).toBe(true);
+    expect(option("settings", "more").getAttribute("aria-checked")).toBe("true");
     expect(option("inbox", "hidden").getAttribute("aria-checked")).toBe("true");
     expect(option("kb", "hidden").getAttribute("aria-checked")).toBe("false");
     await act(async () => option("inbox", "sidebar").click());
@@ -270,7 +271,6 @@ describe("SidebarPagesEditor & PreviewSidebar (Phase 10-7 + 11-9)", () => {
     expect(option("kb", "hidden").getAttribute("aria-checked")).toBe("false");
     expect(hub.patchCalls).toEqual([
       { op: "enable_page", page: "inbox" },
-      { op: "enable_page", page: "settings" },
       { op: "disable_page", page: "kb" },
       { op: "enable_page", page: "kb" },
     ]);
@@ -427,7 +427,7 @@ describe("SidebarPagesEditor & PreviewSidebar (Phase 10-7 + 11-9)", () => {
     expect(getSidebarPrefs().hidden).toContain("p:steam/library");
   });
 
-  it("allows omitting Settings and degrades gracefully on legacy Hubs without navigation_sidebar_visibility_v1", async () => {
+  it("keeps Settings protected and degrades gracefully on legacy Hubs without navigation_sidebar_visibility_v1", async () => {
     setNavPageHidden("review-center", true);
 
     await connectHub({ features: [] });
@@ -437,12 +437,10 @@ describe("SidebarPagesEditor & PreviewSidebar (Phase 10-7 + 11-9)", () => {
     });
     await flush();
 
-    // Settings starts hidden by default like every other built-in page, with no permanent lock badge.
+    // Settings stays protected with a lock badge and is never omitted.
     expect(host.querySelector('[data-nav-page-key="settings"]')).not.toBeNull();
-    expect(host.querySelector('[data-nav-protected="settings"]')).toBeNull();
-    expect(host.querySelector('[data-omitted-nav-page="settings"]')).not.toBeNull();
-    const settingsSelect = host.querySelector<HTMLSelectElement>('[data-group-select="settings"]')!;
-    expect(settingsSelect.value).toBe(OMITTED_DESTINATION);
+    expect(host.querySelector('[data-nav-protected="settings"]')).not.toBeNull();
+    expect(host.querySelector('[data-omitted-nav-page="settings"]')).toBeNull();
 
     // Legacy Hub: clear degradation note and local mask recovery still works cleanly.
     expect(host.querySelector('[data-testid="uil-nav-legacy-hub-note"]')).not.toBeNull();
@@ -715,14 +713,13 @@ describe("SidebarPagesEditor & PreviewSidebar (Phase 10-7 + 11-9)", () => {
     expect(host.querySelector('[data-preview-hidden-nav="kb"]')).toBeNull();
   });
 
-  it("restores local built-in opt-ins when undoing Reset on an online v1-only hub (#44501)", async () => {
+  it("restores local built-in visibility when undoing Reset on an online v1-only hub (#44501)", async () => {
     vi.spyOn(extensionSlots, "useExtensionSlot").mockImplementation((placement) =>
       placement === "nav_page"
         ? [{ extension: "demo", id: "board", title: "Demo Board", placement: "nav_page" } as never]
         : [],
     );
-    setLocalEnabledNavPage("kb", true);
-    setLocalEnabledNavPage("settings", true);
+    setLocalEnabledNavPage("kb", false);
     const hub = await connectHub({
       features: ["navigation_sidebar_visibility_v1"],
       initialOmitted: ["p:demo/board"],
@@ -738,7 +735,7 @@ describe("SidebarPagesEditor & PreviewSidebar (Phase 10-7 + 11-9)", () => {
     });
     await flush();
 
-    expect(host.querySelector<HTMLButtonElement>('[data-placement-control="kb"] [data-placement-option="hidden"]')?.getAttribute("aria-checked")).toBe("false");
+    expect(host.querySelector<HTMLButtonElement>('[data-placement-control="kb"] [data-placement-option="hidden"]')?.getAttribute("aria-checked")).toBe("true");
     expect(host.querySelector<HTMLButtonElement>('[data-placement-control="p:demo/board"] [data-placement-option="hidden"]')?.getAttribute("aria-checked")).toBe("true");
 
     const resetBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "Reset")!;
@@ -748,7 +745,7 @@ describe("SidebarPagesEditor & PreviewSidebar (Phase 10-7 + 11-9)", () => {
     });
     await flush();
 
-    expect(getLocalEnabledNavPages().size).toBe(0);
+    expect(getLocalEnabledNavPages()).toEqual(DEFAULT_ENABLED_BUILT_IN_PAGES);
     expect(hub.getOmitted()).toEqual([]);
 
     const undoBtn = [...document.body.querySelectorAll<HTMLButtonElement>("button")].filter((b) => b.textContent?.trim() === "Undo").at(-1)!;
@@ -758,7 +755,7 @@ describe("SidebarPagesEditor & PreviewSidebar (Phase 10-7 + 11-9)", () => {
     });
     await flush();
 
-    expect(getLocalEnabledNavPages().has("kb")).toBe(true);
+    expect(getLocalEnabledNavPages().has("kb")).toBe(false);
     expect(getLocalEnabledNavPages().has("settings")).toBe(true);
     expect(hub.getOmitted()).toEqual(["p:demo/board"]);
   });

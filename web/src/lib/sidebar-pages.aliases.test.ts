@@ -14,8 +14,8 @@ it("projects Harmony's saved sidebar aliases and saves an edit using shared page
 
   expect(harmony).toEqual(web);
   expect(arrangePages(pages, harmony)).toEqual({
-    shown: [{ k: "routines" }],
-    more: [{ k: "kb" }, { k: "home" }],
+    shown: [{ k: "routines" }, { k: "home" }],
+    more: [{ k: "kb" }],
     keys: ["routines", "kb", "home"],
   });
   setPageOrder(["kb", "home", "routines"]);

@@ -187,7 +187,7 @@ export function SidebarNavVisibilityGroup() {
     const epoch = scopeEpochRef.current;
     const isLive = () => mountedRef.current && scopeEpochRef.current === epoch && feedCacheScope() === targetScope;
     const beforeEnabled = [...enabledBuiltIns];
-    const before = syncedVisibility ? [...rawHidden] : resetHiddenNavPages();
+    const before = syncedVisibility ? [...rawHidden].filter((k) => !DEFAULT_OMITTED_NAV_PAGES.has(k)) : resetHiddenNavPages();
 
     const writeReset = async (keys: string[], restore: boolean, shouldToast: () => boolean) => {
       if (feedCacheScope() !== targetScope) return false;

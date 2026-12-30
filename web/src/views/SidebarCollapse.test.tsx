@@ -237,7 +237,7 @@ describe("localized page names in the drawer and desktop sidebar (#3579)", { tim
     act(() => adoptSidebarOmitted(["home", "inbox", "knowledge", "schedules", "token_usage", "health", "settings"]));
     await flush();
     for (const path of paths) expect(pageLink(path)).toBeNull();
-    expect(pageLink("/settings")).toBeNull();
+    expect(pageLink("/settings")).not.toBeNull();
     expect(location.pathname).toBe("/inbox");
     expect(startRoute("inbox")).toEqual({ name: "inbox" });
     expect(startRoute("health")).toEqual(moduleRoute);

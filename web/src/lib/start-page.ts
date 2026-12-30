@@ -163,7 +163,7 @@ export async function patchSidebarEnabled(op: "enable_page" | "disable_page", ke
   const scope = feedCacheScope();
   if (helloScope !== scope || !hasSidebarVisibilityV2(getState().features)) return "unsupported";
   const page = pageKey(key);
-  if (!page) throw new RangeError("Invalid sidebar page");
+  if (!page || (op === "disable_page" && isProtectedNavPage(page))) throw new RangeError("Invalid sidebar page");
   const version = ++enabledVersion;
   const hello = helloOverview;
   const result = await api<{ sidebar_enabled?: unknown }>("/navigation", { method: "PATCH", json: { op, page } });

@@ -30,33 +30,34 @@ beforeEach(() => {
 afterEach(() => resetSidebarPrefs());
 
 describe("the default layout", () => {
-  it("keeps built-ins out of Pages by default while grouped extension pages still fill up to EXTENSION_CAP", () => {
+  it("keeps everyday built-ins in Pages by default while grouped extension pages still fill up to EXTENSION_CAP", () => {
     const plain = PAGES.map(({ k }) => ({ k }));
-    expect(drawn(NONE, plain)).toEqual([["", "Pages", []]]);
-    expect(arrangeSections(plain, NONE).more.map((p) => p.k)).toEqual(["home", "inbox", "routines", "p:console/today", "p:console/calendar", "p:notes/notes", "settings"]);
+    expect(drawn(NONE, plain)).toEqual([["", "Pages", ["home", "inbox"]]]);
+    expect(arrangeSections(plain, NONE).more.map((p) => p.k)).toEqual(["routines", "p:console/today", "p:console/calendar", "p:notes/notes", "settings"]);
     // grouped extension pages past EXTENSION_CAP wait under More
     const grouped = [...PAGES.slice(0, -1), { k: "p:x/a", group: WORK }, { k: "p:x/b", group: WORK }, { k: "p:x/c", group: WORK }, { k: "settings" }];
     expect(arrangeSections(grouped, NONE).sections[1].pages.map((p) => p.k)).toEqual(["p:console/today", "p:console/calendar", "p:x/a"]);
-    expect(arrangeSections(grouped, NONE).more.map((p) => p.k)).toEqual(["home", "inbox", "routines", "p:notes/notes", "p:x/b", "p:x/c", "settings"]);
+    expect(arrangeSections(grouped, NONE).more.map((p) => p.k)).toEqual(["routines", "p:notes/notes", "p:x/b", "p:x/c", "settings"]);
   });
 });
 
 describe("an extension's group", () => {
-  it("omits entries after placement, including Settings, without promoting other extensions out of More", () => {
+  it("omits non-protected entries after placement while keeping Settings protected and without promoting other extensions out of More", () => {
     const pages = [...PAGES, { k: "p:x/a", group: WORK }, { k: "p:x/b", group: WORK }];
     const omitted = new Set(["p:console/today", "p:notes/notes", "settings"]);
     const { sections, more, keys } = arrangeSections(pages, NONE, omitted);
+    expect(sections[0].pages.map((page) => page.k)).toEqual(["home", "inbox"]);
     expect(sections[1].pages.map((page) => page.k)).toEqual(["p:console/calendar", "p:x/a"]);
-    expect(more.map((page) => page.k)).toEqual(["home", "inbox", "routines", "p:x/b"]);
-    expect(keys).toEqual(pages.map((page) => page.k).filter((key) => !omitted.has(key)));
+    expect(more.map((page) => page.k)).toEqual(["routines", "settings", "p:x/b"]);
+    expect(keys).toEqual(pages.map((page) => page.k).filter((key) => key === "settings" || !omitted.has(key)));
   });
 
   it("places its pages in a group after Pages, titled as the manifest says", () => {
     expect(drawn(NONE)).toEqual([
-      ["", "Pages", []],
+      ["", "Pages", ["home", "inbox"]],
       ["workbench", "工作台", ["p:console/today", "p:console/calendar"]],
     ]);
-    expect(arrangeSections(PAGES, NONE).more.map((p) => p.k)).toEqual(["home", "inbox", "routines", "p:notes/notes", "settings"]);
+    expect(arrangeSections(PAGES, NONE).more.map((p) => p.k)).toEqual(["routines", "p:notes/notes", "settings"]);
   });
 });
 
@@ -67,7 +68,7 @@ describe("the user's arrangement", () => {
     setPageGroup("routines", life);
     setPageGroup("settings", life);
     expect(drawn(getSidebarPrefs())).toEqual([
-      ["", "Pages", ["p:console/today"]],
+      ["", "Pages", ["home", "inbox", "p:console/today"]],
       ["workbench", "工作台", ["p:console/calendar"]],
       [life, "生活", ["routines", "settings"]],
     ]);
@@ -103,7 +104,7 @@ describe("the user's arrangement", () => {
       ...NONE, shown: ["routines", "p:console/today"], groups: [{ id: "" }, { id: WORK.id }], assign: { inbox: WORK.id },
     }, expect.any(Function));
     expect(drawn(getSidebarPrefs())).toEqual([
-      ["", "Pages", ["routines"]],
+      ["", "Pages", ["home", "routines"]],
       [WORK.id, WORK.title, ["inbox", "p:console/today", "p:console/calendar"]],
     ]);
   });
@@ -113,8 +114,8 @@ describe("the user's arrangement", () => {
     removePageGroup("workbench");
     expect(saved).toHaveBeenCalledExactlyOnceWith({ ...NONE, groups: [], assign: {}, removed: ["workbench"] }, expect.any(Function));
     const after = arrangeSections(PAGES, getSidebarPrefs());
-    expect(drawn(getSidebarPrefs())).toEqual([["", "Pages", []]]);
-    expect(after.more.map((p) => p.k)).toEqual(["home", "inbox", "routines", "p:console/today", "p:console/calendar", "p:notes/notes", "settings"]);
+    expect(drawn(getSidebarPrefs())).toEqual([["", "Pages", ["home", "inbox"]]]);
+    expect(after.more.map((p) => p.k)).toEqual(["routines", "p:console/today", "p:console/calendar", "p:notes/notes", "settings"]);
     // every page is still reachable (shown + More)
     expect([...after.sections.flatMap((s) => s.pages), ...after.more].map((p) => p.k).sort()).toEqual(PAGES.map((p) => p.k).sort());
     restoreSidebarPrefs(before);
@@ -159,7 +160,7 @@ describe("editing groups from an assistant that cannot see every extension", () 
     }, expect.any(Function));
     expect(drawn(getSidebarPrefs())).toEqual([
       [work.id, work.title, ["p:console/today"]],
-      ["", "Pages", []],
+      ["", "Pages", ["home", "inbox"]],
       [shared.id, shared.title, ["p:console/calendar"]],
       [id, "New", []],
     ]);

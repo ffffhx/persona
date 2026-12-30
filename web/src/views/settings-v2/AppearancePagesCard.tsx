@@ -479,7 +479,7 @@ export function SidebarPagesGroup() {
     const beforePrefs = getSidebarPrefs();
     const hadArrangement = chosen(beforePrefs);
     const beforeEnabled = [...enabledBuiltIns];
-    const beforeOmitted = syncedVisibility ? [...rawHidden] : resetHiddenNavPages();
+    const beforeOmitted = syncedVisibility ? [...rawHidden].filter((k) => !DEFAULT_OMITTED_NAV_PAGES.has(k)) : resetHiddenNavPages();
 
     const saveVisibility = async (restore: boolean, fromUserToast = false) => {
       const stillInScope = () =>

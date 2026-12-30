@@ -39,6 +39,7 @@ import { initI18n, t } from "../../i18n";
 import { setPairedToken } from "../../lib/api";
 import { resolveSettingsV2Route } from "../../lib/settings/compat-routes";
 import {
+  DEFAULT_ENABLED_BUILT_IN_PAGES,
   getHiddenNavPages,
   getLocalEnabledNavPages,
   resetHiddenNavPages,
@@ -152,7 +153,10 @@ async function connectHub(opts: {
         if (init?.method === "PUT") {
           const body = JSON.parse(String(init.body)) as Record<string, unknown>;
           putCalls.push(body);
-          if (Array.isArray(body.sidebar_enabled)) enabled = [...(body.sidebar_enabled as string[])];
+          if (Array.isArray(body.sidebar_enabled)) {
+            const next = body.sidebar_enabled as string[];
+            enabled = next.length === 0 ? [...DEFAULT_ENABLED_BUILT_IN_PAGES] : [...next];
+          }
           if (Array.isArray(body.sidebar_omitted)) omitted = [...(body.sidebar_omitted as string[])];
           return Response.json({
             pages: body.pages ?? getSidebarPrefs(),
@@ -236,7 +240,7 @@ async function renderCard() {
 }
 
 describe("AppearancePagesCard (unified SidebarPagesGroup, #44725)", () => {
-  it("renders fresh default state with hidden built-ins in a collapsible Hidden section, visible extensions, zero switches, and dual anchor compatibility", async () => {
+  it("renders fresh default state with everyday built-ins in Sidebar, protected Settings in More, collapsible Hidden section when a page is hidden, zero switches, and dual anchor compatibility", async () => {
     await renderCard();
 
     expect(group().id).toBe("sidebar-visibility");
@@ -260,12 +264,18 @@ describe("AppearancePagesCard (unified SidebarPagesGroup, #44725)", () => {
     expect(row("p:demo-ext/board").dataset.pageState).toBe("more");
     expect(option("p:demo-ext/board", "more").getAttribute("aria-checked")).toBe("true");
 
-    // Built-in pages sit inside the Hidden section with Hidden selected
+    // Everyday built-in pages start in Sidebar; secondary built-ins and protected Settings start in More
+    expect(row("home").dataset.pageState).toBe("sidebar");
+    expect(row("inbox").dataset.pageState).toBe("sidebar");
+    expect(row("settings").dataset.pageState).toBe("more");
+    expect(option("settings", "hidden").disabled).toBe(true);
+
+    // Hiding a non-protected built-in moves it into the collapsible Hidden section
+    await act(async () => option("inbox", "hidden").click());
+    await flush();
     const hiddenSection = group().querySelector<HTMLElement>('[data-page-section="hidden"]')!;
     expect(hiddenSection).not.toBeNull();
-    expect(hiddenSection.contains(row("home"))).toBe(true);
     expect(hiddenSection.contains(row("inbox"))).toBe(true);
-    expect(hiddenSection.contains(row("settings"))).toBe(true);
     expect(option("inbox", "hidden").getAttribute("aria-checked")).toBe("true");
 
     // Hidden section collapses and expands cleanly
@@ -408,14 +418,14 @@ describe("AppearancePagesCard (unified SidebarPagesGroup, #44725)", () => {
     expect(hub.getEnabled()).toEqual(expect.arrayContaining(["inbox", "kb"]));
     expect(hub.getOmitted()).toContain("p:demo-ext/board");
 
-    // Unified Reset restores #44445 defaults (built-ins hidden, extensions visible, arrangement cleared)
+    // Unified Reset restores legacy built-in defaults, extension visibility, and clears arrangement
     await act(async () => resetBtn()!.click());
     await flush();
-    expect(hub.getEnabled()).toEqual([]);
+    expect(hub.getEnabled()).toEqual([...DEFAULT_ENABLED_BUILT_IN_PAGES]);
     expect(hub.getOmitted()).toEqual([]);
     expect(getSidebarPrefs()).toEqual({ order: [], shown: [], hidden: [] });
-    expect(row("inbox").dataset.pageState).toBe("hidden");
-    expect(row("kb").dataset.pageState).toBe("hidden");
+    expect(row("inbox").dataset.pageState).toBe("sidebar");
+    expect(row("kb").dataset.pageState).toBe("more");
     expect(row("p:demo-ext/board").dataset.pageState).toBe("more");
     expect(resetBtn()).toBeUndefined();
 
@@ -435,32 +445,31 @@ describe("AppearancePagesCard (unified SidebarPagesGroup, #44725)", () => {
 
   it("handles local fallback (offline/legacy hub) and renders localized copy in en, zh-Hans, and ja", async () => {
     slotState.places = [];
-    for (const [lang, expectedSidebar, expectedMore, expectedHidden, expectedEmpty] of [
-      ["en", "Sidebar", "More", "Hidden", "No pages are shown in the sidebar or More yet"],
-      ["zh-Hans", "侧边栏", "更多", "隐藏", "侧边栏和「更多」中暂无显示页面"],
-      ["ja", "サイドバー", "その他", "非表示", "サイドバーと「その他」に表示中のページはまだありません"],
+    for (const [lang, expectedSidebar, expectedMore, expectedHidden] of [
+      ["en", "Sidebar", "More", "Hidden"],
+      ["zh-Hans", "侧边栏", "更多", "隐藏"],
+      ["ja", "サイドバー", "その他", "非表示"],
     ] as const) {
       await initI18n(lang);
       await renderCard();
       expect(group().textContent).toContain(expectedSidebar);
       expect(group().textContent).toContain(expectedMore);
       expect(group().textContent).toContain(expectedHidden);
-      expect(group().textContent).toContain(expectedEmpty);
     }
 
     await initI18n("en");
     await renderCard();
-    await act(async () => option("routines", "more").click());
-    await flush();
-    expect(getLocalEnabledNavPages().has("routines")).toBe(true);
-    expect(getSidebarPrefs().hidden).toContain("routines");
-    expect(row("routines").dataset.pageState).toBe("more");
-
     await act(async () => option("routines", "hidden").click());
     await flush();
     expect(getLocalEnabledNavPages().has("routines")).toBe(false);
     expect(getHiddenNavPages().size).toBe(0);
     expect(row("routines").dataset.pageState).toBe("hidden");
+
+    await act(async () => option("routines", "more").click());
+    await flush();
+    expect(getLocalEnabledNavPages().has("routines")).toBe(true);
+    expect(getSidebarPrefs().hidden).toContain("routines");
+    expect(row("routines").dataset.pageState).toBe("more");
   });
 
   it("handles built-in Hidden -> Sidebar -> Hidden on an online v1-only hub (local enabled + synced omission clear)", async () => {

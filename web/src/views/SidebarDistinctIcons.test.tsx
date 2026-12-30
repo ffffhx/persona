@@ -39,7 +39,7 @@ import { connectModuleHub } from "../core/module-host";
 import { optInModuleFeatures } from "../test/opt-in-modules";
 import type { Session } from "../lib/types";
 import { Icon, type IconName } from "../ui/icons";
-import { resetLocalEnabledNavPages, restoreLocalEnabledNavPages } from "../lib/sidebar-display";
+import { DEFAULT_OMITTED_NAV_PAGES, resetLocalEnabledNavPages, restoreLocalEnabledNavPages } from "../lib/sidebar-display";
 import { navIcon } from "./extensions/ExtensionSlots";
 import { NEW_ICON_GLYPH } from "./extensions/icon-map";
 import { ROW_ICON } from "./extensions/ViewBody";
@@ -182,9 +182,10 @@ describe("the sidebar's built-in entries (#16282)", () => {
       [t("work-entry.title")]: glyph(linkTo(href({ name: "terminal" }), t(features.includes("sessions_dimensions") ? "work-entry.all" : "work-entry.title"))),
       [t("sidebar.new_chat")]: glyph(linkTo(href({ name: "persona-new" }))),
     };
+    const visiblePages = pages.filter((p) => !DEFAULT_OMITTED_NAV_PAGES.has(p.k));
     const inMenu = await headMenuGlyphs();
     const menuGlyph = (label: string) => [...inMenu].find(([text]) => text.startsWith(label))?.[1];
-    for (const p of pages) entries[`${p.label} (${p.k})`] = glyph(linkTo(href(p.to), undefined)) ?? menuGlyph(p.label);
+    for (const p of visiblePages) entries[`${p.label} (${p.k})`] = glyph(linkTo(href(p.to), undefined)) ?? menuGlyph(p.label);
     // every entry is drawn with an icon, so a missing row cannot pass as distinct
     expect(Object.entries(entries).filter(([, g]) => !g).map(([name]) => name)).toEqual([]);
     expect(clashes(entries)).toEqual([]);
@@ -230,11 +231,12 @@ describe("the sidebar's built-in entries (#16282)", () => {
     const entries: Record<string, string | undefined> = Object.fromEntries([...host.querySelectorAll<HTMLAnchorElement>("a")]
       .filter((a) => a.querySelector("svg"))
       .map((a) => [a.getAttribute("aria-label") ?? a.getAttribute("href"), glyph(a)]));
+    const visiblePages = pages.filter((p) => !DEFAULT_OMITTED_NAV_PAGES.has(p.k));
     for (const [text, g] of await headMenuGlyphs()) {
-      const page = pages.find((p) => text.startsWith(p.label));
+      const page = visiblePages.find((p) => text.startsWith(p.label));
       if (page) entries[page.label] = g;
     }
-    expect(Object.keys(entries)).toEqual(expect.arrayContaining([t("sidebar.main_chat"), t("sidebar.new_chat"), ...pages.map((p) => expect.stringContaining(p.label))]));
+    expect(Object.keys(entries)).toEqual(expect.arrayContaining([t("sidebar.main_chat"), t("sidebar.new_chat"), ...visiblePages.map((p) => expect.stringContaining(p.label))]));
     expect(clashes(entries)).toEqual([]);
   });
 });

@@ -162,10 +162,10 @@ describe("the page's menu", () => {
 
     act(() => setPageOrder(["todos", "home", "inbox"]));
     await flush();
-    expect(moreKeys().slice(0, 3)).toEqual(["todos", "home", "inbox"]);
+    expect(topKeys().slice(0, 3)).toEqual(["todos", "home", "inbox"]);
     await openMenu("inbox");
     act(() => menuItem("恢复默认排列")!.click());
     await flush();
-    expect(moreKeys().slice(0, 3)).toEqual(["home", "inbox", "todos"]);
+    expect(topKeys().slice(0, 3)).toEqual(["home", "inbox", "todos"]);
   });
 });

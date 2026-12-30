@@ -62,8 +62,9 @@ describe("a page switched off and on again", () => {
     expect(getSidebarPrefs().order).toEqual(["kb", "health", "home", "inbox", "todos", "routines", "settings"]);
     const back = arrangePages(DEFAULT_WITH_HEALTH.map((k) => ({ k })), getSidebarPrefs());
     expect(back.keys).toEqual(["kb", "health", "home", "inbox", "todos", "routines", "settings"]);
-    // All built-in pages wait under More until explicitly shown (TOP_PAGES is empty since #44362)
-    expect(back.more.map((p) => p.k)).toEqual(["kb", "health", "home", "inbox", "todos", "routines", "settings"]);
+    // Everyday built-in pages (home, inbox, todos) stay in the top list while kb, explicitly hidden health, routines, and settings wait under More
+    expect(back.shown.map((p) => p.k)).toEqual(["home", "inbox", "todos"]);
+    expect(back.more.map((p) => p.k)).toEqual(["kb", "health", "routines", "settings"]);
   });
 
   it("lands a page that appears for the first time where it would by default, the user's order kept", () => {
