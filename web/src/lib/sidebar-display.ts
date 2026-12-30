@@ -53,8 +53,17 @@ export const UNMASKED_ROW_DISPLAY: SidebarRowDisplayPrefs = Object.freeze({
 export const maskedRowDetailCount = (prefs: SidebarRowDisplayPrefs): number =>
   ROW_KEYS.filter((key) => DEFAULT_ROW_DISPLAY[key] && !prefs[key]).length;
 
-/** Navigation keys locked in the sidebar / More list. Empty since #44362: Settings stays reachable via AssistantSwitcherMenu, ⌘,/⌘K, and PhoneTabBar. */
-export const PROTECTED_NAV_PAGES: ReadonlySet<string> = new Set([]);
+/** Core navigation keys locked in the sidebar / More list so essential recovery paths stay reachable. */
+export const PROTECTED_NAV_PAGES: ReadonlySet<string> = new Set(["settings"]);
+export const DEFAULT_OMITTED_NAV_PAGES: ReadonlySet<string> = new Set([
+  "p:qinlin/qinlin-door",
+  "p:profilepilot/profilepilot",
+  "workspace-board",
+  "review-center",
+  "meetings",
+]);
+export const withDefaultOmittedNavPages = (hidden: ReadonlySet<string>): ReadonlySet<string> =>
+  new Set([...hidden, ...DEFAULT_OMITTED_NAV_PAGES]);
 
 export const isProtectedNavPage = (k: string): boolean => PROTECTED_NAV_PAGES.has(k);
 

@@ -22,6 +22,7 @@ import {
   useSidebarRowDisplay,
   useSyncedSidebarVisibility,
   useSyncedSidebarVisibilityV2,
+  withDefaultOmittedNavPages,
   type SidebarRowDisplayKey,
 } from "../../../lib/sidebar-display";
 import { useSidebarIconMode } from "../../../lib/sidebar-icons";
@@ -154,9 +155,11 @@ export function useWorkbenchSidebar(sidebarPrefs: SidebarPrefs, applyLocalEdit: 
   );
 
   const combinedHiddenPages = useMemo(() => {
-    const raw = localHiddenPages.size
-      ? readSidebarOmitted([...localHiddenPages, ...sharedOmittedPages])
-      : sharedOmittedPages;
+    const raw = withDefaultOmittedNavPages(
+      localHiddenPages.size
+        ? readSidebarOmitted([...localHiddenPages, ...sharedOmittedPages])
+        : sharedOmittedPages,
+    );
     return projectLegacyHealthOmitted(purePageKeys, sidebarPrefs, raw) ?? raw;
   }, [localHiddenPages, sharedOmittedPages, purePageKeys, sidebarPrefs]);
 
