@@ -100,7 +100,7 @@ const CodeSendReconfirmRequired = "send_reconfirm_required"
 // passed by now: a single Allow no longer sends it. It reads the displayed ReconfirmAfter, so it is for the code
 // that draws and answers cards; the manager's own check measures from CreatedAt.
 func (ix Interaction) NeedsSendReconfirm(now time.Time) bool {
-	return ix.ReconfirmAfter != nil && !now.Before(*ix.ReconfirmAfter)
+	return !ix.ReconfirmAfter.IsZero() && !now.Before(ix.ReconfirmAfter)
 }
 
 // ApprovedOnCardOnly reports whether a notification for this card offers no Allow button, so that approving happens on
@@ -282,7 +282,7 @@ type Interaction struct {
 	// people in the owner's name): from this moment an Allow needs the owner's second confirmation, sent as
 	// Resolution.AckStale. Clients show when the card was drafted and ask before sending. Manager-owned: it is derived
 	// from CreatedAt each time the card is shown, and what a node or runtime declared is discarded.
-	ReconfirmAfter *time.Time `json:"reconfirm_after,omitempty"`
+	ReconfirmAfter time.Time `json:"reconfirm_after,omitzero"`
 	// SeenAt is when the user first viewed an owner-only timed card in an app; nil while unseen.
 	SeenAt *time.Time `json:"seen_at,omitempty"`
 	// SeenTTLSeconds is the countdown length (in seconds) that starts once SeenAt is recorded.

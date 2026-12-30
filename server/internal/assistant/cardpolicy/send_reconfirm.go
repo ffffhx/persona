@@ -50,10 +50,10 @@ func SendNeedsReconfirm(ix proto.Interaction, now time.Time) bool {
 func StampSendReconfirm(ix proto.Interaction) proto.Interaction {
 	at, ok := SendReconfirmAfter(ix)
 	if !ok {
-		ix.ReconfirmAfter = nil
+		ix.ReconfirmAfter = time.Time{}
 		return ix
 	}
-	ix.ReconfirmAfter = &at
+	ix.ReconfirmAfter = at
 	return ix
 }
 

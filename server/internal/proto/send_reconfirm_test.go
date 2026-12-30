@@ -11,7 +11,7 @@ import (
 // never does.
 func TestInteractionNeedsSendReconfirm(t *testing.T) {
 	at := time.Date(2026, 12, 29, 7, 30, 0, 0, time.UTC)
-	ix := Interaction{Kind: IxPermission, OutwardWrite: true, ReconfirmAfter: &at}
+	ix := Interaction{Kind: IxPermission, OutwardWrite: true, ReconfirmAfter: at}
 	if ix.NeedsSendReconfirm(at.Add(-time.Second)) {
 		t.Fatal("needs reconfirmation before its moment")
 	}
@@ -27,7 +27,7 @@ func TestInteractionNeedsSendReconfirm(t *testing.T) {
 // 30-minute reminder): a tap opens the card. A send card still inside its window keeps the button.
 func TestInteractionApprovedOnCardOnly(t *testing.T) {
 	at := time.Date(2026, 12, 29, 7, 30, 0, 0, time.UTC)
-	send := Interaction{Kind: IxPermission, ToolName: "message_send", OutwardWrite: true, ReconfirmAfter: &at}
+	send := Interaction{Kind: IxPermission, ToolName: "message_send", OutwardWrite: true, ReconfirmAfter: at}
 	if send.ApprovedOnCardOnly(at.Add(-time.Minute)) {
 		t.Fatal("a send card inside its window lost its notification Allow")
 	}
@@ -54,7 +54,10 @@ func TestSendReconfirmWireFields(t *testing.T) {
 	}
 	var ix Interaction
 	if err := json.Unmarshal([]byte(`{"id":"ix_1","kind":"permission","reconfirm_after":"2026-12-29T07:30:00Z"}`), &ix); err != nil ||
-		ix.ReconfirmAfter == nil || !ix.ReconfirmAfter.Equal(time.Date(2026, 12, 29, 7, 30, 0, 0, time.UTC)) {
+		!ix.ReconfirmAfter.Equal(time.Date(2026, 12, 29, 7, 30, 0, 0, time.UTC)) {
 		t.Fatalf("reconfirm_after not read: %v, %v", ix.ReconfirmAfter, err)
+	}
+	if raw, err := json.Marshal(Interaction{ID: "ix_2", Kind: IxPermission}); err != nil || strings.Contains(string(raw), "reconfirm_after") {
+		t.Fatalf("a card that is not a send card carries reconfirm_after: %s, %v", raw, err)
 	}
 }

@@ -56,7 +56,7 @@ func TestSendReconfirmAfterIsThirtyMinutesFromCreation(t *testing.T) {
 func TestStampSendReconfirm(t *testing.T) {
 	created := time.Date(2026, 12, 29, 7, 0, 0, 0, time.UTC)
 	got := StampSendReconfirm(sendCard(created))
-	if got.ReconfirmAfter == nil || !got.ReconfirmAfter.Equal(created.Add(SendReconfirmWindow)) {
+	if !got.ReconfirmAfter.Equal(created.Add(SendReconfirmWindow)) {
 		t.Fatalf("send card stamped %v", got.ReconfirmAfter)
 	}
 	raw, err := json.Marshal(got)
@@ -64,12 +64,12 @@ func TestStampSendReconfirm(t *testing.T) {
 		t.Fatalf("wire = %s, %v", raw, err)
 	}
 	declared := created.Add(72 * time.Hour)
-	plain := proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", CreatedAt: created, ReconfirmAfter: &declared}
-	if got := StampSendReconfirm(plain); got.ReconfirmAfter != nil {
+	plain := proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", CreatedAt: created, ReconfirmAfter: declared}
+	if got := StampSendReconfirm(plain); !got.ReconfirmAfter.IsZero() {
 		t.Fatalf("an ordinary card kept a declared reconfirm_after %v", got.ReconfirmAfter)
 	}
 	forged := sendCard(created)
-	forged.ReconfirmAfter = &declared
+	forged.ReconfirmAfter = declared
 	if got := StampSendReconfirm(forged); !got.ReconfirmAfter.Equal(created.Add(SendReconfirmWindow)) {
 		t.Fatalf("a declared reconfirm_after survived: %v", got.ReconfirmAfter)
 	}
