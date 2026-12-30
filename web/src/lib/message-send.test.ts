@@ -429,7 +429,7 @@ describe("per-message hub feedback", () => {
     inFlightHandoff.finish("queued");
     expect(messageFeedback("example", "chat", "msg-inflight")).toBe("");
   });
-  it("does not silently settle a delivered un-echoed handoff while working after 60s; marks unknown and reconciles", () => {
+  it("does not silently settle a delivered un-echoed handoff while working after 60s; marks queued, reconciles, and marks unknown if still un-echoed after resting", () => {
     fake.row = { ...fake.row!, state: "working", state_since: "2026-11-12T09:00:00Z", queued: [] } as unknown as Session;
     const flight = beginMessageSend("example", "chat", "msg-working", "Follow up");
     flight.finish("queued");
@@ -441,8 +441,14 @@ describe("per-message hub feedback", () => {
     expect(messageFeedbackDelivered("example", "chat")).toBe(true);
 
     vi.advanceTimersByTime(60_000);
-    expect(messageFeedback("example", "chat", "msg-working")).toBe("unknown");
+    expect(messageFeedback("example", "chat", "msg-working")).toBe("queued");
     expect(fake.send.mock.calls.some(([m]) => m.type === "subscribe")).toBe(true);
+
+    fake.row = { ...fake.row!, state: "idle", state_since: "2026-11-12T09:02:00Z" } as unknown as Session;
+    for (const f of fake.changes) f();
+    expect(messageFeedback("example", "chat", "msg-working")).toBe("processing");
+    vi.advanceTimersByTime(60_000);
+    expect(messageFeedback("example", "chat", "msg-working")).toBe("unknown");
   });
   it("tracks delivered phase separately from explicit unknown receipts", () => {
     const delivered = beginMessageSend("example", "chat", "msg-ok", "Delivered prompt");
