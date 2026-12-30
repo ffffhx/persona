@@ -41,6 +41,8 @@ func (s *Service) retryInboxHandling(ctx context.Context, id string) (InboxItem,
 	inboxCfg := s.inboxConfig(ctx)
 	cfg := inboxCfg.Agent
 	policy := compileReplyPolicy(inboxCfg.ReplyPolicy)
+	// A retry is automatic handling: it needs the incoming message classified on its own like any start.
+	s.gateReplyPolicyIncoming(ctx, policy, id)
 	b := &s.inbox
 	b.mu.Lock()
 	it := b.items[id]

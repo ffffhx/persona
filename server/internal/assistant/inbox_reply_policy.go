@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -824,23 +825,93 @@ func (p replyPolicySpec) incomingAllowsAuto(snap *InboxReplyPolicySnapshot, cont
 // replyInstructionCurrent reports whether instruction, the owner's rewrite instruction still on the item, was given
 // after the item's newest message arrived. An instruction stays until the owner confirms or rejects a draft, so one
 // given for an earlier message is still there when a new message comes; it does not ask for a reply to that one.
+// The owner's "retry" of a failed handling is recorded as an instruction too (retryInboxHandling, the only one
+// attributed to the user); it asks the twin to work again, not for a particular reply, and stays automatic handling.
 func replyInstructionCurrent(it *InboxItem, instruction *InboxChainEntry) bool {
-	if it == nil || instruction == nil || it.ArrivedOf != it.Last || it.ArrivedAt.IsZero() {
+	if it == nil || instruction == nil || instruction.Via == ViaUser || it.ArrivedOf != it.Last || it.ArrivedAt.IsZero() {
 		return false
 	}
 	return !instruction.At.Before(it.ArrivedAt)
 }
 
-// recordIncomingReplyPolicyLocked keeps a classification of the incoming message alone that the suggestion gate made
-// (cv: the content it is of), as the queue gate would have. A snapshot that is not current is replaced. A current one
-// is an accepted draft's, which its suggestion is bound to: it only takes the incoming category and the mark.
-func (b *inboxBook) recordIncomingReplyPolicyLocked(it *InboxItem, policy replyPolicySpec, incoming *InboxReplyPolicySnapshot, cv string) *inboxWrite {
+// currentReplyInstruction returns the owner's rewrite instruction a draft of this item may be written under and
+// attributed to. Without manual categories that is the unconsumed instruction as always. With them, only one given
+// after the newest message arrived: an older one neither enters the classifier input nor names the new draft.
+func (p replyPolicySpec) currentReplyInstruction(it *InboxItem, proposedText string) (*InboxChainEntry, bool) {
+	instruction, needsReview := replyInstructionForSuggestion(it, proposedText, p)
+	if len(p.manual) > 0 && !replyInstructionCurrent(it, instruction) {
+		return nil, false
+	}
+	return instruction, needsReview
+}
+
+// sameReplyInstruction reports whether a and b are the same instruction (or both none), by value: the entry an
+// unlocked classification was made under against the one on the item afterwards.
+func sameReplyInstruction(a, b *InboxChainEntry) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.ID == b.ID && a.Kind == b.Kind && a.Detail == b.Detail && a.At.Equal(b.At)
+}
+
+// errReplyPolicyManualCategory refuses an unasked draft of a message kept for the owner's manual draft.
+func errReplyPolicyManualCategory(category string) error {
+	return errSuggestion{fmt.Sprintf("reply policy keeps category %q for the owner's manual draft; the automatic twin may not suggest a reply", category)}
+}
+
+// manualPublishRefusalLocked is the last check before a classified draft (snap) is written to the item, under the
+// lock it is written under. Under manual categories it refuses a draft whose instruction (used, nil for none) is no
+// longer the item's current one, and an unasked draft by the item's own processing conversation (own) when the
+// item's snapshot now says the message is manual-only. Other policies return nil.
+func (p replyPolicySpec) manualPublishRefusalLocked(it *InboxItem, own bool, used *InboxChainEntry, text string, snap *InboxReplyPolicySnapshot) error {
+	if len(p.manual) == 0 || !p.appliesToItem(it) {
+		return nil
+	}
+	live, _ := p.currentReplyInstruction(it, text)
+	if !sameReplyInstruction(used, live) {
+		return replyPolicySuggestionErr(snap, errReplyPolicyStaleSnapshot)
+	}
+	if cur := it.ReplyPolicy; own && live == nil && p.manualOnlyFor(cur, replyPolicyContentVersion(it)) {
+		return errReplyPolicyManualCategory(cmp.Or(cur.IncomingCategory, cur.Category))
+	}
+	return nil
+}
+
+// replyPolicyIncomingMissingLocked reports whether, under manual categories, the item's snapshot is a current one that
+// allows an owner draft but does not say how the incoming message alone was classified: the classification of an
+// on-demand draft or a handed conversation's reply. Automatic handling waits for that. Caller holds b.mu.
+func replyPolicyIncomingMissingLocked(it *InboxItem, policy replyPolicySpec) bool {
+	if len(policy.manual) == 0 || !policy.appliesToItem(it) || !it.open() || it.VisibilityExcluded || it.Context == "" {
+		return false
+	}
+	cv := replyPolicyContentVersion(it)
+	return policy.allowsOwnerDraft(it.ReplyPolicy, cv) == nil && !policy.incomingKnown(it.ReplyPolicy, cv)
+}
+
+// storeIncomingReplyPolicyLocked puts incoming, a classification of the incoming message alone for content cv (the
+// queue gate's, or one the suggestion gate made on the spot), on the item. A snapshot that is missing, failed or not
+// of this content and revision is replaced, as the queue gate always did. A current one is an accepted draft's, which
+// its suggestion and the owner's confirmation are bound to: it keeps its category and route and only takes the
+// incoming category, when it has none yet, and the manual-only mark, which a later classification never removes. A
+// failed incoming classification leaves it as it is (nil: nothing changed; the next pass classifies again).
+func (b *inboxBook) storeIncomingReplyPolicyLocked(it *InboxItem, policy replyPolicySpec, incoming *InboxReplyPolicySnapshot, cv string) *inboxWrite {
+	if incoming == nil {
+		return nil
+	}
+	cur := it.ReplyPolicy
+	current := cur != nil && cur.Error == "" && cv != "" && cur.ContentVersion == cv && cur.PolicyRevision == policy.revision
+	if current && (incoming.Error != "" || incoming.IncomingCategory == "" ||
+		cur.IncomingCategory != "" && (cur.ManualOnly || !incoming.ManualOnly)) {
+		return nil
+	}
 	w := beginWrite(it)
-	if cur := it.ReplyPolicy; cur != nil && cur.Error == "" && cur.ContentVersion == cv && cur.PolicyRevision == policy.revision {
-		cur.IncomingCategory = incoming.IncomingCategory
+	if current {
+		cur.IncomingCategory = cmp.Or(cur.IncomingCategory, incoming.IncomingCategory)
 		cur.ManualOnly = cur.ManualOnly || incoming.ManualOnly
 	} else {
-		it.ReplyPolicy = cloneReplyPolicySnapshot(incoming)
+		next := cloneReplyPolicySnapshot(incoming)
+		policy.keepManual(next, cur)
+		it.ReplyPolicy = next
 	}
 	b.settle(w)
 	return w
@@ -1069,13 +1140,9 @@ func (s *Service) gateReplyPolicyQueue(ctx context.Context, policy replyPolicySp
 	if !policy.enabled {
 		return
 	}
-	type queueItem struct {
-		it   *InboxItem
-		data replyPolicyItemData
-	}
 	b := &s.inbox
 	b.mu.Lock()
-	var todo []queueItem
+	var todo []replyPolicyQueueItem
 	for _, it := range b.items {
 		if len(only) > 0 && !slices.Contains(only, inboxMove{it.ID, it.Last}) {
 			continue
@@ -1083,12 +1150,42 @@ func (s *Service) gateReplyPolicyQueue(ctx context.Context, policy replyPolicySp
 		if !b.needsReplyPolicyQueueCheckLocked(it, policy, since) {
 			continue
 		}
-		todo = append(todo, queueItem{it: it, data: snapshotItemForReplyPolicyLocked(it)})
+		todo = append(todo, replyPolicyQueueItem{it: it, data: snapshotItemForReplyPolicyLocked(it)})
 	}
 	b.mu.Unlock()
+	s.classifyReplyPolicyQueueItems(ctx, policy, todo)
+}
+
+type replyPolicyQueueItem struct {
+	it   *InboxItem
+	data replyPolicyItemData
+}
+
+// gateReplyPolicyIncoming is the queue gate for one item outside a handling pass (the owner's retry): under manual
+// categories, a snapshot that only classifies the message together with a draft gets the message classified on its
+// own first, so the retry is neither let through on the draft's category nor refused for good.
+func (s *Service) gateReplyPolicyIncoming(ctx context.Context, policy replyPolicySpec, id string) {
+	if !policy.enabled || len(policy.manual) == 0 {
+		return
+	}
+	b := &s.inbox
+	b.mu.Lock()
+	it := b.items[id]
+	if it == nil || !replyPolicyIncomingMissingLocked(it, policy) {
+		b.mu.Unlock()
+		return
+	}
+	todo := []replyPolicyQueueItem{{it: it, data: snapshotItemForReplyPolicyLocked(it)}}
+	b.mu.Unlock()
+	s.classifyReplyPolicyQueueItems(ctx, policy, todo)
+}
+
+// classifyReplyPolicyQueueItems classifies each selected item's incoming message alone and stores the result.
+func (s *Service) classifyReplyPolicyQueueItems(ctx context.Context, policy replyPolicySpec, todo []replyPolicyQueueItem) {
 	if len(todo) == 0 {
 		return
 	}
+	b := &s.inbox
 	var writes []*inboxWrite
 	for _, entry := range todo {
 		allowed, visibilityErr := s.inboxVisibilityModelAllowed(ctx, entry.it)
@@ -1107,12 +1204,10 @@ func (s *Service) gateReplyPolicyQueue(ctx context.Context, policy replyPolicySp
 		b.mu.Lock()
 		it := b.items[entry.data.id]
 		if it != nil && !it.VisibilityExcluded && it.open() && replyPolicyContentVersion(it) == entry.data.contentVersion {
-			w := beginWrite(it)
 			policy.markIncoming(snap)
-			policy.keepManual(snap, it.ReplyPolicy)
-			it.ReplyPolicy = snap
-			b.settle(w)
-			writes = append(writes, w)
+			if w := b.storeIncomingReplyPolicyLocked(it, policy, snap, entry.data.contentVersion); w != nil {
+				writes = append(writes, w)
+			}
 		}
 		b.mu.Unlock()
 	}
@@ -1126,7 +1221,17 @@ func (b *inboxBook) needsReplyPolicyQueueCheckLocked(it *InboxItem, policy reply
 		return false
 	}
 	if it.ReplyPolicy != nil && it.ReplyPolicy.Error == "" && !replyPolicyCompiledPendingLocked(it, policy) {
-		return false // already has a non-error classification for this exact content and policy revision
+		if len(policy.manual) == 0 || policy.incomingKnown(it.ReplyPolicy, replyPolicyContentVersion(it)) {
+			return false // already has a non-error classification for this exact content and policy revision
+		}
+		// Under manual categories a current snapshot that only classifies the message together with a draft (an
+		// on-demand draft made before this gate saw the message, a handed conversation's) does not say whether the
+		// message alone may be handled automatically. replyPolicyAllowsQueueLocked waits for that, so an item whose
+		// processing conversation has notes waiting is classified here whatever it works on; any other goes on as a
+		// candidate below. Stored, the incoming category ends this: one classification per content and revision.
+		if a := it.Agent; a != nil && a.SessionID != "" && len(a.Pending) > 0 {
+			return true
+		}
 	}
 	if replyPolicyContextTruncated(it) {
 		// Even an already-handled row must retain a durable fail-closed result for its incomplete merged input.
@@ -1169,9 +1274,14 @@ func replyPolicyAllowsQueueLocked(it *InboxItem, policy replyPolicySpec) bool {
 	if policy.allowsOwnerDraft(it.ReplyPolicy, replyPolicyContentVersion(it)) != nil {
 		return false
 	}
-	// A manual-only category is an owner draft the twin does not start by itself: the on-demand draft and a handed
-	// conversation's suggestion go through Gate 2 and never ask this.
-	return !policy.manualOnly(it.ReplyPolicy)
+	if len(policy.manual) == 0 {
+		return true
+	}
+	// Under manual categories the twin starts, retries and is given more only when the incoming message, classified
+	// on its own, may be drafted automatically: not for a manual-only category, and not on a snapshot that only
+	// classifies the message together with a draft. The on-demand draft and a handed conversation's suggestion go
+	// through Gate 2 and never ask this.
+	return policy.incomingAllowsAuto(it.ReplyPolicy, replyPolicyContentVersion(it))
 }
 
 // replyPolicyAllowsDeliveryLocked is Gate 1 for notes going into an item's existing processing conversation: as

@@ -414,10 +414,18 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 		}
 	}
 	var policySnap, incomingSnap *InboxReplyPolicySnapshot
+	var policyInstruction *InboxChainEntry // the instruction policySnap was classified under, by value
 	if policy.appliesToItem(it) && (in.Kind == SuggestReply || in.Kind == SuggestAgent) && it.open() {
-		instruction, needsInstructionReview := replyInstructionForSuggestion(it, in.Text, policy)
+		// With manual categories, an instruction given before the newest message arrived is not this draft's: it
+		// neither enters the classifier input nor names the draft (currentReplyInstruction).
+		instruction, needsInstructionReview := policy.currentReplyInstruction(it, in.Text)
+		if len(policy.manual) > 0 {
+			instructionID = ""
+		}
 		if instruction != nil {
 			instructionID = instruction.ID
+			used := *instruction
+			policyInstruction = &used
 		}
 		// Every policy-applicable reply, Agent instruction, and handback needs a snapshot bound to its exact text.
 		// An active rewrite adds its instruction to the classifier input; it never substitutes for that snapshot.
@@ -431,7 +439,7 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 		// instruction for the newest message needs that message classified on its own. The queue gate does that
 		// before it lets work in, but not for an item this conversation already works on, and a message can arrive or
 		// the policy change while it works: with none that is current, classify it here rather than refuse for good.
-		unasked := from == nil && len(policy.manual) > 0 && !replyInstructionCurrent(it, instruction)
+		unasked := from == nil && len(policy.manual) > 0 && instruction == nil
 		classifyIncoming := unasked && !policy.incomingKnown(existingSnap, itemData.contentVersion)
 		b.mu.Unlock()
 		snap, gateErr := s.gateReplyPolicySuggestion(ctx, policy, classifierItem, existingSnap, in.Text)
@@ -469,36 +477,43 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 			b.mu.Unlock()
 			return "", nil, nil, false, false, nil, replyPolicySuggestionErr(snap, errReplyPolicyStaleSnapshot)
 		}
-		if from == nil && len(livePolicy.manual) > 0 && !replyInstructionCurrent(it, instruction) {
+		if liveInstruction, _ := livePolicy.currentReplyInstruction(it, in.Text); len(livePolicy.manual) > 0 && !sameReplyInstruction(instruction, liveInstruction) {
+			// The owner withdrew, replaced or gave an instruction while the classifier ran (or a newer message made
+			// it an old one): the classification above was made under another instruction than the item now holds.
+			b.mu.Unlock()
+			return "", nil, nil, false, false, nil, replyPolicySuggestionErr(snap, errReplyPolicyStaleSnapshot)
+		}
+		if from == nil && len(livePolicy.manual) > 0 && instruction == nil {
 			// The item's own processing conversation writes without the owner asking. It may only when the incoming
 			// message, classified on its own for this content and revision, may be drafted automatically: not when
 			// that classification is manual-only (whatever category the proposed reply lands in), not when the reply
 			// itself lands in a manual-only category, and not on the reply's classification alone. A conversation the
 			// item was handed to, and a rewrite the owner instructed after the newest message, are not asked this.
-			cv, incoming := itemData.contentVersion, it.ReplyPolicy
-			if incomingSnap != nil {
-				incoming = incomingSnap
-			}
-			manualRefusal := func(category string) error {
-				return errSuggestion{fmt.Sprintf("reply policy keeps category %q for the owner's manual draft; the automatic twin may not suggest a reply", category)}
-			}
+			// The item's own snapshot is read again here: the queue gate may have classified the message while this
+			// call was unlocked, and what it stored counts as much as the classification made on the spot. Either one
+			// saying manual-only, or not allowing an automatic draft, refuses; a later ordinary result does not undo it.
+			cv, live := itemData.contentVersion, it.ReplyPolicy
+			auto := func(s *InboxReplyPolicySnapshot) bool { return livePolicy.incomingAllowsAuto(s, cv) }
+			manualRefusal := errReplyPolicyManualCategory
 			var refusal error
 			switch {
+			case livePolicy.manualOnlyFor(live, cv):
+				refusal = manualRefusal(cmp.Or(live.IncomingCategory, live.Category))
 			case incomingErr != nil:
 				refusal = replyPolicySuggestionErr(incomingSnap, incomingErr)
 			case incomingSnap != nil && livePolicy.allowsOwnerDraft(incomingSnap, cv) != nil:
 				refusal = replyPolicySuggestionErr(incomingSnap, livePolicy.allowsOwnerDraft(incomingSnap, cv))
-			case livePolicy.manualOnlyFor(incoming, cv):
-				refusal = manualRefusal(cmp.Or(incoming.IncomingCategory, incoming.Category))
+			case livePolicy.manualOnlyFor(incomingSnap, cv):
+				refusal = manualRefusal(cmp.Or(incomingSnap.IncomingCategory, incomingSnap.Category))
 			case livePolicy.manualOnly(snap):
 				refusal = manualRefusal(snap.Category)
-			case !livePolicy.incomingAllowsAuto(incoming, cv):
-				refusal = errSuggestion{"reply policy has no current classification of the incoming message on its own; nothing was published, hand the reply in again"}
+			case incomingSnap != nil && !auto(incomingSnap), (incomingSnap == nil || livePolicy.incomingKnown(live, cv)) && !auto(live):
+				refusal = errSuggestion{"reply policy has no current classification of the incoming message on its own that allows an automatic draft; nothing was published, hand the reply in again"}
 			}
 			if refusal != nil {
 				var w *inboxWrite
 				if incomingSnap != nil && incomingErr == nil {
-					w = b.recordIncomingReplyPolicyLocked(it, livePolicy, incomingSnap, cv)
+					w = b.storeIncomingReplyPolicyLocked(it, livePolicy, incomingSnap, cv)
 				}
 				b.mu.Unlock()
 				if w != nil {
@@ -652,6 +667,13 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 	if stalePendingNew() {
 		b.mu.Unlock()
 		return it.ID, nil, nil, false, false, linkRes, errStaleInboxTurn
+	}
+	if policySnap != nil {
+		// The validations after the policy check unlock again. Under manual categories, look once more before writing.
+		if err := policy.manualPublishRefusalLocked(it, from == nil, policyInstruction, in.Text, policySnap); err != nil {
+			b.mu.Unlock()
+			return it.ID, nil, nil, false, false, linkRes, err
+		}
 	}
 	now := time.Now().UTC()
 	w := beginWrite(it)
