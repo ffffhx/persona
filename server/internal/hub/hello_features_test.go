@@ -120,13 +120,18 @@ func TestSidebarVisibilityManagerRelay(t *testing.T) {
 			t.Fatalf("relayed %s: %d %v", step.method, code, out)
 		}
 	}
-	code, out := call(t, mux, "PATCH", path, hub.cfg.Token, `{"op":"enable_page","page":"settings"}`)
-	if keys, _ := out["sidebar_enabled"].([]any); code != http.StatusOK || len(keys) != 1 || keys[0] != "settings" {
-		t.Fatalf("relayed enable_page settings: %d %v", code, out)
+	code, out := call(t, mux, "PATCH", path, hub.cfg.Token, `{"op":"enable_page","page":"starred"}`)
+	if keys, _ := out["sidebar_enabled"].([]any); code != http.StatusOK || !slices.Contains(keys, any("starred")) || !slices.Contains(keys, any("settings")) {
+		t.Fatalf("relayed enable_page starred: %d %v", code, out)
 	}
 	code, out = call(t, mux, "GET", path, hub.cfg.Token, "")
-	if keys, _ := out["sidebar_enabled"].([]any); code != http.StatusOK || len(keys) != 1 || keys[0] != "settings" {
+	if keys, _ := out["sidebar_enabled"].([]any); code != http.StatusOK || !slices.Contains(keys, any("starred")) || !slices.Contains(keys, any("settings")) {
 		t.Fatalf("relayed GET after enable_page: %d %v", code, out)
+	}
+	for _, body := range []string{`{"op":"disable_page","page":"settings"}`, `{"op":"omit_page","page":"settings"}`} {
+		if code, out := call(t, mux, "PATCH", path, hub.cfg.Token, body); code != http.StatusBadRequest {
+			t.Fatalf("relayed protected settings %s: %d %v", body, code, out)
+		}
 	}
 }
 

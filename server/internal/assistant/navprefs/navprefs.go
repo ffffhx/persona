@@ -112,9 +112,10 @@ func (r *Record) Apply(body Record) Record {
 		r.SidebarOmitted = body.SidebarOmitted
 	}
 	if body.SidebarEnabled != nil {
-		body.SidebarEnabled = ProjectSidebarEnabled(body.SidebarEnabled)
 		if len(body.SidebarEnabled) == 0 {
 			body.SidebarEnabled = DefaultSidebarEnabled()
+		} else {
+			body.SidebarEnabled = ProjectSidebarEnabled(body.SidebarEnabled)
 		}
 		r.SidebarEnabled = body.SidebarEnabled
 	}

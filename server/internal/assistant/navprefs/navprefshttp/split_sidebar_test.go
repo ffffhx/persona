@@ -28,7 +28,7 @@ func TestSplitSidebarRead(t *testing.T) {
 				!reflect.DeepEqual(p["order"], []any{"tasks", "personal-todos", "todos", "routines"}) ||
 				!reflect.DeepEqual(p["hidden"], []any{"personal-todos", "todos"}) ||
 				!reflect.DeepEqual(p["assign"], map[string]any{"todos": "work", "personal-todos": "work"}) ||
-				len(got["sidebar_enabled"].([]any)) != 4 {
+				len(got["sidebar_enabled"].([]any)) != 5 {
 				t.Fatalf("read %v", got)
 			}
 			if store.Puts() != 0 || len(events.take()) != 0 {
@@ -36,7 +36,7 @@ func TestSplitSidebarRead(t *testing.T) {
 			}
 			off, _ := navigationService(t, store)
 			_, orig := navigationCall(t, off, "GET", "", roleFull)
-			if !reflect.DeepEqual(orig["sidebar_enabled"], []any{"tasks", key, "routines"}) || !reflect.DeepEqual(orig["pages"].(map[string]any)["hidden"], []any{key}) {
+			if !reflect.DeepEqual(orig["sidebar_enabled"], []any{"tasks", key, "routines", "settings"}) || !reflect.DeepEqual(orig["pages"].(map[string]any)["hidden"], []any{key}) {
 				t.Fatalf("unavailable page changed legacy layout: %v", orig)
 			}
 		})
@@ -57,12 +57,12 @@ func TestSplitSidebarAtomicEdits(t *testing.T) {
 		want           []any
 	}{
 		{"restore_page", "personal-todos", "sidebar_omitted", []any{}},
-		{"disable_page", "personal-todos", "sidebar_enabled", []any{"tasks", "routines"}},
-		{"enable_page", "todos", "sidebar_enabled", []any{"tasks", "routines", "todos", "personal-todos"}},
+		{"disable_page", "personal-todos", "sidebar_enabled", []any{"tasks", "routines", "settings"}},
+		{"enable_page", "todos", "sidebar_enabled", []any{"tasks", "routines", "settings", "todos", "personal-todos"}},
 		{"omit_page", "personal-todos", "sidebar_omitted", []any{"personal-todos", "todos"}},
 		{"restore_page", "todos", "sidebar_omitted", []any{}},
-		{"disable_page", "todos", "sidebar_enabled", []any{"tasks", "routines"}},
-		{"enable_page", "personal-todos", "sidebar_enabled", []any{"tasks", "routines", "personal-todos", "todos"}},
+		{"disable_page", "todos", "sidebar_enabled", []any{"tasks", "routines", "settings"}},
+		{"enable_page", "personal-todos", "sidebar_enabled", []any{"tasks", "routines", "settings", "personal-todos", "todos"}},
 	} {
 		body := fmt.Sprintf(`{"op":"%s","page":"%s"}`, step.op, step.key)
 		code, got := navigationCall(t, s, "PATCH", body, roleFull)
@@ -98,7 +98,7 @@ func TestSplitSidebarPlacementRoundTrip(t *testing.T) {
 		p := got["pages"].(map[string]any)
 		if code != 200 || !reflect.DeepEqual(read, got) || len(sent) != 1 || !reflect.DeepEqual(sent[0]["pages"], p) ||
 			!reflect.DeepEqual(p["order"], step.order) || !reflect.DeepEqual(p["shown"], step.shown) || !reflect.DeepEqual(p["hidden"], step.more) ||
-			!reflect.DeepEqual(got["sidebar_enabled"], []any{"todos", "personal-todos"}) {
+			!reflect.DeepEqual(got["sidebar_enabled"], []any{"todos", "personal-todos", "settings"}) {
 			t.Fatalf("%s: %d got=%v read=%v events=%v", step.body, code, got, read, sent)
 		}
 		if step.group == "" && p["assign"] != nil || step.group != "" && !reflect.DeepEqual(p["assign"], map[string]any{"personal-todos": step.group, "todos": step.group}) {

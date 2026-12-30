@@ -49,30 +49,59 @@ func TestSidebarOmittedRecord(t *testing.T) {
 		SidebarOmitted: []string{"knowledge", "kb", "schedules", "todos", "tasks", "personal-todos", "settings"},
 		SidebarEnabled: []string{"knowledge", "kb", "schedules", "settings"},
 	})
-	wantOmitted := []string{"kb", "routines", "todos", "tasks", "personal-todos", "settings"}
+	wantOmitted := []string{"kb", "routines", "todos", "tasks", "personal-todos"}
 	wantEnabled := []string{"kb", "routines", "settings"}
 	if !slices.Equal(changed.SidebarOmitted, wantOmitted) || !slices.Equal(record.SidebarOmitted, wantOmitted) ||
 		!slices.Equal(changed.SidebarEnabled, wantEnabled) || !slices.Equal(record.SidebarEnabled, wantEnabled) ||
 		changed.Pages != nil || record.Pages != pages {
 		t.Fatalf("mask/enabled changed the arrangement: %+v, %+v", record, changed)
 	}
-	if got := navprefs.ProjectSidebarOmitted([]string{"settings"}); !reflect.DeepEqual(got, []string{"settings"}) {
-		t.Fatalf("projected omittable settings: %#v", got)
+	if got := navprefs.ProjectSidebarOmitted([]string{"settings"}); !reflect.DeepEqual(got, []string{}) {
+		t.Fatalf("projected protected settings: %#v", got)
 	}
 	enabled, err := navprefs.EditSidebarEnabled(nil, "enable_page", "knowledge")
-	if err != nil || !slices.Equal(enabled, []string{"kb"}) {
+	if err != nil || !slices.Equal(enabled, []string{"settings", "kb"}) {
 		t.Fatalf("enable_page knowledge: %v, %v", enabled, err)
 	}
 	enabled, err = navprefs.EditSidebarEnabled(enabled, "enable_page", "settings")
-	if err != nil || !slices.Equal(enabled, []string{"kb", "settings"}) {
+	if err != nil || !slices.Equal(enabled, []string{"settings", "kb"}) {
 		t.Fatalf("enable_page settings: %v, %v", enabled, err)
 	}
 	enabled, err = navprefs.EditSidebarEnabled(enabled, "disable_page", "kb")
 	if err != nil || !slices.Equal(enabled, []string{"settings"}) {
 		t.Fatalf("disable_page kb: %v, %v", enabled, err)
 	}
-	enabled, err = navprefs.EditSidebarEnabled(enabled, "disable_page", "settings")
-	if err != nil || !reflect.DeepEqual(enabled, []string{}) {
-		t.Fatalf("disable_page settings: %#v, %v", enabled, err)
+	if _, err := navprefs.EditSidebarEnabled(enabled, "disable_page", "settings"); err == nil {
+		t.Fatal("disable_page settings unexpectedly succeeded")
+	}
+}
+
+func TestSettingsProtectedAgainstHiding(t *testing.T) {
+	if err := (navprefs.Record{SidebarOmitted: []string{"settings"}}).Check(); err == nil {
+		t.Fatal("Check accepted omitting protected settings page")
+	}
+	if got := navprefs.ProjectSidebarOmitted([]string{"settings", "inbox"}); !slices.Equal(got, []string{"inbox"}) {
+		t.Fatalf("ProjectSidebarOmitted kept settings: %v", got)
+	}
+	if _, err := navprefs.EditSidebarOmitted(nil, "omit_page", "settings"); err == nil {
+		t.Fatal("EditSidebarOmitted allowed omitting settings")
+	}
+	if _, err := navprefs.EditSidebarEnabled([]string{"home", "settings"}, "disable_page", "settings"); err == nil {
+		t.Fatal("EditSidebarEnabled allowed disabling settings")
+	}
+	if got := navprefs.ProjectSidebarEnabled([]string{"home"}); !slices.Equal(got, []string{"home", "settings"}) {
+		t.Fatalf("ProjectSidebarEnabled dropped protected settings: %v", got)
+	}
+	if got := navprefs.ProjectSidebarEnabled([]string{}); !slices.Equal(got, []string{"settings"}) {
+		t.Fatalf("ProjectSidebarEnabled on empty list dropped protected settings: %v", got)
+	}
+	var record navprefs.Record
+	changed := record.Apply(navprefs.Record{SidebarEnabled: []string{"home"}})
+	if !slices.Contains(changed.SidebarEnabled, "settings") || !slices.Contains(record.SidebarEnabled, "settings") {
+		t.Fatalf("Record.Apply allowed sidebar_enabled without settings: changed=%v stored=%v", changed.SidebarEnabled, record.SidebarEnabled)
+	}
+	reset := record.Apply(navprefs.Record{SidebarEnabled: []string{}})
+	if !slices.Equal(reset.SidebarEnabled, navprefs.DefaultSidebarEnabled()) {
+		t.Fatalf("Record.Apply empty reset did not restore defaults: %v", reset.SidebarEnabled)
 	}
 }

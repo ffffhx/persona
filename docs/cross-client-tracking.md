@@ -98,8 +98,6 @@
 | [queued-model-change](#queued-model-change) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `shipped` |
 | [decision-reply-images](#decision-reply-images) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `gap` | `gap` |
 | [partial-plan-dismissal](#partial-plan-dismissal) | `P2` | `sync-fix` | `shipped` | `shipped` | `shipped` | `shipped` | `shipped` |
-=======
-| [queued-model-change](#queued-model-change) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `gap` |
 | [send-card-second-confirmation](#send-card-second-confirmation) | `P1` | `feature` | `experiment` | `experiment` | `experiment` | `experiment` | `gap` |
 
 ## Item profiles

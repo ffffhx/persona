@@ -14,11 +14,25 @@ import persona.core.contracts.api.isValidSidebarGroupId
 import kotlin.random.Random
 
 /**
- * Built-in pages that stay in the main sidebar list by default once enabled. Empty since #44362: all built-in pages
- * (including `settings`) default to hidden until explicitly enabled via `sidebar_enabled`
- * (matching `TOP_PAGES` in `web/src/lib/sidebar-pages.ts`).
+ * Everyday built-in pages that stay in the main sidebar list by default once enabled
+ * (matching `TOP_PAGES` in `web/src/lib/sidebar-pages.ts` and `spec/fixtures/navigation/sidebar-default-hidden.json`).
  */
-val SIDEBAR_TOP_PAGES: Set<String> = emptySet()
+val SIDEBAR_TOP_PAGES: Set<String> = setOf("home", "health", "p:health/home", "inbox", "todos")
+
+/** Core navigation keys locked in the sidebar / More list so essential recovery paths stay reachable. */
+val SIDEBAR_PROTECTED_PAGES: Set<String> = setOf(SIDEBAR_SETTINGS_PAGE)
+
+/** Built-in pages enabled by default on fresh and upgraded legacy accounts until explicitly disabled. */
+val DEFAULT_ENABLED_BUILT_IN_SIDEBAR_PAGES: List<String> = listOf(
+    "home", "health", "inbox", "todos", "tasks", "personal-todos", "routines", "kb", "machines", "settings",
+)
+
+fun isProtectedSidebarPage(key: String): Boolean = canonicalSidebarPageKey(key) in SIDEBAR_PROTECTED_PAGES
+
+fun resolveSidebarEnabled(sidebarEnabled: List<String>?): List<String> {
+    val base = sidebarEnabled ?: DEFAULT_ENABLED_BUILT_IN_SIDEBAR_PAGES
+    return (base.map(::canonicalSidebarPageKey) + SIDEBAR_PROTECTED_PAGES).distinct()
+}
 
 // Frozen Android inventory from before visibility v2. Future pages must still opt in.
 private val legacyMain = setOf("home", "inbox", "tasks", "todos")
@@ -134,9 +148,9 @@ fun SidebarPrefs.sidebarOmissions(sidebarOmitted: List<String>): List<String> =
 
 /**
  * Whether a sidebar page is visible in the sidebar / More list given `sidebar_enabled` (opt-in built-in pages) and
- * `sidebar_omitted` (omitted pages). Built-in pages (non-`p:`) stay hidden by default on both fresh and upgraded
- * accounts unless explicitly listed in [sidebarEnabled] and not listed in [sidebarOmitted]; extension pages (`p:`)
- * stay visible unless listed in [sidebarOmitted] (`isSidebarPageVisible` in `web/src/lib/sidebar-eligibility.ts`).
+ * `sidebar_omitted` (omitted pages). Protected pages (`settings`) stay visible; other built-in pages (non-`p:`)
+ * follow [sidebarEnabled] and [sidebarOmitted]; extension pages (`p:`) stay visible unless listed in [sidebarOmitted]
+ * (`isSidebarPageVisible` in `web/src/lib/sidebar-eligibility.ts`).
  */
 fun isSidebarPageVisible(
     key: String,
@@ -144,6 +158,7 @@ fun isSidebarPageVisible(
     sidebarOmitted: Set<String> = emptySet(),
 ): Boolean {
     val canonical = canonicalSidebarPageKey(key)
+    if (canonical in SIDEBAR_PROTECTED_PAGES) return true
     if (canonical in sidebarOmitted) return false
     if (isBuiltInSidebarPage(canonical)) return canonical in sidebarEnabled
     return true
@@ -153,6 +168,7 @@ fun isSidebarPageVisible(
 data class ArrangedSidebarPages<T>(
     val shown: List<T>,
     val more: List<T>,
+    val keys: List<String> = emptyList(),
 )
 
 fun <T> arrangeSidebarPages(
@@ -162,7 +178,7 @@ fun <T> arrangeSidebarPages(
     groupOf: (T) -> SidebarPageGroup? = { null },
     topOf: (T) -> Boolean = { false },
     sidebarOmitted: List<String> = emptyList(),
-    sidebarEnabled: List<String> = emptyList(),
+    sidebarEnabled: List<String>? = emptyList(),
 ): ArrangedSidebarPages<T> {
     val byKey = LinkedHashMap<String, T>(pages.size)
     val defaultKeys = ArrayList<String>(pages.size)
@@ -173,15 +189,17 @@ fun <T> arrangeSidebarPages(
     val orderedPages = orderedSidebarPages(defaultKeys, prefs.order).mapNotNull { byKey[it] }
     val listed = inSidebarList(orderedPages, prefs, keyOf, groupOf, topOf)
     val omitted = sidebarOmitted.mapTo(mutableSetOf(), ::canonicalSidebarPageKey)
-    val enabled = sidebarEnabled.mapTo(mutableSetOf(), ::canonicalSidebarPageKey)
+    val enabled = resolveSidebarEnabled(sidebarEnabled).toSet()
     val shown = ArrayList<T>(orderedPages.size)
     val more = ArrayList<T>()
+    val visibleKeys = ArrayList<String>(orderedPages.size)
     for (page in orderedPages) {
         val key = keyOf(page)
         if (!isSidebarPageVisible(key, enabled, omitted)) continue
+        visibleKeys.add(key)
         if (key in listed) shown.add(page) else more.add(page)
     }
-    return ArrangedSidebarPages(shown = shown, more = more)
+    return ArrangedSidebarPages(shown = shown, more = more, keys = visibleKeys)
 }
 
 /**
@@ -247,6 +265,7 @@ data class SidebarPageSection<T>(
 data class ArrangedSidebarSections<T>(
     val sections: List<SidebarPageSection<T>>,
     val more: List<T>,
+    val keys: List<String> = emptyList(),
 )
 
 fun <T> arrangeSidebarSections(
@@ -256,7 +275,7 @@ fun <T> arrangeSidebarSections(
     groupOf: (T) -> SidebarPageGroup?,
     topOf: (T) -> Boolean = { false },
     sidebarOmitted: List<String> = emptyList(),
-    sidebarEnabled: List<String> = emptyList(),
+    sidebarEnabled: List<String>? = emptyList(),
 ): ArrangedSidebarSections<T> {
     val arranged = arrangeSidebarPages(pages, prefs, keyOf, groupOf, topOf, sidebarOmitted, sidebarEnabled)
     val groups = sidebarPageGroups(pages, prefs, groupOf)
@@ -275,7 +294,7 @@ fun <T> arrangeSidebarSections(
             pages = buckets[group.id].orEmpty(),
         )
     }
-    return ArrangedSidebarSections(sections = sections, more = arranged.more)
+    return ArrangedSidebarSections(sections = sections, more = arranged.more, keys = arranged.keys)
 }
 
 /** Generates a valid user group id matching `u:[a-z0-9]{1,16}` (`server/internal/assistant/navigation.go`). */

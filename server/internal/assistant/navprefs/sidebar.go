@@ -5,6 +5,16 @@ import (
 	"slices"
 )
 
+const protectedSidebarPage = "settings"
+
+func isProtectedSidebarPage(key string) bool {
+	return sidebarPageKey(key) == protectedSidebarPage
+}
+
+func validSidebarPage(key string) bool {
+	return key != "" && ValidStartPage(key)
+}
+
 func checkSidebarOmitted(keys []string) error {
 	if len(keys) > PagesMost {
 		return fmt.Errorf("sidebar_omitted: at most %d pages", PagesMost)
@@ -18,7 +28,7 @@ func checkSidebarOmitted(keys []string) error {
 }
 
 func canOmitPage(key string) bool {
-	return key != "" && ValidStartPage(key)
+	return validSidebarPage(key) && !isProtectedSidebarPage(key)
 }
 
 // DefaultSidebarEnabled lists the built-in pages shown by default on fresh and upgraded legacy accounts until the user
@@ -32,7 +42,7 @@ func checkSidebarEnabled(keys []string) error {
 		return fmt.Errorf("sidebar_enabled: at most %d pages", PagesMost)
 	}
 	for _, key := range keys {
-		if !canOmitPage(key) {
+		if !validSidebarPage(key) {
 			return fmt.Errorf("sidebar_enabled: invalid page %q", key)
 		}
 	}
@@ -56,7 +66,26 @@ func ProjectSidebarOmitted(keys []string) []string {
 }
 
 func ProjectSidebarEnabled(keys []string) []string {
-	return ProjectSidebarOmitted(keys)
+	if keys == nil {
+		return nil
+	}
+	out := make([]string, 0, len(keys)+1)
+	seen := make(map[string]bool, len(keys)+1)
+	for _, key := range keys {
+		key = sidebarPageKey(key)
+		if validSidebarPage(key) && !seen[key] {
+			out = append(out, key)
+			seen[key] = true
+		}
+	}
+	if !seen[protectedSidebarPage] {
+		if len(out) < PagesMost {
+			out = append(out, protectedSidebarPage)
+		} else if PagesMost > 0 {
+			out[PagesMost-1] = protectedSidebarPage
+		}
+	}
+	return out
 }
 
 func EditSidebarOmitted(stored []string, op, page string) ([]string, error) {
@@ -86,10 +115,13 @@ func EditSidebarOmitted(stored []string, op, page string) ([]string, error) {
 
 func EditSidebarEnabled(stored []string, op, page string) ([]string, error) {
 	page = sidebarPageKey(page)
-	if !canOmitPage(page) {
+	if !validSidebarPage(page) {
 		return nil, fmt.Errorf("sidebar_enabled: invalid page %q", page)
 	}
 	keys := ProjectSidebarEnabled(stored)
+	if keys == nil {
+		keys = []string{protectedSidebarPage}
+	}
 	index := slices.Index(keys, page)
 	switch op {
 	case "enable_page":
@@ -97,11 +129,11 @@ func EditSidebarEnabled(stored []string, op, page string) ([]string, error) {
 			keys = append(keys, page)
 		}
 	case "disable_page":
+		if isProtectedSidebarPage(page) {
+			return nil, fmt.Errorf("sidebar_enabled: cannot disable %q", page)
+		}
 		if index >= 0 {
 			keys = slices.Delete(keys, index, index+1)
-		}
-		if keys == nil {
-			keys = []string{}
 		}
 	default:
 		return nil, fmt.Errorf("unknown sidebar operation %q", op)

@@ -83,11 +83,11 @@ class SidebarVisibilityFixtureTest {
                 keyOf = { it.key },
                 groupOf = { it.group },
                 sidebarOmitted = record.sidebarOmitted.orEmpty(),
-                sidebarEnabled = record.sidebarEnabled.orEmpty(),
+                sidebarEnabled = record.sidebarEnabled,
             )
             val actualShown = arranged.sections.flatMap { it.pages }.map { it.key }
             val actualMore = arranged.more.map { it.key }
-            val actualVisible = actualShown + actualMore
+            val actualVisible = arranged.keys
 
             assertEquals("$name: shown mismatch", expectedShown, actualShown)
             assertEquals("$name: more mismatch", expectedMore, actualMore)

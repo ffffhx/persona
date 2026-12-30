@@ -73,7 +73,7 @@ func TestSidebarOmittedProjectionAndReadFailure(t *testing.T) {
 	service, events := navigationService(t, store)
 	for _, method := range []string{"GET", "PUT"} {
 		code, got := navigationCall(t, service, method, `{"start":"home"}`, roleFull)
-		if code != http.StatusOK || !reflect.DeepEqual(got["sidebar_omitted"], []any{"settings", "routines", "p:example/settings"}) {
+		if code != http.StatusOK || !reflect.DeepEqual(got["sidebar_omitted"], []any{"routines", "p:example/settings"}) {
 			t.Fatalf("%s returned %d %v", method, code, got)
 		}
 	}
@@ -124,11 +124,9 @@ func TestAtomicSidebarEdit(t *testing.T) {
 		body string
 		want []any
 	}{
-		{`{"op":"omit_page","page":"kb"}`, []any{"settings", "kb", "inbox"}},
-		{`{"op":"restore_page","page":"knowledge"}`, []any{"settings", "inbox"}},
-		{`{"op":"restore_page","page":"settings"}`, []any{"inbox"}},
+		{`{"op":"omit_page","page":"kb"}`, []any{"kb", "inbox"}},
+		{`{"op":"restore_page","page":"knowledge"}`, []any{"inbox"}},
 		{`{"op":"restore_page","page":"inbox"}`, []any{}},
-		{`{"op":"omit_page","page":"settings"}`, []any{"settings"}},
 	} {
 		code, got := navigationCall(t, service, "PATCH", step.body, roleFull)
 		if code != http.StatusOK || !reflect.DeepEqual(got, map[string]any{"sidebar_omitted": step.want}) {
@@ -139,7 +137,7 @@ func TestAtomicSidebarEdit(t *testing.T) {
 		}
 	}
 	before := store.Puts()
-	for _, bad := range []string{`{"op":"omit_page","page":"p:bad"}`, `{"op":"restore_page","page":""}`, `{"op":"enable_page","page":""}`, `{"op":"delete","page":"inbox"}`} {
+	for _, bad := range []string{`{"op":"omit_page","page":"settings"}`, `{"op":"restore_page","page":"settings"}`, `{"op":"disable_page","page":"settings"}`, `{"op":"omit_page","page":"p:bad"}`, `{"op":"restore_page","page":""}`, `{"op":"enable_page","page":""}`, `{"op":"delete","page":"inbox"}`} {
 		if code, _ := navigationCall(t, service, "PATCH", bad, roleFull); code != http.StatusBadRequest {
 			t.Fatalf("%s: %d", bad, code)
 		}
@@ -183,11 +181,22 @@ func TestSidebarEnabledOptInLifecycle(t *testing.T) {
 				t.Fatalf("upgraded GET: %d %v, want %v", code, got, want)
 			}
 
-			// Disabling pages one by one down to empty persists explicitly without reverting to defaults.
+			// Disabling every non-protected page leaves protected settings enabled; disabling settings is refused.
 			left := slices.Clone(want)
-			for len(left) > 0 {
-				page := left[0].(string)
-				left = left[1:]
+			for _, entry := range want {
+				page := entry.(string)
+				if page == "settings" {
+					code, _ = navigationCall(t, service, "PATCH", `{"op":"disable_page","page":"settings"}`, roleFull)
+					if code != http.StatusBadRequest {
+						t.Fatalf("disable settings: %d, want 400", code)
+					}
+					if sent := events.take(); len(sent) != 0 {
+						t.Fatalf("rejected disable settings published event: %v", sent)
+					}
+					continue
+				}
+				idx := slices.Index(left, entry)
+				left = slices.Delete(left, idx, idx+1)
 				code, got = navigationCall(t, service, "PATCH", `{"op":"disable_page","page":"`+page+`"}`, roleFull)
 				if code != http.StatusOK || !reflect.DeepEqual(got, map[string]any{"sidebar_enabled": left}) {
 					t.Fatalf("disable %s: %d %v", page, code, got)
@@ -196,14 +205,21 @@ func TestSidebarEnabledOptInLifecycle(t *testing.T) {
 					t.Fatalf("disable %s event: %v", page, sent)
 				}
 			}
-			if _, got = navigationCall(t, service, "GET", "", roleFull); !reflect.DeepEqual(got["sidebar_enabled"], []any{}) {
-				t.Fatalf("all disabled GET: %v", got)
+			if _, got = navigationCall(t, service, "GET", "", roleFull); !reflect.DeepEqual(got["sidebar_enabled"], []any{"settings"}) {
+				t.Fatalf("all non-protected disabled GET: %v", got)
 			}
 
-			// Atomic PATCH enable_page normalizes aliases and leaves legacy pages untouched.
+			// Atomic PATCH enable_page normalizes aliases, keeps settings protected, and leaves legacy pages untouched.
 			code, got = navigationCall(t, service, "PATCH", `{"op":"enable_page","page":"knowledge"}`, roleFull)
-			if code != http.StatusOK || !reflect.DeepEqual(got, map[string]any{"sidebar_enabled": []any{"kb"}}) {
+			if code != http.StatusOK || !reflect.DeepEqual(got, map[string]any{"sidebar_enabled": []any{"settings", "kb"}}) {
 				t.Fatalf("enable knowledge: %d %v", code, got)
+			}
+			events.take()
+
+			// PUT sidebar_enabled without settings still preserves protected settings.
+			code, got = navigationCall(t, service, "PUT", `{"sidebar_enabled":["home"]}`, roleFull)
+			if code != http.StatusOK || !reflect.DeepEqual(got["sidebar_enabled"], []any{"home", "settings"}) {
+				t.Fatalf("PUT sidebar_enabled without settings: %d %v", code, got)
 			}
 			events.take()
 

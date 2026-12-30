@@ -182,24 +182,21 @@ class SidebarPagesSettingsPageTest {
         }
         rule.onNodeWithText("Hidden sidebar entries").assertExists()
         rule.onNodeWithContentDescription("Restore Budget to its previous location").assertIsEnabled()
-        // Settings is now opt-in and omittable too (#44362 / #44500).
-        rule.onNodeWithContentDescription("Restore Settings to its previous location").assertIsEnabled()
+        // Settings stays protected and visible in the organizer even if listed in sidebar_omitted.
+        rule.onNodeWithContentDescription("Restore Settings to its previous location").assertDoesNotExist()
         rule.onNodeWithText("unavailable").assertDoesNotExist()
         rule.onNodeWithContentDescription("Restore Inbox to its previous location").performClick()
         rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("sidebar-organizer-row-inbox"))
         rule.onNodeWithTag("sidebar-organizer-toggle-inbox").assertIsOff().assert(SemanticsMatcher.expectValue(
             SemanticsProperties.StateDescription, "Under More"))
         rule.onNodeWithContentDescription("Hide Inbox from the sidebar and More").performScrollTo().assertIsDisplayed().performClick()
-        // Opting Settings in shows it in the organizer with its Hide control enabled.
-        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasContentDescription("Restore Settings to its previous location"))
-        rule.onNodeWithContentDescription("Restore Settings to its previous location").performClick()
+        // Settings stays in the organizer with its main/More toggle enabled and cannot be hidden.
         rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("sidebar-organizer-row-settings"))
-        rule.onNodeWithContentDescription("Hide Settings from the sidebar and More").performScrollTo().assertIsEnabled()
+        rule.onNodeWithContentDescription("Hide Settings from the sidebar and More").assertDoesNotExist()
         rule.onNodeWithTag("sidebar-organizer-toggle-settings").assertIsEnabled()
-        assertEquals(listOf("inbox" to true, "inbox" to false, "settings" to true), store.enabledEdits)
-        assertEquals(listOf("inbox" to false, "settings" to false), store.visibilityEdits)
-        assertEquals(listOf("settings"), store.state.value.prefs.shown)
-        assertEquals(1, store.updates.size)
+        assertEquals(listOf("inbox" to true, "inbox" to false), store.enabledEdits)
+        assertEquals(listOf("inbox" to false), store.visibilityEdits)
+        assertTrue(store.updates.isEmpty())
     }
 
     @Test fun restoringPublishedPagesRecordsAChoiceWithoutReordering() {
@@ -273,7 +270,7 @@ class SidebarPagesSettingsPageTest {
             rule.onNodeWithTag("sidebar-organizer-toggle-inbox").assertIsOn()
             rule.onNodeWithTag("sidebar-organizer-toggle-routines").assertIsOff()
             rule.onNodeWithContentDescription("Restore To-dos to its previous location").assertExists()
-            rule.onNodeWithContentDescription("Restore Settings to its previous location").assertExists()
+            rule.onNodeWithContentDescription("Restore Settings to its previous location").assertDoesNotExist()
             val folder = File("build/sidebar-upgrade").apply { mkdirs() }
             File(folder, "organizer-$dark.png").outputStream().use {
                 rule.onRoot().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it)
@@ -299,18 +296,18 @@ class SidebarPagesSettingsPageTest {
         rule.setContent {
             PersonaTheme(reduceMotion = true) { SidebarPagesSettingsPage(store, samplePages(), {}) }
         }
-        // On a v1-only hub (Synced, canEditVisibility = true, canEditEnabled = false), Restore must stay available
-        // for built-in pages (including Settings and previously omitted Inbox) via device-local fallback (#44659).
+        // On a v1-only hub (Synced, canEditVisibility = true, canEditEnabled = false), Restore stays available
+        // for non-protected built-in pages (like previously omitted Inbox) via device-local fallback, while protected
+        // Settings remains visible in the organizer.
         rule.onNodeWithContentDescription("Restore Inbox to its previous location").assertIsEnabled().performClick()
         rule.waitForIdle()
-        rule.onNodeWithContentDescription("Restore Settings to its previous location").assertIsEnabled().performClick()
-        rule.waitForIdle()
-        assertEquals(listOf("inbox" to true, "settings" to true), store.enabledEdits)
+        rule.onNodeWithContentDescription("Restore Settings to its previous location").assertDoesNotExist()
+        assertEquals(listOf("inbox" to true), store.enabledEdits)
         assertEquals(listOf("inbox" to false), store.visibilityEdits)
         rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("sidebar-organizer-row-inbox"))
         rule.onNodeWithTag("sidebar-organizer-toggle-inbox").assertIsOn()
         rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("sidebar-organizer-row-settings"))
-        rule.onNodeWithTag("sidebar-organizer-toggle-settings").assertIsOn()
+        rule.onNodeWithTag("sidebar-organizer-toggle-settings").assertIsOff()
     }
 
     @Test fun localOnlyBuiltInRestoreClearsCachedOmissionAndShowsEntry() {
@@ -379,31 +376,36 @@ class SidebarPagesSettingsPageTest {
         rule.waitForIdle()
         assertEquals(1, store.refreshes)
 
-        // Fresh default parity with Web #44362: all built-in pages (including Settings) start hidden until opted in;
-        // grouped extension Budget starts ON while ungrouped Quick Notes starts OFF ("Under More").
+        // With empty sidebar_enabled, non-protected built-in pages wait in Hidden while protected Settings stays
+        // visible under More; grouped extension Budget starts ON while ungrouped Quick Notes starts OFF ("Under More").
         rule.onNodeWithContentDescription("Restore Inbox to its previous location").assertExists()
         rule.onNodeWithContentDescription("Restore To-dos to its previous location").assertExists()
-        rule.onNodeWithContentDescription("Restore Settings to its previous location").assertExists()
+        rule.onNodeWithContentDescription("Restore Settings to its previous location").assertDoesNotExist()
         rule.onAllNodesWithTag("sidebar-organizer-row-inbox").assertCountEquals(0)
         rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("sidebar-organizer-row-p:ext/ungrouped"))
         rule.onNodeWithTag("sidebar-organizer-toggle-p:ext/ungrouped").assertIsOff()
         rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("sidebar-organizer-row-p:fin/budget"))
         rule.onNodeWithTag("sidebar-organizer-toggle-p:fin/budget").assertIsOn()
 
-        // Opt in Inbox, To-dos, and Settings on demand.
-        for (label in listOf("Inbox", "To-dos", "Settings")) {
+        // Opt in Inbox and To-dos on demand.
+        for (label in listOf("Inbox", "To-dos")) {
             rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasContentDescription("Restore $label to its previous location"))
             rule.onNodeWithContentDescription("Restore $label to its previous location").performClick()
             rule.waitForIdle()
         }
-        assertEquals(listOf("inbox", "todos", "settings"), store.state.value.sidebarEnabled)
+        assertEquals(listOf("inbox", "todos"), store.state.value.sidebarEnabled)
 
-        // Newly enabled Settings is shown in list and has group picker + Hide button available.
+        // Protected Settings starts under More (toggle OFF), has group picker, and cannot be hidden.
         rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("sidebar-organizer-row-settings"))
-        rule.onNodeWithTag("sidebar-organizer-toggle-settings").assertIsEnabled().assertIsOn()
+        rule.onNodeWithTag("sidebar-organizer-toggle-settings").assertIsEnabled().assertIsOff()
         rule.onNodeWithTag("sidebar-organizer-group-settings").assertExists()
+        rule.onNodeWithContentDescription("Hide Settings from the sidebar and More").assertDoesNotExist()
 
-        // Toggle Settings OFF -> moves to Under More while staying enabled.
+        // Toggle Settings ON -> moves to main sidebar list, then OFF -> back under More.
+        rule.onNodeWithTag("sidebar-organizer-toggle-settings").performClick()
+        rule.waitForIdle()
+        assertTrue("settings" in store.state.value.prefs.shown)
+        rule.onNodeWithTag("sidebar-organizer-toggle-settings").assertIsOn()
         rule.onNodeWithTag("sidebar-organizer-toggle-settings").performClick()
         rule.waitForIdle()
         assertTrue("settings" in store.state.value.prefs.hidden)
@@ -434,16 +436,16 @@ class SidebarPagesSettingsPageTest {
         rule.waitForIdle()
         assertEquals(workGroup.id, store.state.value.prefs.assign["settings"])
 
-        // Reset restores defaults (both pages and visibility: sidebar_enabled = [], sidebar_omitted = []).
+        // Reset restores defaults while keeping protected Settings visible in the organizer under More.
         rule.onNodeWithTag("sidebar-organizer-reset").performClick()
         rule.waitForIdle()
         assertEquals(1, store.visibilityResets)
         assertEquals(SidebarPrefs.Empty, store.state.value.prefs)
         assertTrue(store.state.value.sidebarEnabled.isEmpty())
         assertTrue(store.state.value.sidebarOmitted.isEmpty())
-        rule.onAllNodesWithTag("sidebar-organizer-row-settings").assertCountEquals(0)
-        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasContentDescription("Restore Settings to its previous location"))
-        rule.onNodeWithContentDescription("Restore Settings to its previous location").assertExists()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("sidebar-organizer-row-settings"))
+        rule.onNodeWithTag("sidebar-organizer-toggle-settings").assertIsOff()
+        rule.onNodeWithContentDescription("Restore Settings to its previous location").assertDoesNotExist()
     }
 
     @Test fun organizerReorderKeepsThePositionOfARestoredPage() {

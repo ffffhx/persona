@@ -16,6 +16,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import kotlinx.coroutines.launch
+import persona.core.domain.navigation.isProtectedSidebarPage
 import persona.core.domain.navigation.isSidebarPageVisible
 import persona.core.domain.navigation.sidebarDisplay
 import persona.core.domain.navigation.withTurnedOnSidebarPage
@@ -75,7 +76,8 @@ internal fun rememberSidebarVisibility(
     val editable = state.canEditVisibility || editableBuiltIn
     val canEditPage: (SidebarOrganizerPage) -> Boolean = { page ->
         val key = canonicalSidebarPageKey(page.key)
-        canOmitSidebarPage(key) && if (isBuiltInSidebarPage(key)) editableBuiltIn else state.canEditVisibility
+        !isProtectedSidebarPage(key) && canOmitSidebarPage(key) &&
+            if (isBuiltInSidebarPage(key)) editableBuiltIn else state.canEditVisibility
     }
     return SidebarVisibility(hidden, editable, editableBuiltIn, saving, canEditPage) { page, hide ->
         if (saving == null) {

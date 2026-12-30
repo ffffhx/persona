@@ -79,12 +79,12 @@ func TestPlacementBehaviorSidebar(t *testing.T) {
 	if !reflect.DeepEqual(record, sample.Expected) {
 		t.Fatalf("after legacy reorder = %+v, want %+v", record, sample.Expected)
 	}
-	omittedWithSettings, err := navprefs.EditSidebarOmitted(record.SidebarOmitted, "omit_page", "settings")
-	if err != nil || !reflect.DeepEqual(omittedWithSettings, append(append([]string{}, sample.Expected.SidebarOmitted...), "settings")) {
-		t.Fatalf("omitting settings failed: %v, %v", omittedWithSettings, err)
+	if _, err := navprefs.EditSidebarOmitted(record.SidebarOmitted, "omit_page", "settings"); err == nil {
+		t.Fatal("omitting protected settings succeeded unexpectedly")
 	}
-	if got := navprefs.ProjectSidebarOmitted(omittedWithSettings); !reflect.DeepEqual(got, omittedWithSettings) {
-		t.Fatalf("projected omittable settings: %v", got)
+	omittedWithSettings := append(append([]string{}, sample.Expected.SidebarOmitted...), "settings")
+	if got := navprefs.ProjectSidebarOmitted(omittedWithSettings); !reflect.DeepEqual(got, sample.Expected.SidebarOmitted) {
+		t.Fatalf("projected protected settings: %v, want %v", got, sample.Expected.SidebarOmitted)
 	}
 }
 
