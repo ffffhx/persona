@@ -20,13 +20,13 @@ import { useSyncExternalStore } from "react";
 import { feedCacheScope, scopedKey } from "./feed-cache";
 import { isBuiltInSidebarPage, isExtensionPage, sidebarPageEnabled } from "./sidebar-eligibility";
 export { isBuiltInSidebarPage, isExtensionPage, isSidebarPageVisible, sidebarPageEnabled } from "./sidebar-eligibility";
-import { isProtectedNavPage } from "./sidebar-display";
+import { DEFAULT_ENABLED_BUILT_IN_PAGES, isDefaultEnabledNavPages, isProtectedNavPage, PROTECTED_NAV_PAGES } from "./sidebar-display";
 
 const KEY = "sidebar.pages";
 
-/** Pages that stay in the sidebar list by default. Built-in pages default to hidden since #44362 until enabled in
- *  Settings › Appearance; fork keeps Health ("health" legacy key and standalone "p:health/home") pinned top-level. */
-export const TOP_PAGES: ReadonlySet<string> = new Set(["health", "p:health/home"]);
+/** Everyday built-in pages that stay in the sidebar list by default (unless moved to a group, put under More, or
+ *  explicitly disabled in Settings › Appearance). Preserves legacy defaults across fresh and upgraded accounts. */
+export const TOP_PAGES: ReadonlySet<string> = new Set(["home", "health", "p:health/home", "inbox", "todos"]);
 
 /** How many extension pages the list takes before the next ones wait under More (the user's own choices aside). */
 export const EXTENSION_CAP = 3;
@@ -217,7 +217,8 @@ export function arrangeSections<T extends { k: string; group?: { id: string; tit
   };
   const filterVisibility = Boolean(omitted?.size) || rawEnabled !== undefined;
   const visible = (key: string) => {
-    if (omitted?.has(key) && !isProtectedNavPage(key)) return false;
+    if (isProtectedNavPage(key)) return true;
+    if (omitted?.has(key)) return false;
     if (rawEnabled !== undefined && isBuiltInSidebarPage(key) && !rawEnabled.has(key)) return false;
     return true;
   };
@@ -235,14 +236,17 @@ const listeners = new Set<() => void>();
 let omittedScope: string | null | undefined;
 let omitted: ReadonlySet<string> = new Set();
 let enabledScope: string | null | undefined;
-let enabled: ReadonlySet<string> = new Set();
+let enabled: ReadonlySet<string> = DEFAULT_ENABLED_BUILT_IN_PAGES;
 
 export function readSidebarOmitted(value: unknown): ReadonlySet<string> {
   return new Set(strings(value).map(pageKey).filter((key) => !isProtectedNavPage(key)));
 }
 
 export function readSidebarEnabled(value: unknown): ReadonlySet<string> {
-  return new Set(strings(value).map(pageKey));
+  if (value === undefined || value === null) return new Set(DEFAULT_ENABLED_BUILT_IN_PAGES);
+  const out = new Set(strings(value).map(pageKey));
+  for (const key of PROTECTED_NAV_PAGES) out.add(key);
+  return out;
 }
 
 export function getSidebarOmitted(): ReadonlySet<string> {
@@ -278,9 +282,10 @@ export function getSidebarEnabled(): ReadonlySet<string> {
     enabledScope = owner;
     const key = scopedKey(owner, "sidebar-enabled");
     try {
-      enabled = readSidebarEnabled(key && JSON.parse(localStorage.getItem(key) ?? "null"));
+      const raw = key ? localStorage.getItem(key) : null;
+      enabled = raw === null ? DEFAULT_ENABLED_BUILT_IN_PAGES : readSidebarEnabled(JSON.parse(raw));
     } catch {
-      enabled = new Set();
+      enabled = DEFAULT_ENABLED_BUILT_IN_PAGES;
     }
   }
   return enabled;
@@ -292,8 +297,8 @@ export function adoptSidebarEnabled(value: unknown) {
   const key = scopedKey(enabledScope, "sidebar-enabled");
   if (key) {
     try {
-      if (enabled.size) localStorage.setItem(key, JSON.stringify([...enabled]));
-      else localStorage.removeItem(key);
+      if (isDefaultEnabledNavPages(enabled)) localStorage.removeItem(key);
+      else localStorage.setItem(key, JSON.stringify([...enabled]));
     } catch {}
   }
   listeners.forEach((listener) => listener());

@@ -12,7 +12,7 @@ import { sessionRowKey } from "../lib/child-sessions";
 import { enabledNavItems, moduleOn, useModuleStates } from "../core/module-host";
 import { NAV_PAGES, extensionNavKey, sidebarActiveKey, sidebarRoute } from "../lib/persona-nav";
 import { handoffFrom, sidebarPageOf } from "../lib/handoff";
-import { arrangeSections, projectLegacyHealthOmitted, readSidebarEnabled, readSidebarOmitted, useSidebarEnabled, useSidebarOmitted, useSidebarPrefs } from "../lib/sidebar-pages";
+import { arrangeSections, projectLegacyHealthOmitted, readSidebarOmitted, useSidebarEnabled, useSidebarOmitted, useSidebarPrefs } from "../lib/sidebar-pages";
 import { useHiddenNavPages, useLocalEnabledNavPages, useNegotiatedSidebarVisibilityV2, useSyncedSidebarVisibility, useSyncedSidebarVisibilityV2, withDefaultOmittedNavPages } from "../lib/sidebar-display";
 import { useStartPageCheck } from "../lib/start-page";
 import { useExtensionSlot } from "../lib/extension-slots";
@@ -272,7 +272,7 @@ export function useNavPages(readInboxBadge = true) {
   const syncedVisibilityV2 = useSyncedSidebarVisibilityV2();
   const negotiatedVisibilityV2 = useNegotiatedSidebarVisibilityV2();
   const rawHiddenNavPages = withDefaultOmittedNavPages(syncedVisibility ? omitted : readSidebarOmitted([...local]));
-  const enabledBuiltInPages = negotiatedVisibilityV2 ? sharedEnabled : readSidebarEnabled([...localEnabled]);
+  const enabledBuiltInPages = negotiatedVisibilityV2 ? sharedEnabled : localEnabled;
   const prefs = useSidebarPrefs();
   const hiddenNavPages = projectLegacyHealthOmitted(all.map((p) => p.k), prefs, rawHiddenNavPages) ?? rawHiddenNavPages;
   const { sections, more, keys: order } = arrangeSections(all, prefs, hiddenNavPages, enabledBuiltInPages);

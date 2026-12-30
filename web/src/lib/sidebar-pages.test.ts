@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The sidebar's pages as arranged in Settings › General › Sidebar pages: the order, the list and More, the defaults for new pages.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { adoptSidebarPrefs, arrangePages, arrangeSections, clearPageGroup, EXTENSION_CAP, getSidebarPrefs, ordered, parsePrefs, projectLegacyHealthOmitted, resetSidebarPrefs, setPageGroup, setPageShown, TOP_PAGES, type SidebarPrefs } from "./sidebar-pages";
+import { adoptSidebarEnabled, adoptSidebarPrefs, arrangePages, arrangeSections, clearPageGroup, EXTENSION_CAP, getSidebarEnabled, getSidebarPrefs, ordered, parsePrefs, projectLegacyHealthOmitted, readSidebarEnabled, resetSidebarPrefs, setPageGroup, setPageShown, TOP_PAGES, type SidebarPrefs } from "./sidebar-pages";
 import { getHiddenNavPages, resetHiddenNavPages, setNavPageHidden, toggleNavPageHidden } from "./sidebar-display";
 import { inList, movePage, setPageOrder, showTurnedOnPage } from "./sidebar-page-more";
 
@@ -43,26 +43,26 @@ describe("inList", () => {
       { k: "p:-pages/pg_3f9a1c0d5e7b2a41" },
       { k: "settings" },
     ];
-    // nothing chosen by anyone: built-in pages, ungrouped Dashboards pages and Settings wait under More
-    expect(arrangePages(all, NONE).more.map((p) => p.k)).toEqual(["home", "inbox", "p:-pages/index", "p:-pages/pg_3f9a1c0d5e7b2a41", "settings"]);
+    // nothing chosen by anyone: everyday built-ins (home, inbox) stay in the list; ungrouped Dashboards and Settings wait under More
+    expect(arrangePages(all, NONE).more.map((p) => p.k)).toEqual(["p:-pages/index", "p:-pages/pg_3f9a1c0d5e7b2a41", "settings"]);
     // the navigation record's shown, as the hub writes it on the first Keep and on a pin: those stay in the list, and the
     // cap counts them first, so the extensions' later grouped pages wait under More instead
     const kept = { ...NONE, shown: ["p:-pages/index", "p:-pages/pg_3f9a1c0d5e7b2a41"] };
     const { shown, more } = arrangePages(all, kept);
-    expect(keys(shown)).toEqual([ext[0], "p:-pages/index", "p:-pages/pg_3f9a1c0d5e7b2a41"]);
-    expect(keys(more)).toEqual(["home", "inbox", ext[1], ext[2], "settings"]);
+    expect(keys(shown)).toEqual(["home", "inbox", ext[0], "p:-pages/index", "p:-pages/pg_3f9a1c0d5e7b2a41"]);
+    expect(keys(more)).toEqual([ext[1], ext[2], "settings"]);
     // only the index kept: it and two of the three grouped extension pages
-    expect(keys(arrangePages(all.filter((p) => !p.k.includes("pg_")), { ...NONE, shown: ["p:-pages/index"] }).shown)).toEqual([ext[0], ext[1], "p:-pages/index"]);
+    expect(keys(arrangePages(all.filter((p) => !p.k.includes("pg_")), { ...NONE, shown: ["p:-pages/index"] }).shown)).toEqual(["home", "inbox", ext[0], ext[1], "p:-pages/index"]);
   });
-  it("keeps Health top-level in TOP_PAGES while other built-ins stay opt-in, and grouped extension pages fill up to EXTENSION_CAP", () => {
-    expect([...TOP_PAGES]).toEqual(["health", "p:health/home"]);
+  it("keeps legacy everyday pages (home, health, p:health/home, inbox, todos) top-level in TOP_PAGES, and grouped extension pages fill up to EXTENSION_CAP", () => {
+    expect([...TOP_PAGES]).toEqual(["home", "health", "p:health/home", "inbox", "todos"]);
     const grouped = Array.from({ length: EXTENSION_CAP + 2 }, (_, i) => ({ k: `p:e${i}/page`, group: WORK }));
-    const listed = inList([{ k: "home" }, { k: "p:health/home" }, { k: "inbox" }, { k: "todos" }, { k: "routines" }, { k: "kb" }, { k: "machines" }, { k: "p:plain/page" }, ...grouped, { k: "settings" }], NONE);
-    expect(listed.has("p:health/home")).toBe(true);
-    for (const k of ["home", "inbox", "todos", "routines", "kb", "machines", "p:plain/page", "settings"]) expect(listed.has(k), k).toBe(false);
+    const listed = inList([{ k: "home" }, { k: "health" }, { k: "p:health/home" }, { k: "inbox" }, { k: "todos" }, { k: "routines" }, { k: "kb" }, { k: "machines" }, { k: "p:plain/page" }, ...grouped, { k: "settings" }], NONE);
+    for (const k of ["home", "health", "p:health/home", "inbox", "todos"]) expect(listed.has(k), k).toBe(true);
+    for (const k of ["routines", "kb", "machines", "p:plain/page", "settings"]) expect(listed.has(k), k).toBe(false);
     // explicit `top: true` still places a page in the list if supplied by a caller
     const split = inList([{ k: "home" }, { k: "inbox" }, { k: "tasks", top: true }, { k: "personal-todos", modulePage: true, top: true }, { k: "routines" }], NONE);
-    expect([...split]).toEqual(["tasks", "personal-todos"]);
+    expect([...split]).toEqual(["home", "inbox", "tasks", "personal-todos"]);
     expect([...inList([{ k: "tasks" }, { k: "personal-todos" }], NONE)]).toEqual([]);
     expect(grouped.map((p) => p.k).filter((k) => listed.has(k))).toEqual(grouped.slice(0, EXTENSION_CAP).map((p) => p.k));
   });
@@ -93,23 +93,60 @@ describe("inList", () => {
 });
 
 describe("arrangePages", () => {
-  it("keeps an unchosen Core page out of every surface, and supports omitting settings and default-hidden built-ins", () => {
+  it("keeps an unchosen Core page out of every surface, protects settings, and preserves legacy defaults on fresh & upgraded accounts", () => {
     const catalog = [{ k: "home" }, { k: "future", top: true }, { k: "optional" }, { k: "p:-pages/future" }, { k: "module", modulePage: true }, { k: "settings" }];
     for (const prefs of [NONE, parsePrefs('{"order":["future","home"],"hidden":["inbox"]}')]) {
       const plan = arrangePages(catalog, prefs);
-      expect(keys(plan.shown)).toEqual([]);
-      expect(keys(plan.more)).toEqual(["home", "module", "settings"]);
+      expect(keys(plan.shown)).toEqual(["home"]);
+      expect(keys(plan.more)).toEqual(["module", "settings"]);
       expect(plan.keys).toEqual(["home", "module", "settings"]);
     }
     adoptSidebarPrefs({ shown: ["optional"], hidden: ["future"] });
-    expect(keys(arrangePages(catalog, getSidebarPrefs()).more)).toEqual(["home", "future", "module", "settings"]);
+    expect(keys(arrangePages(catalog, getSidebarPrefs()).more)).toEqual(["future", "module", "settings"]);
     const masked = arrangeSections(catalog, getSidebarPrefs(), new Set(["optional", "settings", "future"]));
-    expect(masked.keys).toEqual(["home", "module"]);
-    expect(keys(masked.more)).toEqual(["home", "module"]);
-    const optIn = arrangeSections(catalog, getSidebarPrefs(), new Set(), new Set(["settings"]));
-    expect(optIn.keys).toEqual(["settings"]);
+    expect(masked.keys).toEqual(["home", "module", "settings"]);
+    expect(keys(masked.more)).toEqual(["module", "settings"]);
+    const explicitOnlySettings = arrangeSections(catalog, getSidebarPrefs(), new Set(), new Set(["settings"]));
+    expect(explicitOnlySettings.keys).toEqual(["settings"]);
     resetSidebarPrefs();
     expect(arrangePages(catalog, getSidebarPrefs()).keys).toEqual(["home", "module", "settings"]);
+  });
+
+  it("retains home, health/p:health/home, inbox, todos, and protected settings on both fresh and upgraded legacy accounts unless explicitly disabled", () => {
+    const catalog = [
+      { k: "home" },
+      { k: "p:health/home" },
+      { k: "inbox" },
+      { k: "todos" },
+      { k: "routines" },
+      { k: "kb" },
+      { k: "machines" },
+      { k: "settings" },
+    ];
+    // Fresh account (no stored sidebar_enabled)
+    const freshEnabled = readSidebarEnabled(undefined);
+    const fresh = arrangeSections(catalog, NONE, new Set(), freshEnabled);
+    expect(fresh.sections.flatMap((s) => s.pages.map((p) => p.k))).toEqual(["home", "p:health/home", "inbox", "todos"]);
+    expect(fresh.more.map((p) => p.k)).toEqual(["routines", "kb", "machines", "settings"]);
+
+    // Upgraded v0.26.0 legacy account (stored legacy pages arrangement & omitted set, absent sidebar_enabled)
+    const legacyPrefs = parsePrefs(JSON.stringify({
+      order: ["home", "health", "inbox", "todos", "kb", "routines", "machines", "settings"],
+      shown: ["home", "health", "inbox", "todos"],
+      hidden: ["kb"],
+    }));
+    adoptSidebarEnabled(undefined);
+    const upgraded = arrangeSections(catalog, legacyPrefs, new Set(["machines"]), getSidebarEnabled());
+    expect(upgraded.sections.flatMap((s) => s.pages.map((p) => p.k))).toEqual(["home", "p:health/home", "inbox", "todos"]);
+    expect(upgraded.more.map((p) => p.k)).toEqual(["kb", "routines", "settings"]);
+
+    // Explicit disable in Settings › Appearance hides non-protected pages while settings stays protected
+    const explicitlyDisabled = readSidebarEnabled(["inbox", "todos"]);
+    const afterDisable = arrangeSections(catalog, legacyPrefs, new Set(["settings"]), explicitlyDisabled);
+    expect(afterDisable.sections.flatMap((s) => s.pages.map((p) => p.k))).toEqual(["p:health/home", "inbox", "todos"]);
+    expect(afterDisable.more.map((p) => p.k)).toEqual(["settings"]);
+    expect(afterDisable.keys).not.toContain("home");
+    expect(afterDisable.keys).toContain("settings");
   });
 
   it("accepts an explicit group placement from a legacy hub", () => {

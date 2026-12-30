@@ -1,11 +1,11 @@
 {
   "version": 1,
   "capability": "navigation_sidebar_visibility_v2",
-  "description": "Shared cross-client contract for hiding all built-in sidebar pages (including settings) by default with explicit opt-in via sidebar_enabled.",
+  "description": "Shared cross-client contract preserving legacy everyday built-in sidebar defaults (home, health/p:health/home, inbox, todos top-level; settings protected) on fresh and upgraded accounts while honoring explicit sidebar_enabled choices.",
   "cases": [
     {
       "name": "fresh_account_all_builtin_hidden",
-      "description": "全新账号在 sidebar_enabled 缺省时默认隐藏全部内置页（含设置行），仅保留扩展页。",
+      "description": "全新账号在 sidebar_enabled 缺省时保留经典默认：home/inbox/todos 置顶展示，routines/kb/machines/settings 位于更多，扩展页照常展示。",
       "source": "docs/protocol/protocol.md#navigation; server/internal/assistant/navprefs/sidebar.go; web/src/lib/sidebar-pages.ts#arrangeSections",
       "input": {
         "catalog": [
@@ -21,14 +21,14 @@
         "record": {}
       },
       "expected": {
-        "shown": ["p:notes/index"],
-        "more": [],
-        "visible_keys": ["p:notes/index"]
+        "shown": ["home", "inbox", "todos", "p:notes/index"],
+        "more": ["routines", "kb", "machines", "settings"],
+        "visible_keys": ["home", "inbox", "todos", "routines", "kb", "machines", "settings", "p:notes/index"]
       }
     },
     {
       "name": "upgraded_account_with_legacy_pages_arrangement_hides_all_builtin",
-      "description": "升级前的老账号即便已有历史 pages 排序/显示/隐藏与 sidebar_omitted，在未写入 sidebar_enabled 时仍全部隐藏内置页且不丢失旧排序。",
+      "description": "升级前的老账号在未写入 sidebar_enabled 时保留经典默认可见性与既有 pages 排序/隐藏/sidebar_omitted，且 settings 受保护常驻。",
       "source": "docs/protocol/protocol.md#navigation; server/internal/assistant/navprefs/navprefs.go#Apply; web/src/lib/sidebar-pages.ts#arrangeSections",
       "input": {
         "catalog": [
@@ -48,9 +48,9 @@
         }
       },
       "expected": {
-        "shown": [],
-        "more": [],
-        "visible_keys": []
+        "shown": ["kb", "home"],
+        "more": ["todos", "settings"],
+        "visible_keys": ["kb", "home", "todos", "settings"]
       }
     },
     {
@@ -83,7 +83,7 @@
     },
     {
       "name": "reset_clears_sidebar_enabled_and_restores_all_builtin_hidden",
-      "description": "恢复默认将 sidebar_enabled 置空数组后，所有内置页重新回到隐藏状态，即使 pages.shown 仍保留历史项。",
+      "description": "显式写入空 sidebar_enabled 数组时隐藏非受保护内置页，但受保护的 settings 始终保持可见。",
       "source": "docs/protocol/protocol.md#navigation; server/internal/assistant/navprefs/navprefshttp/routes.go; web/src/views/settings-v2/AppearancePagesCard.tsx",
       "input": {
         "catalog": [
@@ -102,8 +102,8 @@
       },
       "expected": {
         "shown": [],
-        "more": [],
-        "visible_keys": []
+        "more": ["settings"],
+        "visible_keys": ["settings"]
       }
     }
   ]

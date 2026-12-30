@@ -55,6 +55,22 @@ export const maskedRowDetailCount = (prefs: SidebarRowDisplayPrefs): number =>
 
 /** Core navigation keys locked in the sidebar / More list so essential recovery paths stay reachable. */
 export const PROTECTED_NAV_PAGES: ReadonlySet<string> = new Set(["settings"]);
+/** Built-in pages enabled by default on fresh and upgraded legacy accounts until explicitly disabled. */
+export const DEFAULT_ENABLED_BUILT_IN_PAGES: ReadonlySet<string> = new Set([
+  "home",
+  "health",
+  "inbox",
+  "todos",
+  "tasks",
+  "personal-todos",
+  "routines",
+  "kb",
+  "machines",
+  "settings",
+]);
+export const isDefaultEnabledNavPages = (set: ReadonlySet<string>): boolean =>
+  set.size === DEFAULT_ENABLED_BUILT_IN_PAGES.size &&
+  [...DEFAULT_ENABLED_BUILT_IN_PAGES].every((k) => set.has(k));
 export const DEFAULT_OMITTED_NAV_PAGES: ReadonlySet<string> = new Set([
   "p:qinlin/qinlin-door",
   "p:profilepilot/profilepilot",
@@ -267,7 +283,7 @@ export function useHiddenNavPages(): ReadonlySet<string> {
 // ── local opt-in built-in navigation pages store (fallback when Hub lacks navigation_sidebar_visibility_v2) ──
 
 const enabledNavListeners = new Set<() => void>();
-let enabledNavCached: { raw: string | null; enabled: ReadonlySet<string> } = { raw: null, enabled: EMPTY_HIDDEN };
+let enabledNavCached: { raw: string | null; enabled: ReadonlySet<string> } = { raw: null, enabled: DEFAULT_ENABLED_BUILT_IN_PAGES };
 let enabledNavVolatile: ReadonlySet<string> | null = null;
 
 const notifyEnabledNav = () => enabledNavListeners.forEach((l) => l());
@@ -277,20 +293,27 @@ const subscribeEnabledNav = (l: () => void) => {
 };
 
 export function parseEnabledNavPages(raw: string | null): ReadonlySet<string> {
-  if (!raw) return EMPTY_HIDDEN;
+  if (raw === null) return DEFAULT_ENABLED_BUILT_IN_PAGES;
   try {
     const list = JSON.parse(raw) as unknown;
-    if (!Array.isArray(list)) return EMPTY_HIDDEN;
+    if (!Array.isArray(list)) return DEFAULT_ENABLED_BUILT_IN_PAGES;
     const cleaned = list.filter((x): x is string => typeof x === "string" && x.length > 0);
-    return cleaned.length > 0 ? new Set(cleaned) : EMPTY_HIDDEN;
+    const out = new Set(cleaned);
+    for (const k of PROTECTED_NAV_PAGES) out.add(k);
+    return isDefaultEnabledNavPages(out) ? DEFAULT_ENABLED_BUILT_IN_PAGES : out;
   } catch {
-    return EMPTY_HIDDEN;
+    return DEFAULT_ENABLED_BUILT_IN_PAGES;
   }
 }
 
 export function serializeEnabledNavPages(set: ReadonlySet<string>): string | null {
-  const cleaned = [...set].filter((k) => k.length > 0).sort();
-  return cleaned.length > 0 ? JSON.stringify(cleaned) : null;
+  const next = new Set<string>();
+  for (const k of set) {
+    if (k.length > 0) next.add(k);
+  }
+  for (const k of PROTECTED_NAV_PAGES) next.add(k);
+  if (isDefaultEnabledNavPages(next)) return null;
+  return JSON.stringify([...next].sort());
 }
 
 export function getLocalEnabledNavPages(): ReadonlySet<string> {
@@ -299,7 +322,7 @@ export function getLocalEnabledNavPages(): ReadonlySet<string> {
   try {
     raw = localStorage.getItem(ENABLED_NAV_PAGES_KEY);
   } catch {
-    // storage blocked: none enabled
+    // storage blocked: defaults
   }
   if (raw !== enabledNavCached.raw) enabledNavCached = { raw, enabled: parseEnabledNavPages(raw) };
   return enabledNavCached.enabled;
@@ -310,7 +333,8 @@ function saveLocalEnabledNavPages(keys: Iterable<string>) {
   for (const k of keys) {
     if (k) nextSet.add(k);
   }
-  const normalized = nextSet.size > 0 ? nextSet : EMPTY_HIDDEN;
+  for (const k of PROTECTED_NAV_PAGES) nextSet.add(k);
+  const normalized = isDefaultEnabledNavPages(nextSet) ? DEFAULT_ENABLED_BUILT_IN_PAGES : nextSet;
   const raw = serializeEnabledNavPages(normalized);
   try {
     if (raw !== null) localStorage.setItem(ENABLED_NAV_PAGES_KEY, raw);
@@ -324,7 +348,7 @@ function saveLocalEnabledNavPages(keys: Iterable<string>) {
 }
 
 export function setLocalEnabledNavPage(key: string, enabled: boolean) {
-  if (!key) return;
+  if (!key || (!enabled && PROTECTED_NAV_PAGES.has(key))) return;
   const cur = getLocalEnabledNavPages();
   if (cur.has(key) === enabled) return;
   const next = new Set(cur);
@@ -339,12 +363,12 @@ export function restoreLocalEnabledNavPages(keys: readonly string[]) {
 
 export function resetLocalEnabledNavPages(): string[] {
   const before = [...getLocalEnabledNavPages()];
-  saveLocalEnabledNavPages(EMPTY_HIDDEN);
+  saveLocalEnabledNavPages(DEFAULT_ENABLED_BUILT_IN_PAGES);
   return before;
 }
 
 export function useLocalEnabledNavPages(): ReadonlySet<string> {
-  const local = useSyncExternalStore(subscribeEnabledNav, getLocalEnabledNavPages, () => EMPTY_HIDDEN);
+  const local = useSyncExternalStore(subscribeEnabledNav, getLocalEnabledNavPages, () => DEFAULT_ENABLED_BUILT_IN_PAGES);
   return useNegotiatedSidebarVisibilityV2() ? EMPTY_HIDDEN : local;
 }
 
@@ -363,7 +387,7 @@ if (typeof window !== "undefined") {
     }
     if (e.key === null || e.key === ENABLED_NAV_PAGES_KEY) {
       enabledNavVolatile = null;
-      enabledNavCached = { raw: null, enabled: EMPTY_HIDDEN };
+      enabledNavCached = { raw: null, enabled: DEFAULT_ENABLED_BUILT_IN_PAGES };
       notifyEnabledNav();
     }
   });

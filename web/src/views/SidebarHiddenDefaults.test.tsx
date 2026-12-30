@@ -28,6 +28,7 @@ vi.mock("../core/module-host", async (original) => {
   return {
     ...real,
     enabledNavItems: () => state.moduleNavs,
+    moduleOn: (id: string) => id === "external-review",
     useModuleStates: () => ({}),
   };
 });

@@ -499,7 +499,7 @@ onHubEvent("hello", (msg) => {
       if (overtaken()) return;
       noteStartPageSynced(e);
       if (synced === false && omissions === getSidebarOmitted()) adoptSidebarOmitted([]);
-      if (synced === false && enabledPages === getSidebarEnabled()) adoptSidebarEnabled([]);
+      if (synced === false && enabledPages === getSidebarEnabled()) adoptSidebarEnabled(undefined);
       readingSidebar = null;
       if (unsent) sendSidebar();
     },

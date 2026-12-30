@@ -21,7 +21,11 @@ import (
 const Key = "navigation"
 
 const sidebarOmittedKey = "navigation.sidebar_omitted"
-const sidebarEnabledKey = "navigation.sidebar_enabled"
+
+// sidebarEnabledKey holds the full list of enabled built-in pages. sidebarOptInKey was written while every built-in
+// page was hidden by default, so it only names additions to DefaultSidebarEnabled; it is read for migration only.
+const sidebarEnabledKey = "navigation.sidebar_pages_enabled"
+const sidebarOptInKey = "navigation.sidebar_enabled"
 
 type Store interface {
 	Setting(context.Context, string, any) (bool, error)
@@ -83,12 +87,24 @@ func load(ctx context.Context, store Store) (navprefs.Record, error) {
 		return navprefs.Record{}, err
 	}
 	record.SidebarOmitted = navprefs.ProjectSidebarOmitted(omitted)
-	var enabled []string
-	if _, err := store.Setting(ctx, sidebarEnabledKey, &enabled); err != nil {
+	enabled, err := loadSidebarEnabled(ctx, store)
+	if err != nil {
 		return navprefs.Record{}, err
 	}
-	record.SidebarEnabled = navprefs.ProjectSidebarEnabled(enabled)
+	record.SidebarEnabled = enabled
 	return record, nil
+}
+
+func loadSidebarEnabled(ctx context.Context, store Store) ([]string, error) {
+	var enabled []string
+	if found, err := store.Setting(ctx, sidebarEnabledKey, &enabled); err != nil || found {
+		return navprefs.ProjectSidebarEnabled(enabled), err
+	}
+	var optedIn []string
+	if _, err := store.Setting(ctx, sidebarOptInKey, &optedIn); err != nil {
+		return nil, err
+	}
+	return navprefs.ProjectSidebarEnabled(append(navprefs.DefaultSidebarEnabled(), optedIn...)), nil
 }
 
 func save(ctx context.Context, store Store, record, changed navprefs.Record) error {
@@ -204,9 +220,17 @@ func (h handler) patch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	split := h.split(r.Context())
+	var keys []string
+	if settingKey == sidebarEnabledKey {
+		var err error
+		if keys, err = loadSidebarEnabled(r.Context(), store); err != nil {
+			apierr.Write(w, http.StatusServiceUnavailable, err)
+			return
+		}
+	}
 	_, err := store.UpdateSetting(r.Context(), settingKey, func(raw json.RawMessage) (json.RawMessage, error) {
-		var keys []string
 		if len(raw) != 0 {
+			keys = nil
 			if err := json.Unmarshal(raw, &keys); err != nil {
 				return nil, err
 			}

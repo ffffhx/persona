@@ -8,6 +8,8 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { feedCacheScope } from "../../lib/feed-cache";
 import {
+  DEFAULT_OMITTED_NAV_PAGES,
+  isDefaultEnabledNavPages,
   isProtectedNavPage,
   resetHiddenNavPages,
   resetLocalEnabledNavPages,
@@ -84,8 +86,8 @@ export function SidebarNavVisibilityGroup() {
   const prefs = useSidebarPrefs();
   const builtIn = all.filter((p) => isBuiltInSidebarPage(p.k));
   const extensions = all.filter((p) => !isBuiltInSidebarPage(p.k));
-  const extensionOmitted = [...rawHidden].filter((k) => !isBuiltInSidebarPage(k));
-  const hidden = new Set([...enabledBuiltIns, ...extensionOmitted]);
+  const extensionOmitted = [...rawHidden].filter((k) => !isBuiltInSidebarPage(k) && !DEFAULT_OMITTED_NAV_PAGES.has(k));
+  const hasVisibilityChanges = !isDefaultEnabledNavPages(enabledBuiltIns) || extensionOmitted.length > 0;
 
   const saveOmitKeys = async (keys: string[], hide: boolean, targetScope: string | null, shouldToast: () => boolean) => {
     try {
@@ -189,7 +191,7 @@ export function SidebarNavVisibilityGroup() {
 
     const writeReset = async (keys: string[], restore: boolean, shouldToast: () => boolean) => {
       if (feedCacheScope() !== targetScope) return false;
-      if (syncedVisibilityV2 && beforeEnabled.length > 0) {
+      if (syncedVisibilityV2 && !isDefaultEnabledNavPages(enabledBuiltIns)) {
         try {
           const result = await putSidebarVisibility({
             sidebar_enabled: restore ? beforeEnabled : [],
@@ -262,7 +264,7 @@ export function SidebarNavVisibilityGroup() {
     <Group
       anchor="sidebar-visibility"
       title={t("sidebar-display.nav_header")}
-      right={hidden.size > 0 ? <Button tone="quiet" disabled={pending} onClick={reset} className="-mb-1 h-6 px-2 text-submeta">{t("sidebar-display.reset")}</Button> : undefined}
+      right={hasVisibilityChanges ? <Button tone="quiet" disabled={pending} onClick={reset} className="-mb-1 h-6 px-2 text-submeta">{t("sidebar-display.reset")}</Button> : undefined}
     >
       {builtIn.map(renderPage)}
       {extensions.length > 0 && (

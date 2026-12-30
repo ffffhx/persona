@@ -341,11 +341,11 @@ it("keeps omitted pages out of both lists and supports opt-in settings visibilit
   expect(plan.more.map((page) => page.k)).toEqual(more);
   expect(arrangeSections(pages, prefs).keys).toEqual(expected.pages.order);
 
-  // Settings is no longer locked in the sidebar/More list once omitted or not enabled.
+  // Settings stays protected in the sidebar/More list on Web even if listed in sidebar_omitted.
   const omittedWithSettings = readSidebarOmitted([...expected.sidebar_omitted, "settings"]);
-  expect(omittedWithSettings.has("settings")).toBe(true);
-  const planWithoutSettings = arrangeSections(pages, prefs, omittedWithSettings, enabled);
-  expect(planWithoutSettings.more.map((page) => page.k)).not.toContain("settings");
+  expect(omittedWithSettings.has("settings")).toBe(false);
+  const planWithSettings = arrangeSections(pages, prefs, omittedWithSettings, enabled);
+  expect(planWithSettings.more.map((page) => page.k)).toContain("settings");
 });
 
 it.each(defaultHiddenFixture.cases)("replays shared default-hidden sidebar fixture: $name", ({ description, source, input, expected }) => {

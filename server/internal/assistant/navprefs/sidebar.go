@@ -21,6 +21,12 @@ func canOmitPage(key string) bool {
 	return key != "" && ValidStartPage(key)
 }
 
+// DefaultSidebarEnabled lists the built-in pages shown by default on fresh and upgraded legacy accounts until the user
+// explicitly hides them. Tasks and Personal To-dos stand in To-dos' place while it is split.
+func DefaultSidebarEnabled() []string {
+	return []string{"home", "health", "inbox", "todos", "tasks", "personal-todos", "routines", "kb", "machines", "settings"}
+}
+
 func checkSidebarEnabled(keys []string) error {
 	if len(keys) > PagesMost {
 		return fmt.Errorf("sidebar_enabled: at most %d pages", PagesMost)

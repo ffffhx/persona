@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  DEFAULT_ENABLED_BUILT_IN_PAGES,
   DEFAULT_ROW_DISPLAY,
   ENABLED_NAV_PAGES_KEY,
   getHiddenNavPages,
@@ -129,11 +130,11 @@ describe("sidebar hidden navigation page preferences", () => {
     expect(isNavPageHidden("p:demo/panel")).toBe(true);
     expect(localStorage.getItem(HIDDEN_NAV_PAGES_KEY)).toBe('["p:demo/panel","review-center"]');
 
-    // Settings sidebar row is no longer locked in the sidebar list (#44362)
-    expect(isProtectedNavPage("settings")).toBe(false);
+    // Settings sidebar row stays protected from being hidden
+    expect(isProtectedNavPage("settings")).toBe(true);
     setNavPageHidden("settings", true);
-    expect(isNavPageHidden("settings")).toBe(true);
-    expect(parseHiddenNavPages('["settings","review-center"]').has("settings")).toBe(true);
+    expect(isNavPageHidden("settings")).toBe(false);
+    expect(parseHiddenNavPages('["settings","review-center"]').has("settings")).toBe(false);
     expect(parseHiddenNavPages('["settings","review-center"]').has("review-center")).toBe(true);
     toggleNavPageHidden("settings");
     expect(isNavPageHidden("settings")).toBe(false);
@@ -144,30 +145,33 @@ describe("sidebar hidden navigation page preferences", () => {
     expect(localStorage.getItem(HIDDEN_NAV_PAGES_KEY)).toBeNull();
 
     restoreHiddenNavPages([...before, "settings"]);
-    expect([...getHiddenNavPages()].sort()).toEqual(["p:demo/panel", "review-center", "settings"]);
+    expect([...getHiddenNavPages()].sort()).toEqual(["p:demo/panel", "review-center"]);
   });
 
-  it("stores local opt-in built-in page visibility and syncs across tabs", () => {
-    expect(getLocalEnabledNavPages().size).toBe(0);
+  it("defaults local enabled built-in pages to legacy everyday pages, allows explicit disable, and syncs across tabs", () => {
+    expect(getLocalEnabledNavPages()).toEqual(DEFAULT_ENABLED_BUILT_IN_PAGES);
     expect(localStorage.getItem(ENABLED_NAV_PAGES_KEY)).toBeNull();
 
-    setLocalEnabledNavPage("home", true);
-    setLocalEnabledNavPage("settings", true);
-    expect([...getLocalEnabledNavPages()].sort()).toEqual(["home", "settings"]);
-    expect(localStorage.getItem(ENABLED_NAV_PAGES_KEY)).toBe('["home","settings"]');
-    expect(parseEnabledNavPages('["home","settings"]').has("settings")).toBe(true);
+    // Disabling a non-protected built-in page persists the modified list; disabling protected settings is ignored.
+    setLocalEnabledNavPage("home", false);
+    setLocalEnabledNavPage("settings", false);
+    expect(getLocalEnabledNavPages().has("home")).toBe(false);
+    expect(getLocalEnabledNavPages().has("settings")).toBe(true);
+    expect(localStorage.getItem(ENABLED_NAV_PAGES_KEY)).not.toBeNull();
+    expect(parseEnabledNavPages('["home","inbox"]').has("settings")).toBe(true);
 
     const before = resetLocalEnabledNavPages();
-    expect(before.sort()).toEqual(["home", "settings"]);
-    expect(getLocalEnabledNavPages().size).toBe(0);
+    expect(before).not.toContain("home");
+    expect(before).toContain("settings");
+    expect(getLocalEnabledNavPages()).toEqual(DEFAULT_ENABLED_BUILT_IN_PAGES);
     expect(localStorage.getItem(ENABLED_NAV_PAGES_KEY)).toBeNull();
 
     restoreLocalEnabledNavPages(before);
-    expect([...getLocalEnabledNavPages()].sort()).toEqual(["home", "settings"]);
+    expect(getLocalEnabledNavPages().has("home")).toBe(false);
 
     localStorage.setItem(ENABLED_NAV_PAGES_KEY, '["inbox"]');
     window.dispatchEvent(new StorageEvent("storage", { key: ENABLED_NAV_PAGES_KEY }));
-    expect([...getLocalEnabledNavPages()]).toEqual(["inbox"]);
+    expect([...getLocalEnabledNavPages()].sort()).toEqual(["inbox", "settings"]);
   });
 
   it("syncs hidden navigation pages across tabs via storage events", () => {

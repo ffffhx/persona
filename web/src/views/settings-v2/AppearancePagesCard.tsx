@@ -12,6 +12,8 @@ import { t } from "../../i18n";
 import { credentialOwner, subscribeCredentialOwner } from "../../lib/api";
 import { feedCacheScope } from "../../lib/feed-cache";
 import {
+  DEFAULT_OMITTED_NAV_PAGES,
+  isDefaultEnabledNavPages,
   isProtectedNavPage,
   resetHiddenNavPages,
   resetLocalEnabledNavPages,
@@ -211,8 +213,8 @@ export function SidebarPagesGroup() {
 
   const name = (id: string) => groups.find((g) => g.id === id)?.title ?? t("sidebar.pages");
 
-  const extensionOmitted = [...rawHidden].filter((k) => !isBuiltInSidebarPage(k));
-  const hasVisibilityChanges = enabledBuiltIns.size > 0 || extensionOmitted.length > 0;
+  const extensionOmitted = [...rawHidden].filter((k) => !isBuiltInSidebarPage(k) && !DEFAULT_OMITTED_NAV_PAGES.has(k));
+  const hasVisibilityChanges = !isDefaultEnabledNavPages(enabledBuiltIns) || extensionOmitted.length > 0;
   const canReset = chosen(prefs) || hasVisibilityChanges;
 
   const [dragging, setDragging] = useState<string | null>(null);
@@ -488,7 +490,7 @@ export function SidebarPagesGroup() {
         if (!stillInScope()) return false;
         restoreLocalEnabledNavPages(beforeEnabled);
       }
-      if (syncedVisibilityV2 && beforeEnabled.length > 0) {
+      if (syncedVisibilityV2 && !isDefaultEnabledNavPages(enabledBuiltIns)) {
         try {
           const result =
             stillInScope() &&

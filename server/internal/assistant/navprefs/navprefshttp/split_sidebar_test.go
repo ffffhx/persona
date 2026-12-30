@@ -18,8 +18,8 @@ func TestSplitSidebarRead(t *testing.T) {
 			s, events := navigationWithSplit(t, store, true)
 			store.SetRaw(Key, []byte(fmt.Sprintf(`{"start":"todos","tabs":["todos","tasks"],"pages":{"order":["tasks","%s","routines"],"shown":["tasks","routines"],"hidden":["%s"],"assign":{"%s":"work"},"more":false}}`, key, key, key)))
 			_, got := navigationCall(t, s, "GET", "", roleFull)
-			if got["sidebar_enabled"] != nil {
-				t.Fatal("a place is not an opt-in")
+			if len(got["sidebar_enabled"].([]any)) != len(navprefs.DefaultSidebarEnabled()) {
+				t.Fatalf("default sidebar_enabled = %v", got["sidebar_enabled"])
 			}
 			store.SetRaw(sidebarEnabledKey, []byte(fmt.Sprintf(`["tasks","%s","routines"]`, key)))
 			_, got = navigationCall(t, s, "GET", "", roleFull)
@@ -73,8 +73,8 @@ func TestSplitSidebarAtomicEdits(t *testing.T) {
 		}
 	}
 	_, got := navigationCall(t, s, "PUT", `{"sidebar_enabled":[]}`, roleFull)
-	if !reflect.DeepEqual(got["sidebar_enabled"], []any{}) {
-		t.Fatalf("reset restored a page %v", got)
+	if len(got["sidebar_enabled"].([]any)) != len(navprefs.DefaultSidebarEnabled()) {
+		t.Fatalf("reset did not restore defaults: %v", got)
 	}
 }
 
@@ -136,7 +136,7 @@ func TestSplitSidebarSingleSpellingReplacement(t *testing.T) {
 		code, got := navigationCall(t, s, "PUT", body, roleFull)
 		p := got["pages"].(map[string]any)
 		if code != 200 || !reflect.DeepEqual(p["shown"], []any{"personal-todos", "todos"}) ||
-			got["sidebar_enabled"] != nil || len(events.take()) != 1 {
+			len(got["sidebar_enabled"].([]any)) != len(navprefs.DefaultSidebarEnabled()) || len(events.take()) != 1 {
 			t.Fatalf("single spelling %s: %d %v", key, code, got)
 		}
 	}

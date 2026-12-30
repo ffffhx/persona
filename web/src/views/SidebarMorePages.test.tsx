@@ -69,11 +69,11 @@ afterEach(() => {
 });
 
 describe("更多 in the sidebar", () => {
-  it("hides all built-in pages (including Settings) by default and keeps Settings in the assistant switcher menu", async () => {
+  it("shows everyday built-in pages (home, inbox, todos) by default and keeps Settings in More and the assistant switcher menu", async () => {
     act(() => root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
-    expect(host.querySelectorAll("[data-page-list] a").length).toBe(0);
-    expect(moreButton()).toBeUndefined();
+    expect([...host.querySelectorAll<HTMLAnchorElement>("[data-page-list] a")].map((a) => a.textContent?.trim())).toEqual(["总览", "收件箱", "待办"]);
+    expect(moreButton()).toBeDefined();
     expect(await headMenuRows()).toContain("设置");
   });
 
@@ -221,17 +221,21 @@ describe("设置 › 通用 › 侧栏", () => {
   const rowText = (key: string) => host.querySelector<HTMLLIElement>(`li[data-page="${key}"]`)?.textContent ?? "";
   const topPageLinks = () => [...host.querySelectorAll<HTMLAnchorElement>("[data-page-list] a")].filter((a) => !a.closest("[data-page-group]")).map((a) => a.textContent?.trim() ?? "");
 
-  it("matches the sidebar defaults: enabled built-in pages sit under More (not locked), and toggling stays 100% in sync", async () => {
+  it("matches the sidebar defaults: everyday built-ins sit in Sidebar while secondary pages sit under More, and toggling stays 100% in sync", async () => {
     restoreLocalEnabledNavPages(ALL_BUILTINS);
     act(() => root.render(<><Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} /><SidebarPagesGroup /></>));
     await flush();
-    // enabled built-in pages start under More (not locked) in SidebarPagesGroup
-    for (const [label, key] of [["总览", "home"], ["收件箱", "inbox"], ["待办", "todos"], ["定时任务", "routines"], ["知识库", "kb"], ["资源", "machines"], ["设置", "settings"]] as const) {
+    // everyday built-in pages start in Sidebar; secondary pages and Settings start under More
+    for (const [label, key] of [["总览", "home"], ["收件箱", "inbox"], ["待办", "todos"]] as const) {
+      expect(opt(key, "sidebar").getAttribute("aria-checked"), label).toBe("true");
+      expect(opt(key, "more").getAttribute("aria-checked"), label).toBe("false");
+    }
+    for (const [label, key] of [["定时任务", "routines"], ["知识库", "kb"], ["资源", "machines"], ["设置", "settings"]] as const) {
       expect(opt(key, "more").getAttribute("aria-checked"), label).toBe("true");
       expect(opt(key, "sidebar").getAttribute("aria-checked"), label).toBe("false");
       expect(opt(key, "sidebar").disabled, label).toBe(false);
     }
-    expect(topPageLinks()).toEqual([]);
+    expect(topPageLinks()).toEqual(["总览", "收件箱", "待办"]);
     expect(host.textContent).not.toContain("始终显示在侧边栏");
     // a built-in page's line says its label, not its badge's explanation
     expect(rowText("inbox")).not.toContain("·");
@@ -242,13 +246,13 @@ describe("设置 › 通用 › 侧栏", () => {
     await flush();
     expect(opt("kb", "sidebar").getAttribute("aria-checked")).toBe("true");
     expect(opt("settings", "sidebar").getAttribute("aria-checked")).toBe("true");
-    expect(topPageLinks()).toEqual(["知识库", "设置"]);
+    expect(topPageLinks()).toEqual(["总览", "收件箱", "待办", "知识库", "设置"]);
 
     // switching Settings back to More returns it to More, while Settings stays reachable in More and in the head assistant menu
     act(() => opt("settings", "more").click());
     await flush();
     expect(opt("settings", "more").getAttribute("aria-checked")).toBe("true");
-    expect(topPageLinks()).toEqual(["知识库"]);
+    expect(topPageLinks()).toEqual(["总览", "收件箱", "待办", "知识库"]);
     act(() => moreButton()!.click());
     await flush();
     expect(moreRows()).toContain("设置");
@@ -356,7 +360,7 @@ describe("设置 › 通用 › 侧栏", () => {
     await flush();
     expect(order().slice(0, 2)).toEqual([first, second]);
     expect(getSidebarPrefs()).toEqual({ order: [], shown: [], hidden: [] });
-    expect(opt("settings", "hidden").getAttribute("aria-checked")).toBe("true");
+    expect(opt("settings", "more").getAttribute("aria-checked")).toBe("true");
     expect(topPageLinks()).not.toContain("设置");
   });
 
