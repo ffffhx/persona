@@ -371,6 +371,11 @@ func (s *Service) settleNeedsYouAlertPeriod(ctx context.Context) {
 	s.inbox.alertPeriod.Since(ctx, s.store(), mode, s.born, time.Now(), s.logf)
 }
 
+// stopNeedsYouAlertPeriod tells the store what the next process reads of the period, as the assistant stops (Stops).
+func (s *Service) stopNeedsYouAlertPeriod(ctx context.Context) {
+	s.inbox.alertPeriod.Stops(ctx, s.store(), time.Now(), s.logf)
+}
+
 // needsYouAlertEntry is a needs-you alert decision as an item's listing shows it among its chain's entries.
 func needsYouAlertEntry(id string, at time.Time, text, detail string) InboxChainEntry {
 	return InboxChainEntry{ID: id, Kind: inboxcontext.NeedsYouAlertChain, At: at, Text: text, Detail: detail, Via: ViaAssistant}

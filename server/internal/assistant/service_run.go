@@ -93,7 +93,7 @@ func (s *Service) Run(ctx context.Context) {
 	go inboxrun.NewRunner(inboxRunHost{s}).LoopWithStore(ctx, s.Store()) // opt-in command sources + run-script rules (#32702, off until configured)
 	s.kernel.StartLoops(ctx)                                             // the loops the modules registered through the kernel (kernel/seam: knowledge, capture sort, rulebook views)
 	s.schedule().ScheduleLoop(ctx)
-	s.inbox.alertPeriod.Stops(ctx, s.store(), time.Now(), s.logf) // the next process reads it to go on with the needs-you alert's period
+	s.stopNeedsYouAlertPeriod(ctx) // the next process reads it to go on with the needs-you alert's period
 	shutdown(s, s.shutdownDrainBudget())
 }
 
