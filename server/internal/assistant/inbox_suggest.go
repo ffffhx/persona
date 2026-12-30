@@ -640,7 +640,7 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 		back := inboxreconcile.ResolveRecapOnlyBackState(it.Agent.Back, it.Suggestion != nil, HandlingLooking, HandlingFailed, HandlingDone)
 		it.Agent.Wake = false
 		if back == HandlingWaiting {
-			agentStopped := len(it.Chain) > 0 && it.Chain[len(it.Chain)-1].Kind == ChainAgentStopped
+			agentStopped := inboxcontext.ChainTailIs(it.Chain, inboxChainStep, ChainAgentStopped)
 			b.resumeInboxWaiting(it, now)
 			if agentStopped {
 				// The stop turn's recap consumed its restoration point; later turns must not restore it again.

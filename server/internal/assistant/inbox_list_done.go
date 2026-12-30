@@ -1,7 +1,6 @@
 package assistant
 
 import (
-	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
@@ -20,51 +19,19 @@ import (
 
 // inboxDoneCut is the oldest done item a list still carries (by done_at, then id): a done item older than it is left
 // out. The zero value leaves none out (the window holds at most inboxListDone).
-type inboxDoneCut struct {
-	at time.Time
-	id string
-}
+type inboxDoneCut = inboxview.DoneCut
 
 // listedDoneCut is where a list of all (connectors' items too) or not cuts the done items within cutoff. Under b.mu.
 func (b *inboxBook) listedDoneCut(cutoff time.Time, all bool) inboxDoneCut {
-	n := 0
-	for _, it := range b.items {
-		if doneWithin(it, cutoff, all) {
-			n++
-		}
-	}
-	if n <= inboxListDone {
-		return inboxDoneCut{}
-	}
-	done := make([]*InboxItem, 0, n)
-	for _, it := range b.items {
-		if doneWithin(it, cutoff, all) {
-			done = append(done, it)
-		}
-	}
-	slices.SortFunc(done, func(x, y *InboxItem) int { return inboxview.DoneOrder(x.DoneAt, x.ID, y.DoneAt, y.ID) })
-	last := done[inboxListDone-1]
-	return inboxDoneCut{at: *last.DoneAt, id: last.ID}
+	return inboxview.ListedDoneCut(b.items, inboxWindowRow, cutoff, all, inboxListDone)
 }
 
-// doneWithin: a done item within cutoff that a list of all (or not) would show.
-func doneWithin(it *InboxItem, cutoff time.Time, all bool) bool {
-	return it.DoneAt != nil && !it.DoneAt.Before(cutoff) && (all || it.Connector == nil)
+// inboxWindowRow is what a list's window reads of the item (inboxview.ListRow has the rules).
+func inboxWindowRow(it *InboxItem) inboxview.ListRow {
+	return inboxview.RowOf(it.ID, it.DoneAt).InMergedRow(it.MergedInto != "").FromConnector(it.Connector != nil)
 }
 
 // inboxShows says whether a list of all (or not) made with cutoff and cut shows the item.
 func inboxShows(it *InboxItem, cutoff time.Time, cut inboxDoneCut, all bool) bool {
-	if it.MergedInto != "" { // a member of a merged row: its survivor shows
-		return false
-	}
-	if !all && it.Connector != nil {
-		return false
-	}
-	if it.DoneAt == nil {
-		return true
-	}
-	if it.DoneAt.Before(cutoff) {
-		return false
-	}
-	return cut.at.IsZero() || inboxview.DoneOrder(it.DoneAt, it.ID, &cut.at, cut.id) <= 0
+	return inboxWindowRow(it).Shows(cutoff, cut, all)
 }

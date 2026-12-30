@@ -77,8 +77,10 @@ export function pushTag(m: PushMessage): string | undefined {
 
 const PUSH_LINK_MAX = 200;
 
+// The hub's assistantwire.PushLinkOK, kept in step with it: an app path of letters, digits and "/-_.~:" (the colon
+// for ids that carry one, an inbox item's "<source>:<hex>" in "/inbox/<id>").
 function validPushLink(link: string): boolean {
-  if (link.length < 2 || link.length > PUSH_LINK_MAX || !/^\/(?!\/)[\w/.~-]+$/.test(link)) return false;
+  if (link.length < 2 || link.length > PUSH_LINK_MAX || !/^\/(?!\/)[\w/.~:-]+$/.test(link)) return false;
   if (link.includes("//")) return false;
   return !link.split("/").slice(1).some((seg) => seg === "." || seg === "..");
 }

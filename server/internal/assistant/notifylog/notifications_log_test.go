@@ -556,3 +556,20 @@ func TestClaimOnceCoversMemoryAndDurableRecord(t *testing.T) {
 		t.Fatal("durable notification record did not suppress a duplicate receipt")
 	}
 }
+
+// A record that names the inbox item its alert is about keeps it: the list carries the item's id, and a later write
+// under the same id that names no item (a hold's own record of the same push) does not lose it.
+func TestRecordKeepsTheInboxItemItNames(t *testing.T) {
+	l := newTestLog(t)
+	ctx := context.Background()
+	l.Record(ctx, assistantwire.NotificationRecord{ID: "inbox-needs-you-item-1-abc", Kind: assistantwire.NotificationKindNotifyUser,
+		Source: "inbox_needs_you", Title: "Needs you: Example chat", InboxItemID: "item-1"}, false)
+	if rec, ok := listNotificationsForTest(t, l)["inbox-needs-you-item-1-abc"]; !ok || rec.InboxItemID != "item-1" {
+		t.Fatalf("the record does not name its item: %+v (found %v)", rec, ok)
+	}
+	l.Record(ctx, assistantwire.NotificationRecord{ID: "inbox-needs-you-item-1-abc", Kind: assistantwire.NotificationKindNotifyUser,
+		Source: "inbox_needs_you", Title: "again"}, false)
+	if rec, ok := listNotificationsForTest(t, l)["inbox-needs-you-item-1-abc"]; !ok || rec.InboxItemID != "item-1" {
+		t.Fatalf("a rewrite of the record lost its item: %+v (found %v)", rec, ok)
+	}
+}

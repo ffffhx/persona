@@ -1,19 +1,15 @@
 package assistant
 
 import (
-	"encoding/json"
-	"errors"
 	"net/http"
 	"strconv"
-	"strings"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/inboxsend"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/cliwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // inboxSendFailure is the root rendering view of one coded send failure. The table
@@ -40,7 +36,7 @@ func (s *Service) writeInboxSendError(w http.ResponseWriter, r *http.Request, wh
 	if inboxsend.Doubt(err) {
 		// It may have gone out: the apps say so (delivered unknown); the same reply again is not sent twice. The
 		// sentence is ours: an older manager's in-doubt message carried the source's own error.
-		s.logf("inbox: %s of %s may have gone out: %s (request %s)", what, id, assistantwire.CodeAssistantInDoubt, inboxRequestID(w, r))
+		s.logf("inbox: %s of %s may have gone out: %s (request %s)", what, id, assistantwire.CodeAssistantInDoubt, inboxsend.RequestID(w.Header(), r.Header))
 		apierr.WriteBody(w, http.StatusBadGateway, withItem(map[string]any{"code": assistantwire.CodeAssistantInDoubt,
 			"error": i18n.T(l, "rpc-errors.in_doubt"), "delivered": "unknown", "retryable": false}))
 		return true
@@ -49,52 +45,39 @@ func (s *Service) writeInboxSendError(w http.ResponseWriter, r *http.Request, wh
 	f, ok := inboxSendFailures[code]
 	if !ok {
 		if err != nil {
-			s.logf("inbox: %s of %s failed: %T (request %s)", what, id, err, inboxRequestID(w, r))
+			s.logf("inbox: %s of %s failed: %T (request %s)", what, id, err, inboxsend.RequestID(w.Header(), r.Header))
 		}
 		return false
 	}
-	s.logf("inbox: %s of %s not sent: %s (request %s)", what, id, code, inboxRequestID(w, r))
+	s.logf("inbox: %s of %s not sent: %s (request %s)", what, id, code, inboxsend.RequestID(w.Header(), r.Header))
 	body := map[string]any{"code": code, "error": i18n.T(l, f.Key()), "retryable": f.Retryable(), "delivered": "none"}
-	var re *rpc.Error
-	if errors.As(err, &re) && len(re.Data) > 0 {
-		var data struct {
-			RetryAfter  int             `json:"retry_after"`
-			SourceError json.RawMessage `json:"source_error"`
+	retryAfter, diagnostic := inboxsend.FailureData(err) // what the source's error carries, with none of its own words
+	if retryAfter > 0 {
+		body["retry_after"] = retryAfter
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+	}
+	if diagnostic != nil {
+		reason := i18n.T(l, f.Key())
+		if code == assistantwire.CodeInboxSendFailed {
+			reason = i18n.T(l, diagnostic.ReasonKey())
 		}
-		if json.Unmarshal(re.Data, &data) == nil {
-			if data.RetryAfter > 0 {
-				body["retry_after"] = data.RetryAfter
-				w.Header().Set("Retry-After", strconv.Itoa(data.RetryAfter))
-			}
-			// Never trust a connector's reason or free-form message, even inside Data.
-			envelope, _ := json.Marshal(map[string]json.RawMessage{"error": data.SourceError})
-			if diagnostic := cliwire.ParseDiagnostic(envelope); diagnostic != nil {
-				reason := i18n.T(l, f.Key())
-				if code == assistantwire.CodeInboxSendFailed {
-					reason = i18n.T(l, diagnostic.ReasonKey())
-				}
-				diagnostic.Reason = reason
-				body["source_error"] = diagnostic
-				body["error"] = reason
-				if diagnostic.Code != "" {
-					body["error"] = i18n.T(l, "inbox-errors.source_error_code", i18n.Args{"reason": reason, "code": diagnostic.Code})
-				}
-			}
+		diagnostic.Reason = reason
+		body["source_error"] = diagnostic
+		body["error"] = reason
+		if diagnostic.Code != "" {
+			body["error"] = i18n.T(l, "inbox-errors.source_error_code", i18n.Args{"reason": reason, "code": diagnostic.Code})
+		}
+	}
+	if code == inboxsend.CodeReplyTargetChanged && len(items) > 0 {
+		if g := currentSuggestion(&items[0]); g != nil { // which message it was, where the item's chain can tell
+			inboxcontext.NameNewerMessages(l, body, items[0].Chain, g.At, inboxChainStep, ChainReceived, ChainHandling)
 		}
 	}
 	apierr.WriteBody(w, f.Status(), withItem(body))
 	return true
 }
 
-// inboxRequestID is the request's id as the hub logs it (X-Request-Id, from the app's X-Client-Request-Id), for the
-// log line that says why it failed; "-" when there is none. Only an id's characters are taken.
-func inboxRequestID(w http.ResponseWriter, r *http.Request) string {
-	id := w.Header().Get("X-Request-Id")
-	if id == "" {
-		id = r.Header.Get("X-Client-Request-Id")
-	}
-	if n := len(id); n < 4 || n > 64 || strings.Trim(id, "0123456789abcdefABCDEF-") != "" {
-		return "-"
-	}
-	return id
+// inboxChainStep is what the chain rules of inboxcontext read of an entry.
+func inboxChainStep(e InboxChainEntry) inboxcontext.ChainStep {
+	return inboxcontext.ChainStepOf(e.Kind, e.At).Batch(e.Sender, e.Count, e.Messages)
 }

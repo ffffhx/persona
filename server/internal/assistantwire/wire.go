@@ -698,14 +698,16 @@ type SnapshotResult struct {
 const pushLinkMax = 200
 
 // PushLinkOK says whether link is a push's link as Notification.Link allows it: an app path starting with one "/",
-// at most pushLinkMax bytes, of letters, digits and "/-_.~" only (nothing to encode, no query, no scheme).
+// at most pushLinkMax bytes, of letters, digits and "/-_.~:" only (nothing to encode, no query, no scheme). The
+// colon is there for the ids that carry one (an inbox item's "<source>:<hex>", as in "/inbox/<id>"): the path still
+// starts with "/", so it never reads as a scheme.
 func PushLinkOK(link string) bool {
 	if len(link) < 2 || len(link) > pushLinkMax || link[0] != '/' || link[1] == '/' {
 		return false
 	}
 	for i := 0; i < len(link); i++ {
 		c := link[i]
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("/-_.~", c) >= 0) {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("/-_.~:", c) >= 0) {
 			return false
 		}
 	}

@@ -39,9 +39,15 @@ describe("pushedNotification (#7459)", () => {
     expect(at("/reviews/2026-W49")).toBe("https://hub.example/reviews/2026-W49");
     expect(at("/reviews/v1.2~draft")).toBe("https://hub.example/reviews/v1.2~draft");
     expect(at(`/${"a".repeat(199)}`)).toBe(`https://hub.example/${"a".repeat(199)}`);
+    // an inbox item's page: its id carries a colon ("<source>:<hex>"), which the hub's check takes too
+    expect(at("/inbox/larkx:0123456789abcdef")).toBe("https://hub.example/inbox/larkx:0123456789abcdef");
     for (const bad of [
       "https://evil.example/x",
       "//evil.example/x",
+      "javascript:alert(1)",
+      "/inbox/larkx:0123?x=1",
+      "/inbox/larkx%3A0123",
+      "/inbox/../larkx:0123",
       "/reviews/../settings",
       "/..",
       "/reviews/..",

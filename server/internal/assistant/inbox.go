@@ -240,6 +240,15 @@ type InboxItem struct {
 	// a clipped body from formatted headers for the reply policy. Persisted; the list leaves it out, and the item's
 	// own page carries what shownMailBodyTruncated makes of it, beside the context it describes.
 	MailBodyTruncated *bool `json:"mail_body_truncated,omitempty"`
+	// NeedsYouAlert is the alert decision made when the item entered "Needs you" with the messages it names, and the
+	// decisions made for the item before it (inboxcontext.RunNeedsYouAlerts). Persisted, never listed: the listed
+	// chain shows the decisions among its entries (inboxcontext.NeedsYouAlertShown); the stored chain holds none.
+	NeedsYouAlert *inboxcontext.NeedsYouAlertMark `json:"needs_you_alert,omitempty"`
+	// SenderExternal is the connector's word on whoever sent the item's newest message (connectorwire.InboxThing
+	// SenderExternal): true outside the owner's organization, false a colleague, nil not known. The needs-you alert
+	// reads it. The item keeps its own copy with that move; a move never inherits the word on the move before it.
+	// Persisted, never listed.
+	SenderExternal *bool `json:"sender_external,omitempty"`
 }
 
 type inboxTaskEventMark struct {
@@ -359,6 +368,7 @@ func (it *InboxItem) listed() InboxItem {
 	c.ChainSeq, c.SuggestSeq = 0, 0
 	c.ReplyApproval = nil
 	c.ReplyPolicy = nil
+	c.NeedsYouAlert, c.SenderExternal = nil, nil
 	c.ReplyContentSources, c.ReplyContextTruncated, c.MailBodyTruncated = nil, false, nil
 	c.ReplyInstruction, c.RejectedReplyDraft, c.RejectedReplyDrafts, c.HandedDrafts, c.HandedCards = nil, "", nil, nil, nil
 	c.Status = it.status()
@@ -373,7 +383,7 @@ func (it *InboxItem) listed() InboxItem {
 		f := *it.Follow
 		c.Follow = &f
 	}
-	c.Chain, c.Preview = listedChain(it), it.sourcePreview()
+	c.Chain, c.Preview = inboxcontext.NeedsYouAlertShown(listedChain(it), it.NeedsYouAlert, inboxChainStep, needsYouAlertEntry), it.sourcePreview()
 	c.Related = slices.Clone(it.Related)
 	c.Handoffs = listedHandoffs(it.Handoffs)
 	if it.Handling != nil {

@@ -91,12 +91,16 @@ type InboxThing struct {
 	Thread string `json:"thread"`
 	// Kind is the connector's kind of thing ("review_requested"): prompts/inbox/kinds/<id>.md tells the models
 	// what it means; Label is the row's tag for people ("review requested").
-	Kind         string        `json:"kind"`
-	Label        string        `json:"label,omitempty"`
-	Title        string        `json:"title,omitempty"`
-	Sender       string        `json:"sender,omitempty"` // who made the newest move
-	PreviewMedia []ThreadMedia `json:"preview_media,omitempty"`
-	Preview      string        `json:"preview,omitempty"` // the newest move in a line
+	Kind   string `json:"kind"`
+	Label  string `json:"label,omitempty"`
+	Title  string `json:"title,omitempty"`
+	Sender string `json:"sender,omitempty"` // who made the newest move
+	// SenderExternal says whether whoever made the newest move is outside the owner's organization: true an outside
+	// contact, false a colleague, nil not known (a connector that cannot tell, or an older one; a JSON null reads the
+	// same). The needs-you alert stays quiet for an outside sender and treats not known as it did before the field.
+	SenderExternal *bool         `json:"sender_external,omitempty"`
+	PreviewMedia   []ThreadMedia `json:"preview_media,omitempty"`
+	Preview        string        `json:"preview,omitempty"` // the newest move in a line
 	// LastText is the newest message's full text, at most 4000 characters. Watch rules and source pre-filters look for
 	// their keywords and @ mentions in it, so a word past Preview's short line still matches; without it they use
 	// Preview. Preview stays what the Inbox row shows. Optional: an older hub ignores it.

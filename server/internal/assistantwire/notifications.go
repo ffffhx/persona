@@ -387,6 +387,7 @@ type NotificationRecord struct {
 	SessionID            wireids.SessionID     `json:"session_id,omitempty"`
 	ConversationTitle    string                `json:"conversation_title,omitempty"`
 	TodoID               wireids.TodoID        `json:"todo_id,omitempty"`
+	InboxItemID          ExternalInboxItemID   `json:"inbox_item_id,omitempty"` // the inbox item the push is about (a needs-you alert): its chain names this record's id
 	TaskID               ScheduledTaskID       `json:"task_id,omitempty"`
 	TaskTitle            string                `json:"task_title,omitempty"`
 	RunID                ScheduleRunID         `json:"run_id,omitempty"`
