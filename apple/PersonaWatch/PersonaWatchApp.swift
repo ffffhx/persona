@@ -808,6 +808,8 @@ struct WatchInteractionView: View {
     @Environment(\.dismiss) private var dismiss
     var interaction: Interaction
     @State private var picks: [String: Set<String>] = [:]
+    /// Allow was tapped on an outward send card that passed its `reconfirm_after` while this page stayed open.
+    @State private var sendWentStale = false
 
     private var currentInteraction: Interaction {
         model.interactions.first { $0.uid == interaction.uid } ?? interaction
@@ -901,14 +903,20 @@ struct WatchInteractionView: View {
                     Button("Send Back [Notification Actions a20f13]") { act(Resolution(approve: false, feedback: "请重新考虑这个计划")) }.lineLimit(1) // i18n-ignore: feedback sent to the agent
                 case .permission:
                     Text(interaction.summary ?? "").font(.caption2.monospaced())
-                    if interaction.requiresInput {
-                        // The hub takes no values or sender selections from the watch's answer-only credential (#1581).
-                        Text(interaction.requiresInteractiveApproval
+                    if interaction.requiresInput || sendWentStale {
+                        // The hub takes no values or sender selections from the watch's answer-only credential (#1581),
+                        // and a send card drafted over 30 minutes ago is checked again on the phone before it goes.
+                        Text(sendWentStale || interaction.needsSendReconfirm()
+                             ? String(localized: "Drafted over 30 minutes ago. Open Persona on your iPhone to check and allow.")
+                             : interaction.requiresInteractiveApproval
                              ? String(localized: "Open Persona on your iPhone to review and allow")
                              : String(localized: "Fill this in on your iPhone or computer to allow it"))
                             .font(Theme.Font.caption)
                     } else {
-                        Button { act(Resolution(allow: true)) } label: { Text("Allow [Notification Actions ce7ef2]").lineLimit(1) }
+                        Button {
+                            // Read at the tap: the card can pass its `reconfirm_after` while this page stays open.
+                            if interaction.needsSendReconfirm() { sendWentStale = true } else { act(Resolution(allow: true)) }
+                        } label: { Text("Allow [Notification Actions ce7ef2]").lineLimit(1) }
                             .buttonStyle(.borderedProminent).tint(Theme.accent)
                     }
                     Button { act(Resolution(allow: false)) } label: { Text("Deny").lineLimit(1) }

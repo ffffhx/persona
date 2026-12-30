@@ -4499,6 +4499,11 @@ nonisolated struct Interaction: Codable, Identifiable, Hashable, Sendable {
     /// Internal only because a private stored property would make Interaction's memberwise initializer private.
     var createdAtOccurrence = InteractionOccurrenceDate()
     var expiresAt: Date?
+    /// Only on an outward send card (a permission card whose Allow sends something to other people in the owner's
+    /// name): from this moment an Allow needs the owner's second confirmation (`Resolution.ackStale`), or the hub
+    /// refuses it with `send_reconfirm_required` and keeps the card. The hub sets it to `created_at` plus 30 minutes;
+    /// absent on every other card and from an older hub.
+    var reconfirmAfter: Date? = nil
     var toolName: String?
     var toolUseID: String?
     var questions: [Question]?
@@ -4555,13 +4560,24 @@ nonisolated struct Interaction: Codable, Identifiable, Hashable, Sendable {
     }
     /// True when the card carries a server-frozen draft SHA-256 binding.
     var hasDraftSHA256: Bool { !(draftSHA256?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) }
-    /// True when one-tap approval must be blocked so the owner reviews in-app (sender choice, inline editing, or blocking voice-lint warnings).
-    var requiresInteractiveApproval: Bool {
-        kind == .permission && (hasSenderOptions || hasEditableText || hasVoiceLintHardBlocks)
+    /// True when this is an outward send card that carries the moment its Allow starts to need a second confirmation.
+    var hasSendReconfirm: Bool { kind == .permission && reconfirmAfter != nil }
+    /// Whether an Allow of this outward send card needs the owner's second confirmation at `now`: `reconfirm_after`
+    /// is present and reached. The one rule every surface asks, at the moment of the tap and with the time it is then
+    /// (a notification can be hours old when its button is pressed), never a value kept from when the card was drawn.
+    func needsSendReconfirm(at now: Date = Date()) -> Bool {
+        guard hasSendReconfirm, let reconfirmAfter else { return false }
+        return now >= reconfirmAfter
     }
-    /// True when the in-chat permission card should render `OutboundPermissionForm` (all interactive approval cards plus non-blocking voice-lint diagnostics or draft-hash binding).
+    /// True when one-tap approval must be blocked so the owner reviews in-app (sender choice, inline editing, blocking
+    /// voice-lint warnings, or an outward send card past its `reconfirm_after` as of now).
+    var requiresInteractiveApproval: Bool {
+        (kind == .permission && (hasSenderOptions || hasEditableText || hasVoiceLintHardBlocks)) || needsSendReconfirm()
+    }
+    /// True when the in-chat permission card should render `OutboundPermissionForm` (all interactive approval cards plus
+    /// non-blocking voice-lint diagnostics, draft-hash binding, or an outward send card's `reconfirm_after`).
     var usesOutboundPermissionForm: Bool {
-        requiresInteractiveApproval || (kind == .permission && (hasVoiceLintDiagnostics || hasDraftSHA256))
+        requiresInteractiveApproval || (kind == .permission && (hasVoiceLintDiagnostics || hasDraftSHA256)) || hasSendReconfirm
     }
     /// Form fields or password-run inputs that route to `PermissionInputForm`.
     var requiresFieldInput: Bool { !(fields ?? []).isEmpty || isSecretRun }
@@ -4736,7 +4752,8 @@ nonisolated struct Interaction: Codable, Identifiable, Hashable, Sendable {
         case terminalOnly = "terminal_only", questionSourceUnavailable = "question_source_unavailable"
         case planThen = "plan_then"
         case machineID = "machine_id", sessionID = "session_id", sessionTitle = "session_title", taskTitle = "task_title",
-             createdAt = "created_at", expiresAt = "expires_at", toolName = "tool_name", toolUseID = "tool_use_id",
+             createdAt = "created_at", expiresAt = "expires_at", reconfirmAfter = "reconfirm_after",
+             toolName = "tool_name", toolUseID = "tool_use_id",
              toolInput = "tool_input", alwaysLabel = "always_label", alwaysKeys = "always_keys", alwaysHonored = "always_honored",
              readPathsUnconfirmed = "read_paths_unconfirmed",
              toolTitle = "tool_title", agentLabelHint = "agent_label", hubGroup = "app_hub_group",
@@ -4770,6 +4787,9 @@ nonisolated extension Interaction {
         createdAt = occurrence.wrappedValue
         createdAtOccurrence = occurrence
         expiresAt = try c.decodeIfPresent(Date.self, forKey: .expiresAt)
+        // A value that does not read as a time decodes as the zero date (`JSON.decoder`), never dropping the card:
+        // such a card asks for the second confirmation at once, the safe side.
+        reconfirmAfter = try c.decodeIfPresent(Date.self, forKey: .reconfirmAfter)
         toolName = try c.decodeIfPresent(String.self, forKey: .toolName)
         toolUseID = try c.decodeIfPresent(String.self, forKey: .toolUseID)
         questions = try c.decodeIfPresent([Question].self, forKey: .questions)
@@ -4856,6 +4876,7 @@ nonisolated extension Interaction {
         try c.encode(kind, forKey: .kind)
         try c.encode(createdAtOccurrence, forKey: .createdAt)
         try c.encodeIfPresent(expiresAt, forKey: .expiresAt)
+        try c.encodeIfPresent(reconfirmAfter, forKey: .reconfirmAfter)
         try c.encodeIfPresent(toolName, forKey: .toolName)
         try c.encodeIfPresent(toolUseID, forKey: .toolUseID)
         try c.encodeIfPresent(questions, forKey: .questions)
@@ -5084,6 +5105,9 @@ nonisolated struct Resolution: Codable, Sendable, Equatable {
     var editedText: String? = nil
     /// Explicit owner acknowledgement of blocking voice-lint findings on a plain allow (`allow == true`, `always != true`).
     var ackHardBlocks: Bool? = nil
+    /// The owner's second confirmation before allowing an outward send card past its `Interaction.reconfirmAfter`
+    /// (`allow == true`, Always included: the hub asks it of every Allow); never encoded on deny, dismiss, or cancel.
+    var ackStale: Bool? = nil
     /// Canonical LF-normalized SHA-256 digest of the exact approved outbound text (`allow == true`, `always != true`).
     var approvedTextSHA256: String? = nil
     /// Optional owner-selected reason when allowing edited text or denying an outbound draft.
@@ -5096,6 +5120,7 @@ nonisolated struct Resolution: Codable, Sendable, Equatable {
         case preKeys = "pre_keys", answeredBy = "answered_by"
         case selectedSender = "selected_sender", editedText = "edited_text"
         case ackHardBlocks = "ack_hard_blocks", approvedTextSHA256 = "approved_text_sha256", editReason = "edit_reason"
+        case ackStale = "ack_stale"
     }
 
     static let dismissed = Resolution(dismiss: true)
@@ -5106,6 +5131,7 @@ nonisolated struct Resolution: Codable, Sendable, Equatable {
         selectedSender: String? = nil,
         editedText: String? = nil,
         ackHardBlocks: Bool? = nil,
+        ackStale: Bool? = nil,
         approvedTextSHA256: String? = nil,
         editReason: VoiceLintEditReason? = nil
     ) -> Resolution {
@@ -5122,6 +5148,7 @@ nonisolated struct Resolution: Codable, Sendable, Equatable {
             selectedSender: sender?.isEmpty == false ? sender : nil,
             editedText: validEdited,
             ackHardBlocks: ack,
+            ackStale: ackStale == true ? true : nil,
             approvedTextSHA256: validSHA,
             editReason: validReason
         )
@@ -5141,7 +5168,8 @@ nonisolated extension Resolution {
     /// Enforces wire protocol invariants on outbound permission fields: `selected_sender`, `edited_text`,
     /// `ack_hard_blocks`, and `approved_text_sha256` are encoded only for a plain allow (`allow == true`,
     /// `always != true`), and never on deny, dismiss, cancel, or Always; `edit_reason` is encoded only for an
-    /// edited plain allow or a plain deny, and never on unedited Allow, Always, dismiss, or cancel.
+    /// edited plain allow or a plain deny, and never on unedited Allow, Always, dismiss, or cancel. `ack_stale` is
+    /// encoded only when true and only on an Allow (plain or Always), and never on deny, dismiss, or cancel.
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encodeIfPresent(answers, forKey: .answers)
@@ -5165,6 +5193,9 @@ nonisolated extension Resolution {
         try c.encodeIfPresent(content, forKey: .content)
         let isPlainAllow = allow == true && always != true && dismiss != true && cancel != true
         let isPlainDeny = allow == false && dismiss != true && cancel != true
+        if allow == true, dismiss != true, cancel != true, ackStale == true {
+            try c.encode(true, forKey: .ackStale)
+        }
         if isPlainAllow {
             if let sender = selectedSender?.trimmingCharacters(in: .whitespacesAndNewlines), !sender.isEmpty {
                 try c.encode(sender, forKey: .selectedSender)

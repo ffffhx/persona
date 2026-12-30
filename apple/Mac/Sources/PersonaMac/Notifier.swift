@@ -5,8 +5,9 @@ import UserNotifications
 
 /// Local notifications for cards that need the user, with Allow / Deny only on the permission cards a bare answer can
 /// settle (`CardAnswers.quickPermission`, as the web's notification buttons): the same
-/// `POST /api/v1/interactions/{id}/resolve` the web card uses. Any other card opens its session. Mirrors
-/// (`mirror_of`) never notify twice.
+/// `POST /api/v1/interactions/{id}/resolve` the web card uses. Any other card opens its session, and so does Allow
+/// on an outward send card that has passed its `reconfirm_after` by the time it is clicked. Mirrors (`mirror_of`)
+/// never notify twice.
 @MainActor
 final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     private unowned let controller: AppController
@@ -48,6 +49,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             content.body = (card["tool_name"] as? String) ?? (card["kind"] as? String) ?? ""
             content.categoryIdentifier = CardAnswers.quickPermission(card) ? Self.permissionCategory : Self.cardCategory
             var info: [String: String] = ["id": id]
+            // Kept for the click: the notification can be hours old when its Allow is pressed.
+            if let reconfirmAfter = card["reconfirm_after"] as? String { info["reconfirm_after"] = reconfirmAfter }
             if let mid = card["machine_id"] as? String, let sid = card["session_id"] as? String { info["path"] = AppRoute.sessionPath(machineID: mid, sessionID: sid) }
             content.userInfo = info
             UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
@@ -59,11 +62,14 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         let info = response.notification.request.content.userInfo
         let id = info["id"] as? String
         let path = info["path"] as? String
+        let reconfirmAfter = info["reconfirm_after"] as? String
         let action = response.actionIdentifier
         Task { @MainActor in
             defer { completionHandler() }
             switch action {
-            case "allow", "deny":
+            // Asked now, at the click: an outward send card past its `reconfirm_after` is not allowed from here but
+            // opened, to be checked and confirmed on its card. Deny goes as before.
+            case "allow" where !CardAnswers.needsSendReconfirm(reconfirmAfter), "deny":
                 guard let id, let client = self.controller.client else { return }
                 _ = try? await client.post("/api/v1/interactions/\(AppRoute.segment(id))/resolve", json: ["allow": action == "allow"])
             default:

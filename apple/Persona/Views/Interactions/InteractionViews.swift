@@ -291,7 +291,11 @@ struct InteractionPreviewCard: View {
                 .themedButton(prominent: true)
             } else {
                 HStack {
-                    Button(interaction.agentName == nil ? String(localized: "Allow [Notification Actions ce7ef2]") : String(localized: "Approve [Interaction Views 905819]")) { Task { await model.resolve(interaction, Resolution(allow: true)) } }
+                    Button(interaction.agentName == nil ? String(localized: "Allow [Notification Actions ce7ef2]") : String(localized: "Approve [Interaction Views 905819]")) {
+                        // Read at the tap: an outward send card can pass its `reconfirm_after` while this row stays
+                        // drawn, and then it is allowed on its card, after the second confirmation.
+                        if interaction.needsSendReconfirm() { open() } else { Task { await model.resolve(interaction, Resolution(allow: true)) } }
+                    }
                         .themedButton(prominent: true)
                     Button("Deny") { Task { await model.resolve(interaction, Resolution(allow: false)) } }
                         .themedButton()

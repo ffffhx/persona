@@ -171,6 +171,7 @@ nonisolated struct PermissionApprovalDraft: Equatable, Sendable {
         didSet {
             if editedText != oldValue {
                 ackHardBlocks = false
+                ackStale = false
                 if !showsEditReasonChips {
                     editReason = nil
                 }
@@ -196,6 +197,10 @@ nonisolated struct PermissionApprovalDraft: Equatable, Sendable {
     var lintReport: VoiceLintReport?
     var draftSHA256: String?
     var ackHardBlocks: Bool
+    /// The owner's second confirmation of an outward send card past its `reconfirm_after`: set by the card's "still
+    /// send?" step, carried by the Allow built next, and cleared by the card once that Allow is built, so one
+    /// confirmation covers one send. Reset wherever `ackHardBlocks` is.
+    var ackStale: Bool
     var editReason: VoiceLintEditReason?
 
     init(interaction: Interaction) {
@@ -215,6 +220,7 @@ nonisolated struct PermissionApprovalDraft: Equatable, Sendable {
         self.lintReport = interaction.lintReport
         self.draftSHA256 = interaction.draftSHA256
         self.ackHardBlocks = false
+        self.ackStale = false
         self.editReason = nil
     }
 
@@ -251,6 +257,12 @@ nonisolated struct PermissionApprovalDraft: Equatable, Sendable {
     /// sender selection is incomplete, edited text is blank, or the user has typed a deny reason.
     var canAllow: Bool {
         hardBlockSatisfied && senderSelection.canSend && !editedTextEmpty && !hasDenyReason
+    }
+
+    /// Whether Allow must first ask the owner again at `now`: an outward send card past its `reconfirm_after` whose
+    /// second confirmation has not been given (`ackStale`). Allow stays tappable (`canAllow`); its tap asks.
+    func needsStaleConfirmation(for interaction: Interaction, at now: Date = Date()) -> Bool {
+        interaction.needsSendReconfirm(at: now) && !ackStale
     }
 
     /// `Always` is never offered when `sender_options` is non-empty, when voice-lint hard blocks are present,
@@ -292,6 +304,7 @@ nonisolated struct PermissionApprovalDraft: Equatable, Sendable {
         draftSHA256 = updated.draftSHA256
         if lintChanged {
             ackHardBlocks = false
+            ackStale = false
         }
         let wasTextChanged = textChanged
         if originalEditableText != updated.editableText {
@@ -300,6 +313,7 @@ nonisolated struct PermissionApprovalDraft: Equatable, Sendable {
                 editedText = updated.editableText ?? ""
             } else {
                 ackHardBlocks = false
+                ackStale = false
             }
         }
         if !showsEditReasonChips {
@@ -307,12 +321,16 @@ nonisolated struct PermissionApprovalDraft: Equatable, Sendable {
         }
     }
 
-    /// Builds an Allow resolution obeying every protocol invariant, or nil if currently blocked.
-    func allowResolution(always: Bool = false, for interaction: Interaction, baseOffersAlways: Bool = false) -> Resolution? {
-        guard canAllow else { return nil }
+    /// Builds an Allow resolution obeying every protocol invariant, or nil if currently blocked: also while an outward
+    /// send card past its `reconfirm_after` at `now` still waits for the owner's second confirmation, which the built
+    /// Allow then carries as `ack_stale`.
+    func allowResolution(always: Bool = false, for interaction: Interaction, baseOffersAlways: Bool = false,
+                         now: Date = Date()) -> Resolution? {
+        guard canAllow, !needsStaleConfirmation(for: interaction, at: now) else { return nil }
+        let stale: Bool? = ackStale ? true : nil
         if always {
             guard offersAlways(for: interaction, baseOffersAlways: baseOffersAlways) else { return nil }
-            return Resolution.permissionAllow(always: true)
+            return Resolution.permissionAllow(always: true, ackStale: stale)
         }
         let effectiveDraftSHA = draftSHA256?.trimmingCharacters(in: .whitespacesAndNewlines)
         let interactionDraftSHA = interaction.draftSHA256?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -331,12 +349,13 @@ nonisolated struct PermissionApprovalDraft: Equatable, Sendable {
             selectedSender: senderSelection.effectiveSelected,
             editedText: textChanged ? editedText : nil,
             ackHardBlocks: (hasVoiceLintHardBlocks && ackHardBlocks) ? true : nil,
+            ackStale: stale,
             approvedTextSHA256: approvedSHA,
             editReason: textChanged ? editReason : nil
         )
     }
 
-    /// Builds a Deny resolution. Never carries `selected_sender`, `edited_text`, `ack_hard_blocks`, or `approved_text_sha256`.
+    /// Builds a Deny resolution. Never carries `selected_sender`, `edited_text`, `ack_hard_blocks`, `ack_stale`, or `approved_text_sha256`.
     func denyResolution() -> Resolution {
         Resolution.permissionDeny(
             message: hasDenyReason ? trimmedDenyReason : nil,
@@ -418,11 +437,15 @@ nonisolated enum OutboundSenderRules {
 /// Error classification and friendly localized copy for outbound sender and editable-text 400 rejections.
 nonisolated enum OutboundSenderError: LocalizedError, Equatable, Sendable {
     case needsInAppConfirmation
+    /// A one-tap Allow of an outward send card past its `reconfirm_after`: it is confirmed again on its card.
+    case needsSendReconfirm
 
     var errorDescription: String? {
         switch self {
         case .needsInAppConfirmation:
             String(localized: "Open Persona to choose a sender and review before allowing.")
+        case .needsSendReconfirm:
+            String(localized: "This was drafted more than 30 minutes ago. Open Persona to check it and confirm before sending.")
         }
     }
 
@@ -452,6 +475,8 @@ nonisolated enum OutboundSenderError: LocalizedError, Equatable, Sendable {
         switch code {
         case "voice_lint_ack_required":
             return String(localized: "Confirm the warnings above or edit the message before sending.")
+        case "send_reconfirm_required":
+            return String(localized: "This was drafted more than 30 minutes ago. Open Persona to check it and confirm before sending.")
         case "approved_text_mismatch":
             return String(localized: "The message changed before approval completed. Review the latest draft and try again.")
         case "invalid_edit_reason":
