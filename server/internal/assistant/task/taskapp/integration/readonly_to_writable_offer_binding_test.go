@@ -4,15 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/task/acceptance"
 	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	w "github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -388,15 +392,67 @@ func TestExecutionOfferRefusalReasonsAndUnsupportedModes(t *testing.T) {
 		})
 	}
 
-	// Verify distinct actionable offer reasons across multiple options on the same decision card:
-	// - option 0: codex with verified bypassPermissions -> verified ("")
-	// - option 1: unpinned native codex -> native_default_unpinned
-	// - option 2: agy@ultra with unsupported default mode -> unsupported
-	// - option 3: offline/unknown machine -> machine_unreachable
+	// Blocked grants_execute options (unpinned native codex, unreachable machine) MUST be refused
+	// pre-card with actionable refusal reasons before saving or sending any card.
 	hub.setReachable("work", true)
+	for _, blockedCase := range []struct {
+		name   string
+		option map[string]any
+		want   []string
+	}{
+		{
+			name: "native_default_unpinned",
+			option: map[string]any{
+				"label": "Codex unpinned", "leads_to": "Run codex without mode", "grants_execute": true,
+				"execution_target": map[string]any{"machine": "work", "launcher": "codex", "workspace": "/Users/me/repo"},
+			},
+			want: []string{"Codex unpinned", permconfirm.ReasonNativeUnpinned, "execution_target", "permission_mode"},
+		},
+		{
+			name: "machine_unreachable",
+			option: map[string]any{
+				"label": "Unknown machine", "leads_to": "Try unreachable host", "grants_execute": true,
+				"execution_target": map[string]any{"machine": "offline-box", "launcher": "agy@ultra", "workspace": "/Users/me/repo", "mode": proto.ModeBypass},
+			},
+			want: []string{"Unknown machine", permconfirm.ReasonMachineUnreachable, "execution_target.machine"},
+		},
+	} {
+		t.Run("refuse_blocked_"+blockedCase.name, func(t *testing.T) {
+			args, _ := json.Marshal(map[string]any{
+				"todo_id": todoID, "verdict": "needs_user", "why_owner": "irreversible",
+				"prior_decision": "none", "new_context": "Check pre-card refusal for blocked option",
+				"headline": "Pick execution target", "recommend": blockedCase.option["label"], "cost_of_waiting": "Blocked",
+				"options": []map[string]any{blockedCase.option, {"label": "Keep read-only", "leads_to": "Stop"}},
+			})
+			res := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "conv1", Name: "task_review", Arguments: args})
+			if !res.IsError || len(res.Content) == 0 {
+				t.Fatalf("expected pre-card refusal for %s, got %+v", blockedCase.name, res)
+			}
+			for _, w := range blockedCase.want {
+				if !strings.Contains(res.Content[0].Text, w) {
+					t.Fatalf("refusal for %s missing %q: %s", blockedCase.name, w, res.Content[0].Text)
+				}
+			}
+			raw := permHTTP(t, svc, http.MethodGet, "/api/v1/todos/"+todoID, nil, "", http.StatusOK)
+			var check struct {
+				Todo struct {
+					Ask json.RawMessage `json:"ask"`
+				} `json:"todo"`
+			}
+			if err := json.Unmarshal(raw, &check); err != nil {
+				t.Fatalf("decode todo: %v", err)
+			}
+			if len(check.Todo.Ask) > 0 && string(check.Todo.Ask) != "null" {
+				t.Fatalf("blocked option %s persisted a card: %s", blockedCase.name, check.Todo.Ask)
+			}
+		})
+	}
+
+	// Selectable options (verified bypassPermissions + narrowed default fallback for unsupported mode)
+	// succeed cleanly and keep distinct offer metadata.
 	args, _ := json.Marshal(map[string]any{
 		"todo_id": todoID, "verdict": "needs_user", "why_owner": "irreversible",
-		"prior_decision": "none", "new_context": "Compare candidate targets",
+		"prior_decision": "none", "new_context": "Compare selectable candidate targets",
 		"headline": "Pick execution target", "recommend": "Codex bypass", "cost_of_waiting": "Blocked",
 		"options": []map[string]any{
 			{
@@ -404,16 +460,8 @@ func TestExecutionOfferRefusalReasonsAndUnsupportedModes(t *testing.T) {
 				"execution_target": map[string]any{"machine": "work", "launcher": "codex", "workspace": "/Users/me/repo", "mode": proto.ModeBypass},
 			},
 			{
-				"label": "Codex unpinned", "leads_to": "Run codex without mode", "grants_execute": true,
-				"execution_target": map[string]any{"machine": "work", "launcher": "codex", "workspace": "/Users/me/repo"},
-			},
-			{
 				"label": "Agy auto unsupported", "leads_to": "Try auto on companion", "grants_execute": true,
 				"execution_target": map[string]any{"machine": "work", "launcher": "agy@ultra", "workspace": "/Users/me/repo", "mode": "auto"},
-			},
-			{
-				"label": "Unknown machine", "leads_to": "Try unreachable host", "grants_execute": true,
-				"execution_target": map[string]any{"machine": "offline-box", "launcher": "agy@ultra", "workspace": "/Users/me/repo", "mode": proto.ModeBypass},
 			},
 		},
 	})
@@ -443,19 +491,31 @@ func TestExecutionOfferRefusalReasonsAndUnsupportedModes(t *testing.T) {
 	if got := byLabel["Codex bypass"]; got == nil || got.Reason != "" || got.Mode != proto.ModeBypass || !slices.Equal(got.AllowedModes, []string{proto.ModeBypass}) {
 		t.Fatalf("Codex bypass offer = %+v, want verified bypassPermissions", got)
 	}
-	if got := byLabel["Codex unpinned"]; got == nil || got.Reason != permconfirm.ReasonNativeUnpinned || len(got.AllowedModes) != 0 {
-		t.Fatalf("Codex unpinned offer = %+v, want reason %q", got, permconfirm.ReasonNativeUnpinned)
-	}
 	if got := byLabel["Agy auto unsupported"]; got == nil || got.Reason != "unsupported" || !slices.Equal(got.AllowedModes, []string{proto.ModeDefault}) {
 		t.Fatalf("Agy auto offer = %+v, want reason unsupported with narrowed default fallback", got)
 	}
-	if got := byLabel["Unknown machine"]; got == nil || got.Reason != permconfirm.ReasonMachineUnreachable || len(got.AllowedModes) != 0 {
-		t.Fatalf("Unknown machine offer = %+v, want reason %q", got, permconfirm.ReasonMachineUnreachable)
-	}
 
-	// If target machine goes offline after the card was created, approving the old revision MUST fail with 409.
+	// If target machine goes offline after the card was created, live refresh reports machine_unreachable
+	// and approving the old revision MUST fail with 409.
 	oldRev := byLabel["Codex bypass"].Revision
 	hub.setReachable("work", false)
+	refreshedRaw := permHTTP(t, svc, http.MethodGet, "/api/v1/todos/"+todoID, nil, "", http.StatusOK)
+	var refreshedResp struct {
+		Todo struct {
+			Ask *struct {
+				Options []struct {
+					Label               string                     `json:"label"`
+					ExecutionPermission *w.TodoExecutionPermission `json:"execution_permission"`
+				} `json:"options"`
+			} `json:"ask"`
+		} `json:"todo"`
+	}
+	if err := json.Unmarshal(refreshedRaw, &refreshedResp); err != nil || refreshedResp.Todo.Ask == nil {
+		t.Fatalf("refreshed todo ask: %v (%s)", err, refreshedRaw)
+	}
+	if got := refreshedResp.Todo.Ask.Options[0].ExecutionPermission; got == nil || got.Reason != permconfirm.ReasonMachineUnreachable || len(got.AllowedModes) != 0 {
+		t.Fatalf("offline refreshed offer = %+v, want reason %q", got, permconfirm.ReasonMachineUnreachable)
+	}
 	permHTTP(t, svc, http.MethodPost, "/api/v1/todos/"+todoID+"/accept", map[string]string{
 		"asked_at": todoResp.Todo.Ask.AskedAt, "option": "Codex bypass",
 		"execution_mode": proto.ModeBypass, "execution_revision": oldRev,
@@ -853,5 +913,198 @@ func TestMultiQuestionAskUserCardKeepReadonlyOrderBlocksSameMachineFallback(t *t
 				t.Fatalf("refused same-machine writable takeover (%s) started %d agent(s), want 1 (initial audit only)", tc.name, got)
 			}
 		})
+	}
+}
+
+// TestTaskReviewRefusesUnselectableExecutionOfferBeforeCard verifies that task_review(verdict="needs_user")
+// refuses grants_execute=true options that resolve to blocked/unselectable execution permissions
+// (such as native_default_unpinned with allowed_modes=[]) BEFORE saving or sending any card, and
+// succeeds cleanly once a verifiable execution_target or pinned tier permission_mode is supplied.
+func TestTaskReviewRefusesUnselectableExecutionOfferBeforeCard(t *testing.T) {
+	hub := newReadonlyToWritableJourneyHub()
+	hub.launchersByDevice["box"] = []proto.Launcher{
+		{Name: "codex", Agent: "codex", Source: "zshrc"},
+	}
+	svc, store := newInMemoryPermService(t, hub)
+	// Configure the default new-agent binding to unpinned terminal codex (reproducing the
+	// native_default_unpinned setup when task_review omits execution_target).
+	if err := store.PutSetting(t.Context(), models.ModelRecordKey("agent.new"), models.ModelRecord{
+		Revision: 1,
+		Binding:  w.ModelBinding{Provider: "launcher.codex"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	const auditSession = "codex-unpinned-01"
+	const workspace = "/Users/me/works/persona-hub-rw-fix"
+	hub.setSessions("box", proto.Session{
+		SessionID: auditSession, MachineID: "box", Agent: "codex", Launcher: "codex",
+		Cwd: workspace, PermissionMode: proto.ModePlan, Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: now,
+	})
+	if _, err := runToolOn(t, svc, "server", "conv1", "agent_send", map[string]any{
+		"machine": "box", "session_id": auditSession, "text": "Audit read-only on unpinned codex",
+		"task": map[string]any{"title": "Unpinned codex audit", "readonly": true, "done_when": []string{"Root cause reported"}},
+	}); err != nil {
+		t.Fatalf("agent_send: %v", err)
+	}
+	rawTodos := permHTTP(t, svc, http.MethodGet, "/api/v1/todos", nil, "", http.StatusOK)
+	var list struct {
+		Todos []struct {
+			ID string `json:"id"`
+		} `json:"todos"`
+	}
+	if err := json.Unmarshal(rawTodos, &list); err != nil || len(list.Todos) != 1 {
+		t.Fatalf("todos: %v (%s)", err, rawTodos)
+	}
+	todoID := list.Todos[0].ID
+
+	getAsk := func() *struct {
+		AskedAt string `json:"asked_at"`
+		Options []struct {
+			Label               string                     `json:"label"`
+			ExecutionPermission *w.TodoExecutionPermission `json:"execution_permission"`
+		} `json:"options"`
+	} {
+		t.Helper()
+		raw := permHTTP(t, svc, http.MethodGet, "/api/v1/todos/"+todoID, nil, "", http.StatusOK)
+		var resp struct {
+			Todo struct {
+				Ask *struct {
+					AskedAt string `json:"asked_at"`
+					Options []struct {
+						Label               string                     `json:"label"`
+						ExecutionPermission *w.TodoExecutionPermission `json:"execution_permission"`
+					} `json:"options"`
+				} `json:"ask"`
+			} `json:"todo"`
+		}
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			t.Fatalf("decode todo: %v (%s)", err, raw)
+		}
+		return resp.Todo.Ask
+	}
+
+	// 1. Omitting execution_target on an unpinned native Codex task MUST be refused pre-card.
+	unpinnedArgs, _ := json.Marshal(map[string]any{
+		"todo_id": todoID, "verdict": "needs_user", "why_owner": "irreversible",
+		"prior_decision": "none", "new_context": "Audit complete; asking to start writable fix.",
+		"headline": "Approve writable fix?", "recommend": "Run writable fix", "cost_of_waiting": "Blocked",
+		"options": []map[string]any{
+			{"label": "Run writable fix", "leads_to": "Apply patch in repo", "grants_execute": true},
+			{"label": "Keep read-only", "leads_to": "Stop after audit"},
+		},
+	})
+	res := svc.Tool(t.Context(), assistant.ToolCall{
+		MachineID: "server", SessionID: "conv1", Name: "task_review", Arguments: unpinnedArgs,
+	})
+	if !res.IsError || len(res.Content) == 0 {
+		t.Fatalf("expected task_review refusal for unpinned native codex, got %+v (saved ask=%+v)", res, getAsk())
+	}
+	errText := res.Content[0].Text
+	for _, want := range []string{"Run writable fix", permconfirm.ReasonNativeUnpinned, "execution_target", "permission_mode"} {
+		if !strings.Contains(errText, want) {
+			t.Fatalf("refusal error missing %q: %s", want, errText)
+		}
+	}
+	if ask := getAsk(); ask != nil {
+		t.Fatalf("broken unclickable card was saved despite refusal: %+v", ask)
+	}
+
+	// 2. Supplying a verifiable execution_target (codex + bypassPermissions) MUST succeed cleanly.
+	verifiedArgs, _ := json.Marshal(map[string]any{
+		"todo_id": todoID, "verdict": "needs_user", "why_owner": "irreversible",
+		"prior_decision": "none", "new_context": "Audit complete; asking to start writable fix with verified target.",
+		"headline": "Approve writable fix?", "recommend": "Run writable fix", "cost_of_waiting": "Blocked",
+		"options": []map[string]any{
+			{
+				"label": "Run writable fix", "leads_to": "Apply patch with bypassPermissions", "grants_execute": true,
+				"execution_target": map[string]any{
+					"machine": "box", "launcher": "codex", "workspace": workspace, "mode": proto.ModeBypass,
+				},
+			},
+			{"label": "Keep read-only", "leads_to": "Stop after audit"},
+		},
+	})
+	if res := svc.Tool(t.Context(), assistant.ToolCall{
+		MachineID: "server", SessionID: "conv1", Name: "task_review", Arguments: verifiedArgs,
+	}); res.IsError {
+		t.Fatalf("task_review with verified execution_target failed: %+v", res)
+	}
+	ask := getAsk()
+	if ask == nil || len(ask.Options) != 2 || ask.Options[0].ExecutionPermission == nil {
+		t.Fatalf("expected verified ask after explicit execution_target, got %+v", ask)
+	}
+	if offer := ask.Options[0].ExecutionPermission; offer.Reason != "" || offer.Mode != proto.ModeBypass || !slices.Equal(offer.AllowedModes, []string{proto.ModeBypass}) {
+		t.Fatalf("unexpected verified offer: %+v", offer)
+	}
+
+	// 3. Pinning permission_mode=bypassPermissions on the default codex binding allows omitting execution_target.
+	if err := store.PutSetting(t.Context(), models.ModelRecordKey("agent.new"), models.ModelRecord{
+		Revision: 2,
+		Binding:  w.ModelBinding{Provider: "launcher.codex", PermissionMode: proto.ModeBypass},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pinnedArgs, _ := json.Marshal(map[string]any{
+		"todo_id": todoID, "verdict": "needs_user", "why_owner": "irreversible",
+		"prior_decision": "none", "new_context": "Pinned mode now configured; re-raising decision.",
+		"headline": "Approve writable fix with pinned mode?", "recommend": "Run writable fix", "cost_of_waiting": "Blocked",
+		"options": []map[string]any{
+			{"label": "Run writable fix", "leads_to": "Apply patch with pinned bypassPermissions", "grants_execute": true},
+			{"label": "Keep read-only", "leads_to": "Stop after audit"},
+		},
+	})
+	if res := svc.Tool(t.Context(), assistant.ToolCall{
+		MachineID: "server", SessionID: "conv1", Name: "task_review", Arguments: pinnedArgs,
+	}); res.IsError {
+		t.Fatalf("task_review after pinning permission_mode failed: %+v", res)
+	}
+	ask = getAsk()
+	if ask == nil || ask.Options[0].ExecutionPermission == nil || ask.Options[0].ExecutionPermission.Reason != "" || !slices.Equal(ask.Options[0].ExecutionPermission.AllowedModes, []string{proto.ModeBypass}) {
+		t.Fatalf("expected verified ask with pinned mode, got %+v", ask)
+	}
+}
+
+// TestTaskReviewSchemaMatchesExecutionTargetStruct verifies that the task_review MCP tool schema
+// exposes the exact JSON fields supported by acceptance.ExecutionTarget (used by supervise_review.go).
+func TestTaskReviewSchemaMatchesExecutionTargetStruct(t *testing.T) {
+	rt := reflect.TypeOf(acceptance.ExecutionTarget{})
+	var structFields []string
+	for i := range rt.NumField() {
+		tag := strings.Split(rt.Field(i).Tag.Get("json"), ",")[0]
+		if tag != "" && tag != "-" {
+			structFields = append(structFields, tag)
+		}
+	}
+	slices.Sort(structFields)
+
+	var schema struct {
+		Properties struct {
+			Options struct {
+				Items struct {
+					Properties struct {
+						ExecutionTarget *struct {
+							Properties map[string]any `json:"properties"`
+						} `json:"execution_target"`
+					} `json:"properties"`
+				} `json:"items"`
+			} `json:"options"`
+		} `json:"properties"`
+	}
+	tool := prompts.Tool("task_review", "")
+	if err := json.Unmarshal(tool.InputSchema, &schema); err != nil {
+		t.Fatalf("unmarshal task_review schema: %v", err)
+	}
+	if schema.Properties.Options.Items.Properties.ExecutionTarget == nil {
+		t.Fatal("task_review schema missing options[].execution_target")
+	}
+	var schemaFields []string
+	for k := range schema.Properties.Options.Items.Properties.ExecutionTarget.Properties {
+		schemaFields = append(schemaFields, k)
+	}
+	slices.Sort(schemaFields)
+	if !slices.Equal(schemaFields, structFields) {
+		t.Fatalf("task_review execution_target schema fields = %v, backend struct fields = %v", schemaFields, structFields)
 	}
 }

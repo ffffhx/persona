@@ -523,9 +523,9 @@ func TestListScopeSchemaAndBudget(t *testing.T) {
 	}
 }
 
-// Pin the contract including both watch bounds, independent of localized guidance.
+// Pin the contract including watch bounds and execution_target, independent of localized guidance.
 func TestTaskReviewSchemaContract(t *testing.T) {
-	const want = "8239fe9a7481f9948b2d09a0e69d735b573b8dd6cedd5c761105900972890917"
+	const want = "34b365004f580823831dd21eb6ffcaee343f1efe18074ad2cfeec1c7f7cd58db"
 	var strip func(any)
 	strip = func(v any) {
 		switch x := v.(type) {
@@ -571,8 +571,8 @@ func TestTaskReviewSchemaContract(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Logf("task_review: %d bytes", len(raw))
-			if len(raw) > 7120 {
-				t.Errorf("task_review exceeds 7120 bytes")
+			if len(raw) > 7450 {
+				t.Errorf("task_review exceeds 7450 bytes")
 			}
 		}
 		if err := json.Unmarshal(tool.InputSchema, &schema); err != nil {
@@ -586,6 +586,64 @@ func TestTaskReviewSchemaContract(t *testing.T) {
 		got := sha256.Sum256(raw)
 		if hex.EncodeToString(got[:]) != want {
 			t.Errorf("task_review/%s: schema changed beyond descriptions: %x", lang, got)
+		}
+	}
+}
+
+func TestTaskReviewSchemaIncludesExecutionTarget(t *testing.T) {
+	wantFields := []string{"host", "launcher", "machine", "mode", "role", "workspace"}
+	wantModes := []string{"default", "acceptEdits", "auto", "bypassPermissions"}
+	for _, coveredByTask := range []bool{false, true} {
+		for _, lang := range []string{"", "en", "zh-Hans", "ja"} {
+			tool := TaskReviewTool(lang, coveredByTask)
+			var schema struct {
+				Properties struct {
+					Options struct {
+						Items struct {
+							Properties struct {
+								ExecutionTarget *struct {
+									Type                 string `json:"type"`
+									AdditionalProperties *bool  `json:"additionalProperties"`
+									Properties           map[string]struct {
+										Type string   `json:"type"`
+										Enum []string `json:"enum"`
+									} `json:"properties"`
+								} `json:"execution_target"`
+							} `json:"properties"`
+						} `json:"items"`
+					} `json:"options"`
+				} `json:"properties"`
+			}
+			if err := json.Unmarshal(tool.InputSchema, &schema); err != nil {
+				t.Fatalf("task_review(lang=%q, covered=%v): %v", lang, coveredByTask, err)
+			}
+			et := schema.Properties.Options.Items.Properties.ExecutionTarget
+			if et == nil {
+				t.Fatalf("task_review(lang=%q, covered=%v): missing options[].execution_target schema", lang, coveredByTask)
+			}
+			if et.Type != "object" {
+				t.Errorf("task_review(lang=%q, covered=%v): execution_target.type = %q, want object", lang, coveredByTask, et.Type)
+			}
+			if et.AdditionalProperties == nil || *et.AdditionalProperties {
+				t.Errorf("task_review(lang=%q, covered=%v): execution_target.additionalProperties must be false", lang, coveredByTask)
+			}
+			gotFields := make([]string, 0, len(et.Properties))
+			for k := range et.Properties {
+				gotFields = append(gotFields, k)
+			}
+			slices.Sort(gotFields)
+			if !slices.Equal(gotFields, wantFields) {
+				t.Errorf("task_review(lang=%q, covered=%v): execution_target properties = %v, want %v", lang, coveredByTask, gotFields, wantFields)
+			}
+			for _, field := range wantFields {
+				prop, ok := et.Properties[field]
+				if !ok || prop.Type != "string" {
+					t.Errorf("task_review(lang=%q, covered=%v): execution_target.%s type = %q, want string", lang, coveredByTask, field, prop.Type)
+				}
+			}
+			if !slices.Equal(et.Properties["mode"].Enum, wantModes) {
+				t.Errorf("task_review(lang=%q, covered=%v): execution_target.mode.enum = %v, want %v", lang, coveredByTask, et.Properties["mode"].Enum, wantModes)
+			}
 		}
 	}
 }

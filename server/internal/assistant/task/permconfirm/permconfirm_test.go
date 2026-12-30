@@ -656,6 +656,79 @@ func TestBuildExecutionOfferActionableReasonsAndTargetDrift(t *testing.T) {
 	}
 }
 
+func TestOfferSelectableAndValidateDecisionExecutionOffers(t *testing.T) {
+	if !permconfirm.OfferSelectable(nil) {
+		t.Fatal("nil offer should be selectable")
+	}
+	if !permconfirm.OfferSelectable(&assistantwire.TodoExecutionPermission{
+		Mode: proto.ModeBypass, AllowedModes: []string{proto.ModeBypass},
+	}) {
+		t.Fatal("verified bypass offer should be selectable")
+	}
+	if !permconfirm.OfferSelectable(&assistantwire.TodoExecutionPermission{
+		Mode: "auto", Reason: "unsupported", AllowedModes: []string{proto.ModeDefault},
+	}) {
+		t.Fatal("narrowed default fallback for unsupported mode should be selectable")
+	}
+	for _, blocked := range []*assistantwire.TodoExecutionPermission{
+		{Mode: proto.ModeDefault, Source: "native", Reason: permconfirm.ReasonNativeUnpinned, AllowedModes: []string{}},
+		{Mode: proto.ModeBypass, Source: "device", Reason: permconfirm.ReasonMachineUnreachable, AllowedModes: []string{}},
+		{Mode: proto.ModePlan, Reason: "readonly", AllowedModes: []string{}},
+		{Mode: proto.ModeBypass, Reason: "unverified", AllowedModes: []string{proto.ModeBypass}},
+		{Mode: proto.ModeBypass, Reason: "", AllowedModes: []string{proto.ModeDefault}},
+	} {
+		if permconfirm.OfferSelectable(blocked) {
+			t.Fatalf("expected offer to be unselectable: %+v", blocked)
+		}
+	}
+
+	opts := []assistantwire.TodoDecisionOption{
+		{Label: "Run codex", GrantsExecute: true},
+		{Label: "Keep read-only", GrantsExecute: false},
+		{Label: "Run on offline", GrantsExecute: true},
+	}
+	err := permconfirm.ValidateDecisionExecutionOffers(opts, func(i int) *assistantwire.TodoExecutionPermission {
+		switch i {
+		case 0:
+			return &assistantwire.TodoExecutionPermission{
+				Machine: "devbox", Launcher: "codex", RoleHandle: "codex", Mode: proto.ModeDefault,
+				Source: "native", Reason: permconfirm.ReasonNativeUnpinned, AllowedModes: []string{},
+			}
+		case 2:
+			return &assistantwire.TodoExecutionPermission{
+				Machine: "offline-box", Launcher: "agy@ultra", Mode: proto.ModeBypass,
+				Source: "device", Reason: permconfirm.ReasonMachineUnreachable, AllowedModes: []string{},
+			}
+		default:
+			t.Fatalf("resolver should not be called for non-grant option %d", i)
+			return nil
+		}
+	})
+	if err == nil {
+		t.Fatal("expected refusal for blocked grants_execute options")
+	}
+	for _, want := range []string{
+		`options[0] ("Run codex")`, permconfirm.ReasonNativeUnpinned, "execution_target", "permission_mode",
+		`options[2] ("Run on offline")`, permconfirm.ReasonMachineUnreachable, "execution_target.machine",
+		"before saving or sending",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error missing %q: %v", want, err)
+		}
+	}
+
+	// Non-blocked grants_execute options pass cleanly.
+	okErr := permconfirm.ValidateDecisionExecutionOffers(opts[:2], func(i int) *assistantwire.TodoExecutionPermission {
+		return &assistantwire.TodoExecutionPermission{
+			Machine: "devbox", Launcher: "codex", Mode: proto.ModeBypass,
+			AllowedModes: []string{proto.ModeBypass},
+		}
+	})
+	if okErr != nil {
+		t.Fatalf("unexpected error for selectable offer: %v", okErr)
+	}
+}
+
 func TestDiagnoseContinuationDecisionDistinctReasons(t *testing.T) {
 	linked := time.Unix(100, 0).UTC()
 	approvedScope := linked.Add(-10 * time.Second)

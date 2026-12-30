@@ -70,6 +70,98 @@ func ValidateExecutionTargetInput(grantsExecute bool, machine, launcher, workspa
 	return nil
 }
 
+// OfferSelectable reports whether an execution permission offer can be confirmed by the owner
+// on a decision card: either directly verified in its offered mode, or via the explicit narrowed
+// default fallback when a requested mode is unsupported. A nil offer requires no execution binding.
+func OfferSelectable(offer *assistantwire.TodoExecutionPermission) bool {
+	if offer == nil {
+		return true
+	}
+	if len(offer.AllowedModes) == 0 {
+		return false
+	}
+	if offer.Reason == "unsupported" && len(offer.AllowedModes) == 1 && offer.AllowedModes[0] == proto.ModeDefault {
+		return true
+	}
+	return offer.Reason == "" && slices.Contains(offer.AllowedModes, offer.Mode)
+}
+
+// ValidateDecisionExecutionOffers refuses a needs_user decision before saving or sending its card
+// when any grants_execute=true option resolves to an unselectable/blocked execution permission offer
+// (such as allowed_modes=[] or reason=native_default_unpinned).
+func ValidateDecisionExecutionOffers(
+	options []assistantwire.TodoDecisionOption,
+	resolveOffer func(index int) *assistantwire.TodoExecutionPermission,
+) error {
+	if resolveOffer == nil {
+		return nil
+	}
+	var blocked []string
+	var hints []string
+	seenHint := map[string]bool{}
+	addHint := func(h string) {
+		if !seenHint[h] {
+			seenHint[h] = true
+			hints = append(hints, h)
+		}
+	}
+	for i, opt := range options {
+		if !opt.GrantsExecute {
+			continue
+		}
+		offer := resolveOffer(i)
+		if OfferSelectable(offer) {
+			continue
+		}
+		reason := cmp.Or(strings.TrimSpace(offer.Reason), "unverified")
+		if cause := strings.TrimSpace(string(offer.UnverifiedCause)); cause != "" && cause != reason {
+			reason += " (" + cause + ")"
+		}
+		var target []string
+		if offer.Machine != "" {
+			target = append(target, "machine="+offer.Machine)
+		}
+		if offer.Launcher != "" {
+			target = append(target, "launcher="+offer.Launcher)
+		}
+		if offer.RoleHandle != "" {
+			target = append(target, "role="+offer.RoleHandle)
+		}
+		if offer.Host != "" {
+			target = append(target, "host="+offer.Host)
+		}
+		if offer.Mode != "" {
+			target = append(target, "mode="+offer.Mode)
+		}
+		if offer.Workspace != "" {
+			target = append(target, "workspace="+offer.Workspace)
+		}
+		detail := fmt.Sprintf("options[%d] (%q): reason=%s, allowed_modes=[%s]", i, opt.Label, reason, strings.Join(offer.AllowedModes, ", "))
+		if len(target) > 0 {
+			detail += " [" + strings.Join(target, ", ") + "]"
+		}
+		blocked = append(blocked, detail)
+		switch offer.Reason {
+		case ReasonMachineUnreachable:
+			addHint("choose an online/reachable execution_target.machine or wait for the target computer to reconnect")
+		case ReasonWorkspaceUnverified:
+			addHint("provide an absolute execution_target.workspace path on the target computer")
+		case "readonly":
+			addHint("specify a non-readonly execution_target role/launcher and a writable execution_target.mode")
+		default:
+			addHint("pass an explicit verifiable execution_target (machine, launcher, workspace, mode, role, host — e.g. mode=\"bypassPermissions\" for terminal Codex or a verified launcher) on the grants_execute option, or pin a verifiable permission_mode on the target tier/role in Settings")
+		}
+	}
+	if len(blocked) == 0 {
+		return nil
+	}
+	return fmt.Errorf(
+		"needs_user is refused before saving or sending the decision card because grants_execute option(s) resolved to unselectable execution permissions: %s. Fix: %s (or omit grants_execute if the option does not authorize writable execution)",
+		strings.Join(blocked, "; "),
+		strings.Join(hints, "; "),
+	)
+}
+
 // BuildExecutionOfferWithTarget derives the owner decision card execution permission offer from preview,
 // binding the offer revision to the resolved execution target fields (machine, launcher, agent, host,
 // workspace, role, mode, source, reason, allowed_modes), canonical predecessor session, scope revision,

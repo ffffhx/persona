@@ -283,6 +283,36 @@
             "grants_execute": {
               "type": "boolean"
             },
+            "execution_target": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "machine": {
+                  "type": "string"
+                },
+                "launcher": {
+                  "type": "string"
+                },
+                "workspace": {
+                  "type": "string"
+                },
+                "mode": {
+                  "type": "string",
+                  "enum": [
+                    "default",
+                    "acceptEdits",
+                    "auto",
+                    "bypassPermissions"
+                  ]
+                },
+                "role": {
+                  "type": "string"
+                },
+                "host": {
+                  "type": "string"
+                }
+              }
+            },
             "drops_findings": {
               "type": "array",
               "items": {
@@ -323,7 +353,7 @@
             }
           }
         },
-        "description": "best first;grants_execute=writes;can_wait=briefing"
+        "description": "best first;grants_execute=writes(+execution_target);can_wait=briefing"
       },
       "cost_of_waiting": {
         "type": "string",

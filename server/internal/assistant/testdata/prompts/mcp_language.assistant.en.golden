@@ -1992,7 +1992,7 @@
   },
   {
     "name": "inbox_draft",
-    "description": "Legacy alias of inbox_suggest `reply` (prefer inbox_suggest). Queues a ready-to-send reply draft (no blanks); put findings/omissions in `note` and optional row status moves in `changes`. Call once. Name issues, tickets, clusters, services, tasks, docs, or code changes by verified title/link without repeating linked IDs; render code/DB enums/fields in plain words unless needed for debugging/search. If unnamed, state role + ID once (never invent names); keep exact IDs for search, logs (`LogID`/`trace_id`), or user requests. Act on low-risk reversible defaults (no fake A/B, empty syncs, or unneeded meetings; else 1 focused text ask). Cold/cross-context: 1-line premise+direct link; name/link items (no bare ratios), clear not terse. Unpack doc/KB/PRD noun compounds to spoken verbs; reuse recent chat wording.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Draft a message to review and send (never auto-sent). Inbox chat: reply (prefer inbox_suggest; optional `changes`). Standalone outgoing draft in Needs you (`larkx_send`/`lark_send`): pass `chat_id` (optional `chat`/`chat_name`, `source`, `mentions`, `reply_to`, `image`/`images` \u003c=10MB, `file`/`files` \u003c=30MB incl. `.mp4`/`.webm`/`.mov`, `replace_draft_id`, `replace_reason`, `tool`). No blanks; put caveats in `note`. Call once. Name issues, tickets, clusters, services, tasks, docs, or code changes by verified title/link without repeating linked IDs; render code/DB enums/fields in plain words unless needed for debugging/search. If unnamed, state role + ID once (never invent names); keep exact IDs for search, logs (`LogID`/`trace_id`), or user requests. Act on low-risk reversible defaults (no fake A/B, empty syncs, or unneeded meetings; else 1 focused text ask). Cold/cross-context: 1-line premise+direct link; name/link items (no bare ratios), clear not terse. Unpack doc/KB/PRD noun compounds to spoken verbs; reuse recent chat wording.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -2007,6 +2007,62 @@
         },
         "note": {
           "type": "string"
+        },
+        "chat_id": {
+          "type": "string"
+        },
+        "chat": {
+          "type": "string"
+        },
+        "chat_name": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "reply_to": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "image": {
+          "type": "string"
+        },
+        "images": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "file": {
+          "type": "string"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "replace_draft_id": {
+          "type": "string"
+        },
+        "replace_reason": {
+          "type": "string"
+        },
+        "mentions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            }
+          }
         },
         "changes": {
           "type": "array",
@@ -4578,6 +4634,36 @@
               "grants_execute": {
                 "type": "boolean"
               },
+              "execution_target": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "machine": {
+                    "type": "string"
+                  },
+                  "launcher": {
+                    "type": "string"
+                  },
+                  "workspace": {
+                    "type": "string"
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "default",
+                      "acceptEdits",
+                      "auto",
+                      "bypassPermissions"
+                    ]
+                  },
+                  "role": {
+                    "type": "string"
+                  },
+                  "host": {
+                    "type": "string"
+                  }
+                }
+              },
               "drops_findings": {
                 "type": "array",
                 "items": {
@@ -4618,7 +4704,7 @@
               }
             }
           },
-          "description": "best first;grants_execute=writes;can_wait=briefing"
+          "description": "best first;grants_execute=writes(+execution_target);can_wait=briefing"
         },
         "cost_of_waiting": {
           "type": "string",
@@ -6816,6 +6902,26 @@
     },
     "defer_loading": true,
     "access": "read"
+  },
+  {
+    "name": "inbox_draft_withdraw",
+    "description": "Withdraw an open, unsent standalone outgoing draft from Needs you. Own conversation only; refuses sent or non-draft items; already-withdrawn drafts are idempotent.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "draft_id"
+      ],
+      "properties": {
+        "draft_id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "defer_loading": true,
+    "access": "write"
   },
   {
     "name": "task_list",

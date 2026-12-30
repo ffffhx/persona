@@ -148,6 +148,18 @@ Review tasks. Replies: evidence.wake_on. Rules: persona-work references/task-rev
           "label": {"type": "string"},
           "leads_to": {"type": "string", "maxLength": 80},
           "grants_execute": {"type": "boolean"},
+          "execution_target": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "machine": {"type": "string"},
+              "launcher": {"type": "string"},
+              "workspace": {"type": "string"},
+              "mode": {"type": "string", "enum": ["default", "acceptEdits", "auto", "bypassPermissions"]},
+              "role": {"type": "string"},
+              "host": {"type": "string"}
+            }
+          },
           "drops_findings":{"type":"array","items":{"type":"string"}},
           "attests_delivery": {"type": "boolean"},
           "follow_up_message": {
@@ -162,7 +174,7 @@ Review tasks. Replies: evidence.wake_on. Rules: persona-work references/task-rev
           }
         }
       },
-      "description": "best first;grants_execute=writes;can_wait=briefing"
+      "description": "best first;grants_execute=writes(+execution_target);can_wait=briefing"
     },
     "cost_of_waiting": {
       "type": "string",

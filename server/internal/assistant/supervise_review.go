@@ -843,6 +843,14 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			return "", fmt.Errorf("the task changed while checking the Agent conversation: review it again")
 		}
 	}
+	if decided && !parkDelayConsent && checkSource == "" && priorReply == nil &&
+		slices.ContainsFunc(decision.Options, func(o DecisionOption) bool { return o.GrantsExecute }) {
+		if err := permconfirm.ValidateDecisionExecutionOffers(decision.Options, func(index int) *assistantwire.TodoExecutionPermission {
+			return s.executionOfferForTarget(ctx, t, executionTargetAt(decision.OptionExecutionTargets, index))
+		}); err != nil {
+			return "", err
+		}
+	}
 	over, overSafetyCap, overCount := false, false, 0
 	refused, refusedSafetyCap, refusedCount := false, false, 0
 	parks := 0
