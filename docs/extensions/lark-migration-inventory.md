@@ -111,7 +111,7 @@ Many of these files also serve other channels. The step covers only their Lark p
 | --- | --- | --- | --- |
 | B-L06 | Bot transport | extmgr/bots.go, extmgr/bots_chat.go, extmgr/bots_configure.go, extmgr/bots_register.go, extmgr/bots_audit.go, extmgr/bot_identities.go, extmgr/botlink/link.go | Own the saved app, the one connection, pairing, sender checks and the audit trail. Keep the credentials sealed in the host when the connection moves. |
 | B-L06 | Bot transport | extmgr/channels.go, extmgr/channels_bus.go | Show the bot among the channels and answer the assistant's feishu.* calls through the current client. |
-| A-L04 | Identity and login | extmgr/bots_tokens.go, extmgr/token_providers.go | Choose the app secret or an extension's token provider for each app. Never fall back from one to the other silently. |
+| A-L04 | Identity and login | extmgr/bots_tokens.go, extmgr/token_providers.go, extmgr/connector_scope_grant.go | Choose the app secret or an extension's token provider for each app. Never fall back from one to the other silently. |
 | B-L01 | Inbox visibility | extmgr/inbox_lark_default.go, extmgr/inbox_replay.go | Read the default account from the running gateway extension and replay named messages through the active connector. |
 | B-L02 | Addressed delivery | extmgr/outbound_group_bot.go, extmgr/sent_authored.go, extmgr/sent_ledger.go | Check mentions, the group bot's membership and the sent-as-user ledger before and after an approved send. |
 | B-L03 | Incremental sync | extmgr/source_sync_alerts.go | Report a sync that stopped, from the sync connector's own health. |
@@ -176,7 +176,7 @@ Core code that only calls a port in `larkhost` is not listed. It works the same 
 | --- | --- | --- | --- |
 | CORE | Core policy and contracts | db/lark_sync.go, lark/*.go, extension/lark_token_providers.go | Keep the sync tables, the CLI configuration and the registry of token providers in the host. |
 | CORE | Core policy and contracts | larkhost/*.go, larkcommentwire/*.go, larkmeetingwire/*.go, larksyncwire/*.go, botport/botport.go, cliport/cliport.go, botcard/viewfeishu.go | Define what the core and the module exchange. |
-| CORE | Core policy and contracts | assistantwire/feishu_group_access.go, assistantwire/larkasks.go, assistantwire/larkchat.go, assistantwire/larkprogress.go, assistantwire/larkpush.go, connectorwire/lark_reply.go, extwire/lark_avatars.go, proto/larksent.go | Keep the formats that released clients, extensions and computers already use. |
+| CORE | Core policy and contracts | assistantwire/feishu_group_access.go, assistantwire/larkasks.go, assistantwire/larkchat.go, assistantwire/larkprogress.go, assistantwire/larkpush.go, connectorwire/lark_reply.go, extwire/lark_avatars.go, proto/larksent.go, proto/larkscope.go | Keep the formats that released clients, extensions and computers already use. |
 | ROOT | Root package direction | collabport/lark_rules.go | Pure rules for round tables. |
 
 | Step | Site | Entries | Single active path |
