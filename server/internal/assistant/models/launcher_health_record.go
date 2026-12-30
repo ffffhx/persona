@@ -665,7 +665,7 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 			c.invalidateVerifiedLauncherModels(canon, launcher)
 		}
 	}
-	if r.Ok && out.State == HealthOK {
+	if r.Ok {
 		successAt := at
 		if !r.At.IsZero() {
 			successAt = r.At.UTC()
