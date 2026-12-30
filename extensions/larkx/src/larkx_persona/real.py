@@ -26,6 +26,8 @@ PYPI_INDEX = "https://pypi.org/simple"
 # A connection that lasted this long was fine: the next failure starts the backoff over.
 STEADY_SECONDS = 60
 BACKOFF_MOST = 60
+# How long a sender's external/colleague classification from the directory lookup is reused.
+EXTERNAL_TTL_SECONDS = 3600
 
 
 class Expired(Exception):
@@ -913,6 +915,9 @@ class RealBackend:
         self._clock = time.monotonic
         self._ws_warning_start = None
         self._ws_warning_counts = {}
+        # Sender external classification: user id -> (fetched_at, True external / False colleague); unknown is not kept.
+        self._external_cache = {}
+        self._own_tenant = ""
 
     def hook_locale(self):
         """Return (region, locale) for command hook payloads without network calls."""
@@ -1013,6 +1018,8 @@ class RealBackend:
         return {"id": user, "name": "%s（用户 …%s）" % (self._auth.region.label, user[-4:])}
 
     def restore(self, saved):
+        self._external_cache = {}
+        self._own_tenant = ""
         self._auth = self._hub_auth(saved)
         try:
             return self._open()
@@ -1040,6 +1047,10 @@ class RealBackend:
         return "expired" if data is not None else "waiting"
 
     def login_finish(self):
+        # Another account may be signing in over the previous one, without a logout in between: what was learned
+        # about the previous account's tenant and its senders does not carry over.
+        self._external_cache = {}
+        self._own_tenant = ""
         self._auth = self._hub_auth(None)
         try:
             self._qr.finish(self._auth)
@@ -1050,6 +1061,8 @@ class RealBackend:
         return account, self._credentials()
 
     def logout(self):
+        self._external_cache = {}
+        self._own_tenant = ""
         self._client = None
         self._auth = None
         self._qr = None
@@ -1977,6 +1990,56 @@ class RealBackend:
             out.append(self._decode_raw_message(v, chat, thread_chat))
         return out
 
+    def sender_external(self, users):
+        """For each user id, True when the sender is outside the company directory (an external contact or guest),
+        False when a colleague of the signed-in account, and left out when the lookup cannot tell. Reads the chatter
+        records through chatters.PullChattersByIdsRequest (entities.Chatter.tenantId / isGuest) and compares their
+        tenant with the signed-in user's own. A True or False answer is reused for EXTERNAL_TTL_SECONDS; one the lookup
+        cannot tell is not kept and is asked again on the next call. An answer that arrives after the account changed
+        is dropped."""
+        ids = [str(u).strip() for u in users or () if re.fullmatch(r"[1-9][0-9]*", str(u or "").strip())]
+        ids = list(dict.fromkeys(ids))
+        auth, client = self._auth, self._client
+        if not ids or client is None or auth is None:
+            return {}
+        now = time.time()
+        out, missing = {}, []
+        for uid in ids:
+            hit = self._external_cache.get(uid)
+            if hit and now - hit[0] < EXTERNAL_TTL_SECONDS:
+                out[uid] = hit[1]
+            else:
+                missing.append(uid)
+        if not missing:
+            return out
+        me = str(auth.user_id or "")
+        need = list(missing)
+        if me and not self._own_tenant and me not in need:
+            need.append(me)
+        resp = client.api("chatters.PullChattersByIdsRequest", {"chatterIds": need}) or {}
+        if self._auth is not auth:
+            return {}  # signed out or another account signed in meanwhile: this answer is about the previous one
+        chatters = resp.get("chatters") if isinstance(resp, dict) else None
+        by_id = {}
+        if isinstance(chatters, dict):
+            for key, value in chatters.items():
+                if not isinstance(value, dict):
+                    continue
+                uid = str(value.get("id") or key or "")
+                if uid:
+                    by_id[uid] = value
+        if me and me in by_id:
+            own = str(by_id[me].get("tenantId") or "").strip()
+            if own:
+                self._own_tenant = own
+        own = self._own_tenant
+        for uid in missing:
+            value = _chatter_external(by_id.get(uid), own)
+            if value is not None:
+                self._external_cache[uid] = (now, value)
+                out[uid] = value
+        return out
+
     def chat_info(self, chat):
         return _chat_info(self._client.get_chat_info(chat))
 
@@ -2708,6 +2771,24 @@ def _remind_state(value):
     if type(value) is not bool:
         return None
     return "normal" if value else "muted"
+
+
+def _chatter_external(chatter, own_tenant):
+    """Whether one entities.Chatter record (from PullChattersByIdsRequest or PullChatChattersRequest) is outside the
+    company directory: True external, False colleague, None cannot tell. A different tenantId or isGuest is external;
+    the same tenant as the signed-in user with no guest flag is a colleague. Bots and missing fields are unknown."""
+    if not isinstance(chatter, dict):
+        return None
+    raw_type = chatter.get("type")
+    if raw_type in (2, 3, "BOT", "AI") or "botConfig" in chatter:
+        return None
+    guest = chatter.get("isGuest") is True
+    tenant = str(chatter.get("tenantId") or "").strip()
+    if tenant and own_tenant:
+        return (tenant != own_tenant) or guest
+    if guest:
+        return True
+    return None
 
 
 def _chat_info(info):
