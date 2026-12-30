@@ -23,6 +23,7 @@ func (s *Service) Run(ctx context.Context) {
 	// Everything below is the assistant's own work, not a request: it borrows from the background pool, so a stuck
 	// loop cannot take the connections requests need (#18578). s.running stays unmarked for the work requests start.
 	ctx = db.Background(ctx)
+	s.settleNeedsYouAlertPeriod(ctx) // before anything is decided: with the alert off, the period kept ends here
 	migration, cancelMigration := context.WithTimeout(ctx, 30*time.Second)
 	s.migrateSupervisors(migration)
 	cancelMigration()
@@ -92,6 +93,7 @@ func (s *Service) Run(ctx context.Context) {
 	go inboxrun.NewRunner(inboxRunHost{s}).LoopWithStore(ctx, s.Store()) // opt-in command sources + run-script rules (#32702, off until configured)
 	s.kernel.StartLoops(ctx)                                             // the loops the modules registered through the kernel (kernel/seam: knowledge, capture sort, rulebook views)
 	s.schedule().ScheduleLoop(ctx)
+	s.inbox.alertPeriod.Stops(ctx, s.store(), time.Now(), s.logf) // the next process reads it to go on with the needs-you alert's period
 	shutdown(s, s.shutdownDrainBudget())
 }
 

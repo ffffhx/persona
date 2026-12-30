@@ -162,10 +162,11 @@ func alertDecided(of string) func(assistant.InboxItem) bool {
 	}
 }
 
-// alertChainEntries are the item's alert chain entries, oldest first.
+// alertChainEntries are the item's alert decisions as its listing shows them among its chain's entries, oldest
+// first. The stored chain holds none (TestNeedsYouAlertRecordLeavesTheStoredChainAsItIsWithTheAlertOff).
 func alertChainEntries(it assistant.InboxItem) []assistant.InboxChainEntry {
 	var out []assistant.InboxChainEntry
-	for _, e := range it.Chain {
+	for _, e := range it.Listed().Chain {
 		if e.Kind == inboxcontext.NeedsYouAlertChain {
 			out = append(out, e)
 		}

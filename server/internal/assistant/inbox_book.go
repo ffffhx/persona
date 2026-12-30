@@ -38,6 +38,7 @@ type inboxBook struct {
 	filing                map[string]*inboxFiling // pending filing ownership, independent of an unrelated parent change
 	epoch                 string                  // the hub's run and its last round applied (InboxRound.Epoch, Seq), under running
 	seq                   uint64
+	alertPeriod           inboxcontext.NeedsYouAlertPeriod
 	triaging              sync.Mutex          // one triage pass at a time (inbox_triage.go)
 	titling               sync.WaitGroup      // merged rows' titles being written (inbox_merge_title.go; tests wait for it)
 	handing               sync.Mutex          // one judge / agent pass at a time (inbox_agent.go)

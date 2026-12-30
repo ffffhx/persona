@@ -28,10 +28,11 @@ type alertItem struct {
 	read, excluded, autoAgent, own, muted bool
 	ownerResponse                         *connectorwire.OwnerResponse
 	senderExternal                        *bool
-	updatedAt, draftedAt                  time.Time
+	updatedAt                             time.Time
 	title, sender, preview                string
 	mark                                  *NeedsYouAlertMark
-	chain                                 []alertEntry
+	chain                                 []alertEntry // the inbox's own entries: a pass never writes one
+	noted                                 int          // how often the pass told the inbox that the item's listing changed
 }
 
 // alertBook is a fake inbox handed to the pass the way the assistant hands over the real one. It checks the pass's
@@ -44,7 +45,8 @@ type alertBook struct {
 	locked      bool
 	items       map[string]*alertItem
 	hidden      map[string]bool
-	born        time.Time
+	born        time.Time // when the alert's period began
+	sinceAsked  int       // how often a pass asked for it
 	hub         bool
 	claimed     map[string]bool
 	held        string // the hub's reason for keeping the next pushes back, "" to deliver them
@@ -77,7 +79,7 @@ func (b *alertBook) host() NeedsYouAlertHost[*alertItem] {
 			return NeedsYouAlertItem{id: it.id, last: it.last, source: it.source, kind: it.kind, connector: it.connector, mail: it.mail,
 				inNeedsYou: it.inNeedsYou && !it.done, open: !it.done, conversationTakes: it.takes,
 				read: it.read, excluded: it.excluded, autoAgent: it.autoAgent, ownerResponse: it.ownerResponse, senderExternal: it.senderExternal,
-				updatedAt: it.updatedAt, draftedAt: it.draftedAt, title: it.title, sender: it.sender, preview: it.preview, mark: &it.mark}
+				updatedAt: it.updatedAt, title: it.title, sender: it.sender, preview: it.preview, mark: &it.mark}
 		}).
 		Reads(time.Now, func() i18n.Lang { return i18n.En }, func(source string) string { return "source " + source }).
 		Judges(func(it *alertItem, owner string) bool { under("Own", true); return it.own && owner == "owner" },
@@ -88,14 +90,7 @@ func (b *alertBook) host() NeedsYouAlertHost[*alertItem] {
 					"sent", "self_replied", "confirmed", "rejected", "instructed", "done", "reopened")
 			}).
 		Hides(func(time.Time) map[string]bool { under("Hidden", true); return b.hidden }).
-		Notes(func(it *alertItem, at time.Time, text, detail string) {
-			under("Note", true)
-			if n := len(it.chain); n > 0 && it.chain[n-1].kind == NeedsYouAlertChain && it.chain[n-1].text == text && it.chain[n-1].detail == detail {
-				it.chain[n-1].at = at
-				return
-			}
-			it.chain = append(it.chain, alertEntry{kind: NeedsYouAlertChain, at: at, text: text, detail: detail})
-		}).
+		Notes(func(it *alertItem) { under("Note", true); it.noted++ }).
 		Outside(func() string { under("Owner", false); return "owner" },
 			func(items []*alertItem) {
 				under("Save", false)
@@ -128,7 +123,13 @@ func (b *alertBook) host() NeedsYouAlertHost[*alertItem] {
 
 // pass runs one pass, as an inbox change starts one.
 func (b *alertBook) pass() {
-	RunNeedsYouAlerts(b.mode, ParseNeedsYouAlertQuietList(b.quiet), b.born, b.host())
+	RunNeedsYouAlerts(b.mode, ParseNeedsYouAlertQuietList(b.quiet), func() time.Time {
+		if b.locked {
+			b.t.Error("the period was asked for with the lock held")
+		}
+		b.sinceAsked++
+		return b.born
+	}, b.host())
 }
 
 // put brings items in and runs the pass their arrival starts.
@@ -156,12 +157,23 @@ func (b *alertBook) decided(id, of string) NeedsYouAlertMark {
 	return *it.mark
 }
 
-// entries are the item's alert chain entries, oldest first.
+// entries are the decisions the item's marker keeps, oldest first, as the entries a listing shows them as. The
+// inbox was told of each one, and the item's own chain holds none.
 func (b *alertBook) entries(id string) []alertEntry {
+	b.t.Helper()
+	it := b.items[id]
 	var out []alertEntry
-	for _, e := range b.items[id].chain {
+	if it.mark != nil {
+		for _, d := range it.mark.state.Log {
+			out = append(out, alertEntry{kind: NeedsYouAlertChain, at: d.At, text: d.Text, detail: d.Detail})
+		}
+	}
+	if it.noted < len(out) {
+		b.t.Errorf("%s: the inbox was told of %d decisions, the marker keeps %d", id, it.noted, len(out))
+	}
+	for _, e := range it.chain {
 		if e.kind == NeedsYouAlertChain {
-			out = append(out, e)
+			b.t.Errorf("%s: a decision was written into the item's chain: %+v", id, e)
 		}
 	}
 	return out
@@ -508,18 +520,19 @@ func TestNeedsYouAlertPassRecordsDecisions(t *testing.T) {
 	}
 }
 
-// What was already in "Needs you" when the process started never alerts: a restart or the first rollout does not
-// ring for the backlog. It is written down as such. A draft made since counts as when the item entered.
+// What was already in the inbox when the alert's period began never alerts: the first rollout does not ring for
+// the backlog. It is written down as such. What arrived since is decided. (A draft made since does not make an old
+// message a new one: the pass is not told a draft's time at all; the wiring test of the period checks it.)
 func TestNeedsYouAlertPassSkipsWhatWaitedBeforeStart(t *testing.T) {
 	b := newAlertBook(t, "record", "")
 	b.born = time.Now().Add(time.Hour)
 	b.put(
 		alertChat("dm", "larkx", "dm", nil),
-		alertChat("drafted-since", "larkx", "dm", func(it *alertItem) { it.draftedAt = time.Now().Add(2 * time.Hour) }),
+		alertChat("arrived-since", "larkx", "dm", func(it *alertItem) { it.updatedAt = time.Now().Add(2 * time.Hour) }),
 	)
 	b.checkDecisions("100", map[string]alertWant{
 		"dm":            {NeedsYouAlertSkipped, NeedsYouAlertOld},
-		"drafted-since": {NeedsYouAlertRecorded, NeedsYouAlertDM},
+		"arrived-since": {NeedsYouAlertRecorded, NeedsYouAlertDM},
 	})
 }
 
@@ -567,9 +580,19 @@ func TestNeedsYouAlertPassCooldown(t *testing.T) {
 		if third := b.decided("dm", "102"); third.Reason() != NeedsYouAlertRecent {
 			t.Fatalf("the third message decided %s/%s, want skipped/recent", third.Outcome(), third.Reason())
 		}
-		// Two quiet decisions in a row are one chain entry beside the alert's.
-		if entries := b.entries("dm"); len(entries) != 2 {
-			t.Fatalf("chain entries %+v, want the alert and one quiet entry", entries)
+		// Every decision is kept on its own, for the message it was made for: the alert's and the two quiet ones.
+		log := b.items["dm"].mark.state.Log
+		if entries := b.entries("dm"); len(entries) != 3 || len(log) != 3 {
+			t.Fatalf("decisions %+v, want the alert and the two quiet ones", log)
+		}
+		for i, want := range []struct{ id, of, outcome, reason string }{
+			{"a1", "100", NeedsYouAlertRecorded, NeedsYouAlertDM},
+			{"a2", "101", NeedsYouAlertSkipped, NeedsYouAlertRecent},
+			{"a3", "102", NeedsYouAlertSkipped, NeedsYouAlertRecent},
+		} {
+			if d := log[i]; d.ID != want.id || d.Of != want.of || d.Outcome != want.outcome || d.Reason != want.reason || d.At.IsZero() || d.Text == "" {
+				t.Errorf("decision %d is %+v, want %+v with its time and copy", i, d, want)
+			}
 		}
 	})
 
@@ -859,7 +882,7 @@ func TestNeedsYouAlertPassStaysQuietForWhatWasThereBeforeARestart(t *testing.T) 
 	alerted := func(it *alertItem) {
 		it.mark = &NeedsYouAlertMark{state: needsYouAlertMark{Of: "100", Reason: NeedsYouAlertDM, Outcome: NeedsYouAlertSent,
 			NotificationID: NeedsYouAlertID(it.id, "100"), At: before, AlertedAt: before}}
-		it.ownerResponse, it.draftedAt = alertReply("101"), before
+		it.ownerResponse = alertReply("101")
 	}
 	b.put(
 		alertChat("concluded", "larkx", "mention", func(it *alertItem) { it.inNeedsYou, it.takes = false, true }),
@@ -870,9 +893,8 @@ func TestNeedsYouAlertPassStaysQuietForWhatWasThereBeforeARestart(t *testing.T) 
 		t.Fatalf("concluded: decided %s/%s, want skipped/old", mark.Outcome(), mark.Reason())
 	}
 
-	// The reply each item holds is judged: one is filed on it, the other stays in "Needs you" with a to-do offered.
+	// The reply each item holds is judged: one is filed on it, the other stays in "Needs you".
 	b.items["answered"].done = true
-	b.items["promised"].draftedAt = time.Now()
 	b.pass()
 	for _, id := range []string{"answered", "promised"} {
 		if mark := b.items[id].mark; mark == nil || mark.Of() != "100" || !mark.At().Equal(before) || len(b.entries(id)) != 0 {
@@ -892,7 +914,7 @@ func TestNeedsYouAlertOfPutsEachValueInItsField(t *testing.T) {
 	response, external := &connectorwire.OwnerResponse{}, new(bool)
 	var slot *NeedsYouAlertMark
 	arrived := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	updated, drafted := arrived.Add(time.Minute), arrived.Add(2*time.Minute)
+	updated := arrived.Add(time.Minute)
 	base := NeedsYouAlertOf("id", &slot)
 	with := func(change func(*NeedsYouAlertItem)) NeedsYouAlertItem {
 		v := NeedsYouAlertItem{id: "id", mark: &slot}
@@ -919,7 +941,6 @@ func TestNeedsYouAlertOfPutsEachValueInItsField(t *testing.T) {
 		"SenderExternal":    {base.SenderExternal(external), with(func(v *NeedsYouAlertItem) { v.senderExternal = external })},
 		"Arrived":           {base.Arrived(arrived), with(func(v *NeedsYouAlertItem) { v.arrivedAt = arrived })},
 		"Updated":           {base.Updated(updated), with(func(v *NeedsYouAlertItem) { v.updatedAt = updated })},
-		"Drafted":           {base.Drafted(drafted), with(func(v *NeedsYouAlertItem) { v.draftedAt = drafted })},
 		"Titled":            {base.Titled("title"), with(func(v *NeedsYouAlertItem) { v.title = "title" })},
 		"SentBy":            {base.SentBy("sender"), with(func(v *NeedsYouAlertItem) { v.sender = "sender" })},
 		"Previewed":         {base.Previewed("preview"), with(func(v *NeedsYouAlertItem) { v.preview = "preview" })},
@@ -932,14 +953,14 @@ func TestNeedsYouAlertOfPutsEachValueInItsField(t *testing.T) {
 	}
 	want := NeedsYouAlertItem{id: "id", last: "last", source: "source", kind: "kind", lark: lark, group: group, connector: conn,
 		mail: true, otherBlock: true, inNeedsYou: true, open: true, conversationTakes: true, read: true, excluded: true, autoAgent: true,
-		ownerResponse: response, senderExternal: external, arrivedAt: arrived, updatedAt: updated, draftedAt: drafted,
+		ownerResponse: response, senderExternal: external, arrivedAt: arrived, updatedAt: updated,
 		title: "title", sender: "sender", preview: "preview", summary: "summary", mark: &slot}
 	for name, got := range map[string]NeedsYouAlertItem{
 		"in the order the inbox uses": base.Blocks(lark, group, conn).Newest("last").From("source").OfKind("kind").HasMail(true).HasOtherBlock(true).
 			InNeedsYou(true).Open(true).ConversationTakes(true).Read(true).Excluded(true).AutoAgent(true).
 			Answered(response).SenderExternal(external).Arrived(arrived).Updated(updated).
-			Titled("title").SentBy("sender").Previewed("preview").Summarized("summary").Drafted(drafted),
-		"in another order": base.Drafted(drafted).Summarized("summary").Previewed("preview").SentBy("sender").Titled("title").
+			Titled("title").SentBy("sender").Previewed("preview").Summarized("summary"),
+		"in another order": base.Summarized("summary").Previewed("preview").SentBy("sender").Titled("title").
 			Updated(updated).Arrived(arrived).SenderExternal(external).Answered(response).
 			AutoAgent(true).Excluded(true).Read(true).ConversationTakes(true).Open(true).InNeedsYou(true).
 			HasOtherBlock(true).HasMail(true).OfKind("kind").From("source").Newest("last").Blocks(lark, group, conn),
@@ -964,7 +985,7 @@ func TestNeedsYouAlertHostGroupsKeepWhatTheyAreGiven(t *testing.T) {
 		Judges(func(string, string) bool { say("own"); return false }, func(string) bool { say("muted"); return false },
 			func(string, time.Time) bool { say("ownerActed"); return false }).
 		Hides(func(time.Time) map[string]bool { say("hidden"); return nil }).
-		Notes(func(string, time.Time, string, string) { say("note") }).
+		Notes(func(string) { say("note") }).
 		Outside(func() string { say("owner"); return "" }, func([]string) { say("save") }).
 		Hub(true, func(string) bool { say("claim"); return false },
 			func(string, assistantwire.Notification) (string, string) { say("push"); return "", "" })
@@ -977,7 +998,7 @@ func TestNeedsYouAlertHostGroupsKeepWhatTheyAreGiven(t *testing.T) {
 	h.muted("")
 	h.ownerActed("", time.Time{})
 	h.hidden(time.Time{})
-	h.note("", time.Time{}, "", "")
+	h.note("")
 	h.owner()
 	h.save(nil)
 	h.claim("")

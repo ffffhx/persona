@@ -13,15 +13,16 @@ import (
 )
 
 // The needs-you alert pass (rules and copy: needs_you_alert.go). After every inbox change the items that entered
-// "Needs you" are decided once for the messages they hold: the decision and its reason go on the item's handling
-// chain (NeedsYouAlertChain) and into its marker, so the same item and messages are never decided twice, across
-// restarts too. So is an open item outside "Needs you" whose processing conversation takes its new messages, for a
-// new direct message or mention of the owner: triage never sorts that message, so the item's section would not move
-// for it (NeedsYouAlertForConversation).
+// "Needs you" are decided once for the messages they hold: the decision and its reason go into the item's marker,
+// so the same item and messages are never decided twice, across restarts too, and the marker keeps the decisions
+// made for the item, which the item's listing shows among its handling chain's entries (NeedsYouAlertChain,
+// needs_you_alert_log.go). So is an open item outside "Needs you" whose processing conversation takes its new
+// messages, for a new direct message or mention of the owner: triage never sorts that message, so the item's
+// section would not move for it (NeedsYouAlertForConversation).
 //
-// The inbox owns the items, their lock, the chain and the push; it hands them to the pass through a host
+// The inbox owns the items, their lock and the push; it hands them to the pass through a host
 // (NeedsYouAlertHost) and reads the mode from the assistant's environment, off unless set, so that a rollout can
-// record for a while before it alerts anybody: NeedsYouAlertEnv is "record" (decide and write the chain, alert
+// record for a while before it alerts anybody: NeedsYouAlertEnv is "record" (decide and keep the decision, alert
 // nobody) or "on" (also push, through the assistant's one push entry, and write the push to the notifications log).
 // NeedsYouAlertQuietEnv is the owner's do-not-alert list: the ids of the senders and chats that never alert
 // (external contacts, bots a connector hands over as direct chats; ParseNeedsYouAlertQuietList). They are recorded
@@ -37,21 +38,26 @@ const (
 	NeedsYouAlertQuietEnv = "PERSONA_INBOX_NEEDS_YOU_ALERT_QUIET"
 )
 
-// NeedsYouAlertChain is the kind of the chain entry of a needs-you alert decision: alerted, held, failed, or not
-// alerted and why. Drawn from its text with a generic icon by apps that do not know the kind.
+// NeedsYouAlertChain is the kind of the entry a needs-you alert decision is listed as among an item's chain
+// entries: alerted, held, failed, or not alerted and why. Drawn from its text with a generic icon by apps that do
+// not know the kind.
 const NeedsYouAlertChain = "alert"
 
 // needsYouAlertMark is the stored form of an item's alert marker: the decision made for the messages up to Of.
 // AlertedAt is when the item last alerted the owner (carried over from the marker before while that alert keeps it
-// quiet), Handled that the owner was seen to deal with the item since (read it, or filed it).
+// quiet), Handled that the owner was seen to deal with the item since (read it, or filed it). Log is the decisions
+// made for the item, oldest first, and LogSeq numbers them: each marker takes them over from the one before
+// (needs_you_alert_log.go).
 type needsYouAlertMark struct {
-	Of             string    `json:"of"`
-	Reason         string    `json:"reason"`  // a NeedsYouAlert… reason
-	Outcome        string    `json:"outcome"` // skipped, recorded, pending, sent, held or failed
-	NotificationID string    `json:"notification_id,omitempty"`
-	At             time.Time `json:"at"`
-	AlertedAt      time.Time `json:"alerted_at,omitzero"`
-	Handled        bool      `json:"handled,omitempty"`
+	Of             string                  `json:"of"`
+	Reason         string                  `json:"reason"`  // a NeedsYouAlert… reason
+	Outcome        string                  `json:"outcome"` // skipped, recorded, pending, sent, held or failed
+	NotificationID string                  `json:"notification_id,omitempty"`
+	At             time.Time               `json:"at"`
+	AlertedAt      time.Time               `json:"alerted_at,omitzero"`
+	Handled        bool                    `json:"handled,omitempty"`
+	Log            []needsYouAlertDecision `json:"log,omitempty"`
+	LogSeq         int                     `json:"log_seq,omitempty"`
 }
 
 // NeedsYouAlertMark is an item's alert marker. The inbox keeps it with the item and never lists it. It wraps the
@@ -100,7 +106,7 @@ type NeedsYouAlertItem struct {
 	read, excluded, autoAgent           bool // read elsewhere; outside the source's visibility boundary; an auto-started Agent's result alert covers it
 	ownerResponse                       *connectorwire.OwnerResponse
 	senderExternal                      *bool
-	arrivedAt, updatedAt, draftedAt     time.Time // draftedAt: its suggestion's time, zero without one
+	arrivedAt, updatedAt                time.Time
 	title, sender, preview, summary     string
 	// mark is where the item keeps its marker: nil in it while no decision was made.
 	mark **NeedsYouAlertMark
@@ -168,14 +174,12 @@ func (v NeedsYouAlertItem) SenderExternal(external *bool) NeedsYouAlertItem {
 	return v
 }
 
-// Arrived adds when the item's newest content arrived.
+// Arrived adds when the item's newest content arrived. It is the time the alert's period is held against: a reply
+// suggestion drafted later does not make a message that arrived before the period began a new one.
 func (v NeedsYouAlertItem) Arrived(at time.Time) NeedsYouAlertItem { v.arrivedAt = at; return v }
 
 // Updated adds when the item was last updated.
 func (v NeedsYouAlertItem) Updated(at time.Time) NeedsYouAlertItem { v.updatedAt = at; return v }
-
-// Drafted adds the time of the item's reply suggestion.
-func (v NeedsYouAlertItem) Drafted(at time.Time) NeedsYouAlertItem { v.draftedAt = at; return v }
 
 // Titled adds the item's title.
 func (v NeedsYouAlertItem) Titled(title string) NeedsYouAlertItem { v.title = title; return v }
@@ -209,7 +213,7 @@ type NeedsYouAlertHost[T comparable] struct {
 	muted      func(T) bool
 	ownerActed func(it T, since time.Time) bool
 	hidden     func(now time.Time) map[string]bool
-	note       func(it T, at time.Time, text, detail string)
+	note       func(it T)
 	hub        bool
 	claim      func(notificationID string) bool
 	push       func(itemID string, n assistantwire.Notification) (outcome, hubSaid string)
@@ -245,8 +249,9 @@ func (h NeedsYouAlertHost[T]) Hides(hidden func(now time.Time) map[string]bool) 
 	return h
 }
 
-// Notes adds what writes one decision on an item's chain. With the lock held.
-func (h NeedsYouAlertHost[T]) Notes(note func(it T, at time.Time, text, detail string)) NeedsYouAlertHost[T] {
+// Notes adds what the inbox does when a decision was written into an item's marker: the item is listed with one
+// entry more, so what the inbox remembers of its listing no longer holds. With the lock held.
+func (h NeedsYouAlertHost[T]) Notes(note func(it T)) NeedsYouAlertHost[T] {
 	h.note = note
 	return h
 }
@@ -350,7 +355,7 @@ func needsYouAlertHandledSince[T comparable](h NeedsYouAlertHost[T], it T, v Nee
 }
 
 // decideNeedsYouAlert is the decision for the item as it is now: whether the owner is alerted, and the reason. born
-// is when this process started: an item that entered "Needs you" before it is old.
+// is when the alert's period began: an item that entered "Needs you" before it is old.
 func decideNeedsYouAlert[T comparable](h NeedsYouAlertHost[T], it T, v NeedsYouAlertItem, owner string, quiet map[string]bool, born, now time.Time) (alert bool, reason string) {
 	alert, reason = v.scope()
 	if !alert {
@@ -359,9 +364,6 @@ func decideNeedsYouAlert[T comparable](h NeedsYouAlertHost[T], it T, v NeedsYouA
 	entered := v.arrivedAt
 	if entered.IsZero() {
 		entered = v.updatedAt
-	}
-	if v.draftedAt.After(entered) {
-		entered = v.draftedAt
 	}
 	recent := false
 	if a := *v.mark; a != nil {
@@ -394,12 +396,13 @@ type needsYouAlertSend[T comparable] struct {
 	n    assistantwire.Notification
 }
 
-// RunNeedsYouAlerts is one pass: every due item gets its decision, its marker and its chain entry, and what changed
-// is saved. In record mode an item in scope is written down as one that would have been alerted; when the alert is
-// on, its push is asked for after the pass let go of the lock, and its chain entry says what the hub did. Passes
-// that overlap decide each item once: the marker is set under the lock. quiet is the owner's do-not-alert list,
-// born when this process started.
-func RunNeedsYouAlerts[T comparable](mode string, quiet map[string]bool, born time.Time, h NeedsYouAlertHost[T]) {
+// RunNeedsYouAlerts is one pass: every due item gets its decision and its marker, the decision joins the ones the
+// marker keeps, and what changed is saved. In record mode an item in scope is written down as one that would have
+// been alerted; when the alert is on, its push is asked for after the pass let go of the lock, and the decision
+// kept says what the hub did. Passes that overlap decide each item once: the marker is set under the lock. quiet is
+// the owner's do-not-alert list. since is when the alert's period began (NeedsYouAlertPeriod.Since): an item that
+// entered "Needs you" before it is old. It is asked once, without the lock, by a pass that has something to decide.
+func RunNeedsYouAlerts[T comparable](mode string, quiet map[string]bool, since func() time.Time, h NeedsYouAlertHost[T]) {
 	h.lock.Lock()
 	due := false
 	for _, it := range h.items() {
@@ -412,6 +415,7 @@ func RunNeedsYouAlerts[T comparable](mode string, quiet map[string]bool, born ti
 		return
 	}
 	owner := h.owner() // not under the lock
+	born := since()    // not under the lock: the first pass reads the period the assistant keeps
 	now := h.now().UTC()
 	var decided []T
 	var sends []needsYouAlertSend[T]
@@ -425,6 +429,9 @@ func RunNeedsYouAlerts[T comparable](mode string, quiet map[string]bool, born ti
 		alert, reason := decideNeedsYouAlert(h, it, v, owner, quiet, born, now)
 		prev := *v.mark
 		mark := &NeedsYouAlertMark{state: needsYouAlertMark{Of: v.of(), Reason: reason, Outcome: NeedsYouAlertSkipped, At: now}}
+		if prev != nil {
+			mark.state.Log, mark.state.LogSeq = prev.state.Log, prev.state.LogSeq
+		}
 		*v.mark = mark
 		switch {
 		case alert && mode == NeedsYouAlertModeOn:
@@ -440,7 +447,7 @@ func RunNeedsYouAlerts[T comparable](mode string, quiet map[string]bool, born ti
 			// A quiet decision keeps the last alert: the quiet time runs from it, not from each new message.
 			mark.state.AlertedAt, mark.state.Handled = prev.state.AlertedAt, needsYouAlertHandledSince(h, it, v, prev)
 		}
-		noteNeedsYouAlert(h, it, now, mark.state.Outcome, reason, "", "")
+		noteNeedsYouAlert(h, it, mark, mark.state.Of, now, mark.state.Outcome, reason, "", "")
 		decided = append(decided, it)
 	}
 	h.lock.Unlock()
@@ -451,16 +458,17 @@ func RunNeedsYouAlerts[T comparable](mode string, quiet map[string]bool, born ti
 		if duplicate { // the only outcome that changes why: sent, held and failed keep the decision's reason
 			send.mark.state.Reason = NeedsYouAlertDuplicate
 		}
+		cur := *send.slot // the item's marker now: this alert's own, or a newer message's that took its decisions over
 		if outcome != NeedsYouAlertSent {
 			// Nothing rang: the next message is not kept quiet by an alert that never reached the owner, whether
 			// this marker still stands or a newer one already took the claim's time over.
-			if cur := *send.slot; cur != nil && cur.state.AlertedAt.Equal(send.mark.state.AlertedAt) {
+			if cur != nil && cur.state.AlertedAt.Equal(send.mark.state.AlertedAt) {
 				cur.state.AlertedAt = time.Time{}
 			}
 			send.mark.state.AlertedAt = time.Time{}
 		}
-		if h.items()[send.id] == send.item {
-			noteNeedsYouAlert(h, send.item, h.now().UTC(), outcome, send.mark.state.Reason, hubSaid, send.n.ID)
+		if h.items()[send.id] == send.item && cur != nil {
+			noteNeedsYouAlert(h, send.item, cur, send.mark.state.Of, h.now().UTC(), outcome, send.mark.state.Reason, hubSaid, send.n.ID)
 			decided = append(decided, send.item)
 		}
 		h.lock.Unlock()
@@ -470,12 +478,13 @@ func RunNeedsYouAlerts[T comparable](mode string, quiet map[string]bool, born ti
 	}
 }
 
-// noteNeedsYouAlert records one decision on the chain, in the owner's language. The inbox's Note moves the entry
-// before it instead of adding one when the decision repeats it (another batch of a group that still does not mention
-// the owner).
-func noteNeedsYouAlert[T comparable](h NeedsYouAlertHost[T], it T, at time.Time, outcome, reason, hubSaid, notificationID string) {
+// noteNeedsYouAlert keeps one decision, made for the messages up to of, with the decisions before it in mark, the
+// item's marker now, worded in the owner's language, and tells the inbox that the item's listing changed. Each
+// decision is kept on its own: what it was made for, when, what became of it and why.
+func noteNeedsYouAlert[T comparable](h NeedsYouAlertHost[T], it T, mark *NeedsYouAlertMark, of string, at time.Time, outcome, reason, hubSaid, notificationID string) {
 	text, detail := NeedsYouAlertChainCopy(h.lang(), outcome, reason, hubSaid, notificationID)
-	h.note(it, at, text, detail)
+	mark.logDecision(needsYouAlertDecision{Of: of, At: at, Outcome: outcome, Reason: reason, NotificationID: notificationID, Text: text, Detail: detail})
+	h.note(it)
 }
 
 // askNeedsYouAlertPush asks for one alert's push and says what became of it: sent, held (with the hub's reason: push

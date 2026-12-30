@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/telemetry"
@@ -56,15 +57,15 @@ type inboxListed struct {
 }
 
 // leanListed is a listed copy as a list asked with chain=last lists it (#4742): a done item keeps its newest chain
-// entry and says how many it has. Nearly every listed item is a done one, kept for undo; their chains were about half
-// of a busy hub's list (1.7 of 3.5 MB), and an app draws one only when the item is opened, where it reads the item
-// itself. nil when the copy is listed the same either way.
+// entry (an alert decision is not one: ChainTail) and says how many it has. Nearly every listed item is a done one,
+// kept for undo; their chains were about half of a busy hub's list (1.7 of 3.5 MB), and an app draws one only when
+// the item is opened, where it reads the item itself. nil when the copy is listed the same either way.
 func leanListed(c *InboxItem) *InboxItem {
 	if c.DoneAt == nil || len(c.Chain) < 2 {
 		return nil
 	}
-	l := *c
-	l.Chain, l.ChainCount = c.Chain[len(c.Chain)-1:], len(c.Chain)
+	l, i := *c, inboxcontext.ChainTail(c.Chain, inboxChainStep)
+	l.Chain, l.ChainCount = c.Chain[i:i+1], len(c.Chain)
 	return &l
 }
 
