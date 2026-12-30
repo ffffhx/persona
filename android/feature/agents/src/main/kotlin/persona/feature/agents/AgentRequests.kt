@@ -156,7 +156,8 @@ internal fun RequestCard(
         quickActions = {
             if (supervisorHeld && !readOnly) {
                 SupervisorHeldNote(compact = true)
-            } else if (request.kind == "permission" && !effectiveReadOnly && !request.blocksQuickAllow(now)) {
+            } else if (request.kind == "permission" && !effectiveReadOnly && !request.blocksQuickAllow) {
+                // blocksQuickAllow reads the clock itself, so a send card that waited offers View below instead.
                 JButton(stringResource(R.string.agents_request_deny), { answer(AnswerAction.Deny) }, Modifier.weight(1f), kind = JButtonKind.Secondary, size = JButtonSize.Small, enabled = enabled)
                 JButton(stringResource(R.string.agents_request_allow), { answer(AnswerAction.Allow) }, Modifier.weight(1f), size = JButtonSize.Small, enabled = enabled)
             } else if (question != null && !effectiveReadOnly) {

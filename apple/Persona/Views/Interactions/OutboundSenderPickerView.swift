@@ -302,7 +302,7 @@ struct OutboundPermissionForm: View {
         .alert(String(localized: "Still send this?"),
                isPresented: Binding(get: { staleConfirm != nil }, set: { if !$0 { staleConfirm = nil } }),
                presenting: staleConfirm) { confirm in
-            Button(String(localized: "Send Anyway")) { allow(always: confirm.always, confirmedStale: true) }
+            Button(String(localized: "Send Anyway")) { approve(always: confirm.always, confirmedStale: true) }
             Button("Cancel", role: .cancel) {}
         } message: { confirm in
             Text(confirm.drafted.isEmpty
@@ -314,7 +314,7 @@ struct OutboundPermissionForm: View {
     /// Allow, or first its "still send?" step when the outward send card is past its `reconfirm_after`: asked at the
     /// tap, with the time it is then, never from when the card was drawn. A confirmed step covers this one send, so a
     /// later tap asks again.
-    private func allow(always: Bool, confirmedStale: Bool = false) {
+    private func approve(always: Bool, confirmedStale: Bool = false) {
         denyFieldFocused = false
         textEditorFocused = false
         if confirmedStale {
@@ -402,7 +402,7 @@ struct OutboundPermissionForm: View {
             .accessibilityIdentifier("permission.outbound.deny")
 
             Button {
-                allow(always: false)
+                approve(always: false)
             } label: {
                 Text(allowTitle).lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity)
             }
@@ -429,7 +429,7 @@ struct OutboundPermissionForm: View {
 
         if draft.offersAlways(for: interaction, baseOffersAlways: interaction.offersAlways) {
             Button {
-                allow(always: true)
+                approve(always: true)
             } label: {
                 Text(interaction.agentName == nil ? String(localized: "Always Allow in Session") : String(localized: "Always Approve"))
                     .lineLimit(1)

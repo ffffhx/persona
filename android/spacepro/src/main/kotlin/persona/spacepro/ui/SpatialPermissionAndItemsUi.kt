@@ -280,14 +280,24 @@ internal fun SpatialPermissionControls(
             }
         }
 
+        // Approve asks the time at the press, never from when the card was drawn; past the reconfirmation moment it
+        // opens the confirming step. Cancel returns to the card, and the confirming press sends with ack_stale.
+        val approve: () -> Unit = {
+            if (draftedAt != null && (sendStale || interaction.needsSendReconfirm(Instant.now()))) staleConfirmOpen = true
+            else onResolve(AnswerAction.Allow, draft)
+        }
+        val cancel: () -> Unit = { staleConfirmOpen = false }
+        val confirm: () -> Unit = {
+            staleConfirmOpen = false
+            onResolve(AnswerAction.Allow, draft.copy(ackStale = true))
+        }
         if (staleConfirmOpen && draftedAt != null) {
-            // The confirming step: Cancel returns to the card, the confirming press sends with ack_stale.
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Button(
-                    onClick = { staleConfirmOpen = false },
+                    onClick = cancel,
                     size = ButtonDefaults.Regular,
                     modifier = Modifier.spatialHitTarget().testTag("spacepro-permission-send-reconfirm-cancel"),
                 ) { Text(text = stringResource(R.string.spacepro_cancel), style = spatialBodyStyle(), maxLines = 1) }
@@ -296,10 +306,7 @@ internal fun SpatialPermissionControls(
                 Spacer(modifier = Modifier.weight(1f))
 
                 Button(
-                    onClick = {
-                        staleConfirmOpen = false
-                        onResolve(AnswerAction.Allow, draft.copy(ackStale = true))
-                    },
+                    onClick = confirm,
                     enabled = canAllow,
                     size = ButtonDefaults.Regular,
                     modifier = Modifier.spatialHitTarget().testTag("spacepro-permission-send-reconfirm-confirm"),
@@ -330,10 +337,7 @@ internal fun SpatialPermissionControls(
                 Spacer(modifier = Modifier.weight(1f))
 
                 Button(
-                    onClick = {
-                        if (draftedAt != null && (sendStale || interaction.needsSendReconfirm(Instant.now()))) staleConfirmOpen = true
-                        else onResolve(AnswerAction.Allow, draft)
-                    },
+                    onClick = approve,
                     enabled = canAllow,
                     size = ButtonDefaults.Regular,
                     modifier = Modifier.spatialHitTarget().testTag("spacepro-permission-allow"),
