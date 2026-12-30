@@ -17,7 +17,7 @@ func (n *Node) larkScopeGrant(ctx context.Context, cfg proto.AssistantLark, sess
 	if !local || mode == proto.ModePlan || !n.isAssistantSession(session) || n.peer == nil {
 		return "This conversation may not ask for more Lark permission scopes. Nothing was run. Tell the user which scopes are missing."
 	}
-	if larkDecision(cfg, larkCall{Gate: -1, CLI: true, Method: "CLI", Path: "/auth/login"}) == "deny" {
+	if larkgate.LarkDecision(cfg, larkgate.LarkCall{Gate: -1, CLI: true, Method: "CLI", Path: "/auth/login"}) == "deny" {
 		return "Adding Lark permission scopes is not allowed by the user's configuration. Nothing was run."
 	}
 	var reply proto.LarkScopeGrantReply

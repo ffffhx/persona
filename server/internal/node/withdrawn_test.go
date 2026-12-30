@@ -370,7 +370,6 @@ func TestWithdrawnAfterStop(t *testing.T) {
 // A Monitor event begins a turn beside the message Claude took back, before any check saw the words in the box. The
 // message is no longer the end of the transcript, but its words still block every send until one of them clears them.
 func TestSendAfterWithdrawnAndBackgroundEvent(t *testing.T) {
-	withSubmitGrace(t, 0)
 	const event = "<task-notification>\n<task-id>b0</task-id>\n<summary>Monitor event: \"checks\"</summary>\n<event>pass</event>\n</task-notification>"
 	at := time.Now().Add(-time.Minute)
 	line := func(kind, uuid, parent, rest string, after time.Duration) string {
@@ -398,6 +397,7 @@ func TestSendAfterWithdrawnAndBackgroundEvent(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			sim := newWithdrawSim(tc.box)
 			n, path := withdrawNode(t, sim, withdrawLines(at))
+			n.claudeTiming.Grace = 0
 			n.echoes.expect(echoRecord{SessionID: withdrawID, ClientMsgID: "cid", Text: "按这个做", SentAt: at, Line: "u2", In: echoInTranscript})
 			if tc.seen && !n.lookOnce(withdrawID, "w1:p1") {
 				t.Fatal("no verdict before the event")
