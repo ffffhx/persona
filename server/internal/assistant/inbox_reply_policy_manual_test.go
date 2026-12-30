@@ -766,33 +766,79 @@ func TestInboxReplyPolicyManualInstructedDraftThenHandlingPass(t *testing.T) {
 			if got, err := h.Service.draftReply(context.Background(), it.ID, "Synthetic instruction: keep it short"); err != nil || got != reply {
 				t.Fatalf("instructed on-demand draft = (%q, %v), want the generated draft", got, err)
 			}
-			h.Service.inbox.mu.Lock()
-			bound := cloneReplyPolicySnapshot(it.ReplyPolicy)
-			h.Service.inbox.mu.Unlock()
+			// What the manual draft leaves, before any pass. It records the draft on the item's agent record
+			// (state drafted, no conversation): that record is the owner's draft, not queued automatic work.
+			manual := tc.starts == 0
+			var bound *InboxReplyPolicySnapshot
+			func() {
+				h.Service.inbox.mu.Lock()
+				defer h.Service.inbox.mu.Unlock()
+				bound = cloneReplyPolicySnapshot(it.ReplyPolicy)
+				a := it.Agent
+				if a == nil || a.State != AgentDrafted || a.Draft != reply || a.DraftedAt == nil ||
+					a.SessionID != "" || a.MachineID != "" || a.StartedAt != nil || a.Of != "" || a.Wake || len(a.Pending) != 0 {
+					t.Fatalf("after the manual draft the agent record = %+v, want the draft recorded without a conversation", a)
+				}
+				if it.Handling == nil || it.Handling.State != HandlingDone || it.Handling.SessionID != "" {
+					t.Fatalf("after the manual draft the handling = %+v, want done without a conversation", it.Handling)
+				}
+				if g := currentSuggestion(it); g == nil || g.Kind != SuggestReply || g.Handback || g.Text != reply {
+					t.Fatalf("after the manual draft the suggestion = %+v, want the generated reply", g)
+				}
+				replyPolicyManualTestKeptDraft(t, it, reply, bound)
+			}()
 			if got := given(); len(got) != tc.afterDraft {
 				t.Fatalf("the draft was classified %d times, want %d", len(got), tc.afterDraft)
 			}
-			if bound == nil || bound.Category != "other_reply" || bound.IncomingCategory != "" {
-				t.Fatalf("the instructed draft's classification = %+v, want other_reply without an incoming category", bound)
+			// The instruction makes the draft's first classification one of the message with the instruction, so the
+			// snapshot names no incoming category. A question is still marked manual-only by that classification.
+			if bound == nil || bound.Category != "other_reply" || bound.IncomingCategory != "" || bound.ManualOnly != manual {
+				t.Fatalf("the instructed draft's classification = %+v, want other_reply without an incoming category, manual-only %t", bound, manual)
 			}
 
-			h.Service.handPass(context.Background())
-			h.Service.handPass(context.Background()) // a second pass must not classify the same content again
-			h.Service.inbox.mu.Lock()
-			defer h.Service.inbox.mu.Unlock()
-			if h.f.made != tc.starts {
-				t.Fatalf("the passes started %d conversations, want %d", h.f.made, tc.starts)
+			// A manual-only mark already says what the queue gate needs: no further classification. Without it the
+			// message is classified alone once, by the first pass that sees it, and never again.
+			extra := 1
+			if manual {
+				extra = 0
 			}
-			if tc.starts == 0 && it.Agent != nil {
-				t.Fatalf("the question was queued: %+v", it.Agent)
+			afterPass := func(pass int) {
+				t.Helper()
+				h.Service.handPass(context.Background())
+				h.Service.inbox.mu.Lock()
+				defer h.Service.inbox.mu.Unlock()
+				if got := len(given()) - tc.afterDraft; got != extra {
+					t.Fatalf("pass %d: the message was classified %d more times in all, want %d", pass, got, extra)
+				}
+				if it.ReplyPolicy == nil || it.ReplyPolicy.IncomingCategory != tc.incoming || it.ReplyPolicy.ManualOnly != manual {
+					t.Fatalf("pass %d: the classification = %+v, want incoming %q, manual-only %t", pass, it.ReplyPolicy, tc.incoming, manual)
+				}
+				replyPolicyManualTestKeptDraft(t, it, reply, bound)
+				if !manual {
+					// The control: an ordinary message is not held back by the earlier manual draft.
+					if h.f.made > tc.starts || pass == 2 && h.f.made != tc.starts {
+						t.Fatalf("pass %d: %d conversations started, want %d by the second pass", pass, h.f.made, tc.starts)
+					}
+					return
+				}
+				if h.f.made != 0 {
+					t.Fatalf("pass %d: %d conversations were started for the question", pass, h.f.made)
+				}
+				// Not queued, no automatic conversation, no start time: the agent record is still only the manual draft.
+				a := it.Agent
+				if a == nil || a.State != AgentDrafted || a.Draft != reply {
+					t.Fatalf("pass %d: the agent record = %+v, want the manual draft still recorded", pass, a)
+				}
+				if a.State == AgentQueued || a.State == AgentRunning || a.SessionID != "" || a.MachineID != "" || a.StartedAt != nil ||
+					a.Of != "" || a.ProcessingTurn != "" || a.Wake || a.WakeSlot || len(a.Pending) != 0 || a.Attempts != 0 {
+					t.Fatalf("pass %d: the question was queued or given a conversation: %+v", pass, a)
+				}
+				if it.Handling == nil || it.Handling.State != HandlingDone || it.Handling.SessionID != "" || it.handlingActive() {
+					t.Fatalf("pass %d: the handling = %+v, want still done without a conversation", pass, it.Handling)
+				}
 			}
-			if got, want := len(given())-tc.afterDraft, tc.starts; got != want {
-				t.Fatalf("the passes classified the message %d more times, want %d", got, want)
-			}
-			if it.ReplyPolicy.IncomingCategory != tc.incoming || it.ReplyPolicy.ManualOnly != (tc.starts == 0) {
-				t.Fatalf("after the passes the classification = %+v, want incoming %q, manual-only %t", it.ReplyPolicy, tc.incoming, tc.starts == 0)
-			}
-			replyPolicyManualTestKeptDraft(t, it, reply, bound)
+			afterPass(1)
+			afterPass(2) // a second pass neither classifies the same content again nor starts anything more
 		})
 	}
 }
