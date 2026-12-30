@@ -288,16 +288,22 @@ class PermissionSenderAndReceiptTest {
     @Test
     fun trayApprovalRefusesAStaleSendCardButAllowsAFreshOne() {
         val liveSession = Session(machineId = "m1", sessionId = "s1", status = "blocked")
-        val fresh = trayApproval(sendCard, liveSession, java.time.Instant.parse("2026-12-30T09:10:00Z"))
+        // Under U1-V2, outward_write cards never allow 1-tap tray approval even while fresh.
+        assertNull(trayApproval(sendCard, liveSession, java.time.Instant.parse("2026-12-30T09:10:00Z")))
+        assertNull(trayApproval(sendCard, liveSession, java.time.Instant.parse("2026-12-30T09:30:00Z")))
+
+        // Independently verify reconfirm_after alone gates trayApproval when a card transitions from fresh to stale.
+        val reconfirmOnly = sendCard.copy(outwardWrite = null)
+        val fresh = trayApproval(reconfirmOnly, liveSession, java.time.Instant.parse("2026-12-30T09:10:00Z"))
         assertEquals(true, fresh?.allow)
         assertNull(fresh?.ackStale)
         assertNull(
             "A send card past its reconfirmation moment must never be 1-tap approved from the tray",
-            trayApproval(sendCard, liveSession, java.time.Instant.parse("2026-12-30T09:30:00Z")),
+            trayApproval(reconfirmOnly, liveSession, java.time.Instant.parse("2026-12-30T09:30:00Z")),
         )
-        assertNull(trayApproval(sendCard, liveSession, java.time.Instant.parse("2026-12-30T15:00:00Z")))
+        assertNull(trayApproval(reconfirmOnly, liveSession, java.time.Instant.parse("2026-12-30T15:00:00Z")))
         // The current time decides by default: this card's moment is long past.
-        assertNull(trayApproval(sendCard.copy(createdAt = "2020-01-01T00:00:00Z", reconfirmAfter = "2020-01-01T00:30:00Z"), liveSession))
+        assertNull(trayApproval(reconfirmOnly.copy(createdAt = "2020-01-01T00:00:00Z", reconfirmAfter = "2020-01-01T00:30:00Z"), liveSession))
     }
 
     @Config(qualifiers = "zh")

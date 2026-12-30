@@ -383,6 +383,7 @@ class VoiceLintBannerUiTest {
         kind = "permission",
         toolName = "lark_send",
         summary = "Send update to team",
+        editableText = "Update for the team",
         outwardWrite = true,
         createdAt = createdAt,
         reconfirmAfter = reconfirmAfter,

@@ -280,6 +280,7 @@ class AgentsSenderPermissionGuardTest {
             sessionId = "s1",
             kind = "permission",
             toolName = "send_message",
+            editableText = "Draft body",
             outwardWrite = true,
             createdAt = "2020-01-01T00:00:00Z",
             reconfirmAfter = "2020-01-01T00:30:00Z",

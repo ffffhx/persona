@@ -320,6 +320,7 @@ class VoiceGateAnswerTest {
         sessionId = "s1",
         kind = "permission",
         toolName = "message_send",
+        editableText = "Draft body",
         createdAt = "2026-12-30T09:00:00Z",
         reconfirmAfter = reconfirmAfter,
         outwardWrite = true,
@@ -353,14 +354,20 @@ class VoiceGateAnswerTest {
 
     @Test
     fun staleSendCardBlocksQuickAllowWhileAFreshOneDoesNot() {
-        val card = sendCard()
+        // Under U1-V2, outward cards always block quick Allow even while fresh.
+        val outward = sendCard()
+        assertTrue(outward.blocksQuickAllow(freshNow))
+        assertTrue(outward.blocksQuickAllow(staleNow))
+
+        // Isolate reconfirm_after gating without U1-V2 outward flags: fresh allows quick Allow, stale blocks it.
+        val card = sendCard().copy(outwardWrite = null, editableText = null)
         assertFalse(card.blocksQuickAllow(freshNow))
         assertTrue(card.blocksQuickAllow(staleNow))
         assertTrue(card.blocksQuickAllow(hoursLater))
-        assertFalse(sendCard(reconfirmAfter = null).blocksQuickAllow(hoursLater))
+        assertFalse(card.copy(reconfirmAfter = null).blocksQuickAllow(hoursLater))
         // The property reads the current time: a card whose moment is long past is never quick-allowable.
-        assertTrue(sendCard(reconfirmAfter = "2020-01-01T00:30:00Z").blocksQuickAllow)
-        assertFalse(sendCard(reconfirmAfter = "2999-01-01T00:30:00Z").blocksQuickAllow)
+        assertTrue(card.copy(reconfirmAfter = "2020-01-01T00:30:00Z").blocksQuickAllow)
+        assertFalse(card.copy(reconfirmAfter = "2999-01-01T00:30:00Z").blocksQuickAllow)
     }
 
     @Test

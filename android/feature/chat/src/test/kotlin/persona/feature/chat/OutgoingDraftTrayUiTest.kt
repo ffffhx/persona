@@ -14,7 +14,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -229,9 +232,13 @@ class OutgoingDraftTrayUiTest {
         rule.waitForIdle()
         assertEquals(listOf("out-5" to "Outgoing message body #5"), api.dismissals)
 
-        // Scroll back to draft 4 and verify Send dispatches via sendOutgoingDraft (never inboxReply).
+        // Scroll back to draft 4 and verify Send opens full-body confirmation (U1-V2/V5) then dispatches via sendOutgoingDraft (never inboxReply).
         rule.onNodeWithTag("assistant-tray-list").performScrollToNode(hasTestTag("assistant-draft-out-4"))
         rule.onNodeWithTag("assistant-draft-send-out-4").performClick()
+        rule.waitForIdle()
+        assertEquals(emptyList<Pair<String, String>>(), api.outgoingSends)
+        rule.onNodeWithTag("send-as-you-dialog").assertExists()
+        rule.onNode(hasText("发送") and hasAnyAncestor(isDialog())).performClick()
         rule.waitForIdle()
         assertEquals(listOf("out-4" to "Outgoing message body #4"), api.outgoingSends)
     }
