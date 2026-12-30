@@ -89,6 +89,7 @@
 | [main-background-to-notifications](#main-background-to-notifications) | `P1` | `feature` | `shipped` | `shipped` | `gap` | `gap` | `gap` |
 | [plan-owner-confirm-unverified](#plan-owner-confirm-unverified) | `P1` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `shipped` |
 | [queued-model-change](#queued-model-change) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `gap` |
+| [send-card-second-confirmation](#send-card-second-confirmation) | `P1` | `feature` | `experiment` | `experiment` | `experiment` | `experiment` | `gap` |
 
 ## Item profiles
 
@@ -1530,3 +1531,24 @@
 6. **Evidence**:
    - Issues: [#38181](https://github.com/nwverse/persona/issues/38181), [#38215](https://github.com/nwverse/persona/issues/38215), [#38280](https://github.com/nwverse/persona/issues/38280), [#38346](https://github.com/nwverse/persona/issues/38346), [#38360](https://github.com/nwverse/persona/issues/38360), [#38384](https://github.com/nwverse/persona/issues/38384)
    - Paths: `integrations/antigravity/src/pending-model.ts`, `server/internal/node/runtimes_events.go`, `web/src/lib/session-panel.ts`, `web/src/lib/session-models.ts`, `apple/Persona/Views/Chat/SessionModes.swift`, `apple/Persona/App/AppModel+QueuedModel.swift`
+
+### send-card-second-confirmation
+
+**Title:** Second confirmation for a send card that waited 30 minutes · **Priority:** `P1` · **Kind:** `feature`
+
+1. **Client changes** (`feature`):
+   - Show when an outward send card (reconfirm_after) was drafted.
+   - Once reconfirm_after has passed, ask before sending and send ack_stale with the confirmed Allow.
+   - Keep one-touch surfaces (notification actions, quick rows, the watch) from allowing a card that waited.
+2. **Impact**: A message drafted hours ago is no longer sent by a single stray touch; the owner sees its age and confirms.
+3. **Rollout**: Additive fields. A client that does not know them is refused once with a message and confirms by allowing again within two minutes.
+4. **Client status**:
+   - **Server** (`experiment`): The manager stamps reconfirm_after, refuses an unconfirmed late Allow (409 send_reconfirm_required) and accepts a second Allow as confirmation; a reminder push for a card that waited has no Allow button.
+   - **Web** (`experiment`): Drafted line, notice and two-step Allow in the permission card; notifications and quick answers do not allow a card that waited.
+   - **iOS** (`experiment`): Drafted line and confirmation alert in the send form; list, notification, Live Activity, Siri, watch and Mac one-touch paths open the card instead. Not yet built or run on a device.
+   - **Android** (`experiment`): Drafted line and confirm step in chat, Agents and spatial cards; notification, ongoing, tray and compact rows open the card instead. Not yet built or run on a device.
+   - **Harmony** (`gap`): Sends a bare Allow; the manager refuses the first one on a card that waited and takes a second as confirmation. No drafted line.
+5. **Exit bar**: Build and run each client, check the card in light and dark, and add the drafted line and confirmation to HarmonyOS.
+6. **Evidence**:
+   - Issues: [#22](https://github.com/nwverse/persona/issues/22)
+   - Paths: `server/internal/assistant/cardpolicy/send_reconfirm.go`, `server/internal/assistant/approvaldurable/send_reconfirm.go`, `web/src/lib/send-reconfirm.ts`, `apple/Shared/OutboundSenders.swift`, `android/core/domain/src/main/kotlin/persona/core/domain/answer/RequestPresentation.kt`, `docs/assistant/approval-clarification.md`
