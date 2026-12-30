@@ -662,6 +662,10 @@ type InboxReplyPolicySnapshot struct {
 	Reason         string    `json:"reason,omitempty"`
 	Error          string    `json:"error,omitempty"`
 	At             time.Time `json:"at,omitempty"`
+	// ManualOnly: this content was classified into a reply_policy.manual_categories category, by its incoming
+	// classification or by a later one made with a proposed reply. It stays through later classifications of the same
+	// content under the same revision (keepManual), so a draft's own category cannot reopen automatic handling.
+	ManualOnly bool `json:"manual_only,omitempty"`
 }
 
 func cloneReplyPolicySnapshot(s *InboxReplyPolicySnapshot) *InboxReplyPolicySnapshot {
@@ -752,7 +756,29 @@ func (p replyPolicySpec) manualOnly(snap *InboxReplyPolicySnapshot) bool {
 	if !p.enabled || snap == nil || len(p.manual) == 0 {
 		return false
 	}
-	return p.manual[strings.ToLower(strings.TrimSpace(snap.Category))]
+	return snap.ManualOnly || p.manual[strings.ToLower(strings.TrimSpace(snap.Category))]
+}
+
+// manualOnlyFor reports whether snap is a classification of contentVersion under this revision, without an error,
+// that is manual-only: the item's incoming classification as it stands, not a stale or failed one.
+func (p replyPolicySpec) manualOnlyFor(snap *InboxReplyPolicySnapshot, contentVersion string) bool {
+	return snap != nil && snap.Error == "" && contentVersion != "" && snap.ContentVersion == contentVersion &&
+		snap.PolicyRevision == p.revision && p.manualOnly(snap)
+}
+
+// keepManual marks next, the snapshot about to become an item's, manual-only when its own category is or when an
+// earlier classification of the same content under the same revision (the item's snapshot, an on-demand draft's
+// first classification) was. An accepted draft's classification judges the incoming message together with the reply
+// text and replaces the item's snapshot; without the mark, a draft that lands in another draftable category would
+// let the queue gate start the twin on a message kept for the owner.
+func (p replyPolicySpec) keepManual(next *InboxReplyPolicySnapshot, earlier ...*InboxReplyPolicySnapshot) {
+	if next == nil || len(p.manual) == 0 {
+		return
+	}
+	next.ManualOnly = p.manualOnly(next)
+	for _, prev := range earlier {
+		next.ManualOnly = next.ManualOnly || p.manualOnlyFor(prev, next.ContentVersion)
+	}
 }
 
 func (p replyPolicySpec) appliesToItem(it *InboxItem) bool {
@@ -1017,6 +1043,7 @@ func (s *Service) gateReplyPolicyQueue(ctx context.Context, policy replyPolicySp
 		it := b.items[entry.data.id]
 		if it != nil && !it.VisibilityExcluded && it.open() && replyPolicyContentVersion(it) == entry.data.contentVersion {
 			w := beginWrite(it)
+			policy.keepManual(snap, it.ReplyPolicy)
 			it.ReplyPolicy = snap
 			b.settle(w)
 			writes = append(writes, w)
@@ -1079,6 +1106,19 @@ func replyPolicyAllowsQueueLocked(it *InboxItem, policy replyPolicySpec) bool {
 	// A manual-only category is an owner draft the twin does not start by itself: the on-demand draft and a handed
 	// conversation's suggestion go through Gate 2 and never ask this.
 	return !policy.manualOnly(it.ReplyPolicy)
+}
+
+// replyPolicyAllowsDeliveryLocked is Gate 1 for notes going into an item's existing processing conversation: as
+// replyPolicyAllowsQueueLocked, except that a manual-only item still gets the rewrite its owner instructed. The
+// suggestion gate lets that conversation answer an instruction, so the instruction has to reach it.
+func replyPolicyAllowsDeliveryLocked(it *InboxItem, policy replyPolicySpec) bool {
+	if replyPolicyAllowsQueueLocked(it, policy) {
+		return true
+	}
+	if policy.allowsOwnerDraft(it.ReplyPolicy, replyPolicyContentVersion(it)) != nil {
+		return false
+	}
+	return it.ReplyInstruction != nil || chainReplyInstruction(it.Chain) != nil
 }
 
 // ---- Gate 2: Suggestion gate (when accepting an owner reply suggestion) ----

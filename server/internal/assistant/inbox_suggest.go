@@ -458,11 +458,22 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 			b.mu.Unlock()
 			return "", nil, nil, false, false, nil, replyPolicySuggestionErr(snap, errReplyPolicyStaleSnapshot)
 		}
-		if from == nil && instruction == nil && livePolicy.manualOnly(snap) {
-			// The item's own processing conversation was started on earlier content; what it now answers is a category
-			// the owner kept for manual drafts. A conversation the item was handed to, and one the owner instructed, may.
-			b.mu.Unlock()
-			return "", nil, nil, false, false, nil, errSuggestion{fmt.Sprintf("reply policy keeps category %q for the owner's manual draft; the automatic twin may not suggest a reply", snap.Category)}
+		if from == nil && instruction == nil {
+			// The item's own processing conversation writes without the owner asking. It may not when the incoming
+			// message is classified manual-only as it stands, whatever category the proposed reply lands in, nor when
+			// the reply itself lands in a manual-only category. A conversation the item was handed to, and a rewrite
+			// the owner instructed, may.
+			manualCategory := ""
+			switch {
+			case livePolicy.manualOnlyFor(it.ReplyPolicy, itemData.contentVersion):
+				manualCategory = it.ReplyPolicy.Category
+			case livePolicy.manualOnly(snap):
+				manualCategory = snap.Category
+			}
+			if manualCategory != "" {
+				b.mu.Unlock()
+				return "", nil, nil, false, false, nil, errSuggestion{fmt.Sprintf("reply policy keeps category %q for the owner's manual draft; the automatic twin may not suggest a reply", manualCategory)}
+			}
 		}
 		policySnap = snap
 	}
@@ -680,6 +691,7 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 			(it.Agent.turnDraftSeqFor == "" || it.Agent.turnDraftSeqFor == it.Agent.ProcessingTurn) {
 			gDraftSeq, gDraftSeqKnown = it.Agent.turnDraftSeq, true
 		}
+		policy.keepManual(policySnap, it.ReplyPolicy)
 		g := &InboxSuggestion{Version: it.SuggestSeq + 1, Kind: in.Kind, Text: in.Text, Note: clip(strings.TrimSpace(in.Note), 600),
 			Handback: in.Handback, Due: in.Due, Mentions: slices.Clone(in.Mentions), Changes: in.Changes, Links: resolvedLinks, At: now, Cwd: strings.TrimSpace(in.Cwd), Conversation: from,
 			ReplyPolicy: cloneReplyPolicySnapshot(policySnap), ReplyInstruction: instructionID, DraftSeq: gDraftSeq, DraftSeqKnown: gDraftSeqKnown}

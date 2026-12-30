@@ -635,7 +635,7 @@ func (s *Service) deliverNotes(ctx context.Context, it *InboxItem) {
 		return
 	}
 	if it.open() && (replyPolicyItemApplies(replyPolicy, it) && (replyPolicyQueueBlocked(it, replyPolicy) || replyPolicyQueuePending(it, replyPolicy)) ||
-		!replyPolicyAllowsQueueLocked(it, policy)) {
+		!replyPolicyAllowsDeliveryLocked(it, policy)) {
 		b.mu.Unlock()
 		return
 	}

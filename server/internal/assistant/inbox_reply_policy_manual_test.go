@@ -3,12 +3,20 @@
 package assistant
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/prompts"
 )
 
 // replyPolicyManualTestConfig is the test policy with ordinary_coordination kept for the owner's manual draft.
@@ -21,10 +29,75 @@ func replyPolicyManualTestConfig() *assistantwire.InboxReplyPolicyConfig {
 // replyPolicyManualTestClassify gives it a current snapshot under cfg. replyPolicyTestClassify derives the revision
 // from the test policy without manual categories, which this policy's revision differs from.
 func replyPolicyManualTestClassify(it *InboxItem, cfg *assistantwire.InboxReplyPolicyConfig, category, route string) {
+	policy := compileReplyPolicy(cfg)
 	it.ReplyPolicy = &InboxReplyPolicySnapshot{
 		Category: category, Route: route,
-		ContentVersion: replyPolicyContentVersion(it), PolicyRevision: compileReplyPolicy(cfg).revision,
+		ContentVersion: replyPolicyContentVersion(it), PolicyRevision: policy.revision,
 	}
+	policy.keepManual(it.ReplyPolicy) // as the queue gate's classification stores it
+}
+
+// The feature-status fixtures: a question the classifier files as feature_status_question, and two markers a
+// proposed reply can carry so that the second classification (the incoming message together with the reply) lands in
+// a chosen category whatever the incoming message was.
+const (
+	manualTestQuestion      = "这个功能现在是什么样？是不是都按开处理"
+	manualTestOrdinary      = "Thursday works for the sync, see you then"
+	manualTestOrdinaryDraft = "[reply-reads-as-ordinary]"
+	manualTestStatusDraft   = "[reply-reads-as-feature-status]"
+)
+
+// replyPolicyFeatureStatusConfig is the policy as it would be switched on for the Feishu plugin: two draftable
+// categories, the feature-status one kept for the owner's manual draft, limited to source.
+func replyPolicyFeatureStatusConfig(source string) *assistantwire.InboxReplyPolicyConfig {
+	return &assistantwire.InboxReplyPolicyConfig{
+		Enabled: true, Revision: "feature-status-manual", Sources: []string{source},
+		Categories:       map[string]string{"feature_status_question": "owner_draft", "other_reply": "owner_draft"},
+		ManualCategories: []string{"feature_status_question"},
+		Rules:            "A colleague asking how a feature currently behaves is feature_status_question. Everything else is other_reply.",
+	}
+}
+
+// replyPolicyFeatureStatusClassifier answers like the configured classifier would, and returns the categories it gave
+// in order: a reply marker decides first, then the incoming question.
+func replyPolicyFeatureStatusClassifier(t *testing.T) (*ai.Client, func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var given []string
+	model, _ := replyPolicyClassifierModel(t, func(_ int, _, user string, _ *http.Request) (int, string) {
+		category := "other_reply"
+		switch {
+		case strings.Contains(user, manualTestOrdinaryDraft):
+		case strings.Contains(user, manualTestStatusDraft), strings.Contains(user, manualTestQuestion):
+			category = "feature_status_question"
+		}
+		mu.Lock()
+		given = append(given, category)
+		mu.Unlock()
+		return http.StatusOK, `{"category":"` + category + `","reason":"synthetic"}`
+	})
+	return model, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), given...)
+	}
+}
+
+// replyPolicyLarkxItem is a sorted "Needs you" item as the Feishu plugin (connector id larkx, kinds dm, mention and
+// group) hands it over: no Lark block, the sender's and the chat's ids in its tags.
+func replyPolicyLarkxItem(id, kind, text string) *InboxItem {
+	return alertChatItem(id, "larkx", kind, func(it *InboxItem) {
+		it.Preview, it.Summary, it.Context = text, "Example request", "Example Sender: "+text
+		it.StartedAt = it.UpdatedAt.Add(-time.Minute)
+		it.Connector.CanReply = true
+	})
+}
+
+// replyPolicyManualRefusal reports whether err is the refusal the item's own processing conversation gets for a
+// manual-only category.
+func replyPolicyManualRefusal(err error) bool {
+	var refusal errSuggestion
+	return errors.As(err, &refusal) && strings.Contains(refusal.msg, "manual draft")
 }
 
 func TestInboxReplyPolicyManualCategoriesCompile(t *testing.T) {
@@ -153,5 +226,322 @@ func TestInboxReplyPolicyManualCategoryKeepsOnDemandDraft(t *testing.T) {
 	}
 	if replyPolicyAllowsQueueLocked(it, compileReplyPolicy(cfg)) {
 		t.Fatal("the on-demand draft's classification let the item into the automatic queue")
+	}
+}
+
+func TestInboxReplyPolicyKeepManualAcrossClassificationsOfTheSameContent(t *testing.T) {
+	cfg := replyPolicyFeatureStatusConfig("lark")
+	policy := compileReplyPolicy(cfg)
+	it := replyPolicyTestItem("lark:keep-manual:1", "1", manualTestQuestion)
+	replyPolicyManualTestClassify(it, cfg, "feature_status_question", "owner_draft")
+	if !it.ReplyPolicy.ManualOnly {
+		t.Fatal("the incoming classification was not marked manual-only")
+	}
+	next := func(contentVersion string) *InboxReplyPolicySnapshot {
+		return &InboxReplyPolicySnapshot{Category: "other_reply", Route: "owner_draft", ContentVersion: contentVersion, PolicyRevision: policy.revision}
+	}
+
+	same := next(it.ReplyPolicy.ContentVersion)
+	policy.keepManual(same, it.ReplyPolicy)
+	it.ReplyPolicy = same
+	if !same.ManualOnly || replyPolicyAllowsQueueLocked(it, policy) {
+		t.Fatalf("a draft's other category reopened automatic handling for the same content: %+v", same)
+	}
+	if err := policy.allowsOwnerDraft(same, same.ContentVersion); err != nil {
+		t.Fatalf("the kept mark changed the route decision: %v", err)
+	}
+
+	newer := next("another-content-version")
+	policy.keepManual(newer, same)
+	if newer.ManualOnly {
+		t.Fatal("the mark outlived the content it was made for")
+	}
+	failed := &InboxReplyPolicySnapshot{Category: "feature_status_question", ContentVersion: same.ContentVersion, PolicyRevision: policy.revision, Error: "synthetic classifier failure"}
+	afterFailure := next(same.ContentVersion)
+	policy.keepManual(afterFailure, failed)
+	if afterFailure.ManualOnly {
+		t.Fatal("a failed classification passed on a manual-only mark")
+	}
+	plain := compileReplyPolicy(replyPolicyTestConfig())
+	unlisted := &InboxReplyPolicySnapshot{Category: "ordinary_coordination", Route: "owner_draft"}
+	plain.keepManual(unlisted, &InboxReplyPolicySnapshot{ManualOnly: true})
+	if unlisted.ManualOnly {
+		t.Fatal("a policy without manual categories marked a snapshot")
+	}
+}
+
+// The counter-example: the incoming message's classification, as it stands, is manual-only; the item already has a
+// processing conversation and the owner gave no instruction; the second classification, made with the proposed
+// reply, returns another draftable category. And its mirror: an ordinary incoming message, a reply filed manual-only.
+func TestInboxReplyPolicyManualRefusesTwinWhenTheTwoClassificationsDiffer(t *testing.T) {
+	for _, tc := range []struct {
+		name, incomingText, incomingCategory, reply string
+	}{
+		{"incoming manual, reply ordinary", manualTestQuestion, "feature_status_question", manualTestOrdinaryDraft + " yes, all of them are on"},
+		{"incoming ordinary, reply manual", manualTestOrdinary, "other_reply", manualTestStatusDraft + " the feature is on for everyone"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := replyPolicyFeatureStatusConfig("lark")
+			model, given := replyPolicyFeatureStatusClassifier(t)
+			h, _ := newReplyPolicyHub(t, *cfg, model)
+			it := replyPolicyTestItem("lark:manual-differs:1", "1", tc.incomingText)
+			seedHandledReplyPolicyItem(t, h, it)
+			h.Service.inbox.mu.Lock()
+			replyPolicyManualTestClassify(it, cfg, tc.incomingCategory, "owner_draft")
+			h.Service.inbox.mu.Unlock()
+
+			_, err := suggestReplyWithTurn(t, h, "turn-1", tc.reply)
+			if !replyPolicyManualRefusal(err) {
+				t.Fatalf("the processing conversation's suggestion error = %v, want the manual-category refusal", err)
+			}
+			got := given()
+			if len(got) != 1 || got[0] == tc.incomingCategory {
+				t.Fatalf("classifier answers %v: the second classification did not differ from the incoming %q", got, tc.incomingCategory)
+			}
+			h.Service.inbox.mu.Lock()
+			defer h.Service.inbox.mu.Unlock()
+			if it.Suggestion != nil {
+				t.Fatalf("the refused suggestion was published: %+v", it.Suggestion)
+			}
+			if it.ReplyPolicy == nil || it.ReplyPolicy.Category != tc.incomingCategory {
+				t.Fatalf("the refusal replaced the incoming classification: %+v", it.ReplyPolicy)
+			}
+		})
+	}
+}
+
+// What must stay as it was for a manual-only incoming message whose reply lands in another draftable category: a
+// conversation the item was handed to, a rewrite the owner instructed, and the owner's on-demand draft. Each leaves
+// the item manual-only, so the accepted draft does not let the queue gate start the twin afterwards.
+func TestInboxReplyPolicyManualKeepsHandedInstructedAndOnDemandDrafts(t *testing.T) {
+	const reply = manualTestOrdinaryDraft + " yes, all of them are on"
+	stillManual := func(t *testing.T, h *inboxHub, it *InboxItem, cfg *assistantwire.InboxReplyPolicyConfig) {
+		t.Helper()
+		h.Service.inbox.mu.Lock()
+		defer h.Service.inbox.mu.Unlock()
+		if it.Suggestion == nil || it.Suggestion.Text != reply {
+			t.Fatalf("the draft was not published: %+v", it.Suggestion)
+		}
+		if it.ReplyPolicy == nil || it.ReplyPolicy.Category != "other_reply" || !it.ReplyPolicy.ManualOnly {
+			t.Fatalf("the accepted draft's classification lost the manual-only mark: %+v", it.ReplyPolicy)
+		}
+		if replyPolicyAllowsQueueLocked(it, compileReplyPolicy(cfg)) {
+			t.Fatal("the accepted draft let the item into the automatic queue")
+		}
+	}
+
+	t.Run("handed conversation", func(t *testing.T) {
+		cfg := replyPolicyFeatureStatusConfig("lark")
+		model, _ := replyPolicyFeatureStatusClassifier(t)
+		h, _ := newReplyPolicyHub(t, *cfg, model)
+		it := replyPolicyTestItem("lark:manual-handed:1", "1", manualTestQuestion)
+		h.Service.inbox.mu.Lock()
+		h.Service.inbox.items[it.ID] = it
+		replyPolicyManualTestClassify(it, cfg, "feature_status_question", "owner_draft")
+		it.Handoffs = []InboxHandoff{{MachineID: "server", SessionID: "main-1", At: time.Now().UTC(), Op: "op-1"}}
+		h.Service.inbox.mu.Unlock()
+
+		args, _ := json.Marshal(map[string]any{"item": it.ID, "kind": SuggestReply, "text": reply})
+		if _, err := h.Service.toolInboxSuggest(context.Background(), "main-1", args); err != nil {
+			t.Fatalf("the handed conversation's write-back error = %v, want accepted", err)
+		}
+		stillManual(t, h, it, cfg)
+	})
+
+	t.Run("owner instruction", func(t *testing.T) {
+		cfg := replyPolicyFeatureStatusConfig("lark")
+		model, _ := replyPolicyFeatureStatusClassifier(t)
+		h, _ := newReplyPolicyHub(t, *cfg, model)
+		it := replyPolicyTestItem("lark:manual-instructed:1", "1", manualTestQuestion)
+		seedHandledReplyPolicyItem(t, h, it)
+		h.Service.inbox.mu.Lock()
+		replyPolicyManualTestClassify(it, cfg, "feature_status_question", "owner_draft")
+		it.ReplyInstruction = &InboxChainEntry{ID: "c1", Kind: ChainInstructed, Detail: "Synthetic instruction: make it shorter"}
+		h.Service.inbox.mu.Unlock()
+
+		if _, err := suggestReplyWithTurn(t, h, "turn-1", reply); err != nil {
+			t.Fatalf("the instructed rewrite error = %v, want accepted", err)
+		}
+		stillManual(t, h, it, cfg)
+	})
+
+	t.Run("on-demand draft", func(t *testing.T) {
+		cfg := replyPolicyFeatureStatusConfig("lark")
+		model, given := replyPolicyFeatureStatusClassifier(t)
+		draftModel, _ := replyPolicyClassifierModel(t, func(_ int, _, _ string, _ *http.Request) (int, string) {
+			return http.StatusOK, reply
+		})
+		h, _ := newReplyPolicyHub(t, *cfg, model)
+		h.in.models[purposeDraft] = draftModel
+		// No snapshot yet: the draft's own first classification files the incoming question, the second files the text.
+		it := replyPolicyTestItem("lark:manual-on-demand:1", "1", manualTestQuestion)
+		h.putItems(it)
+
+		if got, err := h.Service.draftReply(context.Background(), it.ID, ""); err != nil || got != reply {
+			t.Fatalf("on-demand draft = (%q, %v), want the generated draft", got, err)
+		}
+		if got := given(); len(got) != 2 || got[0] != "feature_status_question" || got[1] != "other_reply" {
+			t.Fatalf("classifier answers %v, want the incoming question filed manual-only and the draft filed other_reply", got)
+		}
+		stillManual(t, h, it, cfg)
+	})
+}
+
+// A conversation a watch rule woke has no association with an inbox item: only the item's own processing conversation
+// and a recorded hand-off do (handedItem, inboxreconcile.ResolveHandedItem). The wake does not grant one, a manual
+// category does not either, and with a recorded hand-off the same conversation writes back.
+func TestInboxReplyPolicyManualWokenConversationWritesBackOnlyWithAHandoff(t *testing.T) {
+	const reply = manualTestOrdinaryDraft + " yes, all of them are on"
+	for _, incoming := range []struct{ name, text, category string }{
+		{"manual category", manualTestQuestion, "feature_status_question"},
+		{"ordinary category", manualTestOrdinary, "other_reply"},
+	} {
+		t.Run(incoming.name, func(t *testing.T) {
+			cfg := replyPolicyFeatureStatusConfig("lark")
+			model, given := replyPolicyFeatureStatusClassifier(t)
+			h, _ := newReplyPolicyHub(t, *cfg, model)
+			it := replyPolicyTestItem("lark:manual-woken:1", "1", incoming.text)
+			h.Service.inbox.mu.Lock()
+			h.Service.inbox.items[it.ID] = it
+			replyPolicyManualTestClassify(it, cfg, incoming.category, "owner_draft")
+			h.Service.inbox.mu.Unlock()
+			now := time.Now()
+			h.Service.noteExternalWatchWake("server", "woken-1", "synthetic-watch", now, now)
+			args, _ := json.Marshal(map[string]any{"item": it.ID, "kind": SuggestReply, "text": reply})
+
+			_, err := h.Service.toolInboxSuggest(context.Background(), "woken-1", args)
+			var refusal errSuggestion
+			if !errors.As(err, &refusal) || !strings.Contains(refusal.msg, "was not handed to this conversation") {
+				t.Fatalf("unassociated woken conversation's write-back error = %v, want the not-handed refusal", err)
+			}
+			h.Service.inbox.mu.Lock()
+			published, category := it.Suggestion, it.ReplyPolicy.Category
+			h.Service.inbox.mu.Unlock()
+			if published != nil || category != incoming.category || len(given()) != 0 {
+				t.Fatalf("the refused write-back changed the item or reached the classifier: suggestion=%+v category=%q classifier=%v", published, category, given())
+			}
+
+			h.Service.inbox.mu.Lock()
+			it.Handoffs = []InboxHandoff{{MachineID: "server", SessionID: "woken-1", At: time.Now().UTC(), Op: "op-1"}}
+			h.Service.inbox.mu.Unlock()
+			if _, err := h.Service.toolInboxSuggest(context.Background(), "woken-1", args); err != nil {
+				t.Fatalf("the same conversation with a recorded hand-off: error = %v, want accepted", err)
+			}
+			h.Service.inbox.mu.Lock()
+			defer h.Service.inbox.mu.Unlock()
+			if it.Suggestion == nil || it.Suggestion.Text != reply {
+				t.Fatalf("the handed conversation's suggestion was not published: %+v", it.Suggestion)
+			}
+		})
+	}
+}
+
+// The entries below run on items shaped like the Feishu plugin's (source larkx) under the two-category policy.
+
+func TestInboxReplyPolicyManualLarkxHandlingPass(t *testing.T) {
+	cfg := replyPolicyFeatureStatusConfig("larkx")
+	model, given := replyPolicyFeatureStatusClassifier(t)
+	h, _ := newReplyPolicyHub(t, *cfg, model)
+	question := replyPolicyLarkxItem("larkx:oc_example_a:om_1", "mention", manualTestQuestion)
+	h.putItems(question)
+
+	h.Service.handPass(context.Background())
+	h.Service.inbox.mu.Lock()
+	agent, handling, snap := question.Agent, question.Handling, question.ReplyPolicy
+	h.Service.inbox.mu.Unlock()
+	if h.f.made != 0 || agent != nil || handling != nil {
+		t.Fatalf("the feature-status question was queued or started: starts=%d agent=%+v handling=%+v", h.f.made, agent, handling)
+	}
+	if snap == nil || snap.Category != "feature_status_question" || snap.Route != assistantwire.ReplyRouteOwnerDraft || !snap.ManualOnly || snap.Error != "" {
+		t.Fatalf("the question's classification = %+v, want feature_status_question kept draftable and manual-only", snap)
+	}
+	if got := given(); len(got) != 1 {
+		t.Fatalf("the pass classified the question %d times, want once", len(got))
+	}
+
+	ordinary := replyPolicyLarkxItem("larkx:oc_example_b:om_2", "dm", manualTestOrdinary)
+	h.putItems(ordinary)
+	h.Service.handPass(context.Background())
+	h.Service.inbox.mu.Lock()
+	ordinarySnap, questionAgent := ordinary.ReplyPolicy, question.Agent
+	h.Service.inbox.mu.Unlock()
+	if h.f.made != 1 || questionAgent != nil {
+		t.Fatalf("after an ordinary message arrived: starts=%d (want 1, the ordinary one) question agent=%+v", h.f.made, questionAgent)
+	}
+	if ordinarySnap == nil || ordinarySnap.Category != "other_reply" || ordinarySnap.ManualOnly {
+		t.Fatalf("the ordinary message's classification = %+v, want other_reply without the manual-only mark", ordinarySnap)
+	}
+}
+
+func TestInboxReplyPolicyManualLarkxRetry(t *testing.T) {
+	cfg := replyPolicyFeatureStatusConfig("larkx")
+	h, _ := newReplyPolicyHub(t, *cfg, nil)
+	it := replyPolicyLarkxItem("larkx:oc_example_a:om_1", "mention", manualTestQuestion)
+	now := time.Now().UTC()
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.items[it.ID] = it
+	replyPolicyManualTestClassify(it, cfg, "feature_status_question", "owner_draft")
+	it.Agent = &InboxAgent{State: AgentFailed, Of: it.Last}
+	h.Service.inbox.setHandling(it, HandlingFailed, "failed", now)
+	h.Service.inbox.mu.Unlock()
+
+	_, status, code, err := h.Service.retryInboxHandling(context.Background(), it.ID)
+	if err == nil || status != http.StatusConflict || code != assistantwire.CodeInboxReplyPolicyBlocked {
+		t.Fatalf("retry of a manual-only item: status=%d code=%q err=%v, want 409 reply_policy_blocked", status, code, err)
+	}
+	if h.f.made != 0 {
+		t.Fatalf("the refused retry started %d conversations", h.f.made)
+	}
+}
+
+func TestInboxReplyPolicyManualLarkxLaterMessagesToTheProcessingConversation(t *testing.T) {
+	for _, tc := range []struct {
+		name, text, category string
+		instructed, want     bool
+	}{
+		{"manual-only work stays out", manualTestQuestion, "feature_status_question", false, false},
+		{"an instructed rewrite goes in", manualTestQuestion, "feature_status_question", true, true},
+		{"ordinary work goes in", manualTestOrdinary, "other_reply", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := replyPolicyFeatureStatusConfig("larkx")
+			h, _ := newReplyPolicyHub(t, *cfg, nil)
+			it := replyPolicyLarkxItem("larkx:oc_example_a:om_1", "mention", tc.text)
+			seedHandledReplyPolicyItem(t, h, it)
+			h.Service.inbox.mu.Lock()
+			replyPolicyManualTestClassify(it, cfg, tc.category, "owner_draft")
+			if tc.instructed {
+				it.ReplyInstruction = &InboxChainEntry{ID: "c1", Kind: ChainInstructed, Detail: "Synthetic instruction: make it shorter"}
+			}
+			it.Agent.Pending = nil
+			it.Agent.queueNote(inboxNote{Name: prompts.NoteNewMessages, Context: it.Context})
+			it.Agent.Wake = true
+			h.Service.inbox.mu.Unlock()
+
+			before := len(h.f.sentToAgents())
+			h.Service.deliverNotes(t.Context(), it)
+			if sent := len(h.f.sentToAgents()) - before; (sent > 0) != tc.want {
+				t.Fatalf("%d messages reached the processing conversation, want delivery=%t", sent, tc.want)
+			}
+		})
+	}
+}
+
+func TestInboxReplyPolicyManualLarkxStillAlertsTheOwner(t *testing.T) {
+	s, f := newAlertService(t, "on", "")
+	cfg := replyPolicyFeatureStatusConfig("larkx")
+	f.inbox.mu.Lock()
+	f.inbox.cfg.ReplyPolicy = cfg
+	f.inbox.mu.Unlock()
+	it := replyPolicyLarkxItem("larkx:oc_example_a:om_1", "mention", manualTestQuestion)
+	replyPolicyManualTestClassify(it, cfg, "feature_status_question", "owner_draft")
+	alertPut(s, it)
+
+	mark := waitAlertMarker(t, s, it.ID, "100")
+	if mark.Outcome != inboxcontext.NeedsYouAlertSent || mark.Reason != inboxcontext.NeedsYouAlertMention {
+		t.Fatalf("the alert for a manual-only mention = %+v, want sent as a mention", mark)
+	}
+	if pushes := alertPushes(f); len(pushes) != 1 {
+		t.Fatalf("%d pushes for the manual-only mention, want 1", len(pushes))
 	}
 }

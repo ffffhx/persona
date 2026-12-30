@@ -394,6 +394,8 @@ type onDemandDraftAuthorization struct {
 	conversation   string
 	textAuthorized bool
 	textPolicy     *InboxReplyPolicySnapshot
+	// incomingPolicy is the classification made before generating, kept for its manual-only mark.
+	incomingPolicy *InboxReplyPolicySnapshot
 	card           proto.ToneCardRef // the tone card the draft is written with (#28985)
 	compose        *outboundcomposeadapt.FrozenPublishResult
 	composeApplied bool
@@ -507,9 +509,11 @@ func (s *Service) draftReplyVersionMode(ctx context.Context, id, instruction str
 		return "", errNoInboxItem
 	}
 	if policy.enabled {
-		if _, err := s.gateReplyPolicySuggestion(ctx, policy, policyItem, existingSnap, instruction); err != nil {
+		incoming, err := s.gateReplyPolicySuggestion(ctx, policy, policyItem, existingSnap, instruction)
+		if err != nil {
 			return "", errReplyPolicyBlocked
 		}
+		authorization.incomingPolicy = incoming
 	}
 	trimmedInstruction := strings.TrimSpace(instruction)
 	freshCfg, freshErr := s.inboxConfigFresh(ctx)
@@ -762,6 +766,7 @@ func (s *Service) finishOnDemandDraft(ctx context.Context, id, text string, auth
 	if legacyPolicy {
 		snapshotReplyPolicy(g, it, cfg.ReplyPolicy)
 	} else if applies {
+		compiledPolicy.keepManual(authorization.textPolicy, it.ReplyPolicy, authorization.incomingPolicy)
 		g.ReplyPolicy = cloneReplyPolicySnapshot(authorization.textPolicy)
 		it.ReplyPolicy = cloneReplyPolicySnapshot(authorization.textPolicy)
 	}
