@@ -70,6 +70,7 @@
   "drafted_hours_ago_other": "这是 {count} 小时前起草的",
   "voice_lint_hard_block_warning": "【发送前核对】发现 {count} 项事实或承诺风险：{summary}",
   "voice_lint_ack_required": "请先修改正文，或勾选确认已核对上述风险后再允许发送。",
+  "send_reconfirm_required": "这张卡片起草已超过 30 分钟，还没有发出。请先核对内容，2 分钟内再允许一次才会发出。",
   "approved_text_mismatch": "批准的正文与当前草稿不一致，未发送，请刷新卡片后重新核对。",
   "receipt_sent_title": "消息已发送",
   "receipt_sent_body": "已批准的消息已送达连接器。",

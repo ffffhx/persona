@@ -191,6 +191,76 @@ class SpaceProSenderAndItemsRetryTest {
     }
 
     @Test
+    fun formatUserFacingErrorLocalizesTheStaleSendRefusal() {
+        val reconfirm409 = HubFailure(HubError.Server, "HTTP 409", status = 409, code = "send_reconfirm_required")
+        assertEquals("hub_err_send_reconfirm_required", SpatialAppController.formatUserFacingError(reconfirm409, "en"))
+        assertEquals("hub_err_send_reconfirm_required", SpatialAppController.formatUserFacingError(reconfirm409, "zh-Hans"))
+        assertEquals("hub_err_send_reconfirm_required", SpatialAppController.formatUserFacingError(reconfirm409, "ja"))
+    }
+
+    /**
+     * A send card past its reconfirmation moment: a bare Allow is never sent, the confirmed one carries `ack_stale`,
+     * Deny never does, and the hub's own refusal keeps the card pending and makes the controls ask again.
+     */
+    @Test
+    fun staleSendCardNeedsAConfirmedAllowAndTheHubsRefusalAsksAgain() = runBlocking {
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.Default)
+        val card = Interaction(
+            id = "ix-sp-send",
+            machineId = "m1",
+            sessionId = "s1",
+            kind = "permission",
+            toolName = "lark_send",
+            outwardWrite = true,
+            createdAt = "2020-01-01T00:00:00Z",
+            reconfirmAfter = "2020-01-01T00:30:00Z",
+        )
+        val resolveKey = SessionReviewPresentation.occurrenceKey(card)
+        val resolveAttempt = AtomicInteger(0)
+        val transport = FakeSpatialChatTransport(
+            onItems = { _, _ -> ItemsResponse() },
+            onResolve = { _, _ ->
+                when (resolveAttempt.incrementAndGet()) {
+                    1 -> throw HubFailure(HubError.Server, "HTTP 409", status = 409, code = "send_reconfirm_required")
+                    else -> ResolveOutcome()
+                }
+            },
+            onInteractions = { listOf(card) },
+        )
+        val controller = SpatialAppController(scope)
+        controller.installLiveTransportsForTest(HubScope("hub1", "gen-send"), noopMessages, null, chatTransport = transport)
+        try {
+            // A bare Allow on the stale card is refused before anything is sent.
+            controller.resolveInteraction(card, AnswerAction.Allow, AnswerDraft())
+            assertTrue(transport.resolutions.isEmpty())
+            assertTrue(controller.state.value.resolvingInteractionIds.isEmpty())
+
+            // The confirmed Allow carries ack_stale; the hub's refusal keeps the card and bumps the reset generation.
+            controller.resolveInteraction(card, AnswerAction.Allow, AnswerDraft(ackStale = true))
+            awaitUntil {
+                transport.interactionsRefreshCount.get() == 1 &&
+                    controller.state.value.resolvingInteractionIds.isEmpty()
+            }
+            assertEquals(true, transport.resolutions.single().second.allow)
+            assertEquals(true, transport.resolutions.single().second.ackStale)
+            assertEquals("hub_err_send_reconfirm_required", controller.state.value.bannerNotice)
+            assertEquals(1, controller.state.value.pendingInteractions.size)
+            assertEquals(1, controller.state.value.interactionAckResetGenerations[resolveKey])
+
+            // Deny is never held back and never carries the confirmation.
+            controller.resolveInteraction(card, AnswerAction.Deny, AnswerDraft(message = "Not now", ackStale = true))
+            awaitUntil { transport.resolutions.size == 2 }
+            val denyRes = transport.resolutions[1].second
+            assertEquals(false, denyRes.allow)
+            assertEquals("Not now", denyRes.message)
+            assertNull(denyRes.ackStale)
+        } finally {
+            job.cancelAndJoin()
+        }
+    }
+
+    @Test
     fun voiceGateRefusalsRefreshPendingInteractionsAndIncrementAckResetGeneration() = runBlocking {
         val job = SupervisorJob()
         val scope = CoroutineScope(job + Dispatchers.Default)

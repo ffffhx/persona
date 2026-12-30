@@ -1295,7 +1295,8 @@ internal class AgentsViewModel(
                 val senderOrEditOrVoiceRefusal = problem.submission == InteractionSubmission.Refused && (
                     OutboundSenderRules.isPermissionSenderError(problem.status, problem.code, problem.reason) ||
                         OutboundSenderRules.isPermissionEditedTextError(problem.status, problem.code, problem.reason) ||
-                        OutboundSenderRules.isVoiceGateError(problem.status, problem.code, problem.reason)
+                        OutboundSenderRules.isVoiceGateError(problem.status, problem.code, problem.reason) ||
+                        OutboundSenderRules.isSendReconfirmRequiredError(problem.status, problem.code, problem.reason)
                     )
                 if (latest.isCommandInputPermission || senderOrEditOrVoiceRefusal ||
                     (problem.submission == InteractionSubmission.Refused && (latest.hasSenderOptions || latest.hasEditableText ||
@@ -1306,6 +1307,8 @@ internal class AgentsViewModel(
                         if (problem.submission == InteractionSubmission.Refused) {
                             _delivery.update { it + (latest.id to RequestDelivery.Retry) }
                             _notice.value = when {
+                                OutboundSenderRules.isSendReconfirmRequiredError(problem.status, problem.code, problem.reason) ->
+                                    AgentText(R.string.agents_request_error_send_reconfirm_required)
                                 OutboundSenderRules.isVoiceLintAckRequiredError(problem.status, problem.code, problem.reason) ->
                                     AgentText(R.string.agents_request_error_voice_lint_ack_required)
                                 OutboundSenderRules.isApprovedTextMismatchError(problem.status, problem.code, problem.reason) ->

@@ -411,7 +411,7 @@ func (s *Service) firePendingReminder(id string, p *pending) {
 	}
 	p.reminded = true
 	p.remindTimer = nil
-	ix := p.ix
+	ix := cardpolicy.StampSendReconfirm(p.ix) // a send card's reminder comes once it waited: its push offers no Allow
 	s.fleet.mu.Unlock()
 	if !ix.NoExpiry && !ix.ExpiresAt.IsZero() && !time.Now().Before(ix.ExpiresAt) {
 		return
@@ -1358,12 +1358,12 @@ func editedAnswerAllowed(ix proto.Interaction, r proto.Resolution) bool {
 	return approvaldurable.EditedAnswerAllowed(ix, r)
 }
 
-// validateSenderSelection enforces the strict SenderOptions whitelist before a
-// card or channel owner action is consumed. Invalid or disabled selections
-// return errInvalidSenderSelection (HTTP 400) while leaving the card pending.
-// The rule moved to approvaldurable (#34788); this is the root forwarder.
+// validateSenderSelection enforces the strict SenderOptions whitelist, and the second confirmation of an outward
+// send card that waited, before a card or channel owner action is consumed. A refusal (errInvalidSenderSelection,
+// cardpolicy.ErrSendReconfirmRequired) leaves the card pending.
+// The rules live in approvaldurable (#34788); this is the root forwarder.
 func validateSenderSelection(ix proto.Interaction, r proto.Resolution) error {
-	return approvaldurable.ValidateSenderSelection(ix, r)
+	return approvaldurable.ValidateOwnerAnswer(ix, r)
 }
 
 // resolve answers an interaction. A screen card acts right away and its error comes back (the dialog changed:
@@ -2122,7 +2122,7 @@ func (s *Service) pendingIx(id string) (proto.Interaction, bool) {
 	s.fleet.mu.Lock()
 	defer s.fleet.mu.Unlock()
 	if p := s.fleet.interactions[id]; p != nil {
-		return p.displayInteraction(), true
+		return cardpolicy.StampSendReconfirm(p.displayInteraction()), true
 	}
 	return proto.Interaction{}, false
 }

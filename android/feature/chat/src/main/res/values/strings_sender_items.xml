@@ -26,6 +26,12 @@
     <string name="chat_interaction_error_sender_invalid">The selected sender is no longer available. Choose another sender and try again.</string>
     <string name="chat_interaction_error_edited_text_invalid">The edited text couldn\'t be accepted. Check the text and allow again.</string>
     <string name="chat_interaction_error_voice_lint_ack_required">Confirm the warnings above or edit the message before sending.</string>
+    <string name="chat_interaction_error_send_reconfirm_required">This message was drafted more than 30 minutes ago. Check it, then confirm again to send.</string>
+    <string name="chat_send_drafted_recent">Drafted at %1$s (%2$s)</string>
+    <string name="chat_send_drafted">Drafted %1$s</string>
+    <string name="chat_send_stale_notice">Drafted more than 30 minutes ago. Check that it\'s still right before sending.</string>
+    <string name="chat_send_reconfirm_question">%1$s. Still send it?</string>
+    <string name="chat_send_reconfirm_confirm">Still send</string>
     <string name="chat_interaction_error_approved_text_mismatch">The message changed before approval completed. Review the latest draft and try again.</string>
     <string name="chat_interaction_error_invalid_edit_reason">The selected reason doesn\'t apply to this action.</string>
 

@@ -374,4 +374,142 @@ class VoiceLintBannerUiTest {
         assertEquals(true, res.ackHardBlocks)
         assertEquals(OutboundDraftHash.sha256Hex("Edited fix with residual risk"), res.approvedTextSha256)
     }
+
+    /** A send card: the hub stamps `reconfirm_after` 30 minutes after it was drafted. */
+    private fun sendCard(createdAt: String, reconfirmAfter: String) = Interaction(
+        id = "ix-send-ui-1",
+        machineId = "m1",
+        sessionId = "s1",
+        kind = "permission",
+        toolName = "lark_send",
+        summary = "Send update to team",
+        outwardWrite = true,
+        createdAt = createdAt,
+        reconfirmAfter = reconfirmAfter,
+    )
+
+    private val staleSendCard = sendCard("2020-01-01T00:00:00Z", "2020-01-01T00:30:00Z")
+    private val freshSendCard = sendCard("2999-01-01T00:00:00Z", "2999-01-01T00:30:00Z")
+
+    @Test
+    fun staleSendCardShowsWhenItWasDraftedAndAllowTakesAConfirmingStepThatCarriesAckStale() {
+        val submitted = mutableListOf<Pair<AnswerAction, AnswerDraft>>()
+        var latestDraft = AnswerDraft()
+        rule.setContent {
+            PersonaTheme(reduceMotion = true) {
+                var draft by remember { mutableStateOf(AnswerDraft()) }
+                InteractionForm(
+                    interaction = staleSendCard,
+                    machine = null,
+                    draft = draft,
+                    update = {
+                        draft = it
+                        latestDraft = it
+                    },
+                    busy = false,
+                    uncertain = false,
+                    full = true,
+                    onAnswer = { action, value, _ -> submitted += action to value },
+                    onTerminal = null,
+                    onExpand = {},
+                )
+            }
+        }
+
+        rule.onNodeWithTag("permission-send-drafted").assertIsDisplayed()
+        rule.onNodeWithTag("permission-send-stale").assertIsDisplayed()
+
+        // The first tap only opens the confirmation; Cancel returns to the card and nothing was sent.
+        rule.onNodeWithText("Allow").assertIsEnabled()
+        rule.onNodeWithText("Allow").performClick()
+        assertEquals(0, submitted.size)
+        rule.onNodeWithTag("permission-confirm-stale").assertIsDisplayed()
+        rule.onNodeWithText("Still send").assertIsDisplayed()
+        rule.onNodeWithTag("permission-confirm-cancel").performClick()
+        rule.onAllNodesWithTag("permission-confirm-bar").assertCountEquals(0)
+        rule.onNodeWithText("Allow").assertIsDisplayed()
+        assertEquals(0, submitted.size)
+
+        // The confirming tap answers with the second confirmation, which never enters the editor's draft.
+        rule.onNodeWithText("Allow").performClick()
+        rule.onNodeWithTag("permission-confirm-submit").performClick()
+        val (action, submittedDraft) = submitted.single()
+        assertEquals(AnswerAction.Allow, action)
+        assertTrue(submittedDraft.ackStale)
+        assertFalse(latestDraft.ackStale)
+        val res = AnswerBuilder.build(staleSendCard, action, submittedDraft).resolution!!
+        assertEquals(true, res.allow)
+        assertEquals(true, res.ackStale)
+    }
+
+    @Test
+    fun denyOnAStaleSendCardNeedsNoConfirmationAndNeverCarriesAckStale() {
+        val submitted = mutableListOf<Pair<AnswerAction, AnswerDraft>>()
+        rule.setContent {
+            PersonaTheme(reduceMotion = true) {
+                var draft by remember { mutableStateOf(AnswerDraft()) }
+                InteractionForm(
+                    interaction = staleSendCard,
+                    machine = null,
+                    draft = draft,
+                    update = { draft = it },
+                    busy = false,
+                    uncertain = false,
+                    full = true,
+                    onAnswer = { action, value, _ -> submitted += action to value },
+                    onTerminal = null,
+                    onExpand = {},
+                )
+            }
+        }
+
+        rule.onNodeWithText("Deny").performClick()
+        val (action, submittedDraft) = submitted.single()
+        assertEquals(AnswerAction.Deny, action)
+        assertFalse(submittedDraft.ackStale)
+        val res = AnswerBuilder.build(staleSendCard, action, submittedDraft).resolution!!
+        assertEquals(false, res.allow)
+        assertNull(res.ackStale)
+    }
+
+    @Test
+    fun freshSendCardShowsOnlyTheDraftedLineUntilTheHubAsksForTheSecondConfirmation() {
+        val submitted = mutableListOf<Pair<AnswerAction, AnswerDraft>>()
+        var refused by mutableStateOf(false)
+        rule.setContent {
+            PersonaTheme(reduceMotion = true) {
+                var draft by remember { mutableStateOf(AnswerDraft()) }
+                InteractionForm(
+                    interaction = freshSendCard,
+                    machine = null,
+                    draft = draft,
+                    update = { draft = it },
+                    busy = false,
+                    uncertain = false,
+                    full = true,
+                    onAnswer = { action, value, _ -> submitted += action to value },
+                    onTerminal = null,
+                    onExpand = {},
+                    sendReconfirmRequired = refused,
+                )
+            }
+        }
+
+        // Fresh: when it was drafted, no notice, and Allow carries no second confirmation.
+        rule.onNodeWithTag("permission-send-drafted").assertIsDisplayed()
+        rule.onAllNodesWithTag("permission-send-stale").assertCountEquals(0)
+        rule.onNodeWithText("Allow").performClick()
+        rule.onAllNodesWithTag("permission-confirm-stale").assertCountEquals(0)
+        rule.onNodeWithTag("permission-confirm-submit").performClick()
+        assertFalse(submitted.single().second.ackStale)
+
+        // The hub refused it (its clock decides): the card opens the confirming step, and that Allow carries it.
+        refused = true
+        rule.onNodeWithTag("permission-confirm-stale").assertIsDisplayed()
+        rule.onNodeWithTag("permission-confirm-submit").performClick()
+        assertEquals(2, submitted.size)
+        assertEquals(AnswerAction.Allow, submitted.last().first)
+        assertTrue(submitted.last().second.ackStale)
+        assertEquals(true, AnswerBuilder.build(freshSendCard, AnswerAction.Allow, submitted.last().second).resolution!!.ackStale)
+    }
 }

@@ -37,6 +37,32 @@ final class CardAnswersTests: XCTestCase {
         }
     }
 
+    func testASendCardTakesOneTapOnlyBeforeItsReconfirmMoment() throws {
+        let moment = "2026-01-05T08:30:00Z"
+        let at = try XCTUnwrap(ISO8601DateFormatter().date(from: moment))
+        let send = with(["tool_name": "message_send", "reconfirm_after": moment])
+
+        XCTAssertTrue(CardAnswers.quickPermission(send, now: at.addingTimeInterval(-1)), "inside the window")
+        XCTAssertFalse(CardAnswers.quickPermission(send, now: at), "at the moment itself")
+        XCTAssertFalse(CardAnswers.quickPermission(send, now: at.addingTimeInterval(3600)), "a notification clicked an hour later")
+        XCTAssertFalse(CardAnswers.quickPermission(send), "read against the clock when no time is given")
+
+        // What the notification keeps of the card, asked again at the click.
+        XCTAssertFalse(CardAnswers.needsSendReconfirm(moment, now: at.addingTimeInterval(-1)))
+        XCTAssertTrue(CardAnswers.needsSendReconfirm(moment, now: at))
+        XCTAssertFalse(CardAnswers.needsSendReconfirm("2026-01-05T08:30:00.5Z", now: at), "the hub's fractional seconds are read")
+        XCTAssertTrue(CardAnswers.needsSendReconfirm("2026-01-05T08:30:00.5Z", now: at.addingTimeInterval(1)))
+
+        // Every other card carries none; one that does not read as a time counts as reached.
+        XCTAssertFalse(CardAnswers.needsSendReconfirm(nil, now: .distantFuture))
+        XCTAssertFalse(CardAnswers.needsSendReconfirm(NSNull(), now: .distantFuture))
+        XCTAssertTrue(CardAnswers.quickPermission(plain, now: .distantFuture))
+        XCTAssertTrue(CardAnswers.quickPermission(with(["reconfirm_after": NSNull()]), now: .distantFuture))
+        XCTAssertTrue(CardAnswers.needsSendReconfirm("soon", now: .distantPast))
+        XCTAssertTrue(CardAnswers.needsSendReconfirm(12, now: .distantPast))
+        XCTAssertFalse(CardAnswers.quickPermission(with(["reconfirm_after": "soon"]), now: .distantPast))
+    }
+
     func testSupervisorHeldMatchesTheWeb() {
         XCTAssertTrue(CardAnswers.supervisorHeld(with(["delegating": true])))
         XCTAssertTrue(CardAnswers.supervisorHeld(["id": "pl1", "kind": "plan", "delegating": true]))

@@ -50,6 +50,38 @@ Recovery finalizes all terminal results in a batch before delivery, including re
 
 A persisted continuation can be consumed only when the candidate grant's own journal has a completed `approved` result or that result has been handed off and its journal removed; a normal retry's fresh interaction ID does not bypass this check. An `applying`, waiting, denied, cancelled or failed entry returns a non-executing dismissal even if its grant book still contains the grant. Revocation re-reads the durable book on every attempt and deletes only the grant matching that journal occurrence; an older denial cannot revoke a newer same-ID call's grant. Result cleanup retries a failed revocation and retains the journal until the persistent delete succeeds, including when the original conversation was deleted; a successful revocation for that deleted destination still avoids an endless delivery retry.
 
+## Send cards need a second confirmation after 30 minutes
+
+Audience: everyone who lets Persona send messages for them. A card that sends something to other people in the
+owner's name is written against what the owner knew when it was drafted. Such a card used to stay answerable for the
+whole 24-hour waiting window, and one touch hours later (a pocket touch, an old notification) sent the old text; a
+sent message cannot be taken back. So an outward send card is good for one touch only for 30 minutes
+(`cardpolicy.SendReconfirmWindow`, `server/internal/assistant/cardpolicy/send_reconfirm.go`):
+
+- **Which cards**: permission cards the manager or one of its trusted gates marked `outward_write`: the
+  assistant's `message_send` (whichever sender is picked), an extension's outward write, a connector gate's send or
+  write as the owner, `collab_send`, and a phone action classed outward. Owner-action proposals keep their own
+  exact-phrase rules; no other approval card changes.
+- **What the card shows**: every shown copy carries `reconfirm_after` (creation time plus 30 minutes). Clients show
+  when the card was drafted, and from that moment on a notice that it should be checked first. In the bot chat the
+  card's own message time is its drafted time.
+- **What Allow does after 30 minutes**: nothing is sent on the first touch. A current app asks "drafted at …, send
+  anyway?" and sends the Allow with `ack_stale`. Everything that cannot ask (an older app, a notification's Allow
+  button, the watch, a chat card button) gets the refusal `send_reconfirm_required`, whose text says the card waited
+  and was not sent; allowing the same card again between 2 seconds and 2 minutes later is the confirmation
+  (`server/internal/assistant/approvaldurable/send_reconfirm.go`). In the bot chat the first press shows that text as
+  a toast and the card is put back as it was. Two touches closer than 2 seconds are one touch landing twice. Only the
+  owner's own answer counts: an answer given for them and a remembered Always never confirm a card that waited.
+- **What does not change**: the card still ends at its ordinary deadline and reports that as before. Deny, a
+  question, dismissal and withdrawal work at any age. The check runs when the answer is claimed, not again while an
+  approved send is applied, so an Allow taken at minute 29 is not refused because sending took until minute 31.
+- **Pushes**: a push sent for a card that already waited (the 30-minute reminder) has no Allow button; a tap opens
+  the card.
+
+The trade-off considered: ending the card at 30 minutes would force the assistant to draft it again for an owner who
+simply came back late, and a 24-hour card with only a warning line leaves the one-touch send in place. A second
+confirmation keeps the late answer possible and removes the single-touch send.
+
 ## Detached command approvals
 
 A node command gate in an assistant conversation marks its permission card `detachable`. The manager validates that capability against the conversation and requires the complete tool input plus `execution_cwd`, the directory where the command actually runs (which can differ from the card's display directory). An older or incomplete request keeps the ordinary blocking approval instead of receiving a detached grant. After the same short initial wait — or immediately if the owner sends a new message to that conversation while the card is still in its initial wait — `interaction.create` returns `{dismiss:true,pending:true,approval_id,message}`: this is not a denial, no command ran, and the model is told to end the turn. The card stays pending under its authoritative interaction ID; transcript reconciliation ignores prepared approvals and non-final `WaitingText` / `ClarifyingText` tool results so the hook's release message never dismisses the retained card (#12918). An owner-facing permission, question, or plan card whose remaining lifetime exceeds 30 minutes schedules at most one follow-up push reminder after 30 minutes (`armPendingReminder`, #16159), including when a detached or prepared card enters its 24-hour waiting window; the reminder is cancelled when the card is answered, withdrawn, muted, paused for clarification, or expires.

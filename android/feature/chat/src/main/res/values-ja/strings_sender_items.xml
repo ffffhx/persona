@@ -26,6 +26,12 @@
     <string name="chat_interaction_error_sender_invalid">選択した送信者は利用できません。別の送信者を選んで再試行してください。</string>
     <string name="chat_interaction_error_edited_text_invalid">編集した本文は受け付けられませんでした。内容を確認して再度許可してください。</string>
     <string name="chat_interaction_error_voice_lint_ack_required">上記の注意点を確認してチェックするか、内容を編集してから許可してください。</string>
+    <string name="chat_interaction_error_send_reconfirm_required">作成から 30 分以上たっています。内容を確認して、もう一度送信を確定してください。</string>
+    <string name="chat_send_drafted_recent">%1$s に作成（%2$s）</string>
+    <string name="chat_send_drafted">%1$s に作成</string>
+    <string name="chat_send_stale_notice">作成から 30 分以上たっています。送信する前に内容をもう一度確認してください。</string>
+    <string name="chat_send_reconfirm_question">%1$s。このまま送信しますか？</string>
+    <string name="chat_send_reconfirm_confirm">このまま送信</string>
     <string name="chat_interaction_error_approved_text_mismatch">承認内容が最新の下書きと一致しなかったため送信しませんでした。確認してやり直してください。</string>
     <string name="chat_interaction_error_invalid_edit_reason">選択した理由はこの操作では使えません。</string>
 

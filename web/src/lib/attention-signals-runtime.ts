@@ -50,6 +50,7 @@ import { agentKey } from "./pins";
 import { confirmationEnabled } from "./approval-confirmation";
 import { approvalImpact } from "./approval-impact";
 import { needsFieldValues } from "./quick-answers";
+import { sendNeedsReconfirm } from "./send-reconfirm";
 import { href, navigate, parse } from "./router";
 import { isMuted } from "./session-actions";
 import {
@@ -119,6 +120,10 @@ const ASK_TITLE = {
   elicitation: "notify.elicitation_title",
 } as const;
 
+/** A permission card whose notification offers Review (it opens the card) in place of Allow: an action the user
+ *  confirms first, or an outward send card already past its reconfirm_after (lib/send-reconfirm.ts). Deny stays. */
+const reviewOnly = (ix: Interaction) => (confirmationEnabled() && !!approvalImpact(ix)) || sendNeedsReconfirm(ix, Date.now());
+
 /** No notification goes out from any tab now: they are off, or one of the tabs is in front (that one's title, badge and
  *  sounds cover it) and "Always show system notifications" is off (#2451). */
 const unannounced = () => !systemNotifyAllowed({ here: inFront(), other: otherTabInFront() });
@@ -155,7 +160,7 @@ function notify(s: Session | undefined, kind: "needs" | "finished", card?: Inter
   const answerable = waiting.ix?.kind === "permission" && !supervisorHeld(waiting.ix) && !needsFieldValues(waiting.ix) && interactionCanAnswer(waiting.ix, s) ? waiting.ix : undefined;
   const ix = answerable?.id;
   // inside quiet hours a "Needs you" one comes without a sound (a finished one doesn't come at all: wants)
-  postNotification({ title, body, tag, url: href(route), icon, ix, created_at: answerable?.created_at, review: !!answerable && confirmationEnabled() && !!approvalImpact(answerable), silent: inQuietHours(notifyPrefs()) }, () => navigate(route));
+  postNotification({ title, body, tag, url: href(route), icon, ix, created_at: answerable?.created_at, review: !!answerable && reviewOnly(answerable), silent: inQuietHours(notifyPrefs()) }, () => navigate(route));
   return { about: waiting.ix?.id };
 }
 
@@ -480,7 +485,7 @@ export function createAttentionRuntime(initial: AttentionSnapshot, opts: Attenti
     const answer = answerable?.id;
     const route = parse(n.path);
     const icon = currentIcon();
-    postNotification({ title: n.title, body: n.body, tag: n.tag, url: href(route), icon, ix: answer, created_at: answerable?.created_at, review: !!answerable && confirmationEnabled() && !!approvalImpact(answerable), silent: hushed }, () => navigate(route));
+    postNotification({ title: n.title, body: n.body, tag: n.tag, url: href(route), icon, ix: answer, created_at: answerable?.created_at, review: !!answerable && reviewOnly(answerable), silent: hushed }, () => navigate(route));
     // taken back once its card is answered or withdrawn (answeredTags), as a card the page announced itself
     if (n.card && n.key) announced.set(n.key, n.card);
   };

@@ -92,6 +92,23 @@ func (ix Interaction) HasVoiceLintHardBlocks() bool {
 	return ix.LintReport != nil && len(ix.LintReport.HardBlocks) > 0
 }
 
+// CodeSendReconfirmRequired is the 409 code of an Allow refused because its outward send card waited past
+// ReconfirmAfter and the answer carried no second confirmation (Resolution.AckStale). The card stays pending.
+const CodeSendReconfirmRequired = "send_reconfirm_required"
+
+// NeedsSendReconfirm reports whether the card, as shown, is an outward send card whose reconfirmation moment has
+// passed by now: a single Allow no longer sends it. It reads the displayed ReconfirmAfter, so it is for the code
+// that draws and answers cards; the manager's own check measures from CreatedAt.
+func (ix Interaction) NeedsSendReconfirm(now time.Time) bool {
+	return !ix.ReconfirmAfter.IsZero() && !now.Before(ix.ReconfirmAfter)
+}
+
+// ApprovedOnCardOnly reports whether a notification for this card offers no Allow button, so that approving happens on
+// the card itself: a secret handoff, and a send card that NeedsSendReconfirm at now.
+func (ix Interaction) ApprovedOnCardOnly(now time.Time) bool {
+	return ix.ToolName == SecretHandoffTool || ix.NeedsSendReconfirm(now)
+}
+
 // HasQuestionBody reports whether the card carries a non-blank preview to read before answering.
 func (ix Interaction) HasQuestionBody() bool {
 	return slices.ContainsFunc(ix.Questions, func(q Question) bool { return strings.TrimSpace(q.Body) != "" })
@@ -261,6 +278,11 @@ type Interaction struct {
 	Kind      string         `json:"kind"`
 	CreatedAt time.Time      `json:"created_at"`
 	ExpiresAt time.Time      `json:"expires_at"`
+	// ReconfirmAfter is set only on an outward send card (a permission card whose Allow sends something to other
+	// people in the owner's name): from this moment an Allow needs the owner's second confirmation, sent as
+	// Resolution.AckStale. Clients show when the card was drafted and ask before sending. Manager-owned: it is derived
+	// from CreatedAt each time the card is shown, and what a node or runtime declared is discarded.
+	ReconfirmAfter time.Time `json:"reconfirm_after,omitzero"`
 	// SeenAt is when the user first viewed an owner-only timed card in an app; nil while unseen.
 	SeenAt *time.Time `json:"seen_at,omitempty"`
 	// SeenTTLSeconds is the countdown length (in seconds) that starts once SeenAt is recorded.
@@ -579,6 +601,9 @@ type Resolution struct {
 	SelectedSender SenderKey `json:"selected_sender,omitempty"`
 	// AckHardBlocks records that the owner explicitly acknowledged voice-lint hard blocks before allowing an outbound send.
 	AckHardBlocks bool `json:"ack_hard_blocks,omitempty"`
+	// AckStale records that the owner confirmed a second time before allowing an outward send card that had waited
+	// past its Interaction.ReconfirmAfter. Without it such an Allow is refused and the card stays pending.
+	AckStale bool `json:"ack_stale,omitempty"`
 	// ApprovedTextSHA256 is the lowercase hex SHA-256 digest of the exact approved outgoing text shown to the owner.
 	ApprovedTextSHA256 string `json:"approved_text_sha256,omitempty"`
 	// EditReason optionally classifies why the owner edited or declined an outbound draft.

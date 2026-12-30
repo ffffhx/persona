@@ -55,6 +55,20 @@ describe("quickAnswers (#4090, as iOS's 需要你 cards)", () => {
     expect(quickAnswers(softOnly)).not.toBeNull();
   });
 
+  it("never allows an outward send card past its reconfirm_after in one tap: Deny alone, the Allow is the card's", () => {
+    const now = Date.parse("2026-12-30T10:00:00Z");
+    const send = (reconfirm_after: string) => ix({ tool_name: "Bash", tool_input: { command: "git status" }, created_at: "2026-12-30T09:00:00Z", reconfirm_after });
+    expect(quickAnswers(send("2026-12-30T09:30:00Z"), now)!.map((c) => c.key)).toEqual(["deny"]);
+    // from the moment itself, as the hub counts it
+    expect(quickAnswers(send("2026-12-30T10:00:00Z"), now)!.map((c) => c.key)).toEqual(["deny"]);
+    const deny = quickAnswers(send("2026-12-30T09:30:00Z"), now)![0].body;
+    expect(deny).toEqual({ allow: false, message: "用户已拒绝" });
+    expect(deny).not.toHaveProperty("ack_stale");
+    // still inside its window, or a card the rule does not apply to: unchanged
+    expect(quickAnswers(send("2026-12-30T10:00:01Z"), now)!.map((c) => c.key)).toEqual(["allow", "deny"]);
+    expect(quickAnswers(ix({ tool_name: "Bash", tool_input: { command: "git status" }, created_at: "2026-12-30T09:00:00Z" }), now)!.map((c) => c.key)).toEqual(["allow", "deny"]);
+  });
+
   it("answers one single-choice question of up to four options, by its wording", () => {
     const q = quickAnswers(ix({ kind: "question", questions: [{ question: "用哪个？", options: opts(2) }] }))!;
     expect(q.map((c) => c.label)).toEqual(["选项 1", "选项 2"]);

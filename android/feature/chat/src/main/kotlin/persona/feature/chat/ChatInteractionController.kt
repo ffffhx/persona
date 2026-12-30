@@ -72,6 +72,11 @@ internal class ChatInteractionController(
 ) {
     val notice = mutableStateOf<String?>(null)
     val commandInputErrors = androidx.compose.runtime.mutableStateMapOf<String, String>()
+    /**
+     * Send cards whose Allow the hub refused for want of the owner's second confirmation (`send_reconfirm_required`),
+     * by card id: the card stays answerable and opens its confirmation step, whatever this phone's clock says.
+     */
+    val sendReconfirmRequired = androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
     val sending = mutableStateOf(false)
     val sendingId = mutableStateOf<String?>(null)
     val submittedDraft = mutableStateOf<Pair<String, ChatComposerDraft>?>(null)
@@ -139,8 +144,12 @@ internal class ChatInteractionController(
                 val failure = if (result.withdraw) null else result.notice(resources, interaction, resolution)
                 val voiceGateFailure = result.submission == InteractionSubmission.Refused &&
                     OutboundSenderRules.isVoiceGateError(result.status, result.code, result.reason)
+                val sendReconfirmFailure = result.submission == InteractionSubmission.Refused &&
+                    OutboundSenderRules.isSendReconfirmRequiredError(result.status, result.code, result.reason)
+                if (sendReconfirmFailure) sendReconfirmRequired[interaction.id] = true
                 if (failure != null && (interaction.isCommandInputPermission || interaction.hasSenderOptions ||
-                        interaction.hasEditableText || interaction.hasVoiceLintHardBlocks || interaction.hasVoiceGateMetadata || voiceGateFailure)) {
+                        interaction.hasEditableText || interaction.hasVoiceLintHardBlocks || interaction.hasVoiceGateMetadata || voiceGateFailure ||
+                        sendReconfirmFailure)) {
                     commandInputErrors[interaction.id] = failure
                     notice.value = null
                 } else {

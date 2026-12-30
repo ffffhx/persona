@@ -954,6 +954,7 @@ internal fun coreOrHubErrorRes(lower: String): Int? = when (lower) {
     "hub_err_sender_invalid" -> R.string.spacepro_err_sender_invalid
     "hub_err_edited_text_invalid" -> R.string.spacepro_err_edited_text_invalid
     "hub_err_voice_lint_ack_required" -> R.string.spacepro_err_voice_lint_ack_required
+    "hub_err_send_reconfirm_required" -> R.string.spacepro_err_send_reconfirm_required
     "hub_err_approved_text_mismatch" -> R.string.spacepro_err_approved_text_mismatch
     "hub_err_invalid_edit_reason" -> R.string.spacepro_err_invalid_edit_reason
     "hub_err_unknown" -> R.string.spacepro_err_hub_unknown

@@ -3036,3 +3036,39 @@ items:
         - web/src/lib/session-models.ts
         - apple/Persona/Views/Chat/SessionModes.swift
         - apple/Persona/App/AppModel+QueuedModel.swift
+  - id: send-card-second-confirmation
+    title: Second confirmation for a send card that waited 30 minutes
+    priority: P1
+    kind: feature
+    client_changes:
+      - Show when an outward send card (reconfirm_after) was drafted.
+      - Once reconfirm_after has passed, ask before sending and send ack_stale with the confirmed Allow.
+      - Keep one-touch surfaces (notification actions, quick rows, the watch) from allowing a card that waited.
+    impact: A message drafted hours ago is no longer sent by a single stray touch; the owner sees its age and confirms.
+    rollout: Additive fields. A client that does not know them is refused once with a message and confirms by allowing again within two minutes.
+    clients:
+      server:
+        status: experiment
+        note: "The manager stamps reconfirm_after, refuses an unconfirmed late Allow (409 send_reconfirm_required) and accepts a second Allow as confirmation; a reminder push for a card that waited has no Allow button."
+      web:
+        status: experiment
+        note: Drafted line, notice and two-step Allow in the permission card; notifications and quick answers do not allow a card that waited.
+      ios:
+        status: experiment
+        note: Drafted line and confirmation alert in the send form; list, notification, Live Activity, Siri, watch and Mac one-touch paths open the card instead. Not yet built or run on a device.
+      android:
+        status: experiment
+        note: Drafted line and confirm step in chat, Agents and spatial cards; notification, ongoing, tray and compact rows open the card instead. Not yet built or run on a device.
+      harmony:
+        status: gap
+        note: Sends a bare Allow; the manager refuses the first one on a card that waited and takes a second as confirmation. No drafted line.
+    exit_bar: Build and run each client, check the card in light and dark, and add the drafted line and confirmation to HarmonyOS.
+    evidence:
+      issues: [22]
+      paths:
+        - server/internal/assistant/cardpolicy/send_reconfirm.go
+        - server/internal/assistant/approvaldurable/send_reconfirm.go
+        - web/src/lib/send-reconfirm.ts
+        - apple/Shared/OutboundSenders.swift
+        - android/core/domain/src/main/kotlin/persona/core/domain/answer/RequestPresentation.kt
+        - docs/assistant/approval-clarification.md

@@ -20,14 +20,18 @@ nonisolated enum FleetActions {
         do {
             let (named, id) = FleetMerge.split(interactionID)
             if action == .allow {
-                let allowed = await MainActor.run {
-                    NotificationActions.answerable(id, occurrence: occurrence, action: NotificationActions.allow, among: AppModel.shared.pendingInteractions)
+                // Asked now, at the tap: the activity can be hours old, and an outward send card past its
+                // `reconfirm_after` is allowed only on its card, after the second confirmation.
+                let (allowed, stale): (Bool, Bool) = await MainActor.run {
+                    let cards = AppModel.shared.pendingInteractions
+                    return (NotificationActions.answerable(id, occurrence: occurrence, action: NotificationActions.allow, among: cards),
+                            cards.contains { $0.id == id && (occurrence == nil || $0.createdAtWire == occurrence) && $0.needsSendReconfirm() })
                 }
                 if !allowed {
                     await NotificationActions.reportFailure(
                         id: interactionID,
                         title: NotificationActions.failureTitle(action: NotificationActions.allow),
-                        error: OutboundSenderError.needsInAppConfirmation
+                        error: stale ? OutboundSenderError.needsSendReconfirm : OutboundSenderError.needsInAppConfirmation
                     )
                     return
                 }

@@ -1,4 +1,5 @@
 import Foundation
+import PersonaWire
 
 /// Which cards a one-tap Allow / Deny may answer (a notification's buttons), the same rule as the web's quick paths
 /// (web/src/lib/quick-answers.ts `needsFieldValues`, lib/supervisor-held.ts `supervisorHeld`, used by
@@ -15,12 +16,24 @@ public enum CardAnswers {
         card["delegating"] as? Bool == true && card["kind"] as? String != "question"
     }
 
+    /// Whether an Allow sent at `now` needs the owner's second confirmation: the card is an outward send card (it
+    /// carries `reconfirm_after`, an RFC 3339 time: its drafting plus 30 minutes) and that moment is reached. The hub
+    /// refuses a bare Allow then (409 `send_reconfirm_required`), so the card is answered on its card. `reconfirmAfter`
+    /// is the card's value, or what a notification kept of it; one that does not read as a time counts as reached.
+    public static func needsSendReconfirm(_ reconfirmAfter: Any?, now: Date = Date()) -> Bool {
+        guard let reconfirmAfter, !(reconfirmAfter is NSNull) else { return false }
+        guard let text = reconfirmAfter as? String, let at = JSON.parseDate(text) else { return true }
+        return now >= at
+    }
+
     /// Whether a card (the hub's interaction JSON) may be answered with a bare `{"allow": true|false}`: a permission
     /// card that asks for no field values, offers no sender choice, carries no editable outbound text or voice-lint
-    /// hard blocks, is not a card-only tool, and that no task supervisor holds (`delegating`).
-    public static func quickPermission(_ card: [String: Any]) -> Bool {
+    /// hard blocks, is not a card-only tool, that no task supervisor holds (`delegating`), and that is not an outward
+    /// send card past its `reconfirm_after` at `now` (`needsSendReconfirm`).
+    public static func quickPermission(_ card: [String: Any], now: Date = Date()) -> Bool {
         guard card["kind"] as? String == "permission" else { return false }
         if supervisorHeld(card) { return false }
+        if needsSendReconfirm(card["reconfirm_after"], now: now) { return false }
         if let fields = card["fields"] as? [Any], !fields.isEmpty { return false }
         if let senders = card["sender_options"] as? [Any], !senders.isEmpty { return false }
         if let editable = card["editable_text"], !(editable is NSNull) { return false }

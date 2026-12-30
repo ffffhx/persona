@@ -5,6 +5,8 @@
     <string name="agents_request_error_sender_invalid">The selected sender is no longer available. Open the conversation to pick another sender.</string>
     <string name="agents_request_error_edited_text_invalid">The edited text couldn\'t be accepted. Check the text and allow again.</string>
     <string name="agents_request_error_voice_lint_ack_required">Confirm the warnings or edit the message in this conversation before sending.</string>
+    <string name="agents_request_send_reconfirm_elsewhere">Drafted more than 30 minutes ago. Open it to check before sending.</string>
+    <string name="agents_request_error_send_reconfirm_required">This message was drafted more than 30 minutes ago. Open it, check it, then confirm again to send.</string>
     <string name="agents_request_error_approved_text_mismatch">The message changed before approval completed. Review the latest draft and try again.</string>
     <string name="agents_request_error_invalid_edit_reason">The selected reason doesn\'t apply to this action.</string>
 </resources>

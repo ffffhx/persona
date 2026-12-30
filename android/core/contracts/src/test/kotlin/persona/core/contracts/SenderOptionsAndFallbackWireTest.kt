@@ -200,4 +200,46 @@ class SenderOptionsAndFallbackWireTest {
         assertNull(plainJson["approved_text_sha256"])
         assertNull(plainJson["edit_reason"])
     }
+
+    @Test
+    fun interactionDecodesReconfirmAfterOnlyWhenTheHubSendsIt() {
+        val raw = """
+            {
+              "id": "ix-send-1",
+              "machine_id": "m1",
+              "session_id": "s1",
+              "kind": "permission",
+              "tool_name": "message_send",
+              "created_at": "2026-12-30T09:00:00Z",
+              "expires_at": "2026-12-31T09:00:00Z",
+              "reconfirm_after": "2026-12-30T09:30:00Z",
+              "outward_write": true
+            }
+        """.trimIndent()
+        val ix = JsonCodec.decodeFromString<Interaction>(raw)
+        assertEquals("2026-12-30T09:30:00Z", ix.reconfirmAfter)
+        assertEquals("2026-12-30T09:00:00Z", ix.createdAt)
+
+        val ordinary = JsonCodec.decodeFromString<Interaction>("""{"id":"ix-2","kind":"permission","created_at":"2026-12-30T09:00:00Z"}""")
+        assertNull(ordinary.reconfirmAfter)
+    }
+
+    @Test
+    fun resolutionEncodesAckStaleOnlyWhenTrue() {
+        val confirmed = Resolution(allow = true, ackStale = true)
+        val confirmedJson = JsonCodec.parseToJsonElement(JsonCodec.encodeToString(confirmed)).jsonObject
+        assertEquals("true", confirmedJson["allow"]?.jsonPrimitive?.content)
+        assertEquals("true", confirmedJson["ack_stale"]?.jsonPrimitive?.content)
+
+        // A plain allow, a deny, a dismissal and a cancellation never carry the field.
+        for (resolution in listOf(
+            Resolution(allow = true),
+            Resolution(allow = false, message = "Not now"),
+            Resolution(dismiss = true),
+            Resolution(cancel = true),
+        )) {
+            val json = JsonCodec.parseToJsonElement(JsonCodec.encodeToString(resolution)).jsonObject
+            assertNull(json["ack_stale"])
+        }
+    }
 }
