@@ -18,7 +18,7 @@ func (r Resolution) PlainAllowWithEditedText() bool {
 		return false
 	}
 	r.Allow, r.EditedText, r.SelectedSender = nil, "", ""
-	r.AckHardBlocks, r.ApprovedTextSHA256, r.EditReason = false, "", ""
+	r.AckHardBlocks, r.AckStale, r.ApprovedTextSHA256, r.EditReason = false, false, "", ""
 	return reflect.ValueOf(r).IsZero()
 }
 

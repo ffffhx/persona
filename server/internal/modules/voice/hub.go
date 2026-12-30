@@ -146,7 +146,7 @@ func localizeVoiceHubError(l i18n.Lang, msg string) (string, bool) {
 // localizeVoiceHubCodeOrError checks structured hub error codes first, then falls back to message matching.
 func localizeVoiceHubCodeOrError(l i18n.Lang, code, msg string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(code)) {
-	case "voice_lint_ack_required", "approved_text_mismatch", "invalid_edit_reason":
+	case "voice_lint_ack_required", "approved_text_mismatch", "invalid_edit_reason", proto.CodeSendReconfirmRequired:
 		return i18n.T(l, "voice-session.outbound_approval_on_screen"), true
 	}
 	return localizeVoiceHubError(l, msg)

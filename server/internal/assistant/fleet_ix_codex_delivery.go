@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/codexq"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -38,7 +39,8 @@ func (p *pending) interruptAuthorized() bool {
 
 func (p *pending) displayInteraction() proto.Interaction {
 	canSkip := p.codex && p.nativeCanSkip || !p.codex && p.ix.CanCancel
-	return codexq.DisplayInteraction(p.ix, p.answerDelivery, p.nativeTerminalOnly, p.nativeSourceUnknown, p.answerWaitReason, p.answerInterruptRequested, canSkip)
+	// Every shown copy of an outward send card says from when it needs a second confirmation (cardpolicy.StampSendReconfirm).
+	return cardpolicy.StampSendReconfirm(codexq.DisplayInteraction(p.ix, p.answerDelivery, p.nativeTerminalOnly, p.nativeSourceUnknown, p.answerWaitReason, p.answerInterruptRequested, canSkip))
 }
 
 // codexCard is the manager's side of answering one Codex card (codexq.DeliveryHooks, codexq.LocalHooks): the card's

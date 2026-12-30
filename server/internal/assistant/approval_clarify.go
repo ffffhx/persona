@@ -285,6 +285,7 @@ func (s *Service) refreshPreparedStaleness(p *pending) {
 }
 
 func (s *Service) withPreparedStaleness(ix proto.Interaction) proto.Interaction {
+	ix = cardpolicy.StampSendReconfirm(ix)
 	if ix.Kind != proto.IxPermission || !ix.CanClarify || ix.CreatedAt.IsZero() || ix.Secret {
 		return ix
 	}

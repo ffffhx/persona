@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/actionbatchhost"
 	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/fleetview"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -106,6 +107,9 @@ func (s *Service) fleetHandler(next http.Handler) http.Handler {
 				apierr.WriteCode(w, http.StatusConflict, "approved_text_mismatch", err)
 			case errors.Is(err, outboundvoice.ErrAckRequired):
 				apierr.WriteCode(w, http.StatusBadRequest, "voice_lint_ack_required", err)
+			case errors.Is(err, cardpolicy.ErrSendReconfirmRequired):
+				// The card stays pending: the client shows when it was drafted and asks again (ack_stale).
+				apierr.WriteCode(w, http.StatusConflict, proto.CodeSendReconfirmRequired, err)
 			case errors.Is(err, outboundvoice.ErrInvalidEditReason):
 				apierr.WriteCode(w, http.StatusBadRequest, "invalid_edit_reason", err)
 			case errors.Is(err, errOutboundOwnerAnswer):
@@ -476,6 +480,11 @@ func (s *Service) channelResolveAt(ctx context.Context, ch, id string, r proto.R
 	}
 	s.fleet.mu.Unlock()
 	if err := outboundvoice.ValidateVoiceGateResolution(ix, r, sourceFacts); err != nil {
+		return nil, err
+	}
+	// Refuse before the channel's one-time owner action is consumed, so the owner can confirm on the same card.
+	r = s.confirmedSendAnswer(ix, r, false)
+	if err := cardpolicy.ValidateSendReconfirm(ix, r, time.Now()); err != nil {
 		return nil, err
 	}
 	params := map[string]any{"interaction_id": id, "action": action, "channel": ch, "kind": ix.Kind}

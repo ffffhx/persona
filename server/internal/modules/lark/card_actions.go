@@ -688,6 +688,14 @@ func (s core) answerFromCard(ctx context.Context, a *botcard.CardAction, action 
 	default:
 		return toast("error", i18n.T(l, "assistant-feishu_cards.unknown_action"))
 	}
+	// An outward send card that waited past its reconfirmation moment is not sent on one press: the first Allow only
+	// says how long ago it was drafted, the second one confirms (confirmStaleSendPress). The card stays as it is.
+	if now := time.Now(); r.Allow != nil && *r.Allow && ix.NeedsSendReconfirm(now) {
+		if !s.confirmStaleSendPress(id, ix.CreatedAt, now) {
+			return toast("warning", staleSendToast(l, ix, now))
+		}
+		r.AckStale = true
+	}
 	// Keep queued questions in the ledger. Their terminal event owns the card edit,
 	// even when it races ahead of the resolve response.
 	if ix.CanQueueAnswer && ix.Kind == proto.IxQuestion && !r.Dismiss {

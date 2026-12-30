@@ -10,6 +10,7 @@ import { stripBase } from "./base";
 import { answerCard } from "./card-answer";
 import { postNotification } from "./notify";
 import { allowBody, denyBody, needsFieldValues } from "./quick-answers";
+import { sendNeedsReconfirm } from "./send-reconfirm";
 import { href, navigate } from "./router";
 import { getState } from "./store";
 import type { Resolution } from "./answered";
@@ -46,7 +47,7 @@ const isNote = (m: unknown): m is NoteMessage => {
  * What this page does with a click the worker hands it: answer the card (the body the card's own Allow / Deny send), or
  * open the conversation (a plain click). Nothing (the worker opens the conversation itself) for a message too late for
  * the worker to still be waiting, a card this page does not have (answered already, or not loaded yet), one that is
- * no permission card, or one already being answered from a notification.
+ * no permission card, one already being answered from a notification, or an Allow the card must confirm itself.
  */
 export function planClick(m: unknown, interactions: readonly Interaction[], now: number): ClickPlan | undefined {
   // until is the worker's Date.now() and now the page's: one browser on one machine, so the same clock
@@ -56,6 +57,8 @@ export function planClick(m: unknown, interactions: readonly Interaction[], now:
   if (ix?.kind !== "permission" || needsFieldValues(ix) || answering.has(ix.id)) return undefined;
   const allow = m.action === "allow";
   if (allow && confirmationEnabled() && approvalImpact(ix)) return undefined; // the worker opens the request
+  // an outward send card that waited past its reconfirm_after since the notification went up: never a bare allow
+  if (allow && sendNeedsReconfirm(ix, now)) return undefined;
   return { ix, allow, body: allow ? allowBody() : denyBody() };
 }
 

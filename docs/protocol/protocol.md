@@ -1973,6 +1973,19 @@ When an assistant outbound message requires owner approval and one or more enabl
   - `edited_text` and `selected_sender` are orthogonal: when a card advertises both `editable_text` and `sender_options`, `{"allow":true,"edited_text":"…","selected_sender":"…"}` is accepted and delivers the edited text through the selected connector alone.
 - **Single-channel execution and ledger**: after approval, the manager dispatches `outbound.send` exclusively to the chosen `(connector, option_key)` without falling back to any other connector or identity on failure, records `sent_as_user` under the selected connector ID, and settles `message_ref`, `recall_action`, and target metadata atomically. Standing outbound authorizations never switch sender.
 
+### Second confirmation for a send card that waited
+
+A permission card whose Allow sends or writes something to other people in the owner's name (`outward_write`, which
+only the manager and its trusted gates set; an owner-action proposal is excluded) carries `reconfirm_after`: its
+`created_at` plus 30 minutes. The manager derives the field each time it shows the card and discards whatever a node,
+runtime or extension declared. From that moment an Allow must carry `"ack_stale": true`, which a client sends only
+after showing when the card was drafted and asking the owner again; without it the manager answers HTTP 409 with code
+`send_reconfirm_required` and the card stays pending. Deny, dismissal, cancellation and a question are never held
+back, and the card keeps its ordinary `expires_at`. An answer that cannot carry the field (an older client, a
+notification button, a chat channel) confirms by a second Allow of the same card between 2 seconds and 2 minutes after
+the refused one. Details: `docs/assistant/approval-clarification.md`, "Send cards need a second confirmation after 30
+minutes".
+
 ### Always allow
 
 A permission card offers **Always allow** only where the answer is kept (#3590). The manager says so in

@@ -107,6 +107,9 @@ func (f ResolveFlow) ResolvePreparedAnswerAt(p ResolvePort, ctx context.Context,
 	if err := outboundvoice.ValidateVoiceGateResolution(ix, r, sourceFacts); err != nil {
 		return err
 	}
+	if err := cardpolicy.ValidateSendReconfirm(ix, r, time.Now()); err != nil {
+		return err
+	}
 	for _, field := range ix.Fields {
 		if r.Allow != nil && *r.Allow && !field.Optional && strings.TrimSpace(r.Values[field.Key]) == "" {
 			return fmt.Errorf("%w: %w", ErrMissingInteractionField, i18n.Err("hub-hub.fill_in", i18n.Args{"field": field.Label}))

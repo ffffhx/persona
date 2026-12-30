@@ -201,6 +201,7 @@
   "chat-interactions.send",
   "chat-interactions.show_card",
   "chat-interactions.single_choice_hint",
+  "chat-interactions.stale_send_required",
   "chat-interactions.tool_loop_kicker",
   "chat-interactions.type_and_enter",
   "chat-interactions.url_kicker",

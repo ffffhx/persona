@@ -2048,3 +2048,21 @@ A real sign-in attempt through ego lite ran into four walls in a row:
 - **End the source, not only the projection.** The replaced wait is now cleared from the row, and the replaced park is
   marked (`wait_replaced_at`) so the same words saved afterwards read as a new wait. When a second store holds what a
   ledger entry was derived from, every writer that supersedes the entry has to say what happens to that source.
+
+## A card that sends for the owner must not stay one touch away for a day
+
+A send confirmation card stayed pending for its whole 24-hour waiting window. Six hours after it was drafted a single
+touch on a phone allowed it, and a message written for the morning's context went to a group in the evening. Nothing
+on the card said how old it was, and Allow behaved the same at minute one and at hour six.
+
+- An approval whose effect cannot be undone and whose content ages (a message to other people) needs an age rule in
+  the manager, not a warning line in one client: every way to answer has to meet it, including notification buttons,
+  the watch, chat channels and clients that have not been updated.
+- Keep the rule in one predicate over manager-owned fields (`cardpolicy.IsOutwardSendCard`) and derive what clients
+  see from it (`reconfirm_after`), so the display and the check cannot disagree.
+- Check age when the answer is claimed and never again while the approved action runs; otherwise an answer accepted
+  just inside the window fails halfway through.
+- A confirmation an old client cannot express still needs a way through: here a second Allow shortly after the
+  refused one. Refusing forever would only move the owner to whichever surface still allows it.
+
+Details: `docs/assistant/approval-clarification.md`, "Send cards need a second confirmation after 30 minutes".
