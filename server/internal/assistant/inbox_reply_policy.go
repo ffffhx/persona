@@ -696,6 +696,7 @@ type replyPolicySpec struct {
 	requireIndependentReview bool
 	rules                    string
 	timeout                  time.Duration
+	manual                   map[string]bool // normalized categories the twin never starts on by itself
 }
 
 func validReplyPolicyRoute(route string) bool { return inboxsend.ValidReplyPolicyRoute(route) }
@@ -708,7 +709,15 @@ func compileReplyPolicy(input any) replyPolicySpec {
 		return replyPolicySpec{}
 	}
 	rev, cats, names, sources, rules, timeout := inboxsend.CompileReplyPolicyFields(*cfg, DefaultReplyPolicyCategories(), defaultReplyPolicyTimeout)
+	var manual map[string]bool
+	for _, name := range inboxsend.NormalizeReplyPolicyManualCategories(cfg.ManualCategories) {
+		if manual == nil {
+			manual = map[string]bool{}
+		}
+		manual[name] = true
+	}
 	return replyPolicySpec{
+		manual:                   manual,
 		enabled:                  true,
 		revision:                 rev,
 		categories:               cats,
@@ -735,6 +744,15 @@ func (p replyPolicySpec) resolve(category string) (normCat, route string, err er
 		return normCat, "", errReplyPolicyInvalidRoute
 	}
 	return normCat, raw, nil
+}
+
+// manualOnly reports whether snap's category is one the owner kept for manual drafts (reply_policy.manual_categories).
+// It never authorizes anything: Gate 1 consults it after allowsOwnerDraft, and Gates 2 and 3 keep deciding on the route.
+func (p replyPolicySpec) manualOnly(snap *InboxReplyPolicySnapshot) bool {
+	if !p.enabled || snap == nil || len(p.manual) == 0 {
+		return false
+	}
+	return p.manual[strings.ToLower(strings.TrimSpace(snap.Category))]
 }
 
 func (p replyPolicySpec) appliesToItem(it *InboxItem) bool {
@@ -1055,7 +1073,12 @@ func replyPolicyAllowsQueueLocked(it *InboxItem, policy replyPolicySpec) bool {
 	if !policy.appliesToItem(it) {
 		return true
 	}
-	return policy.allowsOwnerDraft(it.ReplyPolicy, replyPolicyContentVersion(it)) == nil
+	if policy.allowsOwnerDraft(it.ReplyPolicy, replyPolicyContentVersion(it)) != nil {
+		return false
+	}
+	// A manual-only category is an owner draft the twin does not start by itself: the on-demand draft and a handed
+	// conversation's suggestion go through Gate 2 and never ask this.
+	return !policy.manualOnly(it.ReplyPolicy)
 }
 
 // ---- Gate 2: Suggestion gate (when accepting an owner reply suggestion) ----

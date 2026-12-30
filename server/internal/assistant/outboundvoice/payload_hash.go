@@ -665,6 +665,7 @@ func CloneReplyPolicyConfig(cfg *assistantwire.InboxReplyPolicyConfig) *assistan
 	}
 	out := *cfg
 	out.Sources = slices.Clone(cfg.Sources)
+	out.ManualCategories = slices.Clone(cfg.ManualCategories)
 	if cfg.Categories != nil {
 		out.Categories = make(map[string]string, len(cfg.Categories))
 		for category, route := range cfg.Categories {

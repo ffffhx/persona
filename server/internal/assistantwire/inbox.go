@@ -814,6 +814,11 @@ type InboxReplyPolicyConfig struct {
 	Sources []string `json:"sources,omitempty"`
 	// RequireIndependentReview requires a second classifier to confirm an owner-draft category.
 	RequireIndependentReview bool `json:"require_independent_review,omitempty"`
+	// ManualCategories names categories the AI twin must not start on by itself (compiled schema only). Such an item
+	// waits for the owner, who can still ask for a draft or hand it to a conversation that writes back. It only adds
+	// to Gate 1: a listed category keeps its route in Categories, so one that does not route to owner_draft stays
+	// blocked everywhere.
+	ManualCategories []string `json:"manual_categories,omitempty"`
 	// UnknownMode and Routes retain the original Task 2 schema. Their presence selects legacy routing; Categories,
 	// Rules and TimeoutSeconds belong to the compiled schema and are never interpreted through legacy forced routes.
 	UnknownMode string            `json:"unknown_mode,omitempty"`

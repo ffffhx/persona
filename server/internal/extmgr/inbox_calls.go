@@ -477,6 +477,7 @@ func cloneReplyPolicyConfig(in *assistantwire.InboxReplyPolicyConfig) *assistant
 	}
 	out := *in
 	out.Sources = slices.Clone(in.Sources)
+	out.ManualCategories = slices.Clone(in.ManualCategories)
 	if len(in.Categories) > 0 {
 		out.Categories = make(map[string]string, len(in.Categories))
 		for k, v := range in.Categories {

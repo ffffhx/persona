@@ -42,4 +42,16 @@ func TestReplyPolicyJSONAndCompileHelpers(t *testing.T) {
 	if rev == "" || cats["ops"] != "owner_draft" || !slices.Equal(names, []string{"ops"}) || !sources["lark"] || rules != "be careful" || timeout != 15*time.Second {
 		t.Fatalf("CompileReplyPolicyFields unexpected: %q %v %v %v %q %v", rev, cats, names, sources, rules, timeout)
 	}
+	if got := NormalizeReplyPolicyManualCategories([]string{" Ops ", "ops", "", "Billing"}); !slices.Equal(got, []string{"billing", "ops"}) {
+		t.Fatalf("NormalizeReplyPolicyManualCategories = %v", got)
+	}
+	manualCfg := assistantwire.InboxReplyPolicyConfig{Enabled: true, Revision: "v1", Categories: map[string]string{"ops": "owner_draft"}}
+	plainRev, _, _, _, _, _ := CompileReplyPolicyFields(manualCfg, nil, 30*time.Second)
+	manualCfg.ManualCategories = []string{" "}
+	blankRev, _, _, _, _, _ := CompileReplyPolicyFields(manualCfg, nil, 30*time.Second)
+	manualCfg.ManualCategories = []string{"Ops"}
+	manualRev, _, _, _, _, _ := CompileReplyPolicyFields(manualCfg, nil, 30*time.Second)
+	if blankRev != plainRev || manualRev == plainRev {
+		t.Fatalf("manual categories and the revision: plain %q blank %q manual %q", plainRev, blankRev, manualRev)
+	}
 }

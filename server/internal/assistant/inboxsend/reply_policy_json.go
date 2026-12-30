@@ -45,6 +45,18 @@ func ReplyPolicySourceUnion(groups ...[]string) []string {
 	return out
 }
 
+// NormalizeReplyPolicyManualCategories returns the manual-only category names lower-cased, trimmed,
+// deduplicated and sorted, the same normalization CompileReplyPolicyFields gives category keys.
+func NormalizeReplyPolicyManualCategories(raw []string) []string {
+	seen := map[string]bool{}
+	for _, name := range raw {
+		if name = strings.ToLower(strings.TrimSpace(name)); name != "" {
+			seen[name] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(seen))
+}
+
 // CompileReplyPolicyFields normalizes an enabled compiled InboxReplyPolicyConfig and derives
 // its deterministic revision digest, normalized category map, sorted category names, source
 // set, trimmed rules, and effective timeout.
@@ -94,6 +106,10 @@ func CompileReplyPolicyFields(
 	}
 	for _, name := range names {
 		fmt.Fprintf(h, "%s=%s\n", name, cats[name])
+	}
+	// Written only when set, so a policy without manual categories keeps the revision it had before the field existed.
+	for _, name := range NormalizeReplyPolicyManualCategories(cfg.ManualCategories) {
+		fmt.Fprintf(h, "manual=%s\n", name)
 	}
 	digest := hex.EncodeToString(h.Sum(nil))
 	rev = "sha256:" + digest[:16]

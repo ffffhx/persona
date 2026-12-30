@@ -458,6 +458,12 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 			b.mu.Unlock()
 			return "", nil, nil, false, false, nil, replyPolicySuggestionErr(snap, errReplyPolicyStaleSnapshot)
 		}
+		if from == nil && instruction == nil && livePolicy.manualOnly(snap) {
+			// The item's own processing conversation was started on earlier content; what it now answers is a category
+			// the owner kept for manual drafts. A conversation the item was handed to, and one the owner instructed, may.
+			b.mu.Unlock()
+			return "", nil, nil, false, false, nil, errSuggestion{fmt.Sprintf("reply policy keeps category %q for the owner's manual draft; the automatic twin may not suggest a reply", snap.Category)}
+		}
 		policySnap = snap
 	}
 	reacquire := func(itemID string, checkTurn bool) (*InboxItem, error) {
