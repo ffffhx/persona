@@ -266,7 +266,7 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 		return "", nil, nil, false, false, nil, errSuggestion{"this inbox item is not eligible for task links"}
 	}
 	if err := inboxautoagent.CheckAgentTierAdmission(it.ResponseTier, in.Kind, in.Text, in.Session, in.Cwd,
-		in.Handback, from != nil, it.ReplyInstruction != nil || chainReplyInstruction(it.Chain) != nil); err != nil {
+		in.Handback, from != nil, replyPolicyOwnerInstructedLocked(it, policy)); err != nil {
 		b.mu.Unlock()
 		return "", nil, nil, false, false, nil, errSuggestion{err.Error()}
 	}
@@ -348,7 +348,7 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 				return "", nil, nil, false, false, nil, errSuggestion{"this inbox item is not eligible for task links"}
 			}
 			if err := inboxautoagent.CheckAgentTierAdmission(it.ResponseTier, in.Kind, in.Text, in.Session, in.Cwd,
-				in.Handback, from != nil, it.ReplyInstruction != nil || chainReplyInstruction(it.Chain) != nil); err != nil {
+				in.Handback, from != nil, replyPolicyOwnerInstructedLocked(it, compileReplyPolicy(freshCfg.ReplyPolicy))); err != nil {
 				b.mu.Unlock()
 				return "", nil, nil, false, false, nil, errSuggestion{err.Error()}
 			}
@@ -734,7 +734,7 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 		}
 		resolvedLinks := inboxcontext.ResolveSuggestionLinks(in.Links, in.Artifacts, in.Text, in.Note)
 		if in.Kind == SuggestReply && !in.Handback {
-			ownerInstr := inboxItemOwnerInstruction(it, from)
+			ownerInstr := inboxItemGroundingInstruction(it, from, policy, in.Text)
 			if dg, hText, hNote, hLinks, cov, reason, n := cardpolicy.EvaluateInboxReplyGrounding(b.userLang(), it.Connector, it.Title, it.Preview, it.Context, in.Text, ownerInstr, nil); dg {
 				s.logf("inbox: grounding_downgrade item=%s coverage=%s reason=%s ungrounded=%d", it.ID, cov, reason, n)
 				in.Handback, in.Text, in.Note, in.Mentions, resolvedLinks = true, hText, hNote, nil, hLinks
@@ -1011,6 +1011,37 @@ func guardInboxAgentCwd(ctx context.Context, s *Service, sessionID, machine, raw
 
 func activeReplyMentions(text string, mentions []InboxMention) []InboxMention {
 	return outboundtext.ActiveReplyMentions(text, mentions)
+}
+
+// inboxItemGroundingInstruction is the owner's words a reply draft may take identifiers from when the item's content
+// is incomplete. Without manual categories, or for an item the policy does not cover, that is
+// inboxItemOwnerInstruction as always: the instruction still on the item, the latest instruction entry of its chain
+// (a retry's failure reason included), and the instruction of the hand-off to the suggesting conversation. Under
+// manual categories only what was said for the newest message counts: the rewrite instruction given after it
+// arrived, and that hand-off's instruction. An instruction for an earlier message and a retry's reason do not vouch
+// for a ticket number in a draft for a newer one.
+func inboxItemGroundingInstruction(it *InboxItem, from *SessionRef, policy replyPolicySpec, text string) string {
+	if len(policy.manual) == 0 || !policy.appliesToItem(it) {
+		return inboxItemOwnerInstruction(it, from)
+	}
+	var parts []string
+	if instruction, _ := policy.currentReplyInstruction(it, text); instruction != nil {
+		if s := strings.TrimSpace(instruction.Detail); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	if from != nil {
+		handed := inboxreconcile.OwnerReplyInstruction(it.Chain, "", from.MachineID, from.SessionID, func(e InboxChainEntry) (string, string, string, string, string, string) {
+			if e.Kind == ChainInstructed || e.Link == nil {
+				return "", "", "", "", "", "" // only the hand-off entry is read here
+			}
+			return e.Kind, e.Via, e.Detail, e.Link.Type, e.Link.MachineID, e.Link.SessionID
+		})
+		if handed != "" {
+			parts = append(parts, handed)
+		}
+	}
+	return strings.Join(parts, "\n")
 }
 
 func inboxItemOwnerInstruction(it *InboxItem, from *SessionRef) string {

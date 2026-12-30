@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
@@ -1120,5 +1121,187 @@ func TestInboxReplyPolicyManualPublishCheck(t *testing.T) {
 	}
 	if got, _ := plain.currentReplyInstruction(it, "Synthetic reply"); got == nil || got.ID != "c1" {
 		t.Fatalf("a policy without manual categories dropped the instruction: %+v", got)
+	}
+}
+
+// ---- The two other readers of the item's instruction: reply grounding and the Agent-proposal exception ----
+
+// manualTestTicket is an identifier the grounding check looks for; in these fixtures it appears only in what the
+// owner said, never in the message.
+const manualTestTicket = "INC-4821"
+
+// replyPolicyManualTestRetryEntry is the chain entry a retry of a failed handling leaves, with its failure reason.
+func replyPolicyManualTestRetryEntry(it *InboxItem, reason string) InboxChainEntry {
+	return InboxChainEntry{ID: "c9", Kind: ChainInstructed, Via: ViaUser, At: it.ArrivedAt.Add(time.Minute), Text: "Synthetic retry", Detail: reason}
+}
+
+// What the grounding check may take identifiers from. Under manual categories: the rewrite instruction given after
+// the newest message arrived and the instruction of the hand-off to the suggesting conversation, not an instruction
+// for an earlier message and not a retry's failure reason. Other policies and items the policy does not cover keep
+// inboxItemOwnerInstruction unchanged.
+func TestInboxReplyPolicyManualGroundingInstruction(t *testing.T) {
+	cfg := replyPolicyFeatureStatusConfig("lark")
+	policy := compileReplyPolicy(cfg)
+	plain := compileReplyPolicy(replyPolicyTestConfig())
+	elsewhere := compileReplyPolicy(replyPolicyFeatureStatusConfig("mail"))
+	const words = "Synthetic instruction: mention " + manualTestTicket
+	newItem := func() *InboxItem {
+		it := replyPolicyTestItem("lark:manual-grounding:1", "1", manualTestOrdinary)
+		replyPolicyManualTestInstruction(it, 0) // stamps the arrival
+		return it
+	}
+	has := func(got string) bool { return strings.Contains(got, manualTestTicket) }
+
+	old := newItem()
+	old.ReplyInstruction = replyPolicyManualTestInstruction(old, -time.Minute)
+	old.ReplyInstruction.Detail = words
+	if got := inboxItemGroundingInstruction(old, nil, policy, "Synthetic reply"); has(got) {
+		t.Fatalf("an instruction for an earlier message vouches for the ticket: %q", got)
+	}
+	for name, other := range map[string]replyPolicySpec{"no manual categories": plain, "another source": elsewhere, "no policy": {}} {
+		if got, want := inboxItemGroundingInstruction(old, nil, other, "Synthetic reply"), inboxItemOwnerInstruction(old, nil); got != want || !has(got) {
+			t.Fatalf("%s: grounding instruction = %q, want it unchanged (%q)", name, got, want)
+		}
+	}
+
+	retried := newItem()
+	retried.Chain = []InboxChainEntry{replyPolicyManualTestRetryEntry(retried, "Synthetic failure while reading "+manualTestTicket)}
+	if got := inboxItemGroundingInstruction(retried, nil, policy, "Synthetic reply"); has(got) {
+		t.Fatalf("a retry's failure reason vouches for the ticket: %q", got)
+	}
+	if got := inboxItemGroundingInstruction(retried, nil, plain, "Synthetic reply"); !has(got) {
+		t.Fatalf("without manual categories the retry reason was dropped: %q", got)
+	}
+
+	current := newItem()
+	current.ReplyInstruction = replyPolicyManualTestInstruction(current, time.Minute)
+	current.ReplyInstruction.Detail = words
+	if got := inboxItemGroundingInstruction(current, nil, policy, "Synthetic reply"); got != words {
+		t.Fatalf("the current rewrite instruction = %q, want %q", got, words)
+	}
+
+	handed := newItem()
+	from := &SessionRef{MachineID: "server", SessionID: "draft-1"}
+	handed.Chain = []InboxChainEntry{
+		{ID: "c1", Kind: ChainHandling, Via: ViaUser, At: handed.ArrivedAt.Add(time.Minute), Detail: words,
+			Link: &InboxChainLink{Type: LinkSession, MachineID: from.MachineID, SessionID: from.SessionID}},
+		replyPolicyManualTestRetryEntry(handed, "Synthetic failure while reading INC-9999"),
+	}
+	if got := inboxItemGroundingInstruction(handed, from, policy, "Synthetic reply"); got != words {
+		t.Fatalf("the matching hand-off's instruction = %q, want %q alone", got, words)
+	}
+	if got := inboxItemGroundingInstruction(handed, &SessionRef{MachineID: "server", SessionID: "another"}, policy, "Synthetic reply"); got != "" {
+		t.Fatalf("a conversation without that hand-off got %q", got)
+	}
+	if got := inboxItemGroundingInstruction(handed, nil, policy, "Synthetic reply"); got != "" {
+		t.Fatalf("the item's own processing conversation got the hand-off's instruction: %q", got)
+	}
+}
+
+// The same through the write-back entry, on an item whose content is only partly readable: a draft carrying a ticket
+// number that appears only in an old instruction, or only in a retry's reason, is not published as a reply (it is
+// turned into a hand-back, as any ungrounded draft is). With the rewrite instruction given for this message it is.
+func TestInboxReplyPolicyManualOldInstructionDoesNotGroundANewDraft(t *testing.T) {
+	const reply = "Synthetic reply: " + manualTestTicket + " is being looked at"
+	const words = "Synthetic instruction: say that " + manualTestTicket + " is being looked at"
+	for _, tc := range []struct {
+		name      string
+		seed      func(it *InboxItem)
+		published bool
+	}{
+		{"an instruction for an earlier message", func(it *InboxItem) {
+			it.ReplyInstruction = replyPolicyManualTestInstruction(it, -time.Minute)
+			it.ReplyInstruction.Detail = words
+		}, false},
+		{"a retry's failure reason", func(it *InboxItem) {
+			replyPolicyManualTestInstruction(it, 0)
+			it.Chain = append(it.Chain, replyPolicyManualTestRetryEntry(it, "Synthetic failure while reading "+manualTestTicket))
+		}, false},
+		{"the rewrite instruction for this message", func(it *InboxItem) {
+			it.ReplyInstruction = replyPolicyManualTestInstruction(it, time.Minute)
+			it.ReplyInstruction.Detail = words
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := replyPolicyFeatureStatusConfig("lark")
+			model, _ := replyPolicyFeatureStatusClassifier(t)
+			h, _ := newReplyPolicyHub(t, *cfg, model)
+			it := replyPolicyTestItem("lark:manual-grounding-entry:1", "1", manualTestOrdinary)
+			it.Connector = &InboxConnector{ContentCoverage: connectorwire.ContentCoveragePartial}
+			seedHandledReplyPolicyItem(t, h, it)
+			h.Service.inbox.mu.Lock()
+			replyPolicyManualTestClassify(it, cfg, "other_reply", "owner_draft")
+			tc.seed(it)
+			h.Service.inbox.mu.Unlock()
+
+			if _, err := suggestReplyWithTurn(t, h, "turn-1", reply); err != nil {
+				t.Fatalf("write-back error = %v, want it taken (as a reply or as a hand-back)", err)
+			}
+			h.Service.inbox.mu.Lock()
+			defer h.Service.inbox.mu.Unlock()
+			g := currentSuggestion(it)
+			if g == nil {
+				t.Fatal("nothing was recorded for the write-back")
+			}
+			if published := !g.Handback && g.Text == reply; published != tc.published {
+				t.Fatalf("the draft with the ticket number: published=%t (handback=%t, text=%q), want published=%t", published, g.Handback, g.Text, tc.published)
+			}
+		})
+	}
+}
+
+// The exception that lets the twin propose a new Agent task for an item tiered direct-reply. Under manual categories
+// an instruction for an earlier message and a retry's entry do not give it; the rewrite instruction for this message
+// does. Other policies and items the policy does not cover keep the exception for any unconsumed instruction.
+func TestInboxReplyPolicyManualAgentProposalNeedsACurrentInstruction(t *testing.T) {
+	tierRefusal := func(err error) bool {
+		return err != nil && strings.Contains(err.Error(), "direct-reply")
+	}
+	for _, tc := range []struct {
+		name    string
+		cfg     *assistantwire.InboxReplyPolicyConfig
+		seed    func(it *InboxItem)
+		refused bool
+	}{
+		{"an instruction for an earlier message", replyPolicyFeatureStatusConfig("lark"), func(it *InboxItem) {
+			it.ReplyInstruction = replyPolicyManualTestInstruction(it, -time.Minute)
+		}, true},
+		{"a retry's entry", replyPolicyFeatureStatusConfig("lark"), func(it *InboxItem) {
+			replyPolicyManualTestInstruction(it, 0)
+			it.Chain = append(it.Chain, replyPolicyManualTestRetryEntry(it, "Synthetic failure"))
+		}, true},
+		{"the rewrite instruction for this message", replyPolicyFeatureStatusConfig("lark"), func(it *InboxItem) {
+			it.ReplyInstruction = replyPolicyManualTestInstruction(it, time.Minute)
+		}, false},
+		{"an old instruction without manual categories", replyPolicyTestConfig(), func(it *InboxItem) {
+			it.ReplyInstruction = replyPolicyManualTestInstruction(it, -time.Minute)
+		}, false},
+		{"an old instruction on a source the policy does not cover", replyPolicyFeatureStatusConfig("mail"), func(it *InboxItem) {
+			it.ReplyInstruction = replyPolicyManualTestInstruction(it, -time.Minute)
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := compileReplyPolicy(tc.cfg)
+			model, _ := replyPolicyFeatureStatusClassifier(t)
+			h, _ := newReplyPolicyHub(t, *tc.cfg, model)
+			it := replyPolicyTestItem("lark:manual-agent-tier:1", "1", manualTestOrdinary)
+			it.ResponseTier = assistantwire.ResponseTierDirectReply
+			seedHandledReplyPolicyItem(t, h, it)
+			h.Service.inbox.mu.Lock()
+			tc.seed(it)
+			instructed := replyPolicyOwnerInstructedLocked(it, policy)
+			h.Service.inbox.mu.Unlock()
+			if instructed == tc.refused {
+				t.Fatalf("owner-instructed = %t, want %t", instructed, !tc.refused)
+			}
+
+			// Through the write-back entry. A proposal that gets past the tier check may still be refused further on for
+			// reasons these fixtures do not set up; only the tier refusal is asserted.
+			args, _ := json.Marshal(map[string]any{"kind": SuggestAgent, "text": "Synthetic task: inspect the code and report back", "processing_turn": "turn-1"})
+			_, err := h.Service.toolInboxSuggest(context.Background(), "s1", args)
+			if got := tierRefusal(err); got != tc.refused {
+				t.Fatalf("Agent proposal error = %v, want the direct-reply refusal=%t", err, tc.refused)
+			}
+		})
 	}
 }

@@ -845,6 +845,25 @@ func (p replyPolicySpec) currentReplyInstruction(it *InboxItem, proposedText str
 	return instruction, needsReview
 }
 
+// replyPolicyOwnerInstructedLocked reports whether the item holds an owner instruction, the exception that lets the
+// twin propose a new Agent task for an item tiered direct-reply or notify-only. Without manual categories, or for an
+// item the policy does not cover, any unconsumed instruction entry counts, as always. Under manual categories only a
+// rewrite instruction given after the newest message arrived does: not one for an earlier message, and not the
+// entry a retry of a failed handling leaves. Caller holds b.mu.
+func replyPolicyOwnerInstructedLocked(it *InboxItem, policy replyPolicySpec) bool {
+	instruction := it.ReplyInstruction
+	if instruction == nil {
+		instruction = chainReplyInstruction(it.Chain)
+	}
+	if instruction == nil {
+		return false
+	}
+	if len(policy.manual) == 0 || !policy.appliesToItem(it) {
+		return true
+	}
+	return replyInstructionCurrent(it, instruction)
+}
+
 // sameReplyInstruction reports whether a and b are the same instruction (or both none), by value: the entry an
 // unlocked classification was made under against the one on the item afterwards.
 func sameReplyInstruction(a, b *InboxChainEntry) bool {
