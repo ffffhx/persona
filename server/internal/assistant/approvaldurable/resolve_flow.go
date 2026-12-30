@@ -118,7 +118,7 @@ func (f ResolveFlow) ResolvePreparedAnswerAt(p ResolvePort, ctx context.Context,
 	if !EditedAnswerAllowed(ix, r) {
 		return ErrInvalidEditedAnswer
 	}
-	if err := ValidateSenderSelection(ix, r); err != nil {
+	if err := ValidateOwnerAnswer(ix, r); err != nil {
 		return err
 	}
 	var sourceFacts string

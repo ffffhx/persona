@@ -1304,6 +1304,9 @@ internal object SpatialErrorFormatting {
         }
         val failure = HubFailure.from(error)
         failure.userMessage?.trim()?.takeIf(::isSafeExplicitUserMessage)?.let { return it }
+        if (OutboundSenderRules.isSendReconfirmRequiredError(failure.status, failure.code, failure.message)) {
+            return "hub_err_send_reconfirm_required"
+        }
         if (OutboundSenderRules.isVoiceLintAckRequiredError(failure.status, failure.code, failure.message)) {
             return "hub_err_voice_lint_ack_required"
         }

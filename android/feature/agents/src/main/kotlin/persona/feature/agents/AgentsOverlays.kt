@@ -327,6 +327,9 @@ internal fun AgentsOverlaysHost(
             }), machine = machine,
             blockedReason = session?.takeIf { !it.canAnswerInteraction(request) }?.let { approveBlocked },
             terminalHelp = session?.canTerminal != false, refusal = commandInputErrors[request.id]?.notice(resources, request),
-            onInterrupt = model::interruptQueuedAnswer)
+            onInterrupt = model::interruptQueuedAnswer,
+            sendReconfirmRequired = commandInputErrors[request.id]?.let {
+                persona.core.domain.answer.OutboundSenderRules.isSendReconfirmRequiredError(it.status, it.code, it.reason)
+            } == true)
     }
 }

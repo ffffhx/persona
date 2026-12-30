@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -62,17 +63,37 @@ import persona.core.domain.answer.hasEditableText
 import persona.core.domain.answer.hasSenderOptions
 import persona.core.domain.answer.hasVoiceGateMetadata
 import persona.core.domain.answer.hasVoiceLintDiagnostics
+import persona.core.domain.answer.needsSendReconfirm
 import persona.core.domain.answer.offersAlways
 import persona.core.domain.answer.outboundPreviewSummary
 import persona.core.domain.answer.requiresFullPreviewReview
+import persona.core.domain.answer.sendDraftedAt
 import persona.spacepro.R
 import persona.spacepro.state.SessionItemsLoadState
 import persona.spacepro.state.SpatialApprovalReceipt
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import kotlinx.coroutines.delay
+
+/** "14:05", or the date and time for a card drafted a day or more before [now]: when a send card was drafted. */
+internal fun spatialSendDraftedClock(draftedAt: Instant, now: Instant, zone: ZoneId = ZoneId.systemDefault()): String {
+    val formatter = if (Duration.between(draftedAt, now).seconds < 86_400) DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
+        else DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT)
+    return formatter.withZone(zone).format(draftedAt)
+}
 
 /**
  * Spatial permission controls supporting `sender_options` (strict Non-Auto-Promotion), `editable_text`,
  * outbound message previews (U1-V1/V2/V5), outbound voice-gate diagnostics (`lint_report` / `draft_sha256` /
  * `ack_hard_blocks` / `edit_reason`), optional deny reason (`message`), and `offersAlways` suppression.
+ *
+ * A send card (`reconfirm_after`) says when it was drafted. Once it has waited past that moment (a ticking time, so
+ * this turns on while the card is shown), or after the hub refused an answer on it ([ackResetGeneration]), Allow takes
+ * two steps: the first shows when it was drafted and asks whether to still send it, and only the confirming press
+ * answers, with `ack_stale`. Deny is never held back.
  */
 @Composable
 internal fun SpatialPermissionControls(
@@ -102,6 +123,13 @@ internal fun SpatialPermissionControls(
     // acknowledgement even when the server keeps the same Interaction, while preserving edits/sender/reason.
     var ackHardBlocks by remember(occurrenceKey, ackResetGeneration) { mutableStateOf(false) }
     var editReason by remember(occurrenceKey) { mutableStateOf<VoiceLintEditReason?>(null) }
+    // The second confirmation of a stale send card lives only in this open step; a refusal or an edit closes it.
+    var staleConfirmOpen by remember(occurrenceKey, ackResetGeneration) { mutableStateOf(false) }
+    val now by produceState(Instant.now(), interaction.reconfirmAfter) {
+        while (interaction.reconfirmAfter != null) { delay(1_000); value = Instant.now() }
+    }
+    val draftedAt = interaction.sendDraftedAt
+    val sendStale = draftedAt != null && (staleConfirmOpen || ackResetGeneration > 0 || interaction.needsSendReconfirm(now))
 
     val textEdited = interaction.hasEditableText &&
         OutboundDraftHash.isTextChanged(interaction.editableText, editedText)
@@ -115,7 +143,8 @@ internal fun SpatialPermissionControls(
         editReason = if (showEditReasonChips) editReason else null,
     )
     val senderState = OutboundSenderState.resolve(interaction.senderOptions, interaction.defaultSender, selectedSender)
-    val canAllow = AnswerBuilder.build(interaction, AnswerAction.Allow, draft).allowed &&
+    // What Allow sends once confirmed; Deny and Always never carry the confirmation.
+    val canAllow = AnswerBuilder.build(interaction, AnswerAction.Allow, if (sendStale) draft.copy(ackStale = true) else draft).allowed &&
         spatialOutboundAllowGate(interaction, outwardPreviewExpanded)
     val canAlways = interaction.offersAlways && !textEdited &&
         AnswerBuilder.build(interaction, AnswerAction.Always, draft).allowed
@@ -166,6 +195,7 @@ internal fun SpatialPermissionControls(
                         val nextChanged = OutboundDraftHash.isTextChanged(original, next)
                         editedText = if (nextChanged) next else null
                         ackHardBlocks = false
+                        staleConfirmOpen = false
                         if (!nextChanged && denyReason.isBlank()) {
                             editReason = null
                         }
@@ -198,6 +228,7 @@ internal fun SpatialPermissionControls(
                             onClick = {
                                 editedText = null
                                 ackHardBlocks = false
+                                staleConfirmOpen = false
                                 if (denyReason.isBlank()) {
                                     editReason = null
                                 }
@@ -245,42 +276,99 @@ internal fun SpatialPermissionControls(
             }
         }
 
-        // Destructive Deny separated by >= 24 dp from Approve / Allow (zero accidental approvals!)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Button(
-                onClick = { onResolve(AnswerAction.Deny, draft) },
-                enabled = canDeny,
-                size = ButtonDefaults.Regular,
-                modifier = Modifier.spatialHitTarget().testTag("spacepro-permission-deny"),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = palette.dangerContainer,
-                    contentColor = palette.dangerAccent,
-                ),
-            ) { Text(text = stringResource(R.string.spacepro_deny), style = spatialBodyStyle(), maxLines = 1) }
+        if (draftedAt != null) {
+            val draftedClock = spatialSendDraftedClock(draftedAt, now)
+            Text(
+                text = stringResource(R.string.spacepro_send_drafted, draftedClock),
+                style = spatialMetaStyle(),
+                color = PicoTheme.colorScheme.labelSecondary,
+                modifier = Modifier.testTag("spacepro-permission-send-drafted"),
+            )
+            if (sendStale) {
+                Text(
+                    text = if (staleConfirmOpen) stringResource(R.string.spacepro_send_reconfirm_question, draftedClock)
+                        else stringResource(R.string.spacepro_send_stale_notice),
+                    style = spatialMetaStyle(),
+                    color = palette.cautionText,
+                    modifier = Modifier.testTag("spacepro-permission-send-stale"),
+                )
+            }
+        }
 
-            Spacer(modifier = Modifier.width(SpatialTokens.DestructiveGap))
-            Spacer(modifier = Modifier.weight(1f))
+        // Approve asks the time at the press, never from when the card was drawn; past the reconfirmation moment it
+        // opens the confirming step. Cancel returns to the card, and the confirming press sends with ack_stale.
+        val approve: () -> Unit = {
+            if (draftedAt != null && (sendStale || interaction.needsSendReconfirm(Instant.now()))) staleConfirmOpen = true
+            else onResolve(AnswerAction.Allow, draft)
+        }
+        val cancel: () -> Unit = { staleConfirmOpen = false }
+        val confirm: () -> Unit = {
+            staleConfirmOpen = false
+            onResolve(AnswerAction.Allow, draft.copy(ackStale = true))
+        }
+        if (staleConfirmOpen && draftedAt != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    onClick = cancel,
+                    size = ButtonDefaults.Regular,
+                    modifier = Modifier.spatialHitTarget().testTag("spacepro-permission-send-reconfirm-cancel"),
+                ) { Text(text = stringResource(R.string.spacepro_cancel), style = spatialBodyStyle(), maxLines = 1) }
 
-            Button(
-                onClick = { onResolve(AnswerAction.Allow, draft) },
-                enabled = canAllow,
-                size = ButtonDefaults.Regular,
-                modifier = Modifier.spatialHitTarget().testTag("spacepro-permission-allow"),
-                colors = if (isPrimaryCard) {
-                    ButtonDefaults.buttonColors(
-                        containerColor = PicoTheme.colorScheme.fillPrimary,
-                        contentColor = PicoTheme.colorScheme.labelPrimaryLight,
-                    )
-                } else {
-                    ButtonDefaults.buttonColors(
+                Spacer(modifier = Modifier.width(SpatialTokens.DestructiveGap))
+                Spacer(modifier = Modifier.weight(1f))
+
+                Button(
+                    onClick = confirm,
+                    enabled = canAllow,
+                    size = ButtonDefaults.Regular,
+                    modifier = Modifier.spatialHitTarget().testTag("spacepro-permission-send-reconfirm-confirm"),
+                    colors = ButtonDefaults.buttonColors(
                         containerColor = palette.cautionContainer,
                         contentColor = palette.cautionText,
-                    )
-                },
-            ) { Text(text = stringResource(R.string.spacepro_allow), style = spatialBodyStyle(), maxLines = 1) }
+                    ),
+                ) { Text(text = stringResource(R.string.spacepro_send_reconfirm_confirm), style = spatialBodyStyle(), maxLines = 1) }
+            }
+        } else {
+            // Destructive Deny separated by >= 24 dp from Approve / Allow (zero accidental approvals!)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    onClick = { onResolve(AnswerAction.Deny, draft) },
+                    enabled = canDeny,
+                    size = ButtonDefaults.Regular,
+                    modifier = Modifier.spatialHitTarget().testTag("spacepro-permission-deny"),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.dangerContainer,
+                        contentColor = palette.dangerAccent,
+                    ),
+                ) { Text(text = stringResource(R.string.spacepro_deny), style = spatialBodyStyle(), maxLines = 1) }
+
+                Spacer(modifier = Modifier.width(SpatialTokens.DestructiveGap))
+                Spacer(modifier = Modifier.weight(1f))
+
+                Button(
+                    onClick = approve,
+                    enabled = canAllow,
+                    size = ButtonDefaults.Regular,
+                    modifier = Modifier.spatialHitTarget().testTag("spacepro-permission-allow"),
+                    colors = if (isPrimaryCard) {
+                        ButtonDefaults.buttonColors(
+                            containerColor = PicoTheme.colorScheme.fillPrimary,
+                            contentColor = PicoTheme.colorScheme.labelPrimaryLight,
+                        )
+                    } else {
+                        ButtonDefaults.buttonColors(
+                            containerColor = palette.cautionContainer,
+                            contentColor = palette.cautionText,
+                        )
+                    },
+                ) { Text(text = stringResource(R.string.spacepro_allow), style = spatialBodyStyle(), maxLines = 1) }
+            }
         }
 
         if (interaction.offersAlways && !textEdited) {

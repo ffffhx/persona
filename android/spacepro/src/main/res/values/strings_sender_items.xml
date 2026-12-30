@@ -22,6 +22,11 @@
     <string name="spacepro_err_sender_invalid">The selected sender is no longer available. Choose another sender and try again.</string>
     <string name="spacepro_err_edited_text_invalid">The edited text couldn\'t be accepted. Check the text and allow again.</string>
     <string name="spacepro_err_voice_lint_ack_required">Confirm the warnings above or edit the message before sending.</string>
+    <string name="spacepro_err_send_reconfirm_required">This message was drafted more than 30 minutes ago. Check it, then confirm again to send.</string>
+    <string name="spacepro_send_drafted">Drafted at %1$s</string>
+    <string name="spacepro_send_stale_notice">Drafted more than 30 minutes ago. Check that it\'s still right before sending.</string>
+    <string name="spacepro_send_reconfirm_question">Drafted at %1$s. Still send it?</string>
+    <string name="spacepro_send_reconfirm_confirm">Still send</string>
     <string name="spacepro_err_approved_text_mismatch">The message changed before approval completed. Review the latest draft and try again.</string>
     <string name="spacepro_err_invalid_edit_reason">The selected reason doesn\'t apply to this action.</string>
 

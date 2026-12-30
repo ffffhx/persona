@@ -103,15 +103,16 @@ internal fun resolveRequestApprovalBlockedReason(request: Interaction, fallback:
 
 /** Outbound permission cards keep user edits/sender/editReason until resolved so 400/409 refusals never revert to broken drafts. */
 internal fun Interaction.preservesOutboundDraftOnSubmit(): Boolean =
-    secret != true && (hasEditableText || hasSenderOptions || hasVoiceLintHardBlocks || hasVoiceGateMetadata)
+    secret != true && (hasEditableText || hasSenderOptions || hasVoiceLintHardBlocks || hasVoiceGateMetadata || hasSendReconfirm)
 
-/** Clears transient sensitive fields and requires a fresh hard-block ack while keeping user edits/sender/reason intact. */
+/** Clears transient sensitive fields and requires a fresh hard-block ack and a fresh stale-send confirmation while keeping user edits/sender/reason intact. */
 internal fun AnswerDraft.resetTransientForOutboundRetry(): AnswerDraft = copy(
     fields = JsonObject(emptyMap()),
     openedElicitationUrl = null,
     password = "",
     values = emptyMap(),
     ackHardBlocks = false,
+    ackStale = false,
 )
 
 /** Both request inbox and conversation use the same form, journal and validation. */
@@ -129,6 +130,8 @@ fun RequestEditor(
     onInterrupt: (() -> Unit)? = null,
     onStop: (() -> Unit)? = null,
     stopping: Boolean = false,
+    /** The hub refused this send card's Allow for want of the owner's second confirmation; the card asks for it. */
+    sendReconfirmRequired: Boolean = false,
     onAnswer: (AnswerAction, AnswerDraft, Boolean) -> Unit,
 ) {
     val context = LocalContext.current.applicationContext
@@ -160,6 +163,7 @@ fun RequestEditor(
     val draft = (if (request.secret == true) transient else persisted.copy(
         fields = JsonObject(persisted.fields + transient.fields),
         ackHardBlocks = transient.ackHardBlocks,
+        ackStale = false,
     )).copy(openedElicitationUrl = store.openedUrl(storageScope, request))
     val update: (AnswerDraft) -> Unit = { next ->
         store.recordOpenedUrl(storageScope, request, next.openedElicitationUrl)
@@ -194,5 +198,6 @@ fun RequestEditor(
             }
         }, onTerminal, onExpand, items.items, readOnly, linkVisible,
         blockedReason = if (request.isTerminalOnly) null else requestBlock, showTerminalHelp = terminalHelp,
-        refusal = refusal, onInterrupt = onInterrupt, onStop = onStop, stopping = stopping)
+        refusal = refusal, onInterrupt = onInterrupt, onStop = onStop, stopping = stopping,
+        sendReconfirmRequired = sendReconfirmRequired)
 }

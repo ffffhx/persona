@@ -408,8 +408,8 @@ func TestPreparedExtmgrConnectorCardSurvivesRestartAndInterruptedCrashFailsClose
 			t.Fatalf("remembered Allow ran executor %d times", ext2.execCount.Load())
 		}
 
-		// Fresh owner Allow executes ONCE via ext2 (not old closure).
-		if err := restarted.resolve(ix.ID, proto.Resolution{Allow: &allow}); err != nil {
+		// Fresh owner Allow, confirmed because the card waited, executes ONCE via ext2 (not old closure).
+		if err := restarted.resolve(ix.ID, proto.Resolution{Allow: &allow, AckStale: true}); err != nil {
 			t.Fatalf("owner Allow after restart failed: %v", err)
 		}
 		if oldClosureCalls.Load() != 0 || ext1.execCount.Load() != 0 || ext2.execCount.Load() != 1 {

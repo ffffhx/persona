@@ -820,6 +820,8 @@ struct WatchInteractionView: View {
     @Environment(\.dismiss) private var dismiss
     var interaction: Interaction
     @State private var picks: [String: Set<String>] = [:]
+    /// Allow was tapped on an outward send card that passed its `reconfirm_after` while this page stayed open.
+    @State private var sendWentStale = false
 
     private var currentInteraction: Interaction {
         model.interactions.first { $0.uid == interaction.uid } ?? interaction
@@ -978,17 +980,25 @@ struct WatchInteractionView: View {
                     Button("Send Back [Notification Actions a20f13]") { act(Resolution(approve: false, feedback: "请重新考虑这个计划")) }.lineLimit(1) // i18n-ignore: feedback sent to the agent
                 case .permission:
                     Text(currentInteraction.summary ?? "").font(.caption2.monospaced())
-                    switch WatchPermissionPolicy.action(for: interaction, latest: currentInteraction) {
-                    case .reviewOnPhone:
-                        // The hub takes no values, sender selections, or unreviewed approvals from the watch (#1581).
-                        Text("Open Persona on your iPhone to review and allow")
+                    if sendWentStale || currentInteraction.needsSendReconfirm() {
+                        Text(String(localized: "Drafted over 30 minutes ago. Open Persona on your iPhone to check and allow."))
                             .font(Theme.Font.caption)
-                    case .fillOnPhoneOrComputer:
-                        Text("Fill this in on your iPhone or computer to allow it")
-                            .font(Theme.Font.caption)
-                    case .allow:
-                        Button { act(Resolution(allow: true)) } label: { Text("Allow [Notification Actions ce7ef2]").lineLimit(1) }
-                            .buttonStyle(.borderedProminent).tint(Theme.accent)
+                    } else {
+                        switch WatchPermissionPolicy.action(for: interaction, latest: currentInteraction) {
+                        case .reviewOnPhone:
+                            // The hub takes no values, sender selections, or unreviewed approvals from the watch (#1581).
+                            Text("Open Persona on your iPhone to review and allow")
+                                .font(Theme.Font.caption)
+                        case .fillOnPhoneOrComputer:
+                            Text("Fill this in on your iPhone or computer to allow it")
+                                .font(Theme.Font.caption)
+                        case .allow:
+                            Button {
+                                // Read at the tap: the card can pass its `reconfirm_after` while this page stays open.
+                                if currentInteraction.needsSendReconfirm() { sendWentStale = true } else { act(Resolution(allow: true)) }
+                            } label: { Text("Allow [Notification Actions ce7ef2]").lineLimit(1) }
+                                .buttonStyle(.borderedProminent).tint(Theme.accent)
+                        }
                     }
                     Button { act(Resolution(allow: false)) } label: { Text("Deny").lineLimit(1) }
                 case .screen:

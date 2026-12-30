@@ -491,8 +491,11 @@ internal class SpatialApprovalAndReviewCoordinator(
                 val goneRefusal = err is InteractionGoneException || err is CodexAnswerGoneException || failure.status == 410
                 val voiceGateRefusal = OutboundSenderRules.isVoiceGateError(failure.status, failure.code, failure.message)
                 val senderRefusal = OutboundSenderRules.isPermissionSenderError(failure.status, failure.code, failure.message)
+                // A send card that waited past its reconfirmation moment stays pending: the controls ask again.
+                val sendReconfirmRefusal = OutboundSenderRules.isSendReconfirmRequiredError(failure.status, failure.code, failure.message)
                 val shouldResetAck = OutboundSenderRules.isApprovedTextMismatchError(failure.status, failure.code, failure.message) ||
-                    OutboundSenderRules.isVoiceLintAckRequiredError(failure.status, failure.code, failure.message)
+                    OutboundSenderRules.isVoiceLintAckRequiredError(failure.status, failure.code, failure.message) ||
+                    sendReconfirmRefusal
                 val pendingAtFailure = synchronized(hubStorageLock) {
                     if (currentGenLocked() != hubGen || activeHubScopeLocked() !== hubScope) return@launch
                     if (form != null) {
@@ -539,7 +542,7 @@ internal class SpatialApprovalAndReviewCoordinator(
                         if (replacement != null) replaceFormLocked(current, replacement)
                         else onInteractionResolved(interaction.id, interaction.sessionKey, hubGen, hubScope, transport, activeScope)
                     }
-                } else if (goneRefusal || voiceGateRefusal || senderRefusal) {
+                } else if (goneRefusal || voiceGateRefusal || senderRefusal || sendReconfirmRefusal) {
                     try {
                         val refreshed = transport.interactions()
                         synchronized(hubStorageLock) {

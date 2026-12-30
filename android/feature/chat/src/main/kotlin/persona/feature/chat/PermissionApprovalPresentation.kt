@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,6 +32,7 @@ import persona.core.designsystem.JButton
 import persona.core.designsystem.JButtonKind
 import persona.core.designsystem.JButtonSize
 import persona.core.designsystem.JIcon
+import persona.core.designsystem.LocalizedFormats
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Tokens
 import persona.core.designsystem.icons.PersonaIcons
@@ -47,8 +49,12 @@ import persona.core.domain.answer.approvalAction
 import persona.core.domain.answer.confirmationImpact
 import persona.core.domain.answer.hasEditableText
 import persona.core.domain.answer.isDangerousConfirmImpact
+import persona.core.domain.answer.needsSendReconfirm
 import persona.core.domain.answer.offersAlways
+import persona.core.domain.answer.sendDraftedAt
 import persona.core.domain.answer.sentenceCaseActions
+import java.time.Instant
+import java.time.ZoneId
 
 /**
  * Semantic permission card title derived from [approvalAction] (#26541, #26611).
@@ -230,20 +236,77 @@ internal fun PermissionApprovalImpactLine(
     }
 }
 
-/** Inline two-tap confirmation bar shown before approving dangerous or opaque permission requests. */
+/**
+ * "Drafted at 14:05 (5 min ago)": when a send card ([sendDraftedAt]) was drafted, in the language of [resources]. A
+ * card older than a day says its date and time.
+ */
+internal fun sendDraftedText(draftedAt: Instant, now: Instant, resources: Resources, zone: ZoneId = ZoneId.systemDefault()): String {
+    val locale = resources.configuration.locales[0]
+    return if (java.time.Duration.between(draftedAt, now).seconds < 86_400) resources.getString(
+        R.string.chat_send_drafted_recent,
+        LocalizedFormats.format(draftedAt, LocalizedFormats.TIME, locale, zone),
+        relativeTime(draftedAt, now, resources, zone),
+    ) else resources.getString(
+        R.string.chat_send_drafted,
+        LocalizedFormats.format(draftedAt, LocalizedFormats.MONTH_DAY_TIME, locale, zone),
+    )
+}
+
+/**
+ * On a send card: a quiet line saying when it was drafted, and once it has waited past its reconfirmation moment
+ * ([stale]) a notice to check it before sending.
+ */
+@Composable
+internal fun PermissionSendDraftedLine(drafted: String, stale: Boolean, modifier: Modifier = Modifier) {
+    val palette = PersonaTheme.palette
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+        Text(
+            text = drafted,
+            modifier = Modifier.testTag("permission-send-drafted"),
+            style = PersonaTheme.type.caption,
+            color = palette.ink2,
+        )
+        if (stale) Row(
+            modifier = Modifier.testTag("permission-send-stale"),
+            horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+            verticalAlignment = Alignment.Top,
+        ) {
+            JIcon(
+                PersonaIcons.error,
+                contentDescription = null,
+                size = Tokens.Size.markS,
+                tint = palette.cautionText,
+                decorative = true,
+            )
+            Text(
+                text = stringResource(R.string.chat_send_stale_notice),
+                style = PersonaTheme.type.caption.copy(fontWeight = FontWeight.Medium),
+                color = palette.cautionText,
+            )
+        }
+    }
+}
+
+/**
+ * Inline two-tap confirmation bar shown before approving dangerous or opaque permission requests, and before allowing
+ * a send card that waited past its reconfirmation moment: [staleQuestion] then says when it was drafted and asks
+ * whether to still send it.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PermissionApprovalConfirmBar(
     pendingAction: AnswerAction,
-    impact: ApprovalImpact,
+    impact: ApprovalImpact?,
     enabled: Boolean,
     onConfirm: () -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
+    staleQuestion: String? = null,
 ) {
     val palette = PersonaTheme.palette
     val confirmLabel = stringResource(
-        if (pendingAction == AnswerAction.Always) R.string.chat_approval_impact_confirm_always
+        if (staleQuestion != null) R.string.chat_send_reconfirm_confirm
+        else if (pendingAction == AnswerAction.Always) R.string.chat_approval_impact_confirm_always
         else R.string.chat_approval_impact_confirm,
     )
     Column(
@@ -252,7 +315,25 @@ internal fun PermissionApprovalConfirmBar(
             .testTag("permission-confirm-bar"),
         verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
     ) {
-        Row(
+        if (staleQuestion != null) Row(
+            modifier = Modifier.testTag("permission-confirm-stale"),
+            horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+            verticalAlignment = Alignment.Top,
+        ) {
+            JIcon(
+                PersonaIcons.error,
+                contentDescription = null,
+                size = Tokens.Size.markS,
+                tint = palette.danger.text,
+                decorative = true,
+            )
+            Text(
+                text = staleQuestion,
+                style = PersonaTheme.type.caption.copy(fontWeight = FontWeight.Medium),
+                color = palette.danger.text,
+            )
+        }
+        if (impact != null) Row(
             horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
             verticalAlignment = Alignment.Top,
         ) {
@@ -298,56 +379,81 @@ internal fun PermissionApprovalConfirmBar(
  *
  * Recognized local/read-only commands approve in one tap. Dangerous or opaque commands require a
  * second tap on [PermissionApprovalConfirmBar], and dangerous impacts hide "Always allow".
+ *
+ * A send card ([Interaction.reconfirmAfter]) says when it was drafted. Once it has waited past its reconfirmation
+ * moment at [now] (a ticking time, so this turns on while the card is on screen), or the hub refused its Allow for
+ * want of the second confirmation ([sendReconfirmRequired]), Allow takes two steps: the first tap shows when it was
+ * drafted and asks whether to still send it, and only the confirming tap answers, with [AnswerDraft.ackStale]. That
+ * confirmation lives in this step alone and is never part of the editor's draft.
  */
 @Composable
 internal fun PermissionDecisionFooter(
     interaction: Interaction,
     draft: AnswerDraft,
-    enabled: (AnswerAction) -> Boolean,
-    onAct: (AnswerAction) -> Unit,
+    enabled: (AnswerAction, AnswerDraft) -> Boolean,
+    now: Instant = Instant.now(),
+    sendReconfirmRequired: Boolean = false,
+    onAct: (AnswerAction, AnswerDraft) -> Unit,
 ) {
     val confirmImpact = remember(interaction) { confirmationImpact(interaction) }
     val confirmKey = approvalConfirmKey(interaction, draft)
     var pendingConfirm by remember(confirmKey) { mutableStateOf<AnswerAction?>(null) }
+    // A tap can land just before the next tick shows the card as stale; it then counts as stale from that tap on.
+    var staleAtTap by remember(confirmKey) { mutableStateOf(false) }
     val textEdited = interaction.hasEditableText && OutboundDraftHash.isTextChanged(interaction.editableText, draft.editedText)
     val showAlways = interaction.offersAlways && !textEdited && !isDangerousConfirmImpact(confirmImpact)
+    val resources = LocalResources.current
+    val drafted = interaction.sendDraftedAt?.let { sendDraftedText(it, now, resources) }
+    val stale = drafted != null && (sendReconfirmRequired || staleAtTap || interaction.needsSendReconfirm(now))
+    // What Allow would send once confirmed; every other answer goes as it is and never carries the confirmation.
+    fun draftFor(action: AnswerAction): AnswerDraft = if (stale && action == AnswerAction.Allow) draft.copy(ackStale = true) else draft
+    // The hub's refusal opens the confirmation step once; cancelling it returns to the card.
+    LaunchedEffect(sendReconfirmRequired) {
+        if (sendReconfirmRequired && drafted != null) pendingConfirm = AnswerAction.Allow
+    }
 
     fun trigger(action: AnswerAction) {
-        if (confirmImpact != null) {
+        val staleNow = action == AnswerAction.Allow && drafted != null &&
+            (stale || interaction.needsSendReconfirm(Instant.now()))
+        if (staleNow) staleAtTap = true
+        if (confirmImpact != null || staleNow) {
             pendingConfirm = action
         } else {
-            onAct(action)
+            onAct(action, draft)
         }
     }
 
     val pending = pendingConfirm
-    if (pending != null && confirmImpact != null) {
+    val staleConfirm = pending == AnswerAction.Allow && stale && drafted != null
+    if (pending != null && (confirmImpact != null || staleConfirm)) {
         PermissionApprovalConfirmBar(
             pendingAction = pending,
             impact = confirmImpact,
-            enabled = enabled(pending),
+            enabled = enabled(pending, draftFor(pending)),
             onConfirm = {
                 pendingConfirm = null
-                onAct(pending)
+                onAct(pending, draftFor(pending))
             },
             onCancel = { pendingConfirm = null },
+            staleQuestion = if (staleConfirm) stringResource(R.string.chat_send_reconfirm_question, drafted.orEmpty()) else null,
         )
         return
     }
 
+    drafted?.let { PermissionSendDraftedLine(it, stale) }
     DecisionButtons(
-        primary = JAction(stringResource(R.string.chat_request_allow), enabled = enabled(AnswerAction.Allow)) {
+        primary = JAction(stringResource(R.string.chat_request_allow), enabled = enabled(AnswerAction.Allow, draftFor(AnswerAction.Allow))) {
             trigger(AnswerAction.Allow)
         },
-        secondary = JAction(stringResource(R.string.chat_request_deny), enabled = enabled(AnswerAction.Deny)) {
-            onAct(AnswerAction.Deny)
+        secondary = JAction(stringResource(R.string.chat_request_deny), enabled = enabled(AnswerAction.Deny, draft)) {
+            onAct(AnswerAction.Deny, draft)
         },
         more = buildList {
             interaction.ownerApprovalPhrase?.let { phrase ->
                 add(
                     JAction(
                         stringResource(R.string.chat_request_owner_reply, phrase),
-                        enabled = enabled(AnswerAction.OwnerReply),
+                        enabled = enabled(AnswerAction.OwnerReply, draft),
                     ) { trigger(AnswerAction.OwnerReply) },
                 )
             }
@@ -355,7 +461,7 @@ internal fun PermissionDecisionFooter(
                 add(
                     JAction(
                         interaction.alwaysActionLabel.text(),
-                        enabled = enabled(AnswerAction.Always),
+                        enabled = enabled(AnswerAction.Always, draft),
                     ) { trigger(AnswerAction.Always) },
                 )
             }

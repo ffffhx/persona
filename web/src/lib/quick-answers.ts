@@ -6,6 +6,7 @@ import { approvalReviewMayApply, approvalRules } from "./approval-impact-load";
 import { confirmationEnabled } from "./approval-confirmation";
 import { t } from "../i18n";
 import type { Resolution } from "./answered";
+import { sendNeedsReconfirm } from "./send-reconfirm";
 import { isCommandInput, isSecretHandoff, isSecretRun } from "./tool-detail";
 import { supervisorHeld } from "./supervisor-held";
 import type { Interaction } from "./types";
@@ -50,8 +51,9 @@ function reviewRules(ix: Interaction) {
 }
 
 /** A row's one-tap answers; null when the card needs its chat (a plan, several questions, ticks, typing, a form). None
- *  yet while the approval rules a permission or command prompt needs are loading: no Allow they would take away. */
-export function quickAnswers(ix: Interaction): QuickChoice[] | null {
+ *  yet while the approval rules a permission or command prompt needs are loading: no Allow they would take away. An
+ *  outward send card past its reconfirm_after keeps Deny alone: its Allow is the card's, after a second confirmation. */
+export function quickAnswers(ix: Interaction, now = Date.now()): QuickChoice[] | null {
   // a card a task's supervisor holds is not the user's to answer (lib/supervisor-held.ts): no button for it anywhere
   if (supervisorHeld(ix)) return null;
   switch (ix.kind) {
@@ -63,7 +65,7 @@ export function quickAnswers(ix: Interaction): QuickChoice[] | null {
       if (needsFieldValues(ix)) return null;
       const rules = reviewRules(ix);
       if (rules === undefined) return [];
-      if (rules?.approvalImpact(ix)) return [deny];
+      if (rules?.approvalImpact(ix) || sendNeedsReconfirm(ix, now)) return [deny];
       return [
         { key: "allow", label: t("chat-interactions.allow"), body: allowBody(), primary: true },
         deny,

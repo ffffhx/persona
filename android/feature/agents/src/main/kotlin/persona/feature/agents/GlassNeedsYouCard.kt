@@ -236,7 +236,7 @@ internal fun GlassNeedsYouCardRow(
                         horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
                         verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
                     ) {
-                        if (request.isSecretRun || request.isSecretHandoff || request.blocksQuickAllow) {
+                        if (request.isSecretRun || request.isSecretHandoff || request.blocksQuickAllow(now)) {
                             GlassNeedsYouPill(
                                 label = stringResource(R.string.agents_request_view),
                                 prominent = true,

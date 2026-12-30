@@ -21,6 +21,8 @@ data class AnswerContext(
     val sending: Boolean = false,
     val fullPlanRead: Boolean = false,
     val rejecting: Boolean = false,
+    /** The instant a send card's age is measured at ([needsSendReconfirm]); null reads the current time. */
+    val now: java.time.Instant? = null,
 )
 
 /** A form snapshot; question keys and selected labels always retain their original text. */
@@ -52,6 +54,11 @@ data class AnswerDraft(
     val editedText: String? = null,
     /** Explicit owner acknowledgement of blocking voice-lint findings on an unedited allow. */
     val ackHardBlocks: Boolean = false,
+    /**
+     * The owner confirmed a second time, after seeing when the card was drafted, that a send card past its
+     * [Interaction.reconfirmAfter] should still be sent; never written to the draft journal.
+     */
+    val ackStale: Boolean = false,
     /** Optional owner-selected classification of why an outbound draft was edited or declined. */
     val editReason: VoiceLintEditReason? = null,
 )
@@ -142,7 +149,7 @@ internal object KotlinAnswerBuilder {
             val phrase = interaction.ownerApprovalPhrase
             val textEdited = interaction.hasEditableText && OutboundDraftHash.isTextChanged(interaction.editableText, draft.editedText)
             if (context.entry != AnswerEntry.Conversation || context.locked || phrase == null ||
-                interaction.hasVoiceLintHardBlocks || draft.ackHardBlocks || draft.editReason != null ||
+                interaction.hasVoiceLintHardBlocks || draft.ackHardBlocks || draft.ackStale || draft.editReason != null ||
                 draft.feedback.isNotEmpty() || draft.message.isNotEmpty() || draft.password.isNotEmpty() || draft.values.isNotEmpty() ||
                 textEdited || (!interaction.hasEditableText && draft.editedText != null)) return blocked()
             if (interaction.hasSenderOptions) {
@@ -211,9 +218,12 @@ internal object KotlinAnswerBuilder {
         // Cards with sender_options or voice-lint hard_blocks never allow blind quick-allow outside the conversation,
         // never allow Always, and enforce strict Non-Auto-Promotion and explicit acknowledgement / edit rules.
         val textEdited = interaction.hasEditableText && OutboundDraftHash.isTextChanged(interaction.editableText, draft.editedText)
+        // A send card that waited past its reconfirmation moment is never allowed for good, and a single Allow no longer
+        // sends it: the owner confirms a second time on the card, never from a notification or another quick entry.
+        val sendStale = interaction.needsSendReconfirm(context.now ?: java.time.Instant.now())
         if (action == AnswerAction.Always) {
-            if (interaction.hasSenderOptions || interaction.hasVoiceLintHardBlocks ||
-                draft.ackHardBlocks || draft.editReason != null ||
+            if (interaction.hasSenderOptions || interaction.hasVoiceLintHardBlocks || sendStale ||
+                draft.ackHardBlocks || draft.ackStale || draft.editReason != null ||
                 textEdited || !draft.selectedSender.isNullOrBlank() ||
                 (!interaction.hasEditableText && draft.editedText != null)) return blocked()
         }
@@ -251,6 +261,10 @@ internal object KotlinAnswerBuilder {
             if (context.entry != AnswerEntry.Conversation) return blocked()
             if (!textEdited && !draft.ackHardBlocks) return blocked()
         }
+        if (action == AnswerAction.Allow && (sendStale || draft.ackStale)) {
+            if (context.entry != AnswerEntry.Conversation) return blocked()
+            if (!draft.ackStale) return blocked()
+        }
         val resolvedAllowEditReason: VoiceLintEditReason? = if (action == AnswerAction.Allow) {
             if (draft.editReason != null) {
                 if (!textEdited || draft.editReason is VoiceLintEditReason.Unknown) return blocked()
@@ -259,6 +273,10 @@ internal object KotlinAnswerBuilder {
         } else null
         val resolvedAckHardBlocks: Boolean? =
             if (action == AnswerAction.Allow && interaction.hasVoiceLintHardBlocks && draft.ackHardBlocks) true else null
+        // Sent whenever the owner confirmed on a send card, even where this phone's clock says it is still fresh: the
+        // hub measures by its own clock and asked for the confirmation.
+        val resolvedAckStale: Boolean? =
+            if (action == AnswerAction.Allow && interaction.hasSendReconfirm && draft.ackStale) true else null
         val resolvedApprovedTextSha256: String? = if (action == AnswerAction.Allow && interaction.hasVoiceGateMetadata) {
             val fallbackSha = interaction.draftSha256?.trim()?.takeIf { it.isNotEmpty() }
             val effectiveText = resolvedEditedText
@@ -291,6 +309,7 @@ internal object KotlinAnswerBuilder {
                 selectedSender = resolvedSelectedSender,
                 editedText = resolvedEditedText,
                 ackHardBlocks = resolvedAckHardBlocks,
+                ackStale = resolvedAckStale,
                 approvedTextSha256 = resolvedApprovedTextSha256,
                 editReason = resolvedAllowEditReason,
             ))
@@ -302,7 +321,7 @@ internal object KotlinAnswerBuilder {
                     !interaction.isSecretRun && !interaction.isSecretHandoff && !interaction.hasFieldsForm) {
                     draft.editReason
                 } else null
-                // Deny MUST NEVER transmit selected_sender, edited_text, ack_hard_blocks, or approved_text_sha256 even if the UI draft retained them.
+                // Deny MUST NEVER transmit selected_sender, edited_text, ack_hard_blocks, ack_stale, or approved_text_sha256 even if the UI draft retained them.
                 resolved(Resolution(
                     allow = false,
                     message = draft.message.takeIf { it.isNotEmpty() },

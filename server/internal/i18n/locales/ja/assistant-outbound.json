@@ -70,6 +70,7 @@
   "drafted_hours_ago_other": "これは{count}時間前に作成されました",
   "voice_lint_hard_block_warning": "【送信前確認】事実・約束に関する警告が {count} 件あります：{summary}",
   "voice_lint_ack_required": "本文を修正するか、表示された警告を確認してから許可してください。",
+  "send_reconfirm_required": "作成から30分以上たっているため、まだ送信していません。内容を確認し、2分以内にもう一度許可すると送信されます。",
   "approved_text_mismatch": "承認した本文がこのカードの下書きと一致しないため送信していません。更新して再度確認してください。",
   "receipt_sent_title": "メッセージを送信しました",
   "receipt_sent_body": "承認されたメッセージはコネクタに配信されました。",

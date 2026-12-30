@@ -32,6 +32,8 @@ nonisolated enum FleetActions {
         case readOnly(AnswerBlock)
         /// Allow on a card with something to fill in or choose first (`Interaction.requiresInput`).
         case needsInput
+        /// Allow on a send card that waited past its `reconfirm_after` moment.
+        case needsSendReconfirm
         /// No such occurrence in that group: not loaded, or settled when the list is the hub's own answer.
         case absent
     }
@@ -45,6 +47,7 @@ nonisolated enum FleetActions {
         if !card.answerableHere { return .held }
         if let block = card.codexSourceBlock { return .readOnly(block) }
         if NotificationActions.answerable(id, occurrence: occurrence, action: button(action), among: [card]) { return .answerable }
+        if action == .allow && card.needsSendReconfirm() { return .needsSendReconfirm }
         return .needsInput
     }
 
@@ -72,6 +75,7 @@ nonisolated enum FleetActions {
     static func settle(_ action: Action, _ id: String, group: String, occurrence: String?, loaded: [Interaction],
                        reach: (@escaping @Sendable (Hub) async throws -> Void) async throws -> Void) async throws {
         let known = verdict(action, id, group: group, occurrence: occurrence, among: loaded)
+        if known == .needsSendReconfirm { throw OutboundSenderError.needsSendReconfirm }
         if known == .needsInput { throw OutboundSenderError.needsInAppConfirmation }
         if case .readOnly(let block) = known { throw ReadOnlyError(block: block) }
         try await reach { hub in
@@ -80,6 +84,7 @@ nonisolated enum FleetActions {
                 case .answerable: break
                 case .held: throw SupervisorHolds()
                 case .readOnly(let block): throw ReadOnlyError(block: block)
+                case .needsSendReconfirm: throw OutboundSenderError.needsSendReconfirm
                 case .needsInput: throw OutboundSenderError.needsInAppConfirmation
                 case .absent: throw APIError(status: 410, message: "interaction no longer pending")
                 }

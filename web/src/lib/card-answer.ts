@@ -14,8 +14,9 @@ import { isSessionReview } from "./types";
 import { supervisorHeld } from "./supervisor-held";
 import type { Interaction } from "./types";
 
-/** Sent (`already`: it had been answered, here or elsewhere), or why not, as a sentence to show. */
-export type CardAnswer = { ok: true; already: boolean } | { ok: false; error: string };
+/** Sent (`already`: it had been answered, here or elsewhere), or why not, as a sentence to show; `code` is the hub's,
+ *  where the card itself acts on the refusal (send_reconfirm_required: lib/send-reconfirm.ts). */
+export type CardAnswer = { ok: true; already: boolean } | { ok: false; error: string; code?: string };
 
 /** What a password card (#1137) may send: its own form's answers, a bare decline or an allow with the typed password
  *  alone. Anything else (a quick Allow, a reason, Always allow, hand back, other values) is refused before a request. */
@@ -247,6 +248,9 @@ async function send(ix: Interaction, body: Resolution, headers?: Record<string, 
     if (e instanceof ApiError && e.code === "prompt_changed") return { ok: false, error: t("chat-interactions.prompt_changed") };
     if (e instanceof ApiError && e.code === "voice_lint_ack_required") return { ok: false, error: t("chat-interactions.voice_lint_ack_required") };
     if (e instanceof ApiError && e.code === "approved_text_mismatch") return { ok: false, error: t("chat-interactions.approved_text_mismatch") };
+    // An outward send card past its reconfirm_after, allowed without the second confirmation (a one-tap path, or this
+    // browser's clock behind the hub's): the card still waits, and its own Allow asks before sending.
+    if (e instanceof ApiError && e.code === "send_reconfirm_required") return { ok: false, error: t("chat-interactions.stale_send_required"), code: e.code };
     if (e instanceof ApiError && e.code === "invalid_edit_reason") return { ok: false, error: t("chat-interactions.invalid_edit_reason") };
     // The hub took the answer and delivers it when the agent is idle; without our respond-async (a card copy without
     // can_queue_answer, or an answer queued already) it says so with 409 answer_queued. Not a failed send (#25302).

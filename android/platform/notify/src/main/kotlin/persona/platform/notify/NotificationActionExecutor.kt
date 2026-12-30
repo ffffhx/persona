@@ -79,9 +79,10 @@ internal class NotificationActionExecutor(
         onInteraction(ix)
         if (NotificationPolicy.expired(ix, now())) return NotificationActionResult.Expired
         if (ix.isSupervisorHeld || ix.isTerminalOnly || session(ix.sessionKey)?.canApprove == false) return NotificationActionResult.ReadOnly
-        val spec = NotificationPolicy.actions(ix).firstOrNull { it.key == key } ?: return NotificationActionResult.Invalid
+        // A notification can be hours old when tapped: a send card past its reconfirmation moment has no Allow now.
+        val spec = NotificationPolicy.actions(ix, now()).firstOrNull { it.key == key } ?: return NotificationActionResult.Invalid
         if (spec.authenticationRequired && locked()) return NotificationActionResult.Locked
-        val resolution = NotificationPolicy.resolution(ix, key, reply) ?: return NotificationActionResult.Invalid
+        val resolution = NotificationPolicy.resolution(ix, key, reply, now()) ?: return NotificationActionResult.Invalid
         if (NotificationPolicy.expired(ix, now())) return NotificationActionResult.Expired
         val claimedNow = if (createdAt != null && claimExact != null) claimExact.invoke(id, createdAt) else claim(id)
         if (!claimedNow) return NotificationActionResult.Duplicate

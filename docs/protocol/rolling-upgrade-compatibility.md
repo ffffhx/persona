@@ -1392,6 +1392,17 @@ main chat. The success reply carries an optional `still_running` (`TodoStillRunn
 | Older client, new manager | The task closes at once; the older client ignores `still_running` and shows its usual "Done". |
 | Asks answer, any versions (#26342) | No reachable manager state emitted `still_running` on `POST /todos/{id}/asks/{ask}/answer`; #26342 removes the member from `TodoAskAnswered`. An older manager never sent it there either, so every client and manager pairing behaves as before; PATCH and `/accept` keep `still_running`. |
 
+## Second confirmation for a send card that waited
+
+`reconfirm_after` on `Interaction`, `ack_stale` on `Resolution` and the 409 code `send_reconfirm_required` are
+additive (`docs/protocol/protocol.md`, "Second confirmation for a send card that waited").
+
+| Pair | Behavior |
+| --- | --- |
+| New manager and older client, notification button, watch or chat channel | The client ignores `reconfirm_after` and sends a bare Allow. Inside the first 30 minutes nothing changes. After that the first Allow is refused with a localized message that says so and the card stays pending; a second Allow of the same card 2 seconds to 2 minutes later is accepted as the owner's confirmation. Deny is unaffected. |
+| New client and older manager | Cards carry no `reconfirm_after`; the client shows no drafted line, asks for no second confirmation and never sends `ack_stale`. |
+| New hub and older manager, or the reverse | The hub relays both fields untouched. A hub that predates the change keeps offering Allow on a reminder push for a card that waited; the manager still refuses that first Allow. |
+
 ## Outbound sender selection and `outbound_send`
 
 `sender_options`, `default_sender`, and `selected_sender` on `Interaction` / `Resolution`, the connector capability `outbound_send` (`connector.outbound.prepare` / `connector.outbound.send`), and the optional `reply_to`, `reply_in_thread`, `source_account`, and `canonical_target` outbound protocol fields (plus server-internal `dispatch_target` binding) are additive and do not raise any protocol version floor.

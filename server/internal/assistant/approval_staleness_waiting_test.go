@@ -103,7 +103,7 @@ func TestPreparedApproval75sReleaseStalenessAndLateExecution(t *testing.T) {
 
 		// Confirm after 3 hours: executes once and delivers result back to originating conversation.
 		allow := true
-		if err := ft.s.resolve("ix_mail_detach", proto.Resolution{Allow: &allow}); err != nil {
+		if err := ft.s.resolve("ix_mail_detach", proto.Resolution{Allow: &allow, AckStale: true}); err != nil {
 			t.Fatalf("late resolve failed: %v", err)
 		}
 		if applies.Load() != 1 {

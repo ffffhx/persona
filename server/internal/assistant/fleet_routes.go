@@ -108,12 +108,8 @@ func (s *Service) fleetHandler(next http.Handler) http.Handler {
 				apierr.Write(w, http.StatusBadRequest, err)
 			case errors.Is(err, errOutboundSettingsChanged):
 				apierr.WriteCode(w, http.StatusConflict, "outbound_settings_changed", err)
-			case errors.Is(err, outboundvoice.ErrApprovedTextMismatch):
-				apierr.WriteCode(w, http.StatusConflict, "approved_text_mismatch", err)
-			case errors.Is(err, outboundvoice.ErrAckRequired):
-				apierr.WriteCode(w, http.StatusBadRequest, "voice_lint_ack_required", err)
-			case errors.Is(err, outboundvoice.ErrInvalidEditReason):
-				apierr.WriteCode(w, http.StatusBadRequest, "invalid_edit_reason", err)
+			case approvaldurable.AnswerRefusalCode(err) != "": // the outbound gate's refusals: the card stays pending
+				apierr.WriteCode(w, approvaldurable.AnswerRefusalStatus(err), approvaldurable.AnswerRefusalCode(err), err)
 			case errors.Is(err, errOutboundOwnerAnswer):
 				apierr.Write(w, http.StatusForbidden, err)
 			case errors.Is(err, errHandoffElsewhere):

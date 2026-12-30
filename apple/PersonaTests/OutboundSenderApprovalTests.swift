@@ -762,6 +762,230 @@ struct OutboundSenderApprovalTests {
         #expect(hashOnlyDraft.allowResolution(always: true, for: hashOnlyIX, baseOffersAlways: hashOnlyIX.offersAlways)?.approvedTextSHA256 == nil)
     }
 
+    // MARK: Outward send cards: the second confirmation after `reconfirm_after`
+
+    /// An outward send card drafted `minutes` before `now`; the hub sets `reconfirm_after` to its drafting plus 30 minutes.
+    private func sendCard(_ id: String, draftedMinutesAgo minutes: Double, now: Date = Date(),
+                          editableText: String? = nil, lintReport: VoiceLintReport? = nil) -> Interaction {
+        let drafted = now.addingTimeInterval(-minutes * 60)
+        return Interaction(
+            id: id,
+            machineID: "m1",
+            sessionID: "s1",
+            kind: .permission,
+            createdAt: drafted,
+            reconfirmAfter: drafted.addingTimeInterval(30 * 60),
+            toolName: "message_send",
+            editableText: editableText,
+            lintReport: lintReport
+        )
+    }
+
+    @Test func interactionReconfirmAfterDecodesEncodesAndTurnsOnAtItsMoment() throws {
+        let json = """
+        {
+          "id": "ix_send_1",
+          "machine_id": "m1",
+          "session_id": "s1",
+          "kind": "permission",
+          "tool_name": "message_send",
+          "created_at": "2026-12-30T08:00:00Z",
+          "reconfirm_after": "2026-12-30T08:30:00Z"
+        }
+        """
+        let decoded = try JSON.decoder.decode(Interaction.self, from: Data(json.utf8))
+        let moment = try #require(decoded.reconfirmAfter)
+        #expect(moment == JSON.parseDate("2026-12-30T08:30:00Z"))
+        #expect(decoded.hasSendReconfirm)
+        // The card form shows the drafted time from the start; the second confirmation starts at the moment itself.
+        #expect(decoded.usesOutboundPermissionForm)
+        #expect(!decoded.needsSendReconfirm(at: moment.addingTimeInterval(-1)))
+        #expect(decoded.needsSendReconfirm(at: moment))
+        #expect(decoded.needsSendReconfirm(at: moment.addingTimeInterval(3600)))
+
+        let reencoded = try JSON.encoder.encode(decoded)
+        let object = try #require(try JSONSerialization.jsonObject(with: reencoded) as? [String: Any])
+        #expect(object["reconfirm_after"] as? String == "2026-12-30T08:30:00Z")
+        #expect(try JSON.decoder.decode(Interaction.self, from: reencoded).reconfirmAfter == moment)
+
+        // Every other card carries none.
+        let plain = Interaction(id: "ix_plain", machineID: "m1", sessionID: "s1", kind: .permission, toolName: "Bash")
+        #expect(!plain.hasSendReconfirm)
+        #expect(!plain.needsSendReconfirm(at: .distantFuture))
+        #expect(!plain.usesOutboundPermissionForm)
+        let plainObject = try #require(try JSONSerialization.jsonObject(with: JSON.encoder.encode(plain)) as? [String: Any])
+        #expect(plainObject["reconfirm_after"] == nil)
+        // One that does not read as a time never takes the card with it, and asks for the second confirmation at once.
+        let malformed = """
+        {"id": "ix_send_2", "machine_id": "m1", "session_id": "s1", "kind": "permission", "reconfirm_after": 12}
+        """
+        let unreadable = try JSON.decoder.decode(Interaction.self, from: Data(malformed.utf8))
+        #expect(unreadable.hasSendReconfirm)
+        #expect(unreadable.needsSendReconfirm(at: Date()))
+        let absent = """
+        {"id": "ix_send_3", "machine_id": "m1", "session_id": "s1", "kind": "permission", "reconfirm_after": null}
+        """
+        #expect(try JSON.decoder.decode(Interaction.self, from: Data(absent.utf8)).reconfirmAfter == nil)
+    }
+
+    @Test func resolutionEncodesAckStaleOnlyWhenTrueAndOnlyOnAllow() throws {
+        func wire(_ r: Resolution) throws -> [String: Any] {
+            try #require(try JSONSerialization.jsonObject(with: JSON.encoder.encode(r)) as? [String: Any])
+        }
+        let allow = try wire(Resolution.permissionAllow(selectedSender: "larkcli:bot", ackHardBlocks: true, ackStale: true))
+        #expect(allow["allow"] as? Bool == true)
+        #expect(allow["ack_stale"] as? Bool == true)
+        #expect(allow["ack_hard_blocks"] as? Bool == true)
+        #expect(allow["selected_sender"] as? String == "larkcli:bot")
+
+        // The hub asks it of every Allow of a late send card, Always included.
+        let always = try wire(Resolution.permissionAllow(always: true, ackStale: true))
+        #expect(always["always"] as? Bool == true)
+        #expect(always["ack_stale"] as? Bool == true)
+
+        // Absent unless true.
+        #expect(try wire(Resolution(allow: true))["ack_stale"] == nil)
+        #expect(try wire(Resolution.permissionAllow())["ack_stale"] == nil)
+        #expect(try wire(Resolution.permissionAllow(ackStale: false))["ack_stale"] == nil)
+        #expect(try wire(Resolution(allow: true, ackStale: false))["ack_stale"] == nil)
+
+        // Even constructed directly with the flag, deny, dismiss and cancel never carry it.
+        let deny = try wire(Resolution(allow: false, message: "Not now", ackStale: true))
+        #expect(deny["allow"] as? Bool == false)
+        #expect(deny["ack_stale"] == nil)
+        #expect(try wire(Resolution(dismiss: true, ackStale: true))["ack_stale"] == nil)
+        #expect(try wire(Resolution(cancel: true, ackStale: true))["ack_stale"] == nil)
+        #expect(try wire(Resolution(allow: true, dismiss: true, ackStale: true))["ack_stale"] == nil)
+        #expect(try wire(Resolution(allow: true, cancel: true, ackStale: true))["ack_stale"] == nil)
+        #expect(try wire(Resolution(approve: true, mode: "acceptEdits", ackStale: true))["ack_stale"] == nil)
+        #expect(try wire(Resolution.permissionDeny(message: "Wait"))["ack_stale"] == nil)
+
+        let decoded = try JSON.decoder.decode(Resolution.self, from: Data(#"{"allow":true,"ack_stale":true}"#.utf8))
+        #expect(decoded.ackStale == true)
+    }
+
+    @Test func permissionApprovalDraftAsksAgainBeforeAllowingALateSendCard() {
+        let now = Date()
+        let fresh = sendCard("ix_send_fresh", draftedMinutesAgo: 5, now: now, editableText: "Draft")
+        let stale = sendCard("ix_send_stale", draftedMinutesAgo: 45, now: now, editableText: "Draft")
+
+        // Inside the window: one step, and nothing about staleness on the wire.
+        let freshDraft = PermissionApprovalDraft(interaction: fresh)
+        #expect(!freshDraft.needsStaleConfirmation(for: fresh, at: now))
+        let freshAllow = freshDraft.allowResolution(for: fresh, now: now)
+        #expect(freshAllow?.allow == true)
+        #expect(freshAllow?.ackStale == nil)
+
+        // The same card, read after its moment: staleness turns on with the time, not with a value kept from before.
+        let moment = now.addingTimeInterval(26 * 60)
+        #expect(freshDraft.needsStaleConfirmation(for: fresh, at: moment))
+        #expect(freshDraft.allowResolution(for: fresh, now: moment) == nil)
+
+        // Past it: Allow stays tappable, but no Allow is built until the owner confirms again; Deny is never held.
+        var draft = PermissionApprovalDraft(interaction: stale)
+        #expect(draft.canAllow)
+        #expect(draft.needsStaleConfirmation(for: stale, at: now))
+        #expect(draft.allowResolution(for: stale, now: now) == nil)
+        #expect(draft.allowResolution(always: true, for: stale, baseOffersAlways: true, now: now) == nil)
+        #expect(draft.denyResolution() == Resolution.permissionDeny())
+        #expect(draft.denyResolution().ackStale == nil)
+
+        draft.ackStale = true
+        #expect(!draft.needsStaleConfirmation(for: stale, at: now))
+        let confirmed = draft.allowResolution(for: stale, now: now)
+        #expect(confirmed?.allow == true)
+        #expect(confirmed?.ackStale == true)
+        #expect(confirmed?.editedText == nil)
+        let confirmedAlways = draft.allowResolution(always: true, for: stale, baseOffersAlways: true, now: now)
+        #expect(confirmedAlways?.always == true)
+        #expect(confirmedAlways?.ackStale == true)
+        #expect(draft.denyResolution().ackStale == nil)
+
+        // Reset where the hard-block acknowledgement is: an edit, then the edited text goes with the next confirmation.
+        draft.editedText = "Revised"
+        #expect(!draft.ackStale)
+        #expect(draft.allowResolution(for: stale, now: now) == nil)
+        draft.ackStale = true
+        let edited = draft.allowResolution(for: stale, now: now)
+        #expect(edited?.editedText == "Revised")
+        #expect(edited?.ackStale == true)
+
+        // A new occurrence of the card starts over.
+        var replaced = stale
+        replaced.id = "ix_send_stale_2"
+        draft.sync(with: replaced)
+        #expect(!draft.ackStale)
+        #expect(draft.needsStaleConfirmation(for: replaced, at: now))
+
+        // With blocking voice-lint findings both acknowledgements are needed, and both go on the wire.
+        let hardBlock = VoiceLintHardBlock(code: .NEWNUMBER, msg: "Unverified number", sourceClause: "10", outClause: "20")
+        let blocked = sendCard("ix_send_blocked", draftedMinutesAgo: 45, now: now, editableText: "Draft",
+                               lintReport: VoiceLintReport(lang: .en, hardBlocks: [hardBlock]))
+        var blockedDraft = PermissionApprovalDraft(interaction: blocked)
+        #expect(!blockedDraft.canAllow)
+        blockedDraft.ackStale = true
+        #expect(blockedDraft.allowResolution(for: blocked, now: now) == nil)
+        blockedDraft.ackHardBlocks = true
+        let both = blockedDraft.allowResolution(for: blocked, now: now)
+        #expect(both?.ackHardBlocks == true)
+        #expect(both?.ackStale == true)
+        // A changed lint report takes both back.
+        var relinted = blocked
+        relinted.lintReport = VoiceLintReport(lang: .en, hardBlocks: [hardBlock, hardBlock])
+        blockedDraft.sync(with: relinted)
+        #expect(!blockedDraft.ackHardBlocks)
+        #expect(!blockedDraft.ackStale)
+    }
+
+    @Test func oneTapPathsRefuseALateSendCardAndTakeAFreshOne() {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "send-reconfirm-quick-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        // No sender choice, editable text or lint findings: only the time decides.
+        let fresh = sendCard("ix_send_fresh", draftedMinutesAgo: 5)
+        let stale = sendCard("ix_send_stale", draftedMinutesAgo: 45)
+
+        #expect(!fresh.requiresInteractiveApproval)
+        #expect(!fresh.requiresInput)
+        #expect(fresh.usesOutboundPermissionForm)
+        #expect(ApproveFirstIntent.resolution(for: fresh) == Resolution(allow: true))
+        #expect(NotificationActions.answerable(fresh.id, action: NotificationActions.allow, among: [fresh]))
+        #expect(NotificationActions.answerable(fresh.id, action: NotificationActions.deny, among: [fresh]))
+
+        #expect(stale.requiresInteractiveApproval)
+        #expect(stale.requiresInput)
+        #expect(!stale.requiresFieldInput)
+        #expect(stale.usesOutboundPermissionForm)
+        // Siri / Action button, the notification's and the Live Activity's Allow: refused, read when pressed.
+        #expect(ApproveFirstIntent.resolution(for: stale) == nil)
+        #expect(!NotificationActions.answerable(stale.id, action: NotificationActions.allow, among: [fresh, stale]))
+        // Deny is never held back.
+        #expect(NotificationActions.answerable(stale.id, action: NotificationActions.deny, among: [fresh, stale]))
+        // What the bare buttons send never carries the confirmation.
+        #expect(NotificationActions.resolution(action: NotificationActions.allow)?.ackStale == nil)
+        #expect(FleetActions.resolution(.allow).ackStale == nil)
+        #expect(FleetActions.resolution(.deny).ackStale == nil)
+
+        // The watch gets the moment with the card, and reads it against its own clock at the tap.
+        let model = AppModel(stateFolder: folder, readHubRegistry: { .registry(HubRegistry()) })
+        model.replaceInteractions("", [fresh, stale])
+        let watchCards = model.watchSummary().interactions
+        #expect(watchCards.first { $0.id == stale.id }?.requiresInput == true)
+        #expect(watchCards.first { $0.id == stale.id }?.needsSendReconfirm() == true)
+        #expect(watchCards.first { $0.id == fresh.id }?.requiresInput == false)
+        #expect(watchCards.first { $0.id == fresh.id }?.reconfirmAfter == fresh.reconfirmAfter)
+    }
+
+    @Test func sendReconfirmRefusalIsSaidInPlainWords() {
+        let refused = APIError(status: 409, message: "second confirmation required", fields: ["code": "send_reconfirm_required"])
+        let text = OutboundSenderError.localizedMessage(for: refused)
+        #expect(text == String(localized: "This was drafted more than 30 minutes ago. Open Persona to check it and confirm before sending."))
+        #expect(refused.businessMessage == text)
+        #expect(IntentFailure.sentence(for: refused) == text)
+        // The senders did not change: nothing to reload, and the card stays answerable.
+        #expect(!OutboundSenderError.isSenderInvalidationError(refused))
+        #expect(OutboundSenderError.localizedMessage(for: OutboundSenderError.needsSendReconfirm) == text)
+    }
+
     @Test func voiceLintCopyUsesAccurateNonInvertedLabels() {
         #expect(VoiceLintCopy.autoFixLabel(.cjkLatinSpace) == String(localized: "Removed extra spacing between Chinese and Latin text"))
         #expect(VoiceLintCopy.autoFixLabel(.trailingPeriod) == String(localized: "Trimmed trailing period on a short reply"))

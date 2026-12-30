@@ -137,15 +137,18 @@ private fun NeedsYouAutoOpenEffect(isMain: Boolean, state: AssistantTrayState, n
     }
 }
 
-/** Only policy-valid one-shot approvals are eligible; drafts, field-bearing, and sender-choice permissions never are. */
-internal fun trayApproval(request: Interaction, session: Session?): Resolution? {
-    if (session?.canApprove != true || request.blocksQuickAllow || request.isTerminalOnly) return null
+/**
+ * Only policy-valid one-shot approvals are eligible; drafts, field-bearing, and sender-choice permissions never are,
+ * nor a send card that waited past its reconfirmation moment at [now]: that one is confirmed on its own card.
+ */
+internal fun trayApproval(request: Interaction, session: Session?, now: java.time.Instant = java.time.Instant.now()): Resolution? {
+    if (session?.canApprove != true || request.blocksQuickAllow(now) || request.isTerminalOnly) return null
     val action = when (request.kind) {
         "permission" -> AnswerAction.Allow
         "plan" -> AnswerAction.ApproveEdits
         else -> return null
     }
-    return AnswerBuilder.build(request, action, AnswerDraft(), AnswerContext()).resolution
+    return AnswerBuilder.build(request, action, AnswerDraft(), AnswerContext(now = now)).resolution
 }
 
 internal data class TrayProgress(val id: String, val title: String, val todo: Todo? = null,

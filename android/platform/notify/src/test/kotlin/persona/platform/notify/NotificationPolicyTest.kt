@@ -220,6 +220,31 @@ class NotificationPolicyTest {
         assertEquals(persona.core.contracts.Resolution(option = "a"), NotificationPolicy.resolution(single, "option.a", null))
     }
 
+    /** A send card past its reconfirmation moment has no Allow button and no Allow answer; a fresh one keeps both. */
+    @Test fun staleSendCardOffersOnlyDenyWhileAFreshOneKeepsAllow() {
+        val card = Interaction("request", machineId = "machine", sessionId = "session", kind = "permission",
+            createdAt = "2026-12-30T09:00:00Z", reconfirmAfter = "2026-12-30T09:30:00Z")
+        val fresh = java.time.Instant.parse("2026-12-30T09:10:00Z")
+        val stale = java.time.Instant.parse("2026-12-30T15:00:00Z")
+
+        assertEquals(listOf("deny", "allow"), NotificationPolicy.actions(card, fresh).map { it.key })
+        val allowed = NotificationPolicy.resolution(card, "allow", null, fresh)
+        assertEquals(true, allowed?.allow)
+        assertNull(allowed?.ackStale)
+
+        assertEquals(listOf("deny"), NotificationPolicy.actions(card, stale).map { it.key })
+        assertNull(NotificationPolicy.resolution(card, "allow", null, stale))
+        // The moment itself already counts as past.
+        assertNull(NotificationPolicy.resolution(card, "allow", null, java.time.Instant.parse("2026-12-30T09:30:00Z")))
+        // Deny is never held back and never carries the confirmation.
+        val denied = NotificationPolicy.resolution(card, "deny", "不发了", stale)
+        assertEquals(false, denied?.allow)
+        assertEquals("不发了", denied?.message)
+        assertNull(denied?.ackStale)
+        // A permission the rule does not apply to keeps its Allow however old it is.
+        assertEquals(true, NotificationPolicy.resolution(card.copy(reconfirmAfter = null), "allow", null, stale)?.allow)
+    }
+
     private fun interaction(kind: String) = Interaction("request", kind = kind,
         questions = listOf(Question(question = "选择", options = List(4) { QuestionOption("选项 $it") })),
         dialog = ScreenDialog(options = listOf(DialogOption("input", "输入", kind = "type_something")) +

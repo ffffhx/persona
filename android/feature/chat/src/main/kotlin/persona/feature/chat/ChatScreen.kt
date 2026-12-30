@@ -1682,6 +1682,7 @@ private fun ChatPagePendingCards(
             commandInputErrors = ctx.interactionController.commandInputErrors,
             stopFor = { request -> cardStopAction(ctx, request, managerRoster, managerGroup) },
             stopping = ctx.controls.busy,
+            sendReconfirmRequired = ctx.interactionController.sendReconfirmRequired,
         )
     }
 }

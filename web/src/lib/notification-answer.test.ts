@@ -53,6 +53,23 @@ describe("哪张卡、发什么", () => {
     expect(planClick(note("allow"), interactions, Date.now())).toEqual({ ix: perm, allow: true, body: allowBody() });
   });
 
+  it("an outward send card past its reconfirm_after is not allowed from a notification: the worker opens the card, Deny still goes", () => {
+    const now = Date.now();
+    const at = (ms: number) => new Date(now + ms).toISOString();
+    const stale = { ...perm, created_at: at(-45 * 60_000), reconfirm_after: at(-15 * 60_000) };
+    expect(planClick(note("allow"), [stale], now)).toBeUndefined();
+    expect(planClick(note("deny"), [stale], now)).toEqual({ ix: stale, allow: false, body: denyBody() });
+    // the notification went up while the card was fresh; the click comes at the moment it stops being
+    const due = { ...perm, created_at: at(-30 * 60_000), reconfirm_after: at(0) };
+    expect(planClick(note("allow"), [due], now)).toBeUndefined();
+    const fresh = { ...perm, created_at: at(-60_000), reconfirm_after: at(29 * 60_000) };
+    expect(planClick(note("allow"), [fresh], now)).toEqual({ ix: fresh, allow: true, body: allowBody() });
+    // nothing is sent for the refused click: the page says it did not take it
+    interactions = [stale];
+    expect(deliver(note("allow")).postMessage).toHaveBeenCalledWith(false);
+    expect(answerCard).not.toHaveBeenCalled();
+  });
+
   it("a notification for A cannot answer same-ID replacement B", () => {
     const first = { ...perm, created_at: "2026-01-02T03:04:05.000000001Z" };
     const replacement = { ...perm, created_at: "2026-01-02T03:04:05.000000002Z" };

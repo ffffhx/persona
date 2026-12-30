@@ -708,7 +708,7 @@ func TestHookApprovalMirrorRestoresOnlyTheSamePendingOccurrence(t *testing.T) {
 				t.Fatalf("reclaimed display cards = %+v, want %d", got, wantCards)
 			}
 			yes := true
-			if err := restarted.resolve(ix.ID, proto.Resolution{Allow: &yes}); err != nil {
+			if err := restarted.resolve(ix.ID, proto.Resolution{Allow: &yes, AckStale: true}); err != nil {
 				t.Fatal(err)
 			}
 			select {

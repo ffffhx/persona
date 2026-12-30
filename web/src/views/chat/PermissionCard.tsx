@@ -7,11 +7,15 @@ import { offersHandBack } from "../../lib/card-actions";
 import { approvalAction, approvalCommand, isDangerousConfirmImpact, sentenceCaseActions } from "../../lib/approval-action";
 import { alwaysScope, offersAlways } from "../../lib/always-scope";
 import { autoAllowChoice, autoAllowDetail, autoAllowLabel } from "../../lib/auto-allow";
+import { answerCard } from "../../lib/card-answer";
+import { whenExact } from "../../lib/format";
 import { useComposition } from "../../lib/ime";
 import { gatedCommandRiskLabel } from "../../lib/inbox";
 import { lazyPage } from "../../lib/lazy-page";
 import { ownerApprovalAttempt, replyOwnerApproval } from "../../lib/owner-approval";
+import { relativeTime } from "../../lib/relative-time";
 import { stripPermissionProtocol, type PermissionContext } from "../../lib/permission-context";
+import { SEND_RECONFIRM_REQUIRED, SEND_RECONFIRM_SETTLE_MS, sendNeedsReconfirm, sendReconfirmMinutes } from "../../lib/send-reconfirm";
 import { draftSha256 } from "../../lib/sha256";
 import { cardToolName } from "../../lib/turn-words";
 import type { AutoAllowOption, Interaction } from "../../lib/types";
@@ -20,6 +24,7 @@ import { Icon } from "../../ui/icons";
 import { Disclosure } from "../../ui/Disclosure";
 import { ErrorDetailsText } from "../../ui/ErrorNotice";
 import { useClamped } from "../../ui/use-clamped";
+import { useWhenNow } from "../../ui/When";
 import { isCommandInput, permissionDetail, permissionReason, summaryExtra } from "../../lib/tool-detail";
 import { DIFF_TOOLS, diffStats, editDiffs, lineDiff } from "./ActionRow";
 import { DiffBlocks } from "./DiffBlocks";
@@ -55,6 +60,10 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
   const [autoMenu, setAutoMenu] = useState<HTMLElement | null>(null);
   const autoPick = useRef<AutoAllowOption | null>(null);
   const [ackHardBlocks, setAckHardBlocks] = useState(false);
+  // An outward send card past its reconfirm_after (lib/send-reconfirm.ts): the Allow waiting for the second
+  // confirmation, and whether the hub refused a single Allow already (this browser's clock behind the hub's).
+  const [reconfirm, setReconfirm] = useState<string | null>(null);
+  const [sendRefused, setSendRefused] = useState(false);
   const [values, setValues] = useState<Record<string, string>>({});
   const fieldIme = useComposition();
   const fieldInputs = useRef(new Map<string, HTMLInputElement>());
@@ -62,6 +71,8 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
     const inputs = fieldInputs.current;
     setValues({});
     setAckHardBlocks(false);
+    setReconfirm(null);
+    setSendRefused(false);
     return () => { for (const input of inputs.values()) input.value = ""; };
   }, [ix.id, ix.created_at]);
   const question = useDecisionEditor(ix.created_at ?? "");
@@ -75,7 +86,15 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
   const decisionCard = useContext(DecisionCardContext);
   const action = approvalAction(ix);
   const impactLine = action.impact;
-  const confirming = review.choice !== null;
+  const confirming = review.choice !== null || reconfirm !== null;
+  // Read when the Allow is pressed, never kept from mount: a card opened fresh is stale half an hour later.
+  const reconfirmAskedAt = useRef(0);
+  const askReconfirm = (choice: string) => {
+    if (!sendRefused && !sendNeedsReconfirm(ix, Date.now())) return false;
+    reconfirmAskedAt.current = Date.now();
+    setReconfirm(choice);
+    return true;
+  };
   const go = async (body: Record<string, unknown>, kind: "allow" | "always" | "deny" | "deny-inline" | "dismiss") => {
     if (sending.current) return;
     sending.current = true;
@@ -104,7 +123,14 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
         const sha = effective !== "" ? await draftSha256(effective) : ix.draft_sha256;
         if (sha) payload.approved_text_sha256 = sha;
       }
-      await resolve(ix, payload);
+      // resolve()'s own words, and the hub's refusal read: the card then asks before the next Allow
+      const r = await answerCard(ix, payload);
+      if (r.ok) {
+        if (r.already) toast(t("chat-interactions.already_answered"), "info");
+      } else {
+        toast(r.error, "error");
+        if (r.code === SEND_RECONFIRM_REQUIRED) setSendRefused(true);
+      }
     } finally {
       sending.current = false;
       setBusy(null);
@@ -131,8 +157,18 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
   const canAllow = hardBlockSatisfied && editable.canAllow && sender.canAllow && !tone.converting && !(ix.fields ?? []).some((field) => !field.optional && !(values[field.key] ?? "").trim());
   const { cancel: cancelReview } = review;
   useEffect(() => {
-    if (confirming && !canAllow) cancelReview();
+    if (!confirming || canAllow) return;
+    cancelReview();
+    setReconfirm(null);
   }, [confirming, canAllow, cancelReview]);
+  // another sender is another send: asked again, as the review step is (ApprovalReview's key)
+  useEffect(() => {
+    setReconfirm(null);
+  }, [sender.reviewToken]);
+  const cancelConfirm = () => {
+    cancelReview();
+    setReconfirm(null);
+  };
   const allowResolution = () => {
     if (!canAllow) return null;
     const body = editable.allow();
@@ -159,6 +195,8 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
   };
   const approve = (asReply = false) => {
     if (anyBusy || sending.current || (asReply ? !canReply : !canAllow)) return;
+    // the second confirmation stands for the review step too: one question, with the drafted time
+    if (!asReply && askReconfirm("allow")) return;
     if (review.request(asReply ? "reply" : "allow")) return;
     if (asReply) {
       void reply();
@@ -170,7 +208,7 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
   };
   const allowAlways = () => {
     if (anyBusy || sending.current || !canAllow || editable.changed || sender.hasOptions || hasHardBlocks || ix.fields?.length) return;
-    if (review.request("always")) return;
+    if (askReconfirm("always") || review.request("always")) return;
     const body = allowResolution();
     if (body) void goAllow({ ...body, always: true }, "always");
   };
@@ -179,21 +217,27 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
     setAutoMenu(null);
     if (anyBusy || sending.current || !canAllow || editable.changed || sender.hasOptions || hasHardBlocks || ix.fields?.length) return;
     autoPick.current = option;
-    if (review.request("auto")) return;
+    if (askReconfirm("auto") || review.request("auto")) return;
     const body = allowResolution();
     if (body) void goAllow({ ...body, always_allow: autoAllowChoice(option) }, "always");
   };
   const confirm = () => {
     if (!confirming || anyBusy || sending.current || !canAllow) return;
-    const choice = review.choice;
-    review.cancel();
+    const choice = reconfirm ?? review.choice;
+    const ackStale = reconfirm !== null;
+    // "Send anyway" takes Allow's place: a press that follows the first at once is the same touch landing twice
+    if (ackStale && Date.now() - reconfirmAskedAt.current < SEND_RECONFIRM_SETTLE_MS) return;
+    cancelConfirm();
     if (choice === "reply") {
       if (!canReply) return;
       void reply();
       return;
     }
-    const body = allowResolution();
-    if (!body) return;
+    // gone stale while its review step was open: the second confirmation is asked, not skipped
+    if (!ackStale && choice && askReconfirm(choice)) return;
+    const allowed = allowResolution();
+    if (!allowed) return;
+    const body = ackStale ? { ...allowed, ack_stale: true } : allowed;
     if (choice === "always") {
       void goAllow({ ...body, always: true }, "always");
       return;
@@ -275,8 +319,8 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
             >
               {t("chat-interactions.deny")}
             </Button>
-            <RowConfirm open={confirming && canAllow} onCancel={review.cancel} onConfirm={confirm} alignEnd
-              confirm={t("approval-impact.confirm")} busy={anyBusy} trigger={<span className="flex flex-wrap items-center justify-end gap-2">
+            <RowConfirm open={confirming && canAllow} onCancel={cancelConfirm} onConfirm={confirm} alignEnd
+              confirm={t(reconfirm !== null ? "chat-interactions.stale_send_confirm_action" : "approval-impact.confirm")} busy={anyBusy} trigger={<span className="flex flex-wrap items-center justify-end gap-2">
               {/* Only where an Always is kept (offersAlways): never on the manager's own cards, fields, sender-option cards, or dangerous outward actions while confirmation is on. */}
               {canOfferAlways && (
                 <Button data-permission-action="always" tone="secondary" busy={busy === "always"} disabled={anyBusy || !canAllow} onClick={allowAlways} className="rounded-control">
@@ -341,6 +385,7 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
         </label>
       ))}
       {editable.editor}
+      {ix.reconfirm_after && <SendDraftedNote ix={ix} refused={sendRefused} asking={reconfirm !== null && canAllow} />}
       {questionOpen && <Suspense fallback={null}><ApprovalQuestion ix={ix} busy={anyBusy} onClose={closeQuestion} editor={question} /></Suspense>}
       {canOfferAlways && alwaysScope(ix) && <p className="mt-2 text-label leading-relaxed text-ink-3">{alwaysScope(ix)}</p>}
       {canOfferAuto && <p className="mt-2 text-label leading-relaxed text-ink-3">{t("chat-interactions.auto_allow_footer")}</p>}
@@ -354,6 +399,35 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
           }))} />
       )}
     </Card>
+  );
+}
+
+/** When an outward send card was drafted: the quiet line every such card has, kept current by When's shared clock, so
+ *  a card left open turns stale without a reload. Past the hub's reconfirm_after (or once the hub refused a single
+ *  Allow: `refused`) the notice to check it first; while the second confirmation is open (`asking`) its question, with
+ *  the exact time. */
+function SendDraftedNote({ ix, refused, asking }: { ix: Interaction; refused: boolean; asking: boolean }) {
+  const now = useWhenNow();
+  const drafted = relativeTime(ix.created_at, now);
+  const exact = whenExact(ix.created_at);
+  const stale = refused || asking || sendNeedsReconfirm(ix, now);
+  const minutes = sendReconfirmMinutes(ix);
+  return (
+    <div data-send-drafted="" data-send-stale={stale ? "" : undefined} className="mt-2 flex flex-col gap-1">
+      {drafted && (
+        <p className="text-label leading-relaxed text-ink-3">
+          <time dateTime={ix.created_at} title={exact}>{t("chat-interactions.stale_send_drafted", { when: drafted })}</time>
+        </p>
+      )}
+      {stale && (
+        <p role="status" data-send-stale-notice="" className="flex items-start gap-1.5 text-label font-medium text-attention">
+          <Icon name="warning" size={14} className="shrink-0" />
+          {asking && exact
+            ? t("chat-interactions.stale_send_confirm", { time: exact })
+            : minutes > 0 ? t("chat-interactions.stale_send_notice", { count: minutes }) : t("chat-interactions.stale_send_notice_untimed")}
+        </p>
+      )}
+    </div>
   );
 }
 

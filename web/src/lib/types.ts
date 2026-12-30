@@ -1404,6 +1404,9 @@ export interface Interaction {
   kind: "question" | "plan" | "permission" | "screen" | "elicitation";
   created_at?: string;
   expires_at?: string;
+  /** Only on an outward send card (a permission card whose Allow sends something to other people in the owner's
+   *  name): from this moment an Allow needs the owner's second confirmation, sent as `ack_stale` (lib/send-reconfirm.ts). */
+  reconfirm_after?: string;
   seen_at?: string;
   seen_ttl_seconds?: number;
   tool_name?: string;

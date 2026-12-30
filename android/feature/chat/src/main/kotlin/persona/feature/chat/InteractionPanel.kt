@@ -105,6 +105,8 @@ internal fun InteractionPanel(
     /** Resolves Stop per read-only card against its own session (#41220, #41762); returning null hides Stop on that card. */
     stopFor: ((Interaction) -> (() -> Unit)?)? = null,
     stopping: Boolean = false,
+    /** Send cards, by id, whose Allow the hub refused for want of the owner's second confirmation. */
+    sendReconfirmRequired: Map<String, Boolean> = emptyMap(),
 ) {
     // The card open on its full page, by its id: cards come and go around it (answered on another device, expired).
     var full by rememberSaveable { mutableStateOf<String?>(null) }
@@ -156,7 +158,8 @@ internal fun InteractionPanel(
                 RequestEditor(request, machine, busyId != null, request.id in uncertainIds, complete,
                     onTerminal = onTerminal, onExpand = { full = request.id }, linkVisible = linkVisible, blockedReason = blockFor(request),
                     terminalHelp = terminalHelp, refusal = commandInputErrors[request.id], onInterrupt = onInterrupt,
-                    onStop = stopFor?.invoke(request), stopping = stopping) { action, value, planRead ->
+                    onStop = stopFor?.invoke(request), stopping = stopping,
+                    sendReconfirmRequired = sendReconfirmRequired[request.id] == true) { action, value, planRead ->
                     AnswerBuilder.build(request, action, value, AnswerContext(fullPlanRead = planRead)).resolution?.let {
                         onResolve(request, it)
                     }
@@ -324,6 +327,8 @@ internal fun InteractionForm(
     onInterrupt: (() -> Unit)? = null,
     onStop: (() -> Unit)? = null,
     stopping: Boolean = false,
+    /** The hub refused this send card's Allow for want of the owner's second confirmation; its footer asks for it. */
+    sendReconfirmRequired: Boolean = false,
 ) {
     val scroll = rememberScrollState()
     var planRead by rememberSaveable(interaction.id, interaction.plan) { mutableStateOf(false) }
@@ -372,13 +377,13 @@ internal fun InteractionForm(
         if (result.resolution == null) update(result.draft)
         else { password = ""; fieldValues = emptyMap(); onAnswer(action, result.draft, planRead) }
     }
-    fun enabled(action: AnswerAction): Boolean {
+    fun enabled(action: AnswerAction, value: AnswerDraft = draft): Boolean {
         if (supervisorHeld || terminalOnly) return false
         if (stoppedWork && action == AnswerAction.Advance) {
-            return editable && draft.page < interaction.questions.orEmpty().lastIndex
+            return editable && value.page < interaction.questions.orEmpty().lastIndex
         }
-        if (stoppedWork && !interaction.stoppedWorkAnswerAllowed(action, draft)) return false
-        val result = AnswerBuilder.build(interaction, action, draft, context)
+        if (stoppedWork && !interaction.stoppedWorkAnswerAllowed(action, value)) return false
+        val result = AnswerBuilder.build(interaction, action, value, context)
         return result.allowed && (!stoppedWork || interaction.stoppedWorkResultAllowed(result))
     }
     val questions = interaction.questions.orEmpty()
@@ -425,7 +430,8 @@ internal fun InteractionForm(
                 canAllow = AnswerBuilder.build(interaction, AnswerAction.Allow, draft.copy(values = fieldValues), context).allowed,
                 onDeny = { act(AnswerAction.Deny) }, onAllow = { act(AnswerAction.Allow, draft.copy(values = fieldValues)) },
                 modifier = Modifier.padding(top = Tokens.Space.s)) else {
-                PermissionDecisionFooter(interaction, draft, ::enabled) { act(it) }
+                PermissionDecisionFooter(interaction, draft, { action, value -> enabled(action, value) }, now = now,
+                    sendReconfirmRequired = sendReconfirmRequired) { action, value -> act(action, value) }
             }
             "plan" -> {
                 val recordedApproval = when (val mode = interaction.recordedPlanThen) {

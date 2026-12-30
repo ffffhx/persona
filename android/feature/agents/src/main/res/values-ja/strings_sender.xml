@@ -5,6 +5,8 @@
     <string name="agents_request_error_sender_invalid">選択した送信者は利用できません。会話を開いて別の送信者を選んでください。</string>
     <string name="agents_request_error_edited_text_invalid">編集した本文は受け付けられませんでした。内容を確認して再度許可してください。</string>
     <string name="agents_request_error_voice_lint_ack_required">送信する前にこの会話で注意点を確認してチェックするか、本文を編集してください。</string>
+    <string name="agents_request_send_reconfirm_elsewhere">作成から 30 分以上たっています。開いて内容を確認してから送信してください。</string>
+    <string name="agents_request_error_send_reconfirm_required">作成から 30 分以上たっています。開いて内容を確認し、もう一度送信を確定してください。</string>
     <string name="agents_request_error_approved_text_mismatch">承認内容が最新の下書きと一致しなかったため送信しませんでした。確認してやり直してください。</string>
     <string name="agents_request_error_invalid_edit_reason">選択した理由はこの操作では使えません。</string>
 </resources>

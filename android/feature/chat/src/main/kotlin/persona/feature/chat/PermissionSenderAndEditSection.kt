@@ -43,8 +43,10 @@ import persona.core.domain.answer.OutboundSenderState
 import persona.core.domain.answer.hasEditableText
 import persona.core.domain.answer.hasSenderOptions
 
-/** Maps hub HTTP 400/409 sender, edited-text, and voice-gate validation errors to localized copy. */
+/** Maps hub HTTP 400/409 sender, edited-text, voice-gate and stale-send validation errors to localized copy. */
 internal fun localizedPermissionRefusal(res: Resources, status: Int?, code: String?, rawReason: String?): String? = when {
+    OutboundSenderRules.isSendReconfirmRequiredError(status, code, rawReason) ->
+        res.getString(R.string.chat_interaction_error_send_reconfirm_required)
     OutboundSenderRules.isVoiceLintAckRequiredError(status, code, rawReason) ->
         res.getString(R.string.chat_interaction_error_voice_lint_ack_required)
     OutboundSenderRules.isApprovedTextMismatchError(status, code, rawReason) ->

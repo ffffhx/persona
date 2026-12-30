@@ -47409,28 +47409,28 @@
       }
     },
     "Conversation Menu": {
-    "localizations": {
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Conversation Menu"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "会話メニュー"
-        }
-      },
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "对话菜单"
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conversation Menu"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会話メニュー"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对话菜单"
+          }
         }
       }
-    }
-  },
-  "Conversation Rows": {
+    },
+    "Conversation Rows": {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -349120,6 +349120,138 @@
           "stringUnit": {
             "state": "translated",
             "value": "在展开横屏的 iPhone Duo 上，将侧边栏底部的「新对话」「搜索」「设置」移至右侧状态栏下方边缘栏，释放侧边栏空间。默认关闭。"
+          }
+        }
+      }
+    },
+    "Drafted %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drafted %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "起草于 %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "作成：%@"
+          }
+        }
+      }
+    },
+    "Drafted more than 30 minutes ago. Check it's still right before sending.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drafted more than 30 minutes ago. Check it's still right before sending."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "起草已超过 30 分钟，发送前请再确认一下内容。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "作成から30分以上経っています。送信前に内容をもう一度確認してください。"
+          }
+        }
+      }
+    },
+    "Still send this?": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Still send this?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仍要发送吗？"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このまま送信しますか？"
+          }
+        }
+      }
+    },
+    "This was drafted %@. Things may have changed since then.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This was drafted %@. Things may have changed since then."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这条内容起草于 %@，之后情况可能有变化。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@に作成されたものです。その後、状況が変わっている可能性があります。"
+          }
+        }
+      }
+    },
+    "This was drafted more than 30 minutes ago. Open Persona to check it and confirm before sending.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This was drafted more than 30 minutes ago. Open Persona to check it and confirm before sending."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这条内容起草已超过 30 分钟，请打开 Persona 检查并确认后再发送。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "作成から30分以上経っています。Persona を開いて内容を確認してから送信してください。"
+          }
+        }
+      }
+    },
+    "Drafted over 30 minutes ago. Open Persona on your iPhone to check and allow.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drafted over 30 minutes ago. Open Persona on your iPhone to check and allow."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "起草已超过 30 分钟，请在 iPhone 上打开 Persona 确认后再允许。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "作成から30分以上経っています。iPhone で Persona を開いて確認してから許可してください。"
           }
         }
       }

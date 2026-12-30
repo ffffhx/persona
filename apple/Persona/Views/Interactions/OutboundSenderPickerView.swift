@@ -208,13 +208,16 @@ struct OutboundSenderPickerView: View {
 
 /// Interactive permission form for `IxPermission` cards carrying `sender_options`, `editable_text`, or voice-lint diagnostics.
 /// Used across both Plain and BeautifulUI styles so voice-lint warnings, sender picking, Non-Auto-Promotion, inline editing,
-/// edit reasons, deny-with-reason, and Always hiding work identically on every surface.
+/// edit reasons, deny-with-reason, and Always hiding work identically on every surface. An outward send card
+/// (`reconfirm_after`) also says when it was drafted, and past that moment its Allow asks "still send?" first.
 struct OutboundPermissionForm: View {
     @Environment(AppModel.self) private var model
     @Environment(\.cardLocked) private var cardLocked
     var interaction: Interaction
 
     @State private var draft: PermissionApprovalDraft
+    /// The Allow waiting on the "still send?" step of an outward send card past its `reconfirm_after`.
+    @State private var staleConfirm: StaleSendConfirm?
     @FocusState private var denyFieldFocused: Bool
     @FocusState private var textEditorFocused: Bool
 
@@ -253,6 +256,9 @@ struct OutboundPermissionForm: View {
             HStack(spacing: Theme.Space.s) {
                 ThemedIcon(ToolPresentation.symbol(interaction.toolName ?? "")).foregroundStyle(Theme.accent)
                 Text(tool).font(Theme.Font.secondaryStrong)
+            }
+            if interaction.hasSendReconfirm {
+                SendDraftedNote(interaction: interaction)
             }
             if let reason = interaction.reason, !reason.isEmpty {
                 Text(reason)
@@ -298,6 +304,35 @@ struct OutboundPermissionForm: View {
         .onChange(of: interaction) { _, updated in
             draft.sync(with: updated)
         }
+        .alert(String(localized: "Still send this?"),
+               isPresented: Binding(get: { staleConfirm != nil }, set: { if !$0 { staleConfirm = nil } }),
+               presenting: staleConfirm) { confirm in
+            Button(String(localized: "Send Anyway")) { approve(always: confirm.always, confirmedStale: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: { confirm in
+            Text(confirm.drafted.isEmpty
+                 ? String(localized: "Drafted more than 30 minutes ago. Check it's still right before sending.")
+                 : String(localized: "This was drafted \(confirm.drafted). Things may have changed since then."))
+        }
+    }
+
+    /// Allow, or first its "still send?" step when the outward send card is past its `reconfirm_after`: asked at the
+    /// tap, with the time it is then, never from when the card was drawn. A confirmed step covers this one send, so a
+    /// later tap asks again.
+    private func approve(always: Bool, confirmedStale: Bool = false) {
+        denyFieldFocused = false
+        textEditorFocused = false
+        if confirmedStale {
+            draft.ackStale = true
+        } else if draft.needsStaleConfirmation(for: interaction) {
+            guard draft.canAllow else { return }
+            staleConfirm = StaleSendConfirm(always: always, drafted: WhenText.text(of: interaction.createdAt, now: .now))
+            return
+        }
+        let resolution = draft.allowResolution(always: always, for: interaction, baseOffersAlways: interaction.offersAlways)
+        draft.ackStale = false
+        guard let resolution else { return }
+        Task { await model.resolve(interaction, resolution) }
     }
 
     @ViewBuilder private var editableTextSection: some View {
@@ -372,10 +407,7 @@ struct OutboundPermissionForm: View {
             .accessibilityIdentifier("permission.outbound.deny")
 
             Button {
-                denyFieldFocused = false
-                textEditorFocused = false
-                guard let resolution = draft.allowResolution(always: false, for: interaction, baseOffersAlways: interaction.offersAlways) else { return }
-                Task { await model.resolve(interaction, resolution) }
+                approve(always: false)
             } label: {
                 Text(allowTitle).lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity)
             }
@@ -402,8 +434,7 @@ struct OutboundPermissionForm: View {
 
         if draft.offersAlways(for: interaction, baseOffersAlways: interaction.offersAlways) {
             Button {
-                guard let resolution = draft.allowResolution(always: true, for: interaction, baseOffersAlways: interaction.offersAlways) else { return }
-                Task { await model.resolve(interaction, resolution) }
+                approve(always: true)
             } label: {
                 Text(interaction.agentName == nil ? String(localized: "Always Allow in Session") : String(localized: "Always Approve"))
                     .lineLimit(1)
@@ -460,6 +491,44 @@ struct OutboundPermissionForm: View {
             .frame(maxWidth: .infinity)
             .disabled(busy)
             .accessibilityIdentifier("permission.outbound.deny-explain")
+        }
+    }
+}
+
+/// Which Allow of an outward send card waits on its "still send?" step, and when the card was drafted as the step
+/// says it (`WhenText`, empty when the card carries no time).
+private struct StaleSendConfirm {
+    var always: Bool
+    var drafted: String
+}
+
+/// When an outward send card (`reconfirm_after`) was drafted, in one quiet line, and once it is past that moment a
+/// notice to check it before sending. Read again every half minute, so the time stays right and the notice turns on
+/// while the card stays on screen; Allow asks the time itself, at the tap. Nothing on any other card.
+struct SendDraftedNote: View {
+    var interaction: Interaction
+
+    var body: some View {
+        if interaction.hasSendReconfirm {
+            TimelineView(.periodic(from: .now, by: 30)) { clock in
+                let drafted = WhenText.text(of: interaction.createdAt, now: clock.date)
+                VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                    if let at = interaction.createdAt, !drafted.isEmpty {
+                        Text("Drafted \(drafted)")
+                            .font(Theme.Font.caption)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel(String(localized: "Drafted \(WhenText.exact(at))"))
+                            .accessibilityIdentifier("permission.send-drafted")
+                    }
+                    if interaction.needsSendReconfirm(at: clock.date) {
+                        Label("Drafted more than 30 minutes ago. Check it's still right before sending.", systemImage: Theme.Icon.time)
+                            .font(Theme.Font.caption)
+                            .foregroundStyle(Theme.cautionText)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("permission.send-stale")
+                    }
+                }
+            }
         }
     }
 }
