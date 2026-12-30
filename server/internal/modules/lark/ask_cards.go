@@ -183,10 +183,6 @@ func interactionCardBody(l i18n.Lang, ix proto.Interaction, v assistantwire.AskV
 			c.Markdown("```json\n" + strings.ReplaceAll(clip(in, 2500), "```", "'''") + "\n```")
 		}
 		appendVoiceLintSoftCollapsible(l, c, ix.LintReport)
-		if ix.ReconfirmAfter != nil {
-			// An outward send card: the message's own time in the chat is when it was drafted; say how long one press sends it.
-			c.Note(i18n.T(l, "assistant-feishu_cards.send_reconfirm_note"))
-		}
 		if len(ix.Fields) > 0 {
 			if ix.CanClarify && !ix.Private {
 				c.Form("clarify", []any{botcard.Input("question", "", i18n.T(l, "assistant-feishu_cards.question_placeholder"), false)},

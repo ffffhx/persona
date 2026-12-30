@@ -285,9 +285,8 @@ func (s *Service) refreshPreparedStaleness(p *pending) {
 }
 
 func (s *Service) withPreparedStaleness(ix proto.Interaction) proto.Interaction {
-	ix = cardpolicy.StampSendReconfirm(ix)
 	if ix.Kind != proto.IxPermission || !ix.CanClarify || ix.CreatedAt.IsZero() || ix.Secret {
-		return ix
+		return cardpolicy.StampSendReconfirm(ix)
 	}
 	lang := i18n.Default
 	if s != nil && s.hub != nil {
@@ -298,7 +297,7 @@ func (s *Service) withPreparedStaleness(ix proto.Interaction) proto.Interaction 
 			ix = cardpolicy.ApplyCoordinationNotice(ix, lang, notice)
 		}
 	}
-	return approvaldurable.ApplyStalenessNotice(ix, lang, time.Now())
+	return cardpolicy.StampSendReconfirm(approvaldurable.ApplyStalenessNotice(ix, lang, time.Now()))
 }
 
 type clarifyingCardKey struct{}

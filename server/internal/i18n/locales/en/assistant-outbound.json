@@ -70,7 +70,7 @@
   "drafted_hours_ago_other": "Drafted {count} hours ago.",
   "voice_lint_hard_block_warning": "[Check before sending] {count} fact or commitment warning(s): {summary}",
   "voice_lint_ack_required": "Review and acknowledge the highlighted fact warnings or edit the draft before allowing.",
-  "send_reconfirm_required": "This was drafted more than 30 minutes ago and has not been sent. Check that it is still right, then allow it again within two minutes to send it.",
+  "send_reconfirm_required": "Drafted over 30 minutes ago, so nothing was sent. Check it is still right, then allow it again within 2 minutes.",
   "approved_text_mismatch": "The approved text did not match the draft on this card. Refresh and review again; nothing was sent.",
   "receipt_sent_title": "Message sent",
   "receipt_sent_body": "The approved message was delivered to the connector.",

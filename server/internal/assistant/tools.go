@@ -21,7 +21,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/askvalidation"
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
-	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/channelroute"
 	"github.com/nwverse/persona/server/internal/assistant/checkpointfork"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
@@ -2384,10 +2383,6 @@ func (s *Service) Action(ctx context.Context, a Action) (ActionResult, error) {
 		return ActionResult{}, err
 	}
 	if err := outboundvoice.ValidateVoiceGateResolution(q.ix, r, q.sourceFacts); err != nil {
-		return ActionResult{}, err
-	}
-	r = s.confirmedSendAnswer(q.ix, r, false)
-	if err := cardpolicy.ValidateSendReconfirm(q.ix, r, time.Now()); err != nil {
 		return ActionResult{}, err
 	}
 	r = honest(q.ix, r)

@@ -64,15 +64,14 @@ sent message cannot be taken back. So an outward send card is good for one touch
   exact-phrase rules; no other approval card changes.
 - **What the card shows**: every shown copy carries `reconfirm_after` (creation time plus 30 minutes). Clients show
   when the card was drafted, and from that moment on a notice that it should be checked first. In the bot chat the
-  card's own message time is its drafted time, and the card says how long one press sends it.
+  card's own message time is its drafted time.
 - **What Allow does after 30 minutes**: nothing is sent on the first touch. A current app asks "drafted at …, send
   anyway?" and sends the Allow with `ack_stale`. Everything that cannot ask (an older app, a notification's Allow
   button, the watch, a chat card button) gets the refusal `send_reconfirm_required`, whose text says the card waited
   and was not sent; allowing the same card again between 2 seconds and 2 minutes later is the confirmation
-  (`server/internal/assistant/send_reconfirm.go`; the bot chat keeps its own two-press state in
-  `server/internal/modules/lark/send_reconfirm.go` so the first press never closes the card). Two touches closer than
-  2 seconds are one touch landing twice. Only the owner's own answer counts: an answer given for them, a remembered
-  Always and a standing authorization never confirm a card that waited.
+  (`server/internal/assistant/approvaldurable/send_reconfirm.go`). In the bot chat the first press shows that text as
+  a toast and the card is put back as it was. Two touches closer than 2 seconds are one touch landing twice. Only the
+  owner's own answer counts: an answer given for them and a remembered Always never confirm a card that waited.
 - **What does not change**: the card still ends at its ordinary deadline and reports that as before. Deny, a
   question, dismissal and withdrawal work at any age. The check runs when the answer is claimed, not again while an
   approved send is applied, so an Allow taken at minute 29 is not refused because sending took until minute 31.

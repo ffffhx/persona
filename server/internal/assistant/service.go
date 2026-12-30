@@ -187,7 +187,6 @@ type Options struct {
 
 // Service is the assistant. It implements Handler.
 type Service struct {
-	sendReconfirm         sendReconfirmPresses // a stale outward send card's first Allow, waiting for the confirming one
 	parkWatchSweep        sync.Mutex
 	agentWaitSweep        sync.Mutex
 	agentWaitWg           sync.WaitGroup

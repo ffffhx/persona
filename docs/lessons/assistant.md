@@ -2065,4 +2065,8 @@ on the card said how old it was, and Allow behaved the same at minute one and at
 - A confirmation an old client cannot express still needs a way through: here a second Allow shortly after the
   refused one. Refusing forever would only move the owner to whichever surface still allows it.
 
+- The assistant and hub root packages and the legacy bot-chat module only shrink (archguard). The rule fits in the
+  component that already owns answer validation (`approvaldurable.ValidateOwnerAnswer`), reached through the root's
+  existing forwarder, and the bot chat needs no code of its own: the manager's refusal text is its toast.
+
 Details: `docs/assistant/approval-clarification.md`, "Send cards need a second confirmation after 30 minutes".

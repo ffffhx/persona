@@ -98,16 +98,13 @@ func (f ResolveFlow) ResolvePreparedAnswerAt(p ResolvePort, ctx context.Context,
 	if !EditedAnswerAllowed(ix, r) {
 		return ErrInvalidEditedAnswer
 	}
-	if err := ValidateSenderSelection(ix, r); err != nil {
+	if err := ValidateOwnerAnswer(ix, r); err != nil {
 		return err
 	}
 	p.FleetLock()
 	sourceFacts := SourceFacts(card.Prepared())
 	p.FleetUnlock()
 	if err := outboundvoice.ValidateVoiceGateResolution(ix, r, sourceFacts); err != nil {
-		return err
-	}
-	if err := cardpolicy.ValidateSendReconfirm(ix, r, time.Now()); err != nil {
 		return err
 	}
 	for _, field := range ix.Fields {

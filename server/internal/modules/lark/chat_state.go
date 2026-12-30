@@ -100,9 +100,6 @@ type feishuBook struct {
 	loaded bool
 	st     botState
 	cards  map[string]botCard // interaction id -> the card asking it
-	// sendReconfirm: a stale outward send card's occurrence -> its first Allow press, waiting for the confirming
-	// second one (confirmStaleSendPress). In memory only: a restart asks for the first press again.
-	sendReconfirm map[string]time.Time
 	// ended: interaction id -> a question card that ended without being answered in this chat (the core's
 	// feishuInteractionDone), kept for endedAskFor so an option typed for it late is not sent on as a new message
 	// (botAnswerQuestion).
