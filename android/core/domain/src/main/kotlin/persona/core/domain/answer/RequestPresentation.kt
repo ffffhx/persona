@@ -5,9 +5,12 @@ import persona.core.contracts.CoreText
 import persona.core.contracts.Interaction
 import persona.core.contracts.Item
 import persona.core.contracts.mcpServerLabel
+import persona.core.contracts.parseTime
 import persona.core.contracts.toolDisplayName
 import persona.core.domain.sort.fromSide
 import kotlinx.serialization.json.*
+import java.time.Duration
+import java.time.Instant
 
 /** Only metadata supplied by the hook is a source; tool names are not proof. A side session's own card says it is one (#7944). */
 fun Interaction.requestSourceLabel(): CoreText? = listOfNotNull(
@@ -66,9 +69,38 @@ val Interaction.hasVoiceGateMetadata: Boolean
 val Interaction.needsFieldValues: Boolean
     get() = kind == "permission" && (isSecretRun || isSecretHandoff || fields.orEmpty().any { !it.optional })
 
-/** Any permission card that must be reviewed in its full form instead of blindly 1-tap allowed. */
+/** How long a send card takes a single Allow after it was drafted (the hub's `cardpolicy.SendReconfirmWindow`). */
+val SendReconfirmWindow: Duration = Duration.ofMinutes(30)
+
+/**
+ * A card whose Allow sends something to other people in the owner's name: the hub marks it with
+ * [Interaction.reconfirmAfter], and it shows when it was drafted.
+ */
+val Interaction.hasSendReconfirm: Boolean
+    get() = kind == "permission" && parseTime(reconfirmAfter) != null
+
+/** When a send card ([hasSendReconfirm]) was drafted; null for any other card. */
+val Interaction.sendDraftedAt: Instant?
+    get() = if (kind != "permission") null else parseTime(reconfirmAfter)?.let { parseTime(createdAt) ?: it.minus(SendReconfirmWindow) }
+
+/**
+ * Whether a send card has waited past [Interaction.reconfirmAfter] at [now]: a single Allow no longer sends it. The
+ * owner is shown when it was drafted and confirms a second time ([AnswerDraft.ackStale]); no quick answer offers
+ * Allow. The hub refuses an Allow without that confirmation (`send_reconfirm_required`).
+ */
+fun Interaction.needsSendReconfirm(now: Instant): Boolean =
+    kind == "permission" && parseTime(reconfirmAfter)?.let { !now.isBefore(it) } == true
+
+/**
+ * Any permission card that must be reviewed in its full form instead of blindly 1-tap allowed, as of the current
+ * time: a send card stops being quick-allowable once it [needsSendReconfirm].
+ */
 val Interaction.blocksQuickAllow: Boolean
-    get() = needsFieldValues || hasSenderOptions || hasVoiceLintHardBlocks
+    get() = blocksQuickAllow(Instant.now())
+
+/** [blocksQuickAllow] at [now]. */
+fun Interaction.blocksQuickAllow(now: Instant): Boolean =
+    needsFieldValues || hasSenderOptions || hasVoiceLintHardBlocks || needsSendReconfirm(now)
 
 /**
  * A permission card that declares fields, other than a password card: in its conversation it is a form, one field per

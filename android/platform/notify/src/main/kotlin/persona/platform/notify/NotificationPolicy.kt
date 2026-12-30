@@ -40,7 +40,11 @@ internal data class NotificationAction(
 internal object NotificationPolicy {
     fun expired(ix: Interaction, now: Instant = Instant.now()): Boolean = RequestExpiry.expired(ix.expiresAt, now)
 
-    fun actions(ix: Interaction): List<NotificationAction> = if (ix.isSecretHandoff || ix.isSupervisorHeld) emptyList() else
+    /**
+     * [now]: a send card that waited past its reconfirmation moment offers no Allow, so the owner opens the card and
+     * confirms there. A notification can be hours old when its button is tapped, so the tap is checked again at that time.
+     */
+    fun actions(ix: Interaction, now: Instant = Instant.now()): List<NotificationAction> = if (ix.isSecretHandoff || ix.isSupervisorHeld) emptyList() else
         ApprovalPolicy.actions(AnswerEntry.Notification, ix.kind, locked = true).sortedBy { order(it.id) }.flatMap { policy ->
             fun action(key: String, label: String?, answer: AnswerAction, draft: AnswerDraft = AnswerDraft(), @StringRes labelRes: Int? = null) =
                 NotificationAction(
@@ -51,7 +55,7 @@ internal object NotificationPolicy {
                 )
             when (policy.id) {
                 // A card with fields to fill in or selectable outbound senders opens the app instead (#4987).
-                ApprovalAction.Allow -> if (ix.blocksQuickAllow) emptyList()
+                ApprovalAction.Allow -> if (ix.blocksQuickAllow(now)) emptyList()
                     else listOf(action(policy.id.wire, null, AnswerAction.Allow, labelRes = R.string.notify_action_allow))
                 ApprovalAction.Deny -> listOf(action(policy.id.wire, null, AnswerAction.Deny, labelRes = R.string.notify_action_deny))
                 ApprovalAction.ApproveEdits -> listOf(action(policy.id.wire, null, AnswerAction.ApproveEdits, labelRes = R.string.notify_action_approve))
@@ -84,8 +88,8 @@ internal object NotificationPolicy {
         else -> 2
     }
 
-    fun resolution(ix: Interaction, key: String, reply: String?): Resolution? {
-        val action = actions(ix).firstOrNull { it.key == key } ?: return null
+    fun resolution(ix: Interaction, key: String, reply: String?, now: Instant = Instant.now()): Resolution? {
+        val action = actions(ix, now).firstOrNull { it.key == key } ?: return null
         if (reply.orEmpty().length > 4000) return null
         if (action.replyLabel == null && !reply.isNullOrBlank()) return null
         val draft = when (action.answer) {
@@ -93,7 +97,7 @@ internal object NotificationPolicy {
             AnswerAction.Reject -> action.draft.copy(feedback = reply.orEmpty())
             else -> action.draft
         }
-        return AnswerBuilder.build(ix, action.answer, draft, AnswerContext(entry = AnswerEntry.Notification)).resolution
+        return AnswerBuilder.build(ix, action.answer, draft, AnswerContext(entry = AnswerEntry.Notification, now = now)).resolution
     }
 
     fun suppressed(session: SessionKey, foreground: Boolean, visibleSession: SessionKey?): Boolean =

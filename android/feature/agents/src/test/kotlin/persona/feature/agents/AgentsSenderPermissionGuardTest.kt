@@ -268,4 +268,53 @@ class AgentsSenderPermissionGuardTest {
         assertEquals(AgentText(R.string.agents_request_error_invalid_edit_reason), model.notice.value)
         assertEquals(3, refreshCount)
     }
+
+    /**
+     * A send card past its reconfirmation moment: a bare Allow never leaves the phone and the confirmed one carries
+     * `ack_stale`. The hub's own refusal (its clock decides) keeps the card answerable, with a clear notice.
+     */
+    @Test fun staleSendCardNeedsAConfirmedAllowAndTheHubsRefusalKeepsItAnswerable() = runTest {
+        val staleCard = Interaction(
+            id = "ix_send_stale",
+            machineId = "m1",
+            sessionId = "s1",
+            kind = "permission",
+            toolName = "send_message",
+            outwardWrite = true,
+            createdAt = "2020-01-01T00:00:00Z",
+            reconfirmAfter = "2020-01-01T00:30:00Z",
+        )
+        pending.value = listOf(staleCard)
+        start()
+        model.answer(staleCard, AnswerAction.Allow)
+        runCurrent()
+        assertTrue("A bare Allow on a stale send card must not be sent", resolved.isEmpty())
+
+        model.answer(staleCard, AnswerAction.Deny)
+        runCurrent()
+        assertEquals(false, resolved.single().second.allow)
+        assertEquals(null, resolved.single().second.ackStale)
+
+        val confirmedCard = staleCard.copy(id = "ix_send_confirmed")
+        pending.value = listOf(confirmedCard)
+        runCurrent()
+        model.answer(confirmedCard, AnswerAction.Allow, AnswerDraft(ackStale = true))
+        runCurrent()
+        assertEquals(2, resolved.size)
+        assertEquals(true, resolved.last().second.allow)
+        assertEquals(true, resolved.last().second.ackStale)
+
+        // This phone's clock says the card is fresh, the hub's says it is not: refused, still answerable.
+        val refusedCard = staleCard.copy(id = "ix_send_refused", createdAt = "2999-01-01T00:00:00Z", reconfirmAfter = "2999-01-01T00:30:00Z")
+        pending.value = listOf(refusedCard)
+        runCurrent()
+        resolveHandler = { _, _ ->
+            throw FakeHubValidationError(status = 409, code = "send_reconfirm_required", message = "HTTP 409")
+        }
+        model.answer(refusedCard, AnswerAction.Allow)
+        runCurrent()
+        assertEquals(RequestDelivery.Retry, model.delivery.value[refusedCard.id])
+        assertEquals(AgentText(R.string.agents_request_error_send_reconfirm_required), model.notice.value)
+        assertEquals("send_reconfirm_required", model.commandInputErrors.value[refusedCard.id]?.code)
+    }
 }

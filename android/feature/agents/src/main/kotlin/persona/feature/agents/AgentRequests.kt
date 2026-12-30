@@ -110,6 +110,9 @@ internal fun RequestCard(
                     style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
                 if (request.hasVoiceLintHardBlocks && !request.isSecretRun && !request.isSecretHandoff && approvable && !effectiveReadOnly) Text(stringResource(R.string.agents_request_voice_lint_elsewhere),
                     style = PersonaTheme.type.caption, color = PersonaTheme.palette.danger.text)
+                // A send card that waited past its reconfirmation moment is checked and confirmed on its full card.
+                if (request.needsSendReconfirm(now) && approvable && !effectiveReadOnly) Text(stringResource(R.string.agents_request_send_reconfirm_elsewhere),
+                    style = PersonaTheme.type.caption, color = PersonaTheme.palette.cautionText)
                 if (request.answerDeliveryState == null) delivery?.let { RequestDeliveryStatus(it) }
                 val canInterrupt = online && !effectiveReadOnly && approvable && !expired && request.canInterruptQueuedAnswer
                 AnswerDeliveryLine(
@@ -131,17 +134,18 @@ internal fun RequestCard(
                     canAllow = enabled && AnswerBuilder.build(request, AnswerAction.Allow).allowed,
                     canAlways = enabled && AnswerBuilder.build(request, AnswerAction.Always).allowed,
                     onDeny = { answer(AnswerAction.Deny) }, onAllow = { answer(AnswerAction.Allow) }, onAlways = { answer(AnswerAction.Always) })
-                else if (request.hasSenderOptions || request.hasVoiceLintHardBlocks) DecisionButtons(
-                    // Cards with sender_options or voice-lint hard blocks must open the full form before allowing.
+                else if (request.hasSenderOptions || request.hasVoiceLintHardBlocks || request.needsSendReconfirm(now)) DecisionButtons(
+                    // Cards with sender_options or voice-lint hard blocks, and a send card that waited past its
+                    // reconfirmation moment, must open the full form before allowing.
                     primary = JAction(stringResource(R.string.agents_request_view), enabled = true, onClick = onOpen),
                     secondary = JAction(stringResource(R.string.agents_request_deny), enabled = enabled, onClick = { answer(AnswerAction.Deny) }),
                 )
                 else DecisionButtons(
                     // A card with fields to fill in cannot be allowed here yet (#4987).
-                    primary = JAction(stringResource(R.string.agents_request_allow), enabled = enabled && !request.blocksQuickAllow, onClick = { answer(AnswerAction.Allow) }),
+                    primary = JAction(stringResource(R.string.agents_request_allow), enabled = enabled && !request.blocksQuickAllow(now), onClick = { answer(AnswerAction.Allow) }),
                     secondary = JAction(stringResource(R.string.agents_request_deny), enabled = enabled, onClick = { answer(AnswerAction.Deny) }),
                     more = if (request.offersAlways) listOf(JAction(request.alwaysActionLabel.text(),
-                        enabled = enabled && request.sessionId.isNotEmpty() && !request.blocksQuickAllow, onClick = { answer(AnswerAction.Always) })) else emptyList())
+                        enabled = enabled && request.sessionId.isNotEmpty() && !request.blocksQuickAllow(now), onClick = { answer(AnswerAction.Always) })) else emptyList())
                 // The full editor owns feedback, draft persistence and the plan-read gate.
                 "plan" -> DecisionButtons(JAction(stringResource(R.string.agents_request_review_plan), enabled = enabled, onClick = onOpen),
                     secondary = JAction(stringResource(R.string.agents_request_send_back), enabled = enabled, onClick = onOpen))
@@ -152,7 +156,7 @@ internal fun RequestCard(
         quickActions = {
             if (supervisorHeld && !readOnly) {
                 SupervisorHeldNote(compact = true)
-            } else if (request.kind == "permission" && !effectiveReadOnly && !request.blocksQuickAllow) {
+            } else if (request.kind == "permission" && !effectiveReadOnly && !request.blocksQuickAllow(now)) {
                 JButton(stringResource(R.string.agents_request_deny), { answer(AnswerAction.Deny) }, Modifier.weight(1f), kind = JButtonKind.Secondary, size = JButtonSize.Small, enabled = enabled)
                 JButton(stringResource(R.string.agents_request_allow), { answer(AnswerAction.Allow) }, Modifier.weight(1f), size = JButtonSize.Small, enabled = enabled)
             } else if (question != null && !effectiveReadOnly) {
@@ -210,6 +214,8 @@ internal fun RequestDetail(
     terminalHelp: Boolean = true,
     refusal: String? = null,
     onInterrupt: ((Interaction) -> Unit)? = null,
+    /** The hub refused this send card's Allow for want of the owner's second confirmation; the card asks for it. */
+    sendReconfirmRequired: Boolean = false,
 ) {
     var linkVisible by remember(request) { mutableStateOf(false) }
     val feedback = LocalAppFeedback.current
@@ -231,6 +237,7 @@ internal fun RequestDetail(
                         persona.feature.chat.RequestEditor(request, machine, busy = RequestDeliveries.locks(delivery), uncertain = delivery == RequestDelivery.Unknown,
                             online = online, readOnly = readOnly, onTerminal = onTerminal, linkVisible = linkVisible,
                             blockedReason = blockedReason, terminalHelp = terminalHelp, refusal = refusal,
+                            sendReconfirmRequired = sendReconfirmRequired,
                             onInterrupt = if (!readOnly && !request.isSupervisorHeld && blockedReason == null && onInterrupt != null) ({ onInterrupt(request) }) else null,
                             onAnswer = { action, draft, read -> if (!readOnly && !request.isSupervisorHeld) onAnswer(request, action, draft, read) })
                     }

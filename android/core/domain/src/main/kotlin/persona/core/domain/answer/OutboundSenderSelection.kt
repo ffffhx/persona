@@ -203,6 +203,17 @@ object OutboundSenderRules {
         return "invalid_edit_reason" in lowered || "edit_reason" in lowered
     }
 
+    /**
+     * Detects the refusal of an Allow on a send card that waited past its reconfirmation moment
+     * (`send_reconfirm_required`, HTTP 409). The card stays pending; the owner confirms again and the Allow carries
+     * `ack_stale`. Matches by [code] before any status guard.
+     */
+    fun isSendReconfirmRequiredError(status: Int?, code: String?, message: String?): Boolean {
+        if (code == "send_reconfirm_required") return true
+        if (status != 409) return false
+        return "send_reconfirm_required" in message?.lowercase().orEmpty()
+    }
+
     /** True when a hub refusal originates from any outbound voice-gate check (HTTP 400 or 409). */
     fun isVoiceGateError(status: Int?, code: String?, message: String?): Boolean =
         isVoiceLintAckRequiredError(status, code, message) ||

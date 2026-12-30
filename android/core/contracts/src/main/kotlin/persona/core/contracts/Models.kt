@@ -1738,6 +1738,11 @@ data class Interaction(
     @SerialName("tool_use_id") val toolUseId: String? = null,
     val resumable: Boolean? = null,
     @WireTime @SerialName("created_at") val createdAt: String? = null,
+    /**
+     * Only on a card whose Allow sends something to other people in the owner's name: from this moment (30 minutes
+     * after [createdAt]) an Allow needs the owner's second confirmation, sent as [Resolution.ackStale].
+     */
+    @WireTime @SerialName("reconfirm_after") val reconfirmAfter: String? = null,
     @SerialName("tool_name") val toolName: String? = null,
     @SerialName("questions") val questions: List<Question>? = null,
     /** The runtime can discard this question without answering or interrupting the task. */
@@ -2016,6 +2021,11 @@ data class Resolution(
     @SerialName("selected_sender") val selectedSender: String? = null,
     /** Explicit owner acknowledgement of blocking voice-lint findings on an unedited allow. */
     @SerialName("ack_hard_blocks") val ackHardBlocks: Boolean? = null,
+    /**
+     * The owner confirmed a second time before allowing a send card that waited past [Interaction.reconfirmAfter];
+     * only ever true, and only on a plain allow.
+     */
+    @SerialName("ack_stale") val ackStale: Boolean? = null,
     /** Canonical SHA-256 hex digest of the exact outbound text approved by the owner. */
     @SerialName("approved_text_sha256") val approvedTextSha256: String? = null,
     /** Optional owner-selected classification of why an outbound draft was edited or declined. */

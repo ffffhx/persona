@@ -13,13 +13,14 @@ import persona.core.domain.CardAnswer
 import persona.core.domain.answer.AnswerDraft
 import kotlinx.coroutines.CancellationException
 
-/** Sensitive forms (a terminal's or a password card's password) and hard-block acks must never enter saved request drafts. */
+/** Sensitive forms (a terminal's or a password card's password), hard-block acks and a stale send card's second confirmation must never enter saved request drafts. */
 internal fun AnswerDraft.forStorage(interaction: Interaction): AnswerDraft =
     if (interaction.secret == true) AnswerDraft() else copy(
         openedElicitationUrl = null,
         password = "",
         values = emptyMap(),
         ackHardBlocks = false,
+        ackStale = false,
         fields = kotlinx.serialization.json.JsonObject(fields.filterKeys { key ->
             persona.core.domain.answer.ElicitationForm.fields(interaction.elicitation?.requestedSchema).none { it.key == key && it.secret }
         }),
@@ -130,7 +131,8 @@ fun classifyInteractionFailure(error: Exception, keepUnconfirmedReason: Boolean 
         val reason = hubReason(error)
         val senderOrEditOrVoice = persona.core.domain.answer.OutboundSenderRules.isPermissionSenderError(coded?.status, coded?.code, reason) ||
             persona.core.domain.answer.OutboundSenderRules.isPermissionEditedTextError(coded?.status, coded?.code, reason) ||
-            persona.core.domain.answer.OutboundSenderRules.isVoiceGateError(coded?.status, coded?.code, reason)
+            persona.core.domain.answer.OutboundSenderRules.isVoiceGateError(coded?.status, coded?.code, reason) ||
+            persona.core.domain.answer.OutboundSenderRules.isSendReconfirmRequiredError(coded?.status, coded?.code, reason)
         InteractionReply(
             InteractionSubmission.Refused,
             reason = reason,

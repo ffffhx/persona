@@ -268,4 +268,83 @@ class PermissionSenderAndReceiptTest {
         assertTrue(after.fields.isEmpty())
         assertNull(after.openedElicitationUrl)
     }
+
+    /** A send card drafted at 09:00; the hub stamps `reconfirm_after` 30 minutes later. */
+    private val sendCard = Interaction(
+        id = "ix-send",
+        machineId = "m1",
+        sessionId = "s1",
+        kind = "permission",
+        toolName = "message_send",
+        summary = "Send message to Group A",
+        outwardWrite = true,
+        createdAt = "2026-12-30T09:00:00Z",
+        reconfirmAfter = "2026-12-30T09:30:00Z",
+    )
+
+    @Config(qualifiers = "en")
+    @Test
+    fun trayApprovalRefusesAStaleSendCardButAllowsAFreshOne() {
+        val liveSession = Session(machineId = "m1", sessionId = "s1", status = "blocked")
+        val fresh = trayApproval(sendCard, liveSession, java.time.Instant.parse("2026-12-30T09:10:00Z"))
+        assertEquals(true, fresh?.allow)
+        assertNull(fresh?.ackStale)
+        assertNull(
+            "A send card past its reconfirmation moment must never be 1-tap approved from the tray",
+            trayApproval(sendCard, liveSession, java.time.Instant.parse("2026-12-30T09:30:00Z")),
+        )
+        assertNull(trayApproval(sendCard, liveSession, java.time.Instant.parse("2026-12-30T15:00:00Z")))
+        // The current time decides by default: this card's moment is long past.
+        assertNull(trayApproval(sendCard.copy(createdAt = "2020-01-01T00:00:00Z", reconfirmAfter = "2020-01-01T00:30:00Z"), liveSession))
+    }
+
+    @Config(qualifiers = "zh")
+    @Test
+    fun sendReconfirmRefusalLocalizesKeepsItsCodeAndLeavesTheCardAnswerable() {
+        val refused = classifyInteractionFailure(
+            HubFailure(HubError.Server, "HTTP 409", status = 409, code = "send_reconfirm_required"),
+        )
+        assertEquals(InteractionSubmission.Refused, refused.submission)
+        assertEquals(409, refused.status)
+        assertEquals("send_reconfirm_required", refused.code)
+        assertFalse("A refused card stays on the page", refused.withdraw)
+        assertEquals(persona.core.domain.CardAnswer.Refused, refused.card)
+        val notice = refused.notice(res, sendCard)
+        assertFalse(notice.contains("send_reconfirm_required"))
+        assertTrue(notice.contains("再次确认发送"))
+    }
+
+    @Config(qualifiers = "zh")
+    @Test
+    fun sendDraftedTextSaysTheClockTimeAndHowLongAgo() {
+        val zone = java.time.ZoneId.of("UTC")
+        val drafted = java.time.Instant.parse("2026-12-30T09:00:00Z")
+        val soon = java.time.Instant.parse("2026-12-30T09:45:00Z")
+        val recent = sendDraftedText(drafted, soon, res, zone)
+        assertTrue(recent, recent.startsWith("起草于"))
+        assertTrue(recent, recent.contains(relativeTime(drafted, soon, res, zone)))
+        assertTrue(recent, recent.contains("45 分钟前"))
+        // A card older than a day says its date instead of "N hours ago".
+        val old = sendDraftedText(drafted, java.time.Instant.parse("2027-01-02T09:00:00Z"), res, zone)
+        assertEquals(
+            res.getString(
+                R.string.chat_send_drafted,
+                persona.core.designsystem.LocalizedFormats.format(
+                    drafted, persona.core.designsystem.LocalizedFormats.MONTH_DAY_TIME, res.configuration.locales[0], zone),
+            ),
+            old,
+        )
+        assertTrue(old, old.startsWith("起草于"))
+    }
+
+    @Test
+    fun staleSendConfirmationNeverEntersSavedDraftsAndResetsOnRetry() {
+        assertTrue("A send card keeps its draft through a 409 refusal", sendCard.preservesOutboundDraftOnSubmit())
+        val confirmed = AnswerDraft(message = "Need tweak", ackStale = true)
+        assertFalse("ackStale must never enter a saved draft", confirmed.forStorage(sendCard).ackStale)
+        assertEquals("Need tweak", confirmed.forStorage(sendCard).message)
+        val retry = confirmed.resetTransientForOutboundRetry()
+        assertFalse("ackStale must reset on submit/refusal", retry.ackStale)
+        assertEquals("Need tweak", retry.message)
+    }
 }

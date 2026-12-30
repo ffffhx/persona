@@ -213,6 +213,30 @@ class NotificationExecutionTest {
         assertEquals(0, center.writes)
     }
 
+    /**
+     * A send card's notification can be hours old when its Allow is tapped: past the card's reconfirmation moment the
+     * tap sends nothing, so the owner opens the card and confirms there. Deny still goes through.
+     */
+    @Test fun anAllowTappedAfterASendCardsReconfirmMomentSendsNothing() = runBlocking {
+        val card = request.copy(createdAt = "2029-12-31T20:00:00Z", reconfirmAfter = "2029-12-31T20:30:00Z")
+        val inTime = Center(card)
+        val fresh = NotificationActionExecutor(inTime, { true }, { Instant.parse("2029-12-31T20:10:00Z") })
+        assertEquals(NotificationActionResult.Submitted, fresh.execute(card.id, "allow", null, { false }))
+        assertEquals(1, inTime.writes)
+        assertEquals(true, inTime.last?.allow)
+        assertNull(inTime.last?.ackStale)
+
+        val center = Center(card)
+        val late = NotificationActionExecutor(center, { true }, { now })
+        assertEquals(NotificationActionResult.Invalid, late.execute(card.id, "allow", null, { false }))
+        assertEquals(1, center.refreshes)
+        assertEquals(0, center.writes)
+        assertEquals(NotificationActionResult.Submitted, late.execute(card.id, "deny", null, { false }))
+        assertEquals(1, center.writes)
+        assertEquals(false, center.last?.allow)
+        assertNull(center.last?.ackStale)
+    }
+
     @Test fun aStaleAllowCannotApproveASecretHandoffRevealedByRefresh() = runBlocking {
         val handoff = JsonCodec.decodeFromString<Interaction>(
             """{"id":"request","machine_id":"machine","session_id":"session","kind":"permission","tool_name":"secret_handoff","tool_input":{"variables":[{"name":"TOKEN"}]}}""")

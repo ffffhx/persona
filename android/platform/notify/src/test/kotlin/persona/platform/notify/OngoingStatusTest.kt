@@ -63,6 +63,20 @@ class OngoingStatusTest {
         assertEquals(listOf(OngoingButton(R.string.notify_action_deny, "deny", false)), status.action!!.buttons)
     }
 
+    /** A send card past its reconfirmation moment gets only Deny here: its Allow is confirmed on the card itself. */
+    @Test fun staleSendCardGetsOnlyDenyWhileAFreshOneKeepsAllow() {
+        val card = Interaction("ix_build", kind = "permission",
+            createdAt = "2026-12-30T09:00:00Z", reconfirmAfter = "2026-12-30T09:30:00Z")
+        val fleet = FleetState("needsYou", needsYou = 1, items = listOf(permission))
+        val fresh = OngoingStatus.from(ConnectionState.Online, fleet, pending = listOf(card),
+            now = java.time.Instant.parse("2026-12-30T09:10:00Z"))
+        assertEquals(listOf(OngoingButton(R.string.notify_action_deny, "deny", false), OngoingButton(R.string.notify_action_allow, "allow", true)),
+            fresh.action!!.buttons)
+        val stale = OngoingStatus.from(ConnectionState.Online, fleet, pending = listOf(card),
+            now = java.time.Instant.parse("2026-12-30T15:00:00Z"))
+        assertEquals(listOf(OngoingButton(R.string.notify_action_deny, "deny", false)), stale.action!!.buttons)
+    }
+
     @Test fun permissionsGetDenyAndAllowAndOneAgentOpensItself() {
         val fleet = FleetState("needsYou", needsYou = 1, items = listOf(permission))
         val status = OngoingStatus.from(ConnectionState.Online, fleet, details = true,

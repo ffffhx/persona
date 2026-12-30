@@ -1609,6 +1609,7 @@ private fun ChatPagePendingCards(
             suggestion = footerMeasure.ruleLine,
             resize = resize,
             commandInputErrors = ctx.interactionController.commandInputErrors,
+            sendReconfirmRequired = ctx.interactionController.sendReconfirmRequired,
         )
     }
 }

@@ -62,10 +62,11 @@ internal data class OngoingStatus(
          * requests wait and how many, never an agent's name, place or what it asks: a phone set to show all notification
          * content on its lock screen shows the private version there too.
          * [pending]: the open cards, to tell a permission with fields to fill in (no Allow, #4987).
+         * [now]: a send card that waited past its reconfirmation moment has no Allow either; its tap is checked again.
          */
         fun from(
             state: ConnectionState, fleet: FleetState, quiet: Boolean = false, details: Boolean = false,
-            pending: List<Interaction> = emptyList(),
+            pending: List<Interaction> = emptyList(), now: java.time.Instant = java.time.Instant.now(),
         ): OngoingStatus {
             // A disconnected snapshot must not look like current work or expose an old request.
             if (state != ConnectionState.Online || FleetSummary.isEmpty(fleet) || quiet) return connection(state)
@@ -79,7 +80,7 @@ internal data class OngoingStatus(
                 if (card?.isSupervisorHeld == true) null else OngoingAction.of(item.kind, item.interaction.orEmpty(), FleetSummary.key(item),
                     // A fleet row can arrive before its card. Until the card is known, open the app rather than guessing
                     // that this is an ordinary permission; a secret hand-off or sender-choice card must never gain a quick Allow.
-                    needsFieldValues = card?.blocksQuickAllow ?: true,
+                    needsFieldValues = card?.blocksQuickAllow(now) ?: true,
                     secretHandoff = card?.isSecretHandoff ?: (item.kind == "permission"), createdAt = card?.createdAt)
             }
             // With buttons, the body is the request they settle (like iOS), not an older question above it.

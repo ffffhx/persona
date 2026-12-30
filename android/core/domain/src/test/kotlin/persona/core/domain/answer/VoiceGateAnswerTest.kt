@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Instant
 import persona.core.contracts.Interaction
 import persona.core.contracts.generated.VoiceAutoFixCode
 import persona.core.contracts.generated.VoiceLintEditReason
@@ -296,5 +297,136 @@ class VoiceGateAnswerTest {
         assertTrue(OutboundSenderRules.isVoiceGateError(400, "voice_lint_ack_required", ""))
         assertTrue(OutboundSenderRules.isVoiceGateError(400, "invalid_edit_reason", ""))
         assertFalse(OutboundSenderRules.isVoiceGateError(400, "invalid_sender_selection", "selected_sender"))
+    }
+
+    /** A send card drafted at 09:00: the hub stamps `reconfirm_after` 30 minutes later. */
+    private fun sendCard(reconfirmAfter: String? = "2026-12-30T09:30:00Z") = Interaction(
+        id = "ix-send-1",
+        machineId = "m1",
+        sessionId = "s1",
+        kind = "permission",
+        toolName = "message_send",
+        createdAt = "2026-12-30T09:00:00Z",
+        reconfirmAfter = reconfirmAfter,
+        outwardWrite = true,
+    )
+
+    private val freshNow = Instant.parse("2026-12-30T09:29:59Z")
+    private val staleNow = Instant.parse("2026-12-30T09:30:00Z")
+    private val hoursLater = Instant.parse("2026-12-30T15:00:00Z")
+
+    @Test
+    fun sendCardNeedsSecondConfirmationOnlyOnceReconfirmAfterIsReached() {
+        val card = sendCard()
+        assertTrue(card.hasSendReconfirm)
+        assertEquals(Instant.parse("2026-12-30T09:00:00Z"), card.sendDraftedAt)
+        assertFalse(card.needsSendReconfirm(freshNow))
+        assertTrue(card.needsSendReconfirm(staleNow))
+        assertTrue(card.needsSendReconfirm(hoursLater))
+        // A hub that sends offsets is read the same way.
+        assertTrue(sendCard(reconfirmAfter = "2026-12-30T17:30:00+08:00").needsSendReconfirm(staleNow))
+
+        // Without the field the rule does not apply: an ordinary permission, or a card of another kind.
+        val ordinary = sendCard(reconfirmAfter = null)
+        assertFalse(ordinary.hasSendReconfirm)
+        assertNull(ordinary.sendDraftedAt)
+        assertFalse(ordinary.needsSendReconfirm(hoursLater))
+        assertFalse(card.copy(kind = "question").needsSendReconfirm(hoursLater))
+
+        // The drafted time falls back to 30 minutes before the reconfirmation moment.
+        assertEquals(Instant.parse("2026-12-30T09:00:00Z"), card.copy(createdAt = null).sendDraftedAt)
+    }
+
+    @Test
+    fun staleSendCardBlocksQuickAllowWhileAFreshOneDoesNot() {
+        val card = sendCard()
+        assertFalse(card.blocksQuickAllow(freshNow))
+        assertTrue(card.blocksQuickAllow(staleNow))
+        assertTrue(card.blocksQuickAllow(hoursLater))
+        assertFalse(sendCard(reconfirmAfter = null).blocksQuickAllow(hoursLater))
+        // The property reads the current time: a card whose moment is long past is never quick-allowable.
+        assertTrue(sendCard(reconfirmAfter = "2020-01-01T00:30:00Z").blocksQuickAllow)
+        assertFalse(sendCard(reconfirmAfter = "2999-01-01T00:30:00Z").blocksQuickAllow)
+    }
+
+    @Test
+    fun allowOnAStaleSendCardIsRefusedUntilTheOwnerConfirmsAndThenCarriesAckStale() {
+        val card = sendCard()
+        val fresh = AnswerContext(now = freshNow)
+        val stale = AnswerContext(now = hoursLater)
+
+        // Fresh: a single Allow sends it and carries no acknowledgement.
+        val bare = AnswerBuilder.build(card, AnswerAction.Allow, AnswerDraft(), fresh)
+        assertTrue(bare.allowed)
+        assertEquals(true, bare.resolution?.allow)
+        assertNull(bare.resolution?.ackStale)
+
+        // Stale: refused without the owner's second confirmation, allowed with it.
+        assertFalse(AnswerBuilder.build(card, AnswerAction.Allow, AnswerDraft(), stale).allowed)
+        assertFalse(AnswerBuilder.build(card, AnswerAction.Allow, AnswerDraft(), AnswerContext(now = staleNow)).allowed)
+        val confirmed = AnswerBuilder.build(card, AnswerAction.Allow, AnswerDraft(ackStale = true), stale)
+        assertTrue(confirmed.allowed)
+        assertEquals(true, confirmed.resolution?.allow)
+        assertEquals(true, confirmed.resolution?.ackStale)
+
+        // The hub measures by its own clock: a confirmation it asked for is sent even where this phone says fresh.
+        assertEquals(true, AnswerBuilder.build(card, AnswerAction.Allow, AnswerDraft(ackStale = true), fresh).resolution?.ackStale)
+
+        // No quick entry can confirm, and a stale send card is never allowed for good.
+        for (entry in AnswerEntry.entries.filter { it != AnswerEntry.Conversation }) {
+            assertFalse(entry.wire, AnswerBuilder.build(card, AnswerAction.Allow, AnswerDraft(ackStale = true), stale.copy(entry = entry)).allowed)
+            assertFalse(entry.wire, AnswerBuilder.build(card, AnswerAction.Allow, AnswerDraft(), stale.copy(entry = entry)).allowed)
+        }
+        assertFalse(AnswerBuilder.build(card, AnswerAction.Always, AnswerDraft(), stale).allowed)
+        assertFalse(AnswerBuilder.build(card, AnswerAction.Always, AnswerDraft(ackStale = true), stale).allowed)
+
+        // A card the rule does not apply to never sends the field.
+        val ordinary = AnswerBuilder.build(sendCard(reconfirmAfter = null), AnswerAction.Allow, AnswerDraft(ackStale = true), stale)
+        assertTrue(ordinary.allowed)
+        assertNull(ordinary.resolution?.ackStale)
+    }
+
+    @Test
+    fun denyAndDismissOnAStaleSendCardAreNeverHeldBackAndNeverCarryAckStale() {
+        val card = sendCard()
+        val stale = AnswerContext(now = hoursLater)
+        for (draft in listOf(AnswerDraft(message = "not now"), AnswerDraft(message = "not now", ackStale = true))) {
+            val deny = AnswerBuilder.build(card, AnswerAction.Deny, draft, stale)
+            assertTrue(deny.allowed)
+            assertEquals(false, deny.resolution?.allow)
+            assertEquals("not now", deny.resolution?.message)
+            assertNull(deny.resolution?.ackStale)
+        }
+        val quickDeny = AnswerBuilder.build(card, AnswerAction.Deny, AnswerDraft(), stale.copy(entry = AnswerEntry.Notification))
+        assertTrue(quickDeny.allowed)
+        assertNull(quickDeny.resolution?.ackStale)
+
+        val dismiss = AnswerBuilder.build(card, AnswerAction.Dismiss, AnswerDraft(ackStale = true), stale)
+        assertTrue(dismiss.allowed)
+        assertEquals(true, dismiss.resolution?.dismiss)
+        assertNull(dismiss.resolution?.ackStale)
+    }
+
+    @Test
+    fun staleSendCardWithHardBlocksNeedsBothAcknowledgements() {
+        val card = voiceCard().copy(createdAt = "2026-12-30T09:00:00Z", reconfirmAfter = "2026-12-30T09:30:00Z")
+        val stale = AnswerContext(now = hoursLater)
+        assertFalse(AnswerBuilder.build(card, AnswerAction.Allow, AnswerDraft(ackHardBlocks = true), stale).allowed)
+        assertFalse(AnswerBuilder.build(card, AnswerAction.Allow, AnswerDraft(ackStale = true), stale).allowed)
+        val both = AnswerBuilder.build(card, AnswerAction.Allow, AnswerDraft(ackHardBlocks = true, ackStale = true), stale)
+        assertTrue(both.allowed)
+        assertEquals(true, both.resolution?.ackHardBlocks)
+        assertEquals(true, both.resolution?.ackStale)
+    }
+
+    @Test
+    fun sendReconfirmRequiredErrorMatchesByCodeAndBy409Message() {
+        assertTrue(OutboundSenderRules.isSendReconfirmRequiredError(409, "send_reconfirm_required", "msg"))
+        assertTrue(OutboundSenderRules.isSendReconfirmRequiredError(400, "send_reconfirm_required", null))
+        assertTrue(OutboundSenderRules.isSendReconfirmRequiredError(409, null, "send_reconfirm_required"))
+        assertFalse(OutboundSenderRules.isSendReconfirmRequiredError(400, null, "send_reconfirm_required"))
+        assertFalse(OutboundSenderRules.isSendReconfirmRequiredError(409, "approved_text_mismatch", "HTTP 409"))
+        // It is not a voice-gate refusal: nothing about the text or its warnings changed.
+        assertFalse(OutboundSenderRules.isVoiceGateError(409, "send_reconfirm_required", ""))
     }
 }
