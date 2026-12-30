@@ -1243,8 +1243,27 @@ func TestInboxReplyPolicyManualOldInstructionDoesNotGroundANewDraft(t *testing.T
 			if g == nil {
 				t.Fatal("nothing was recorded for the write-back")
 			}
-			if published := !g.Handback && g.Text == reply; published != tc.published {
-				t.Fatalf("the draft with the ticket number: published=%t (handback=%t, text=%q), want published=%t", published, g.Handback, g.Text, tc.published)
+			if tc.published {
+				if g.Handback || g.Text != reply || g.ReplyInstruction != "c1" {
+					t.Fatalf("under the rewrite instruction for this message: handback=%t text=%q instruction=%q, want the reply as written, not handed back", g.Handback, g.Text, g.ReplyInstruction)
+				}
+				return
+			}
+			// Handed back for certain: the flag is set, and nothing that reaches the owner carries the ticket number,
+			// so a draft that merely differs from the original by a word does not pass here.
+			if !g.Handback {
+				t.Fatalf("the draft was not handed back: text=%q note=%q", g.Text, g.Note)
+			}
+			if strings.TrimSpace(g.Text) == "" || g.Text == reply || strings.Contains(g.Text, manualTestTicket) || strings.Contains(g.Note, manualTestTicket) {
+				t.Fatalf("the hand-back still carries the draft or its ticket number: text=%q note=%q", g.Text, g.Note)
+			}
+			for _, link := range g.Links {
+				if strings.Contains(link.Title, manualTestTicket) || strings.Contains(link.URL, manualTestTicket) {
+					t.Fatalf("a hand-back link carries the ticket number: %+v", link)
+				}
+			}
+			if len(g.Mentions) != 0 || g.ReplyInstruction != "" {
+				t.Fatalf("the hand-back kept the draft's mentions or names an instruction: mentions=%v instruction=%q", g.Mentions, g.ReplyInstruction)
 			}
 		})
 	}
