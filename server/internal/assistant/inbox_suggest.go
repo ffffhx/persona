@@ -413,7 +413,7 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 			return it.ID, &ch, nil, false, false, nil, nil
 		}
 	}
-	var policySnap *InboxReplyPolicySnapshot
+	var policySnap, incomingSnap *InboxReplyPolicySnapshot
 	if policy.appliesToItem(it) && (in.Kind == SuggestReply || in.Kind == SuggestAgent) && it.open() {
 		instruction, needsInstructionReview := replyInstructionForSuggestion(it, in.Text, policy)
 		if instruction != nil {
@@ -427,8 +427,19 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 			classifierItem = replyPolicyItemWithInstruction(classifierItem, instruction)
 		}
 		existingSnap := cloneReplyPolicySnapshot(it.ReplyPolicy)
+		// Under a policy with manual categories, what the item's own processing conversation writes without an owner
+		// instruction for the newest message needs that message classified on its own. The queue gate does that
+		// before it lets work in, but not for an item this conversation already works on, and a message can arrive or
+		// the policy change while it works: with none that is current, classify it here rather than refuse for good.
+		unasked := from == nil && len(policy.manual) > 0 && !replyInstructionCurrent(it, instruction)
+		classifyIncoming := unasked && !policy.incomingKnown(existingSnap, itemData.contentVersion)
 		b.mu.Unlock()
 		snap, gateErr := s.gateReplyPolicySuggestion(ctx, policy, classifierItem, existingSnap, in.Text)
+		var incomingErr error
+		if classifyIncoming && gateErr == nil {
+			incomingSnap, incomingErr = s.classifyReplyPolicy(ctx, policy, itemData, "")
+			policy.markIncoming(incomingSnap)
+		}
 		freshCfg, freshErr := s.inboxConfigFresh(ctx)
 		b.mu.Lock()
 		if freshErr != nil {
@@ -458,21 +469,42 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 			b.mu.Unlock()
 			return "", nil, nil, false, false, nil, replyPolicySuggestionErr(snap, errReplyPolicyStaleSnapshot)
 		}
-		if from == nil && instruction == nil {
-			// The item's own processing conversation writes without the owner asking. It may not when the incoming
-			// message is classified manual-only as it stands, whatever category the proposed reply lands in, nor when
-			// the reply itself lands in a manual-only category. A conversation the item was handed to, and a rewrite
-			// the owner instructed, may.
-			manualCategory := ""
-			switch {
-			case livePolicy.manualOnlyFor(it.ReplyPolicy, itemData.contentVersion):
-				manualCategory = it.ReplyPolicy.Category
-			case livePolicy.manualOnly(snap):
-				manualCategory = snap.Category
+		if from == nil && len(livePolicy.manual) > 0 && !replyInstructionCurrent(it, instruction) {
+			// The item's own processing conversation writes without the owner asking. It may only when the incoming
+			// message, classified on its own for this content and revision, may be drafted automatically: not when
+			// that classification is manual-only (whatever category the proposed reply lands in), not when the reply
+			// itself lands in a manual-only category, and not on the reply's classification alone. A conversation the
+			// item was handed to, and a rewrite the owner instructed after the newest message, are not asked this.
+			cv, incoming := itemData.contentVersion, it.ReplyPolicy
+			if incomingSnap != nil {
+				incoming = incomingSnap
 			}
-			if manualCategory != "" {
+			manualRefusal := func(category string) error {
+				return errSuggestion{fmt.Sprintf("reply policy keeps category %q for the owner's manual draft; the automatic twin may not suggest a reply", category)}
+			}
+			var refusal error
+			switch {
+			case incomingErr != nil:
+				refusal = replyPolicySuggestionErr(incomingSnap, incomingErr)
+			case incomingSnap != nil && livePolicy.allowsOwnerDraft(incomingSnap, cv) != nil:
+				refusal = replyPolicySuggestionErr(incomingSnap, livePolicy.allowsOwnerDraft(incomingSnap, cv))
+			case livePolicy.manualOnlyFor(incoming, cv):
+				refusal = manualRefusal(cmp.Or(incoming.IncomingCategory, incoming.Category))
+			case livePolicy.manualOnly(snap):
+				refusal = manualRefusal(snap.Category)
+			case !livePolicy.incomingAllowsAuto(incoming, cv):
+				refusal = errSuggestion{"reply policy has no current classification of the incoming message on its own; nothing was published, hand the reply in again"}
+			}
+			if refusal != nil {
+				var w *inboxWrite
+				if incomingSnap != nil && incomingErr == nil {
+					w = b.recordIncomingReplyPolicyLocked(it, livePolicy, incomingSnap, cv)
+				}
 				b.mu.Unlock()
-				return "", nil, nil, false, false, nil, errSuggestion{fmt.Sprintf("reply policy keeps category %q for the owner's manual draft; the automatic twin may not suggest a reply", manualCategory)}
+				if w != nil {
+					s.saveWrites(ctx, []*inboxWrite{w}, "its reply policy classification")
+				}
+				return "", nil, nil, false, false, nil, refusal
 			}
 		}
 		policySnap = snap
@@ -691,7 +723,7 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 			(it.Agent.turnDraftSeqFor == "" || it.Agent.turnDraftSeqFor == it.Agent.ProcessingTurn) {
 			gDraftSeq, gDraftSeqKnown = it.Agent.turnDraftSeq, true
 		}
-		policy.keepManual(policySnap, it.ReplyPolicy)
+		policy.keepManual(policySnap, it.ReplyPolicy, incomingSnap)
 		g := &InboxSuggestion{Version: it.SuggestSeq + 1, Kind: in.Kind, Text: in.Text, Note: clip(strings.TrimSpace(in.Note), 600),
 			Handback: in.Handback, Due: in.Due, Mentions: slices.Clone(in.Mentions), Changes: in.Changes, Links: resolvedLinks, At: now, Cwd: strings.TrimSpace(in.Cwd), Conversation: from,
 			ReplyPolicy: cloneReplyPolicySnapshot(policySnap), ReplyInstruction: instructionID, DraftSeq: gDraftSeq, DraftSeqKnown: gDraftSeqKnown}

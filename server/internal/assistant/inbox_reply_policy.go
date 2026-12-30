@@ -666,6 +666,11 @@ type InboxReplyPolicySnapshot struct {
 	// classification or by a later one made with a proposed reply. It stays through later classifications of the same
 	// content under the same revision (keepManual), so a draft's own category cannot reopen automatic handling.
 	ManualOnly bool `json:"manual_only,omitempty"`
+	// IncomingCategory is the category the incoming message got when it was classified on its own (markIncoming),
+	// kept like ManualOnly. Under a policy with manual categories, the item's own processing conversation may only
+	// write back unasked when this says the incoming message may be drafted automatically: a classification made
+	// together with a proposed reply cannot stand in for it.
+	IncomingCategory string `json:"incoming_category,omitempty"`
 }
 
 func cloneReplyPolicySnapshot(s *InboxReplyPolicySnapshot) *InboxReplyPolicySnapshot {
@@ -768,7 +773,8 @@ func (p replyPolicySpec) manualOnlyFor(snap *InboxReplyPolicySnapshot, contentVe
 
 // keepManual marks next, the snapshot about to become an item's, manual-only when its own category is or when an
 // earlier classification of the same content under the same revision (the item's snapshot, an on-demand draft's
-// first classification) was. An accepted draft's classification judges the incoming message together with the reply
+// first classification, the suggestion gate's own incoming check) was, and carries that classification's
+// IncomingCategory over. An accepted draft's classification judges the incoming message together with the reply
 // text and replaces the item's snapshot; without the mark, a draft that lands in another draftable category would
 // let the queue gate start the twin on a message kept for the owner.
 func (p replyPolicySpec) keepManual(next *InboxReplyPolicySnapshot, earlier ...*InboxReplyPolicySnapshot) {
@@ -777,8 +783,67 @@ func (p replyPolicySpec) keepManual(next *InboxReplyPolicySnapshot, earlier ...*
 	}
 	next.ManualOnly = p.manualOnly(next)
 	for _, prev := range earlier {
-		next.ManualOnly = next.ManualOnly || p.manualOnlyFor(prev, next.ContentVersion)
+		if prev == nil || prev.Error != "" || next.ContentVersion == "" || prev.ContentVersion != next.ContentVersion ||
+			prev.PolicyRevision != next.PolicyRevision {
+			continue
+		}
+		next.ManualOnly = next.ManualOnly || p.manualOnly(prev)
+		if next.IncomingCategory == "" {
+			next.IncomingCategory = prev.IncomingCategory
+		}
 	}
+}
+
+// markIncoming records on snap that it classifies the incoming message alone, without a proposed reply or an owner
+// instruction. Only a policy with manual categories keeps it, so other policies' stored snapshots stay as they were.
+func (p replyPolicySpec) markIncoming(snap *InboxReplyPolicySnapshot) {
+	if snap == nil || len(p.manual) == 0 || snap.Error != "" || snap.Category == "" {
+		return
+	}
+	snap.IncomingCategory = snap.Category
+	snap.ManualOnly = snap.ManualOnly || p.manualOnly(snap)
+}
+
+// incomingKnown reports whether snap says, for contentVersion under this revision, how the incoming message alone was
+// classified or that it is manual-only: nothing more to classify before deciding on an unasked write-back.
+func (p replyPolicySpec) incomingKnown(snap *InboxReplyPolicySnapshot, contentVersion string) bool {
+	return snap != nil && snap.Error == "" && contentVersion != "" && snap.ContentVersion == contentVersion &&
+		snap.PolicyRevision == p.revision && (snap.ManualOnly || snap.IncomingCategory != "")
+}
+
+// incomingAllowsAuto reports whether snap carries, for contentVersion under this revision, a classification of the
+// incoming message alone that routes to owner_draft and is not manual-only.
+func (p replyPolicySpec) incomingAllowsAuto(snap *InboxReplyPolicySnapshot, contentVersion string) bool {
+	if !p.incomingKnown(snap, contentVersion) || snap.ManualOnly || snap.IncomingCategory == "" {
+		return false
+	}
+	category, route, err := p.resolve(snap.IncomingCategory)
+	return err == nil && route == assistantwire.ReplyRouteOwnerDraft && !p.manual[category]
+}
+
+// replyInstructionCurrent reports whether instruction, the owner's rewrite instruction still on the item, was given
+// after the item's newest message arrived. An instruction stays until the owner confirms or rejects a draft, so one
+// given for an earlier message is still there when a new message comes; it does not ask for a reply to that one.
+func replyInstructionCurrent(it *InboxItem, instruction *InboxChainEntry) bool {
+	if it == nil || instruction == nil || it.ArrivedOf != it.Last || it.ArrivedAt.IsZero() {
+		return false
+	}
+	return !instruction.At.Before(it.ArrivedAt)
+}
+
+// recordIncomingReplyPolicyLocked keeps a classification of the incoming message alone that the suggestion gate made
+// (cv: the content it is of), as the queue gate would have. A snapshot that is not current is replaced. A current one
+// is an accepted draft's, which its suggestion is bound to: it only takes the incoming category and the mark.
+func (b *inboxBook) recordIncomingReplyPolicyLocked(it *InboxItem, policy replyPolicySpec, incoming *InboxReplyPolicySnapshot, cv string) *inboxWrite {
+	w := beginWrite(it)
+	if cur := it.ReplyPolicy; cur != nil && cur.Error == "" && cur.ContentVersion == cv && cur.PolicyRevision == policy.revision {
+		cur.IncomingCategory = incoming.IncomingCategory
+		cur.ManualOnly = cur.ManualOnly || incoming.ManualOnly
+	} else {
+		it.ReplyPolicy = cloneReplyPolicySnapshot(incoming)
+	}
+	b.settle(w)
+	return w
 }
 
 func (p replyPolicySpec) appliesToItem(it *InboxItem) bool {
@@ -1043,6 +1108,7 @@ func (s *Service) gateReplyPolicyQueue(ctx context.Context, policy replyPolicySp
 		it := b.items[entry.data.id]
 		if it != nil && !it.VisibilityExcluded && it.open() && replyPolicyContentVersion(it) == entry.data.contentVersion {
 			w := beginWrite(it)
+			policy.markIncoming(snap)
 			policy.keepManual(snap, it.ReplyPolicy)
 			it.ReplyPolicy = snap
 			b.settle(w)
@@ -1109,8 +1175,8 @@ func replyPolicyAllowsQueueLocked(it *InboxItem, policy replyPolicySpec) bool {
 }
 
 // replyPolicyAllowsDeliveryLocked is Gate 1 for notes going into an item's existing processing conversation: as
-// replyPolicyAllowsQueueLocked, except that a manual-only item still gets the rewrite its owner instructed. The
-// suggestion gate lets that conversation answer an instruction, so the instruction has to reach it.
+// replyPolicyAllowsQueueLocked, except that a manual-only item still gets the rewrite its owner instructed after its
+// newest message arrived. The suggestion gate lets that conversation answer such an instruction, so it has to reach it.
 func replyPolicyAllowsDeliveryLocked(it *InboxItem, policy replyPolicySpec) bool {
 	if replyPolicyAllowsQueueLocked(it, policy) {
 		return true
@@ -1118,7 +1184,11 @@ func replyPolicyAllowsDeliveryLocked(it *InboxItem, policy replyPolicySpec) bool
 	if policy.allowsOwnerDraft(it.ReplyPolicy, replyPolicyContentVersion(it)) != nil {
 		return false
 	}
-	return it.ReplyInstruction != nil || chainReplyInstruction(it.Chain) != nil
+	instruction := it.ReplyInstruction
+	if instruction == nil {
+		instruction = chainReplyInstruction(it.Chain)
+	}
+	return replyInstructionCurrent(it, instruction)
 }
 
 // ---- Gate 2: Suggestion gate (when accepting an owner reply suggestion) ----

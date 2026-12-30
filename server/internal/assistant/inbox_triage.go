@@ -513,6 +513,9 @@ func (s *Service) draftReplyVersionMode(ctx context.Context, id, instruction str
 		if err != nil {
 			return "", errReplyPolicyBlocked
 		}
+		if strings.TrimSpace(instruction) == "" {
+			policy.markIncoming(incoming) // with an instruction it is classified as the reply text, not the message alone
+		}
 		authorization.incomingPolicy = incoming
 	}
 	trimmedInstruction := strings.TrimSpace(instruction)
