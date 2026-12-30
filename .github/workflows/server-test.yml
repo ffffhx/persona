@@ -1,189 +1,182 @@
 name: Server CI
+# This copy is for the branch verify/needs-you-alert-b9a32552af alone and is not for merging. A manual run on that
+# branch runs five jobs once, on the standard hosted Ubuntu runner, against the commit named below and no other:
+# the nine packages the needs-you alert touches outside the root assistant package, in the default build (1 job), and
+# seven root-package tests by name, in the default build and the core-only build (4 jobs). It runs nothing else of the
+# server lane: no shard, no build and no archguard. Each job starts the lane's own throw-away Postgres fixture
+# (scripts/ci/server.sh), so a test that needs one does not skip. The run reads the repository and writes nothing to
+# it. Each job's result comes from verify/verdict.py on this branch: a test passes only by its own pass event; a name
+# without a result, a skip, a failed or skipped subtest, a package without a result and a non-zero exit code fail it.
 on:
-  workflow_call:
-    inputs:
-      tests:
-        description: 'Run the test shards; false runs only the build shard and the core-only install from packages'
-        type: boolean
-        default: true
   workflow_dispatch:
-    inputs:
-      tests:
-        description: 'Run the test shards; false runs only the build shard and the core-only install from packages'
-        type: boolean
-        default: true
 permissions:
   contents: read
-# The compile-only runs (CI's routine dispatch, tests: false) have a group of their own, so one never cancels a run with
-# the test shards, such as the daily one release selection needs (#28208).
+defaults:
+  run:
+    shell: bash
 concurrency:
-  group: server-${{ github.repository }}-${{ github.ref_name }}-server${{ !inputs.tests && '-build' || '' }}
-  cancel-in-progress: true
+  group: server-${{ github.repository }}-${{ github.ref_name }}-needs-you-alert
+  cancel-in-progress: false
+env:
+  # The commit under test: the head of the pull request when this copy was written. Every job checks it out by this
+  # id and compares the id again before anything runs; what else this branch holds is not what is tested.
+  TESTED_SHA: b9a32552afcadd76926704fbd84454b1ed58ea24
 jobs:
-  server:
-    name: Server ${{ matrix.shard }}
-    if: inputs.tests
+  alert-packages:
+    name: Alert packages, default build (9 packages)
+    if: ${{ github.ref == 'refs/heads/verify/needs-you-alert-b9a32552af' }}
     runs-on: ubuntu-latest
-    # managers and core-managers were cancelled at 20 minutes in every run, so how long they take was never measured;
-    # 60, as the compile-only job (#28119).
-    timeout-minutes: ${{ (matrix.shard == 'managers' || matrix.shard == 'core-managers') && 60 || 20 }}
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        shard: [node, managers, other, build, core-node, core-managers, core-other]
-        include:
-          - shard: managers
-            recovery-drill: TestReferenceHubBuiltinSplitTableCutover/committed_restore_starts_previous_program
-          - shard: core-managers
-            recovery-drill: TestReferenceHubBuiltinSplitTableCutover/committed_restore_starts_previous_program
-          - shard: other
-            recovery-drill: TestReferenceStandaloneManagerSplitTableRecovery/post_commit_startup_failure
-          - shard: core-other
-            recovery-drill: TestReferenceStandaloneManagerSplitTableRecovery/post_commit_startup_failure
-    env:
-      CI_SERVER_SHARD: ${{ matrix.shard }}
-      CI_RECOVERY_DRILL: ${{ matrix.recovery-drill }}
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out the verdict script (this branch, verify/ only)
+        uses: actions/checkout@v4
         with:
+          path: tools
+          sparse-checkout: verify
           persist-credentials: false
-      - id: go
-        uses: actions/setup-go@v5
+      - name: Check out the commit under test
+        uses: actions/checkout@v4
         with:
-          go-version-file: server/go.mod
+          ref: ${{ env.TESTED_SHA }}
+          path: src
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/server/go.mod
           cache: false
-      - name: Restore shard Go caches
-        id: go-cache
-        # Only a manual main run saves (below); PRs and other refs restore main's entries and never write their own.
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: server-go-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.shard }}-${{ hashFiles('server/go.sum', 'sdk/go/go.sum') }}-${{ hashFiles('server/**/*.go', 'sdk/go/**/*.go') }}
-          # Core Node compiles the core server. Reuse its main cache when Core Managers has no entry yet.
-          restore-keys: |
-            server-go-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.shard }}-${{ hashFiles('server/go.sum', 'sdk/go/go.sum') }}-
-            server-go-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.shard }}-
-            ${{ matrix.shard == 'core-managers' && format('server-go-v1-{0}-{1}-{2}-core-node-{3}-', runner.os, runner.arch, steps.go.outputs.go-version, hashFiles('server/go.sum', 'sdk/go/go.sum')) || '' }}
-      - uses: oven-sh/setup-bun@v2
-        if: matrix.shard == 'other' || matrix.shard == 'core-other'
-        with:
-          bun-version: '1.4.2'
-      - name: Load the hub AppArmor profile on the hosted test VM
-        if: matrix.shard == 'other'
-        shell: bash
+      - name: Runner, toolchain and commit under test
+        working-directory: src
         run: |
-          security=$(docker info --format '{{json .SecurityOptions}}')
-          if [[ "$security" == *apparmor* ]]; then
-            if ! command -v apparmor_parser >/dev/null; then
-              sudo apt-get update -qq
-              sudo apt-get install -y --no-install-recommends apparmor
-            fi
-            profiles=(deploy/docker/*.apparmor)
-            if [ "${#profiles[@]}" -ne 1 ] || [ ! -f "${profiles[0]}" ]; then
-              printf 'Expected one regular AppArmor profile file, found %s candidates\n' "${#profiles[@]}" >&2
-              exit 1
-            fi
-            sudo apparmor_parser -r "${profiles[0]}"
-          fi
-      - name: Install PostgreSQL 18 client tools
-        if: env.CI_RECOVERY_DRILL != ''
-        shell: bash
+          set -euo pipefail
+          echo "runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}, ${RUNNER_OS:-unknown} ${RUNNER_ARCH:-unknown}"
+          go version
+          echo "commit under test: $(git rev-parse HEAD) (workflow from $GITHUB_SHA on $GITHUB_REF_NAME)"
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+      - name: Postgres 18 fixture
+        working-directory: src
         run: |
-          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y --no-install-recommends postgresql-client-18
-          pg_bin=/usr/lib/postgresql/18/bin
-          "$pg_bin/pg_dump" --version
-          "$pg_bin/pg_restore" --version
-          printf '%s\n' "$pg_bin" >> "$GITHUB_PATH"
-      - name: Cache standalone extension dependencies for offline tests
-        if: matrix.shard == 'build' || matrix.shard == 'other' || matrix.shard == 'core-other'
-        run: bash scripts/ci/cache-extension-deps.sh
-      - name: Server checks
-        shell: bash
+          set -euo pipefail
+          fixture=$(mktemp -d "$RUNNER_TEMP/persona-ci-db.XXXXXX")
+          # As scripts/ci/server.sh starts it: a disposable test database needs no durability.
+          docker run --detach --name persona-ci-db-verify \
+            -e POSTGRES_USER=persona -e POSTGRES_PASSWORD=ci-only -e POSTGRES_DB=persona_test \
+            -p 127.0.0.1::5432 postgres:18-alpine \
+            -c max_connections=500 -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+          python3 scripts/ci/postgres.py persona-ci-db-verify "$fixture/database.json"
+          echo "CI_DATABASE_FILE=$fixture/database.json" >> "$GITHUB_ENV"
+      - name: Run the nine packages with no build tag (exit code kept for the verdict)
+        working-directory: src
         run: |
-          if [ -z "$CI_RECOVERY_DRILL" ]; then
-            exec scripts/ci/server.sh "$CI_SERVER_SHARD"
-          fi
-          log=$(mktemp "$RUNNER_TEMP/recovery-drill.XXXXXX")
-          trap 'rm -f "$log"' EXIT
-          scripts/ci/server.sh "$CI_SERVER_SHARD" | tee "$log"
-          drill=${CI_RECOVERY_DRILL%%/*}
-          # Go can report a passing parent when one of its recovery subtests skips.
-          if grep -Eq "^[[:blank:]]*--- SKIP: ${drill}[[:blank:]/]" "$log"; then
-            echo "::error::Recovery drill $drill or one of its subtests was skipped"
-            exit 1
-          fi
-          if ! grep -Eq "^[[:blank:]]*--- PASS: $CI_RECOVERY_DRILL " "$log"; then
-            echo "::error::Recovery drill $CI_RECOVERY_DRILL did not report a pass"
-            exit 1
-          fi
-      - name: Save shard Go caches
-        if: success() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+          GOFLAGS=$(sh scripts/test/go_trimpath.sh --test)
+          export GOFLAGS
+          cd server
+          set +e
+          python3 ../scripts/test/server_test_env.py --database-file "$CI_DATABASE_FILE" -- \
+            go test -json -p 3 -count=1 -timeout=10m \
+              ./internal/assistant/inboxcontext/... \
+              ./internal/assistant/inboxview/... \
+              ./internal/assistant/inboxsend/... \
+              ./internal/assistant/notifylog/... > "$RUNNER_TEMP/out.json" 2> "$RUNNER_TEMP/err.log"
+          echo "$?" > "$RUNNER_TEMP/rc"
+          set -e
+          tail -n 40 "$RUNNER_TEMP/err.log" | cut -c1-300 || true
+      - name: Verdict (every declared test passes once, 55 alert tests among them, no skip)
+        if: ${{ always() }}
+        run: |
+          python3 tools/verify/verdict.py --src src --json "$RUNNER_TEMP/out.json" --rc "$RUNNER_TEMP/rc" \
+            --label "alert-packages build=default sha=$TESTED_SHA" \
+            --pin TestNeedsYouAlert=55 \
+            --packages internal/assistant/inboxcontext internal/assistant/inboxview \
+                       internal/assistant/inboxsend internal/assistant/notifylog
+      - name: Remove the database
+        if: ${{ always() }}
+        run: docker rm -fv persona-ci-db-verify >/dev/null 2>&1 || true
 
-  # CI's routine dispatch passes tests: false (ci.yml's server_tests): the server's compile checks still run every time
-  # (the build shard: Windows build and vet, the build-tags programs, a build without each module, the core-only hub
-  # smoke and the sample extensions) with the core-only install from packages, and no test shard. The test shards run
-  # on a direct dispatch of this workflow (tests defaults to true) or with ci.yml's server_tests.
-  build:
-    name: Server ${{ matrix.shard }} (no tests)
-    if: ${{ !inputs.tests }}
+  # The seven sit in two of the root package's tag groups. The tags are the ones scripts/ci/server-shards.py prints
+  # for group 1 and group 2 in the lane's log, so each job compiles one group of the package, as the lane does.
+  root-named:
+    name: Root tests by name, ${{ matrix.group }} group, ${{ matrix.build }} build
+    if: ${{ github.ref == 'refs/heads/verify/needs-you-alert-b9a32552af' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     strategy:
       fail-fast: false
-      max-parallel: 2
       matrix:
-        shard: [build, core-other]
+        group: [inbox, todo]
+        build: [default, core-only]
+        include:
+          - group: inbox
+            tags: assistant_shard,assistant_inbox,assistant_approvals_asks,assistant_launcher
+            names: TestListedKeys|TestInboxVisibilityReview12ListedRedactsVisibilityContentRefs|TestInboxPostRebaseCoversUnexportedFields|TestOwnerResponseNegativeGuardsWithReplyDraft
+          - group: todo
+            tags: assistant_shard,assistant_todo,assistant_schedule,assistant_tools_prompts
+            names: TestNotWhatIAskedHoldsTheAgentsFollowUps|TestTheOwnersSecondAnswerReachesTheSupervisor|TestYouDecideNeverTakesAnIrreversibleDecision
+          - build: default
+            extra_tag: ''
+          - build: core-only
+            extra_tag: 'persona_core_only,'
     env:
-      CI_SERVER_SHARD: ${{ matrix.shard }}
-      CI_SERVER_TESTS: '0'
+      NAMES: ${{ matrix.names }}
+      TAGS: ${{ matrix.extra_tag }}${{ matrix.tags }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out the verdict script (this branch, verify/ only)
+        uses: actions/checkout@v4
         with:
+          path: tools
+          sparse-checkout: verify
           persist-credentials: false
-      - id: go
-        uses: actions/setup-go@v5
+      - name: Check out the commit under test
+        uses: actions/checkout@v4
         with:
-          go-version-file: server/go.mod
+          ref: ${{ env.TESTED_SHA }}
+          path: src
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/server/go.mod
           cache: false
-      # Its own cache (server-go-build-v1-…): saved below from a main dispatch, never under the test shards' key, so the two
-      # jobs never save one key twice (scripts/ci/test_shards.py); the test shards' entries are a fallback.
-      - name: Restore shard Go caches
-        id: go-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: server-go-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.shard }}-${{ hashFiles('server/go.sum', 'sdk/go/go.sum') }}-${{ hashFiles('server/**/*.go', 'sdk/go/**/*.go') }}
-          restore-keys: |
-            server-go-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.shard }}-${{ hashFiles('server/go.sum', 'sdk/go/go.sum') }}-
-            server-go-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.shard }}-
-            server-go-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.shard }}-
-      - uses: oven-sh/setup-bun@v2
-        if: matrix.shard == 'core-other'
-        with:
-          bun-version: '1.4.2'
-      - name: Cache standalone extension dependencies for offline tests
-        if: matrix.shard == 'build'
-        run: bash scripts/ci/cache-extension-deps.sh
-      - name: Server checks
-        shell: bash
-        run: scripts/ci/server.sh "$CI_SERVER_SHARD"
-      - name: Save shard Go caches
-        if: success() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+      - name: Runner, toolchain and commit under test
+        working-directory: src
+        run: |
+          set -euo pipefail
+          echo "runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}, ${RUNNER_OS:-unknown} ${RUNNER_ARCH:-unknown}"
+          go version
+          echo "commit under test: $(git rev-parse HEAD) (workflow from $GITHUB_SHA on $GITHUB_REF_NAME)"
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+      - name: Postgres 18 fixture
+        working-directory: src
+        run: |
+          set -euo pipefail
+          fixture=$(mktemp -d "$RUNNER_TEMP/persona-ci-db.XXXXXX")
+          # As scripts/ci/server.sh starts it: a disposable test database needs no durability.
+          docker run --detach --name persona-ci-db-verify \
+            -e POSTGRES_USER=persona -e POSTGRES_PASSWORD=ci-only -e POSTGRES_DB=persona_test \
+            -p 127.0.0.1::5432 postgres:18-alpine \
+            -c max_connections=500 -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+          python3 scripts/ci/postgres.py persona-ci-db-verify "$fixture/database.json"
+          echo "CI_DATABASE_FILE=$fixture/database.json" >> "$GITHUB_ENV"
+      - name: Run the named tests once (exit code kept for the verdict)
+        working-directory: src
+        run: |
+          GOFLAGS=$(sh scripts/test/go_trimpath.sh --test)
+          export GOFLAGS
+          cd server
+          set +e
+          python3 ../scripts/test/server_test_env.py --database-file "$CI_DATABASE_FILE" -- \
+            go test -json -tags "$TAGS" -count=1 -timeout=10m -run "^(${NAMES})\$" \
+              ./internal/assistant > "$RUNNER_TEMP/out.json" 2> "$RUNNER_TEMP/err.log"
+          echo "$?" > "$RUNNER_TEMP/rc"
+          set -e
+          tail -n 40 "$RUNNER_TEMP/err.log" | cut -c1-300 || true
+      - name: Verdict (each name passes exactly once, no skip)
+        if: ${{ always() }}
+        run: |
+          expect=""
+          for n in $(printf '%s' "$NAMES" | tr '|' ' '); do expect="$expect internal/assistant:$n"; done
+          # shellcheck disable=SC2086
+          python3 tools/verify/verdict.py --src src --json "$RUNNER_TEMP/out.json" --rc "$RUNNER_TEMP/rc" \
+            --label "root-named group=${{ matrix.group }} build=${{ matrix.build }} sha=$TESTED_SHA" \
+            --allow-constraints --expect $expect
+      - name: Remove the database
+        if: ${{ always() }}
+        run: docker rm -fv persona-ci-db-verify >/dev/null 2>&1 || true
