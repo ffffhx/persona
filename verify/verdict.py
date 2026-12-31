@@ -5,7 +5,9 @@ Reads the `go test -json` stream of one command and its exit code, and decides t
 tests that were expected, never from the absence of a failure:
 
   packages mode  every top-level test the source of the given package directories declares must report exactly
-                 one pass; every package must report its own pass.
+                 one pass; every package must report its own pass. A test in a file with a build constraint fails
+                 the cell unless --allow-constraints is given, and that flag is for a command run without -tags only:
+                 then every file compiles, so the constraint excludes nothing.
   named mode     every expected <package dir>:<TestName> must be declared in that directory's source and report
                  exactly one pass; every package that holds one must report its own pass.
 
@@ -67,7 +69,8 @@ def main() -> int:
     ap.add_argument("--expect", nargs="*", default=[], help="named mode: <package dir>:<TestName>")
     ap.add_argument("--pin", nargs="*", default=[], help="<name prefix>=<number of declared tests with it>")
     ap.add_argument("--allow-constraints", action="store_true",
-                    help="named mode only: the expected tests may sit in files with a build constraint")
+                    help="tests may sit in files with a build constraint; packages mode only when the command runs "
+                         "without -tags (every file compiles), named mode when the tags compile the file")
     args = ap.parse_args()
     if bool(args.packages) == bool(args.expect):
         raise SystemExit("verdict: give --packages or --expect, not both and not neither")
@@ -80,7 +83,7 @@ def main() -> int:
     if args.packages:
         for rel in package_dirs(src, args.packages):
             for name, constrained in declared(src, rel).items():
-                if constrained:
+                if constrained and not args.allow_constraints:
                     problems.append(f"CONSTRAINED {rel} {name}: {','.join(constrained)} has a build constraint")
                 expected[(f"{module}/{rel}", name)] = None
     else:

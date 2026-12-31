@@ -1,9 +1,9 @@
 name: Server CI
 # This copy is for the branch verify/needs-you-alert-b9a32552af alone and is not for merging. A manual run on that
-# branch runs five jobs once, on the standard hosted Ubuntu runner, against the commit named below and no other:
-# the nine packages the needs-you alert touches outside the root assistant package, in the default build (1 job), and
-# seven root-package tests by name, in the default build and the core-only build (4 jobs). It runs nothing else of the
-# server lane: no shard, no build and no archguard. Each job starts the lane's own throw-away Postgres fixture
+# branch runs six jobs once, on the standard hosted Ubuntu runner, against the commit named below and no other:
+# the packages the needs-you alert and the three commits touch, whole, in the default build (2 jobs), and ten root
+# package tests by name, in the default build and the core-only build (4 jobs). It runs nothing else of the server
+# lane: no shard, no build and no archguard. Each job that needs one starts the lane's own throw-away Postgres fixture
 # (scripts/ci/server.sh), so a test that needs one does not skip. The run reads the repository and writes nothing to
 # it. Each job's result comes from verify/verdict.py on this branch: a test passes only by its own pass event; a name
 # without a result, a skip, a failed or skipped subtest, a package without a result and a non-zero exit code fail it.
@@ -18,15 +18,16 @@ concurrency:
   group: server-${{ github.repository }}-${{ github.ref_name }}-needs-you-alert
   cancel-in-progress: false
 env:
-  # The commit under test: the head of the pull request when this copy was written. Every job checks it out by this
-  # id and compares the id again before anything runs; what else this branch holds is not what is tested.
-  TESTED_SHA: b9a32552afcadd76926704fbd84454b1ed58ea24
+  # The commit under test: the three commits on top of main 8d63d184e7, already public on the branch
+  # verify/inbox-needs-you-dd81a86. Every job checks it out by this id and compares the id again before anything
+  # runs; what else this branch holds is not what is tested.
+  TESTED_SHA: dd81a86dc52582ca0ccc5c24e1dd50f73ee1b85b
 jobs:
   alert-packages:
-    name: Alert packages, default build (9 packages)
+    name: Alert packages, default build (8 roots, 572 tests)
     if: ${{ github.ref == 'refs/heads/verify/needs-you-alert-b9a32552af' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Check out the verdict script (this branch, verify/ only)
         uses: actions/checkout@v4
@@ -64,7 +65,7 @@ jobs:
             -c max_connections=500 -c fsync=off -c synchronous_commit=off -c full_page_writes=off
           python3 scripts/ci/postgres.py persona-ci-db-verify "$fixture/database.json"
           echo "CI_DATABASE_FILE=$fixture/database.json" >> "$GITHUB_ENV"
-      - name: Run the nine packages with no build tag (exit code kept for the verdict)
+      - name: Run the eight roots with no build tag (exit code kept for the verdict)
         working-directory: src
         run: |
           GOFLAGS=$(sh scripts/test/go_trimpath.sh --test)
@@ -73,26 +74,87 @@ jobs:
           set +e
           python3 ../scripts/test/server_test_env.py --database-file "$CI_DATABASE_FILE" -- \
             go test -json -p 3 -count=1 -timeout=10m \
+              ./internal/assistant/inbox/ledger/... \
               ./internal/assistant/inboxcontext/... \
-              ./internal/assistant/inboxview/... \
               ./internal/assistant/inboxsend/... \
-              ./internal/assistant/notifylog/... > "$RUNNER_TEMP/out.json" 2> "$RUNNER_TEMP/err.log"
+              ./internal/assistant/notifylog/... \
+              ./internal/assistant/inbox/record/... \
+              ./internal/assistant/inboxread/integration/... \
+              ./internal/assistant/cardpolicy/... \
+              ./internal/assistant/inboxview/inboxviewtest/... > "$RUNNER_TEMP/out.json" 2> "$RUNNER_TEMP/err.log"
           echo "$?" > "$RUNNER_TEMP/rc"
           set -e
           tail -n 40 "$RUNNER_TEMP/err.log" | cut -c1-300 || true
-      - name: Verdict (every declared test passes once, 55 alert tests among them, no skip)
+      - name: Verdict (every declared test passes once, 119 needs-you tests among them, no skip)
         if: ${{ always() }}
         run: |
           python3 tools/verify/verdict.py --src src --json "$RUNNER_TEMP/out.json" --rc "$RUNNER_TEMP/rc" \
             --label "alert-packages build=default sha=$TESTED_SHA" \
-            --pin TestNeedsYouAlert=55 \
-            --packages internal/assistant/inboxcontext internal/assistant/inboxview \
-                       internal/assistant/inboxsend internal/assistant/notifylog
+            --allow-constraints \
+            --pin TestNeedsYou=119 \
+            --packages internal/assistant/inbox/ledger internal/assistant/inboxcontext \
+                       internal/assistant/inboxsend internal/assistant/notifylog \
+                       internal/assistant/inbox/record internal/assistant/inboxread/integration \
+                       internal/assistant/cardpolicy internal/assistant/inboxview/inboxviewtest
       - name: Remove the database
         if: ${{ always() }}
         run: docker rm -fv persona-ci-db-verify >/dev/null 2>&1 || true
 
-  # The seven sit in two of the root package's tag groups. The tags are the ones scripts/ci/server-shards.py prints
+  wire-and-copy:
+    name: Wire, catalog and helper packages, default build (4 roots, 371 tests)
+    if: ${{ github.ref == 'refs/heads/verify/needs-you-alert-b9a32552af' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the verdict script (this branch, verify/ only)
+        uses: actions/checkout@v4
+        with:
+          path: tools
+          sparse-checkout: verify
+          persist-credentials: false
+      - name: Check out the commit under test
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TESTED_SHA }}
+          path: src
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/server/go.mod
+          cache: false
+      - name: Runner, toolchain and commit under test
+        working-directory: src
+        run: |
+          set -euo pipefail
+          echo "runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}, ${RUNNER_OS:-unknown} ${RUNNER_ARCH:-unknown}"
+          go version
+          echo "commit under test: $(git rev-parse HEAD) (workflow from $GITHUB_SHA on $GITHUB_REF_NAME)"
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+      - name: Run the four roots with no build tag (exit code kept for the verdict)
+        working-directory: src
+        run: |
+          GOFLAGS=$(sh scripts/test/go_trimpath.sh --test)
+          export GOFLAGS
+          cd server
+          set +e
+          go test -json -p 3 -count=1 -timeout=10m \
+            ./internal/i18n/... \
+            ./internal/assistantwire/... \
+            ./internal/connectorwire/... \
+            ./internal/assistant/platform/platformtest/... > "$RUNNER_TEMP/out.json" 2> "$RUNNER_TEMP/err.log"
+          echo "$?" > "$RUNNER_TEMP/rc"
+          set -e
+          tail -n 40 "$RUNNER_TEMP/err.log" | cut -c1-300 || true
+      - name: Verdict (every declared test passes once, the catalogs agree, no skip)
+        if: ${{ always() }}
+        run: |
+          python3 tools/verify/verdict.py --src src --json "$RUNNER_TEMP/out.json" --rc "$RUNNER_TEMP/rc" \
+            --label "wire-and-copy build=default sha=$TESTED_SHA" \
+            --pin TestCatalogsAgree=1 \
+            --packages internal/i18n internal/assistantwire internal/connectorwire \
+                       internal/assistant/platform/platformtest
+
+  # The ten sit in two of the root package's tag groups. The tags are the ones scripts/ci/server-shards.py prints
   # for group 1 and group 2 in the lane's log, so each job compiles one group of the package, as the lane does.
   root-named:
     name: Root tests by name, ${{ matrix.group }} group, ${{ matrix.build }} build
@@ -107,10 +169,10 @@ jobs:
         include:
           - group: inbox
             tags: assistant_shard,assistant_inbox,assistant_approvals_asks,assistant_launcher
-            names: TestListedKeys|TestInboxVisibilityReview12ListedRedactsVisibilityContentRefs|TestInboxPostRebaseCoversUnexportedFields|TestOwnerResponseNegativeGuardsWithReplyDraft
+            names: TestQueuedNeedsYouAlertAnswerDecidesNothingBesideIt
           - group: todo
             tags: assistant_shard,assistant_todo,assistant_schedule,assistant_tools_prompts
-            names: TestNotWhatIAskedHoldsTheAgentsFollowUps|TestTheOwnersSecondAnswerReachesTheSupervisor|TestYouDecideNeverTakesAnIrreversibleDecision
+            names: TestSourceSyncOutboxDropsRecoveredNotice|TestTheOutboxKeepsWhatTheHubMissed|TestNotifyRequestReturnsHubResult|TestTheOutboxToAnOlderHub|TestTheOutboxDropsStaleItemsAndRetries|TestTheOutboxWaitsForTheReport|TestAPushThatTimedOutIsKept|TestWhatTheOutboxKeeps|TestSourceSyncReadFailureDoesNotHoldOrdinaryPushes|TestHealthWaterOutboxPreservesReminderContext
           - build: default
             extra_tag: ''
           - build: core-only
