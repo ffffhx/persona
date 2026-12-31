@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	w "github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 )
@@ -535,5 +536,76 @@ func TestInboxExternalUpdateSendsFullTextOnlyForItsOwnMessage(t *testing.T) {
 		if ev := inboxExternalUpdate(it); it.NewestText() != "" || it.NewestMentionsOwner() || ev.Body != "" || len(ev.Mentions) != 0 {
 			t.Fatalf("%s: a thing without last_text or mentioned kept %q and sent %q with mentions %q", name, it.NewestText(), ev.Body, ev.Mentions)
 		}
+	}
+}
+
+// End-to-end verification for Wave-1 Item 2: a LarkX connector InboxThing whose text uses a real display name
+// ("@Alex Chen ...", not literal "@me") triggers a mentions=["me"] watch through connectorwire -> inbox_connectors
+// -> inbox_external_ingest -> taskapp.ExternalFilterMatches when structured Mentioned is populated, and misses when omitted.
+func TestLarkXInboxThingStructuredMentionTriggersWatchWithDisplayName(t *testing.T) {
+	decodeThing := func(raw string) connector.InboxThing {
+		var thing connector.InboxThing
+		if err := json.Unmarshal([]byte(raw), &thing); err != nil {
+			t.Fatalf("unmarshal connector InboxThing: %v", err)
+		}
+		return thing
+	}
+
+	filter := &w.ExternalPreFilter{Mentions: []string{"me"}}
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// Pre-fix LarkX payload: kind="mention" and display-name text, but structured "mentioned" omitted -> watch misses.
+	hMiss := newInboxHub(t)
+	hMiss.Service.inbox.externalCapture = true
+	withoutMentioned := decodeThing(fmt.Sprintf(`{
+		"thread": "oc_wave1",
+		"kind": "mention",
+		"title": "Release Group",
+		"sender": "Bob",
+		"preview": "@Alex Chen please review the rollout",
+		"last_text": "@Alex Chen please review the rollout",
+		"at": %q,
+		"last": "101",
+		"tags": [{"key": "chat", "value": "oc_wave1", "name": "Release Group"}]
+	}`, now.Format(time.RFC3339)))
+	hMiss.Service.inbox.Hold()
+	hMiss.Service.inbox.applyConnector("larkx", "LarkX", []connector.InboxThing{withoutMentioned}, now)
+	itMiss := hMiss.Service.inbox.look().Items()[connectorInboxItemID("larkx", withoutMentioned.Thread, withoutMentioned.Last)]
+	hMiss.Service.inbox.Release()
+	if itMiss == nil || len(itMiss.CapturedMoves()) != 1 {
+		t.Fatalf("expected 1 captured external event without mentioned, got %+v", itMiss)
+	}
+	if taskapp.ExternalFilterMatches(filter, itMiss.CapturedMoves()[0]) {
+		t.Fatalf("mentions=[me] filter unexpectedly matched display-name event without structured mentioned: %+v", itMiss.CapturedMoves()[0])
+	}
+
+	// Fixed LarkX payload: verified at_me sets structured "mentioned": true -> watch matches mentions=["me"].
+	hHit := newInboxHub(t)
+	hHit.Service.inbox.externalCapture = true
+	withMentioned := decodeThing(fmt.Sprintf(`{
+		"thread": "oc_wave1",
+		"kind": "mention",
+		"title": "Release Group",
+		"sender": "Bob",
+		"preview": "@Alex Chen please review the rollout",
+		"last_text": "@Alex Chen please review the rollout",
+		"mentioned": true,
+		"at": %q,
+		"last": "102",
+		"tags": [{"key": "chat", "value": "oc_wave1", "name": "Release Group"}]
+	}`, now.Add(time.Second).Format(time.RFC3339)))
+	hHit.Service.inbox.Hold()
+	hHit.Service.inbox.applyConnector("larkx", "LarkX", []connector.InboxThing{withMentioned}, now.Add(time.Second))
+	itHit := hHit.Service.inbox.look().Items()[connectorInboxItemID("larkx", withMentioned.Thread, withMentioned.Last)]
+	hHit.Service.inbox.Release()
+	if itHit == nil || len(itHit.CapturedMoves()) != 1 {
+		t.Fatalf("expected 1 captured external event with mentioned=true, got %+v", itHit)
+	}
+	ev := itHit.CapturedMoves()[0]
+	if !slices.Contains(ev.Mentions, w.ExternalMentionMe) {
+		t.Fatalf("captured event mentions = %v, want %q", ev.Mentions, w.ExternalMentionMe)
+	}
+	if !taskapp.ExternalFilterMatches(filter, ev) {
+		t.Fatalf("mentions=[me] filter failed to match display-name event with structured mentioned=true: %+v", ev)
 	}
 }

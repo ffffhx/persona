@@ -1347,7 +1347,7 @@ class RealBackend:
                 if self._auth_expired(error):
                     raise
                 self._warn_ws("batch_copy_message", error)
-        decoded.sort(key=lambda item: int(item.get("position") or 0))
+        decoded.sort(key=lambda item: (float(item.get("at") or 0), int(item.get("position") or 0), str(item.get("id") or "")))
         for norm in decoded:
             await self._emit_live(norm, received)
 
@@ -1914,7 +1914,7 @@ class RealBackend:
                 continue
             seen.add(mid)
             decoded.append(self._decode_raw_message(v, channel_id, thread_chat))
-        decoded.sort(key=lambda m: (m.get("position") or 0, m.get("at") or 0, m["id"]))
+        decoded.sort(key=lambda m: (float(m.get("at") or 0), int(m.get("position") or 0), str(m.get("id") or "")))
         return {
             "thread_id": summary["thread_id"] or tid,
             "root_id": summary["root_id"],

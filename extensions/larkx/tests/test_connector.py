@@ -3198,5 +3198,261 @@ class NormalizeTest(unittest.TestCase):
         self.assertEqual(m["text"][span["start"]:span["end"]], "@Example")
 
 
+class Wave1ReliabilityTest(unittest.TestCase):
+    """Revert-to-red regression tests for Wave-1 IM monitoring and settlement fixes."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.backend = Backend()
+        self.hub = Hub()
+        self.c = Connector(self.backend, Store(os.path.join(self.dir.name, "larkx.db")), self.hub)
+        self.c._signed_in = True
+        self.c._link_up = True
+        self.c._account = "Alex Chen"
+        self.c._account_id = ME
+        self.base = time.time() - 600
+
+    def tearDown(self):
+        self.c.close()
+        self.dir.cleanup()
+
+    def _things_by_thread(self):
+        return {t["thread"]: t for t in self.c.inbox_collect({})["things"]}
+
+    # --- Item 1: muted-group direct reply_to_me & participated_topic admission (preserving privacy exclusions) ---
+
+    def test_wave1_muted_group_admits_direct_reply_and_participated_topic_while_preserving_privacy_and_noise_filter(self):
+        self.backend.chats["g_muted"] = {"name": "Muted Project", "last_position": 0, "mute": "muted"}
+        # Unrelated main-stream message in muted group must stay filtered out (zero spam).
+        self.c.on_message(message("m_noise", "g_muted", 1, kind="group", sender="u_a", text="unrelated chatter", at=self.base))
+        self.assertNotIn("g_muted", self._things_by_thread())
+        self.assertEqual(self.c.inbox_settle({"threads": ["g_muted"]})["settled"].get("g_muted"), "muted")
+
+        # Unrelated topic I never participated in must also stay filtered out.
+        self.c.on_message(message("t_other", "g_muted", 2, kind="group", sender="u_a", text="other topic", at=self.base + 5))
+        self.c.on_message(message("t_other_r1", "g_muted", -1, kind="group", sender="u_b", text="other reply",
+                                  root="t_other", parent="t_other", at=self.base + 10, in_topic=True))
+        self.assertNotIn("g_muted:t_other", self._things_by_thread())
+        self.assertEqual(self.c.inbox_settle({"threads": ["g_muted:t_other"]})["settled"].get("g_muted:t_other"), "muted")
+
+        # Direct reply/quote to my message without explicit @me must be admitted and NOT settled as muted.
+        self.c.on_message(message("m_mine", "g_muted", 3, kind="group", sender=ME, text="I will deploy at 5pm", at=self.base + 20))
+        self.c.on_message(message("m_reply", "g_muted", 4, kind="group", sender="u_b", text="Can we wait until 6pm?",
+                                  parent="m_mine", at=self.base + 30))
+        things = self._things_by_thread()
+        self.assertIn("g_muted", things)
+        self.assertEqual(things["g_muted"]["kind"], "group")
+        self.assertNotIn("tier", things["g_muted"])
+        self.assertNotIn("mentioned", things["g_muted"])
+        self.assertEqual(self.c.inbox_settle({"threads": ["g_muted"]})["settled"], {})
+
+        # Topic I participated in earlier (even after my message scrolled past CONTEXT_LINES) must admit new replies.
+        self.c.on_message(message("t_mine", "g_muted", 5, kind="group", sender="u_a", text="Release checklist", at=self.base + 40))
+        self.c.on_message(message("t_my_msg", "g_muted", -2, kind="group", sender=ME, text="I own the Go build",
+                                  root="t_mine", parent="t_mine", at=self.base + 45, in_topic=True))
+        for i in range(1, connector_mod.CONTEXT_LINES + 3):
+            self.c.on_message(message("t_follow_%d" % i, "g_muted", -2, kind="group", sender="u_b",
+                                      text="status update %d" % i, root="t_mine", parent="t_mine",
+                                      at=self.base + 50 + i, in_topic=True))
+        things = self._things_by_thread()
+        self.assertIn("g_muted:t_mine", things)
+        self.assertNotIn("tier", things["g_muted:t_mine"])
+        self.assertEqual(self.c.inbox_settle({"threads": ["g_muted:t_mine"]})["settled"], {})
+
+        # Explicit privacy exclusions still override direct reply_to_me and participated_topic.
+        self.c.inbox_exclude_chats = frozenset(["g_muted"])
+        things_excluded = self._things_by_thread()
+        self.assertNotIn("g_muted", things_excluded)
+        self.assertNotIn("g_muted:t_mine", things_excluded)
+        settled_excluded = self.c.inbox_settle({"threads": ["g_muted", "g_muted:t_mine"]})["settled"]
+        self.assertEqual(settled_excluded, {"g_muted": "excluded", "g_muted:t_mine": "excluded"})
+
+    # --- Item 2: structured `mentioned` populated from verified `at_me` on latest message ---
+
+    def test_wave1_inbox_item_sets_structured_mentioned_only_for_verified_latest_at_me(self):
+        self.backend.chats["g_watch"] = {"name": "Ops Watch", "last_position": 0, "mute": "normal"}
+        # Real display-name mention (no literal "@me") with verified at_me=True sets structured mentioned=True.
+        self.c.on_message(message("m1", "g_watch", 1, kind="group", sender="u_a",
+                                  text="@Alex Chen please check the deploy", at_me=True, at=self.base))
+        thing = self._things_by_thread()["g_watch"]
+        self.assertEqual(thing["kind"], "mention")
+        self.assertIs(thing.get("mentioned"), True)
+        self.assertEqual(thing["last_text"], "@Alex Chen please check the deploy")
+
+        # Subsequent non-mention follow-up keeps thread kind="mention" (m1 unanswered) but omits mentioned on last.
+        self.c.on_message(message("m2", "g_watch", 2, kind="group", sender="u_b",
+                                  text="adding extra logs", at_me=False, at=self.base + 10))
+        thing_after = self._things_by_thread()["g_watch"]
+        self.assertEqual(thing_after["kind"], "mention")
+        self.assertNotIn("mentioned", thing_after)
+
+        # @all alone never sets structured mentioned=True.
+        self.backend.chats["g_all"] = {"name": "All Hands", "last_position": 0, "mute": "normal"}
+        m_all = message("m_all", "g_all", 1, kind="group", sender="u_a", text="@All notice", at_me=False, at=self.base + 20)
+        m_all["at_all"] = True
+        self.c.on_message(m_all)
+        self.assertNotIn("mentioned", self._things_by_thread()["g_all"])
+
+    # --- Item 3: reconnect catch-up never skips 101 @me when preview/live 102 lands first ---
+
+    def test_wave1_reconnect_preview_102_never_skips_intermediate_101_at_me(self):
+        self.backend.chats["g_gap"] = {"name": "Core Group", "last_position": 100, "mute": "muted"}
+        # Local store is continuously synced up to position 100.
+        self.c.on_message(message("m100", "g_gap", 100, kind="group", sender="u_a", text="before disconnect", at=self.base))
+
+        m101 = message("m101", "g_gap", 101, kind="group", sender="u_a",
+                       text="@Alex Chen urgent blocker", at_me=True, at=self.base + 10)
+        m102 = message("m102", "g_gap", 102, kind="group", sender="u_b",
+                       text="normal followup", at_me=False, at=self.base + 20)
+
+        # Even if 102 lands first (live push racing catch_up or preview write before history pull), 101 must NOT be skipped.
+        self.c.on_message(m102)
+        self.assertEqual(self.c.store.newest_position("g_gap"), 102)
+
+        pulled_positions = []
+
+        def fake_history(chat, positions):
+            pulled_positions.append((chat, list(positions)))
+            by_pos = {101: m101, 102: m102}
+            return [by_pos[p] for p in positions if p in by_pos]
+
+        self.backend.history = fake_history
+        self.backend.feed_cards = lambda **_: {
+            "chats": [{"id": "g_gap", "name": "Core Group", "kind": "group", "mute": "muted",
+                       "unread": 2, "last_position": 102, "last_at": self.base + 20}],
+            "messages": [m102],
+        }
+        self.c.catch_up()
+
+        self.assertTrue(any(chat == "g_gap" and 101 in pos for chat, pos in pulled_positions), pulled_positions)
+        self.assertIsNotNone(self.c.store.message("m101"))
+        self.assertEqual(self.c.store.sync_position("g_gap"), 102)
+        self.assertEqual(self.c.store.sync_gaps("g_gap"), [])
+        thing = self._things_by_thread()["g_gap"]
+        self.assertEqual(thing["kind"], "mention")
+
+        # Sub-case: feed card omits/lags last_position while preview message carries position 104 (skipping 103 @me).
+        m103 = message("m103", "g_gap", 103, kind="group", sender="u_a",
+                       text="@Alex Chen second mention", at_me=True, at=self.base + 30)
+        m104 = message("m104", "g_gap", 104, kind="group", sender="u_b",
+                       text="after second mention", at_me=False, at=self.base + 40)
+        pulled_positions.clear()
+        self.backend.history = lambda chat, positions: (
+            pulled_positions.append((chat, list(positions))) or
+            [m for p, m in {103: m103, 104: m104}.items() if p in positions]
+        )
+        self.backend.feed_cards = lambda **_: {
+            "chats": [{"id": "g_gap", "name": "Core Group", "kind": "group", "mute": "muted",
+                       "unread": 2, "last_position": 102, "last_at": self.base + 40}],
+            "messages": [m104],
+        }
+        self.c._sync_feed_on_connect()
+        self.assertTrue(any(chat == "g_gap" and 103 in pos for chat, pos in pulled_positions), pulled_positions)
+        self.assertIsNotNone(self.c.store.message("m103"))
+        self.assertEqual(self.c.store.sync_position("g_gap"), 104)
+
+    def test_wave1_feed_sync_prioritizes_muted_group_personal_mention_and_handles_negative_topic_preview(self):
+        # Cold-start muted group with personal mention + negative-position topic reply preview.
+        m_muted_at = message("gm_1", "g_muted_at", 10, kind="group", sender="u_a",
+                             text="@Alex Chen ping in muted group", at_me=True, at=self.base + 5)
+        m_neg_preview = message("neg_1", "g_gap2", -3, kind="group", sender="u_a",
+                                text="@Alex Chen reply in topic", root="root_1", parent="root_1",
+                                at_me=True, at=self.base + 15, in_topic=True)
+
+        # g_gap2 starts synced at 50; 51 fails transiently during history pull, while preview is negative-position reply.
+        self.c.on_message(message("g2_50", "g_gap2", 50, kind="group", sender="u_a", text="base", at=self.base))
+        self.assertEqual(self.c.store.newest_position("g_gap2"), 50)
+
+        pulled_order = []
+
+        def fake_history(chat, positions):
+            pulled_order.append(chat)
+            if chat == "g_gap2":
+                raise RuntimeError("transient history failure")
+            if chat == "g_muted_at":
+                return [m_muted_at]
+            return []
+
+        self.backend.history = fake_history
+        self.backend.feed_cards = lambda **_: {
+            "chats": [
+                {"id": "g_normal", "name": "Normal Group", "kind": "group", "mute": "normal",
+                 "unread": 1, "last_position": 5, "last_at": self.base + 100},
+                {"id": "g_muted_at", "name": "Muted With AtMe", "kind": "group", "mute": "muted",
+                 "unread": 1, "last_position": 10, "last_at": self.base + 1, "has_at_me": True},
+                {"id": "g_gap2", "name": "Gap Group", "kind": "group", "mute": "normal",
+                 "unread": 1, "last_position": 51, "last_at": self.base + 2},
+            ],
+            "messages": [m_neg_preview],
+        }
+        self.c._sync_feed_on_connect()
+
+        # Muted group with personal @me is pulled BEFORE ordinary normal group despite older last_at.
+        self.assertIn("g_muted_at", pulled_order)
+        self.assertLess(pulled_order.index("g_muted_at"), pulled_order.index("g_normal"))
+        self.assertIsNotNone(self.c.store.message("gm_1"))
+        # Negative-position topic reply preview is still ingested and never corrupts newest_position or sync_position.
+        self.assertIsNotNone(self.c.store.message("neg_1"))
+        self.assertEqual(self.c.store.newest_position("g_gap2"), 50)
+        self.assertEqual(self.c.store.sync_position("g_gap2"), 50)
+        self.assertEqual(self.c.store.sync_gaps("g_gap2"), [(51, 51)])
+
+    # --- Item 4: chronological (at, seq) ordering prevents positive-root + negative-reply false `replied` ---
+
+    def test_wave1_positive_owner_root_and_newer_negative_position_reply_never_falsely_settles_replied(self):
+        # 1) Group topic: my positive-position root + peer's newer negative-position reply (including > INBOX_DAYS root).
+        self.backend.chats["g_topic"] = {"name": "Topic Group", "last_position": 10, "mute": "normal"}
+        old_root_at = time.time() - (connector_mod.INBOX_DAYS + 2) * 86400
+        reply_at = time.time() - 30
+        self.c.on_message(message("root_old", "g_topic", 10, kind="group", sender=ME,
+                                  text="My original question", at=old_root_at))
+        self.c.on_message(message("rep_neg", "g_topic", -3, kind="group", sender="u_b",
+                                  text="Can you clarify this?", root="root_old", parent="root_old",
+                                  at=reply_at, in_topic=True))
+
+        # Store.topic_messages and thread_page must place root first and negative-position reply last.
+        topic_rows = self.c.store.topic_messages("g_topic", "root_old", 0, 8)
+        self.assertEqual([r["id"] for r in topic_rows], ["root_old", "rep_neg"])
+        page = self.c.thread_page({"thread": "g_topic:root_old", "limit": 8})
+        self.assertEqual([m["id"] for m in page["messages"]], ["root_old", "rep_neg"])
+
+        # Neither inbox_collect nor inbox_settle may misjudge this topic as replied!
+        thing = self._things_by_thread()["g_topic:root_old"]
+        self.assertNotIn("done", thing)
+        self.assertEqual(thing["last"], "rep_neg")
+        self.assertEqual(self.c.inbox_settle({"threads": ["g_topic:root_old"]})["settled"], {})
+
+        # Fallback path in inbox_settle when the topic falls outside inbox_topics window (old negative reply):
+        stale_reply_at = time.time() - (connector_mod.INBOX_DAYS + 1) * 86400
+        self.c.on_message(message("root_stale", "g_topic", 11, kind="group", sender=ME,
+                                  text="Older root", at=old_root_at))
+        self.c.on_message(message("rep_stale_neg", "g_topic", -4, kind="group", sender="u_b",
+                                  text="Peer reply outside window", root="root_stale", parent="root_stale",
+                                  at=stale_reply_at, in_topic=True))
+        self.assertEqual(self.c.inbox_settle({"threads": ["g_topic:root_stale"]})["settled"], {})
+
+        # 2) Same-second timestamp tie: my positive root (lower seq) + peer negative reply (higher seq).
+        tie_at = time.time() - 20
+        self.c.on_message(message("root_tie", "g_topic", 12, kind="group", sender=ME, text="Root", at=tie_at))
+        self.c.on_message(message("rep_tie", "g_topic", -5, kind="group", sender="u_b",
+                                  text="Immediate reply", root="root_tie", parent="root_tie",
+                                  at=tie_at, in_topic=True))
+        self.assertEqual([r["id"] for r in self.c.store.topic_messages("g_topic", "root_tie", 0, 8)],
+                         ["root_tie", "rep_tie"])
+        self.assertNotIn("done", self._things_by_thread()["g_topic:root_tie"])
+        self.assertEqual(self.c.inbox_settle({"threads": ["g_topic:root_tie"]})["settled"], {})
+
+        # 3) Direct chat (DM) consistency: my positive-position message + peer's newer negative-position topic reply.
+        self.c.on_message(message("dm_mine", "c_dm_neg", 20, kind="dm", sender=ME,
+                                  text="Sent the draft", at=self.base))
+        self.c.on_message(message("dm_peer_neg", "c_dm_neg", -3, kind="dm", sender="u_a",
+                                  text="Need one change", root="dm_mine", parent="dm_mine",
+                                  at=self.base + 30, in_topic=True))
+        dm_thing = self._things_by_thread()["c_dm_neg"]
+        self.assertNotIn("done", dm_thing)
+        self.assertEqual(dm_thing["last"], "dm_peer_neg")
+        self.assertEqual(self.c.inbox_settle({"threads": ["c_dm_neg"]})["settled"], {})
+
+
 if __name__ == "__main__":
     unittest.main()

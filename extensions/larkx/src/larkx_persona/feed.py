@@ -141,6 +141,54 @@ def unread_count(info):
     return 0
 
 
+def _is_personal_at_entry(entry):
+    """Whether one Feishu atInfo/atInfos entry denotes a personal @-mention rather than @all."""
+    if not isinstance(entry, dict) or not entry:
+        return False
+    raw_type = entry.get("type") if "type" in entry else entry.get("atType")
+    if isinstance(raw_type, str) and raw_type.strip().upper() in ("ALL", "AT_ALL", "EVERYONE"):
+        return False
+    if isinstance(raw_type, int) and not isinstance(raw_type, bool) and raw_type == 2:
+        return False
+    if raw_type is not None:
+        if isinstance(raw_type, int) and raw_type == 1:
+            return True
+        if isinstance(raw_type, str) and raw_type.strip().upper() in ("USER", "AT_USER", "ME", "PERSONAL", "OTHER"):
+            return True
+    return bool(entry.get("atUserId") or entry.get("userId") or entry.get("messageId") or entry.get("id"))
+
+
+def _feed_has_personal_mention(card, info):
+    """Whether a Feishu FeedCard or Chat dict signals an unread personal @-mention (excluding @all-only)."""
+    sources = [src for src in (card, info) if isinstance(src, dict)]
+    for src in sources:
+        for key in ("has_at_me", "hasAtMe", "isAtMe", "atMe"):
+            if src.get(key) is True:
+                return True
+        at_infos = src.get("atInfos")
+        if isinstance(at_infos, list) and any(_is_personal_at_entry(item) for item in at_infos):
+            return True
+        at_info = src.get("atInfo")
+        if _is_personal_at_entry(at_info):
+            return True
+    # Only fall back to bare counts / hasAt when no explicit @all-only atInfo contradicts them.
+    has_all_only = False
+    for src in sources:
+        at_info = src.get("atInfo")
+        if isinstance(at_info, dict) and at_info and not _is_personal_at_entry(at_info):
+            has_all_only = True
+        at_infos = src.get("atInfos")
+        if isinstance(at_infos, list) and at_infos and not any(_is_personal_at_entry(item) for item in at_infos):
+            has_all_only = True
+    if not has_all_only:
+        for src in sources:
+            if src.get("hasAt") is True:
+                return True
+            if _int(src.get("atCount")) > 0 or _int(src.get("unreadAtCount")) > 0:
+                return True
+    return False
+
+
 def parse_feed_card(card, chat_info, *, default_feed_type=1, collapsed_override=False):
     """Normalize one FeedCard + Chat entry, or return None for non-chat / hidden cards."""
     if not isinstance(card, dict):
@@ -186,6 +234,7 @@ def parse_feed_card(card, chat_info, *, default_feed_type=1, collapsed_override=
         "last_at": last_at,
         "last_message_id": str(info.get("lastMessageId") or "").strip(),
         "is_dissolved": bool(info.get("isDissolved")),
+        "has_at_me": _feed_has_personal_mention(card, info),
     }
 
 
@@ -255,6 +304,7 @@ def parse_feed_cards_response(resp, *, default_feed_type=1, collapsed=False):
             "last_at": _timestamp(info.get("updateTimeMs"), info.get("updateTime")),
             "last_message_id": str(info.get("lastMessageId") or "").strip(),
             "is_dissolved": bool(info.get("isDissolved")),
+            "has_at_me": _feed_has_personal_mention(None, info),
         })
 
     next_cursor = _int(resp.get("nextCursor"))

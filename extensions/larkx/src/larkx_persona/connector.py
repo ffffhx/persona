@@ -752,21 +752,50 @@ class Connector:
     def catch_up(self):
         """Syncs existing conversations from the feed, pulls initial unread messages for the inbox, and closes gaps."""
         self._sync_feed_on_connect()
-        for chat in self.store.chats(CATCH_UP_CHATS):
+        seen = set()
+        candidates = list(self.store.chats(CATCH_UP_CHATS))
+        for cid in self.store.chats_with_sync_gaps():
+            row = self.store.chat(cid)
+            if row is not None:
+                candidates.append(row)
+        for chat in candidates:
             if self._catch_stop.is_set():
                 return
+            cid = chat["id"]
+            if cid in seen:
+                continue
+            seen.add(cid)
             try:
-                info = self.backend.chat_info(chat["id"]) or {}
+                info = self.backend.chat_info(cid) or {}
                 if chat.get("kind") == "group":
-                    self._record_mute(chat["id"], info)
-                self._fetch_gap(chat["id"], info)
+                    self._record_mute(cid, info)
+                self._fetch_gap(cid, info)
             except Exception as e:
                 self._log("catching up failed: %s" % type(e).__name__)
 
+    def _pull_sync_range(self, chat, first, last_pos):
+        """Pull missing positive positions in [first, last_pos] and advance sync watermark only on clean completion."""
+        first = max(int(first), int(last_pos) - CATCH_UP_MESSAGES + 1, 1)
+        last_pos = int(last_pos)
+        if last_pos < first:
+            return True
+        have = self.store.stored_positions_in_range(chat, first, last_pos)
+        missing = [pos for pos in range(first, last_pos + 1) if pos not in have]
+        if missing:
+            for m in self.backend.history(chat, missing):
+                if self._catch_stop.is_set():
+                    return False
+                self.on_message(m, from_history_sync=True)
+        if self._catch_stop.is_set():
+            return False
+        self.store.mark_range_synced(chat, first, last_pos)
+        return True
+
     def _sync_feed_on_connect(self):
         """Populate known conversations from Feishu's feed and close the gaps it shows: chats the store has messages
-        of, muted ones included, and unread chats it has nothing of, so a freshly signed-in account sees existing unread
-        DMs and mentions right away and a reconnect also brings chats that wrote for the first time while down."""
+        of, muted ones included, and unread chats it has nothing of (plus muted groups with personal mentions), so a
+        freshly signed-in account sees existing unread DMs and mentions right away and a reconnect never skips missing
+        positions behind a newer feed preview message."""
         feed_fn = getattr(self.backend, "feed_cards", None)
         if not feed_fn or not self._signed_in:
             return
@@ -780,54 +809,113 @@ class Connector:
         valid_chats = [item for item in chats if isinstance(item, dict) and item.get("id")]
         if valid_chats:
             self.store.upsert_feed_chats(valid_chats, now)
+        preview_messages = [
+            m for m in (result.get("messages") or [])
+            if isinstance(m, dict) and m.get("id") and m.get("chat")
+        ]
+        preview_at_me = {m["chat"] for m in preview_messages if m.get("at_me")}
+        preview_max_pos = {}
+        for m in preview_messages:
+            pos = int(m.get("position") or 0)
+            if pos > 0:
+                cid = m["chat"]
+                if pos > preview_max_pos.get(cid, 0):
+                    preview_max_pos[cid] = pos
+        by_id = {item["id"]: item for item in valid_chats}
+        # Include any chat that only appeared in preview messages or already has persisted gaps.
+        for cid in list(preview_max_pos) + self.store.chats_with_sync_gaps():
+            if cid not in by_id:
+                row = self.store.chat(cid)
+                if row is not None:
+                    by_id[cid] = dict(row)
         behind = []
-        for item in valid_chats:
+        for cid, item in by_id.items():
             if self._catch_stop.is_set():
                 return
-            last_pos = int(item.get("last_position") or 0)
-            known = self.store.newest_position(item["id"])
-            if last_pos <= known:
-                continue
+            last_pos = max(int(item.get("last_position") or 0), preview_max_pos.get(cid, 0))
+            known = self.store.sync_position(cid)
+            persisted_gaps = self.store.sync_gaps(cid)
+            if persisted_gaps:
+                last_pos = max(last_pos, persisted_gaps[-1][1])
             unread = int(item.get("unread") or 0)
-            wanted = (item.get("kind") == "dm" or item.get("mute") != "muted" or item["id"] in self.inbox_triage_chats)
-            if known:
-                behind.append((item, known + 1, last_pos))
-            elif unread > 0 and wanted and not item.get("done"):
-                behind.append((item, last_pos - max(unread, CONTEXT_LINES) + 1, last_pos))
-        behind.sort(key=lambda gap: (0 if gap[0].get("kind") == "dm" else 1, -(gap[0].get("last_at") or 0)))
-        for item, first, last_pos in behind[:FEED_GAP_CHATS]:
+            has_at_me = bool(item.get("has_at_me")) or cid in preview_at_me
+            wanted = (
+                item.get("kind") == "dm"
+                or has_at_me
+                or item.get("mute") != "muted"
+                or cid in self.inbox_triage_chats
+            )
+            if known > 0 and (last_pos > known or persisted_gaps):
+                first = known + 1
+                if persisted_gaps:
+                    first = min(first, persisted_gaps[0][0])
+                behind.append((item, first, last_pos, has_at_me))
+            elif persisted_gaps and last_pos > 0:
+                behind.append((item, persisted_gaps[0][0], last_pos, has_at_me))
+            elif known == 0 and last_pos > 0 and (unread > 0 or has_at_me) and wanted and not item.get("done"):
+                first = max(1, last_pos - max(unread, CONTEXT_LINES) + 1)
+                behind.append((item, first, last_pos, has_at_me))
+
+        def _gap_priority(gap):
+            item, _, _, has_mention = gap
+            if item.get("kind") == "dm":
+                rank = 0
+            elif has_mention:
+                rank = 1
+            elif item.get("mute") != "muted" or item["id"] in self.inbox_triage_chats:
+                rank = 2
+            else:
+                rank = 3
+            return (rank, -(item.get("last_at") or 0))
+
+        behind.sort(key=_gap_priority)
+        open_gaps = set()
+        for idx, (item, first, last_pos, _) in enumerate(behind):
             if self._catch_stop.is_set():
                 return
-            first = max(first, last_pos - CATCH_UP_MESSAGES + 1, 1)
+            cid = item["id"]
+            if idx >= FEED_GAP_CHATS:
+                self.store.add_sync_gap(cid, max(first, last_pos - CATCH_UP_MESSAGES + 1, 1), last_pos)
+                open_gaps.add(cid)
+                continue
             try:
-                for m in self.backend.history(item["id"], list(range(first, last_pos + 1))):
-                    if self._catch_stop.is_set():
-                        return
-                    self.on_message(m)
+                if not self._pull_sync_range(cid, first, last_pos):
+                    open_gaps.add(cid)
             except Exception as e:
+                self.store.add_sync_gap(cid, max(first, last_pos - CATCH_UP_MESSAGES + 1, 1), last_pos)
+                open_gaps.add(cid)
                 self._log("fetching a gap failed: %s" % type(e).__name__)
-        # The feed brings the newest message of each chat. The newest position kept is what tells a gap, so these come
-        # last, and never for a chat that was behind: one whose gap is still open would look complete ever after.
-        gaps = {item["id"] for item, _, _ in behind}
-        for m in result.get("messages") or []:
+        # Positive-position feed previews are written only when no positive gap remains open for that chat, and never
+        # advance sync_position. Negative-position topic replies cannot be fetched by positive-position history() and
+        # do not affect sync_position, so they are always ingested directly.
+        for m in preview_messages:
             if self._catch_stop.is_set():
                 return
-            if isinstance(m, dict) and m.get("id") and m.get("chat") and m["chat"] not in gaps:
-                self.on_message(m)
+            pos = int(m.get("position") or 0)
+            cid = m["chat"]
+            if pos <= 0 or cid not in open_gaps:
+                self.on_message(m, preview=True)
+                # For an already-read chat that had no prior sync watermark and no open gap, anchor sync_position
+                # at its read preview position so future offline messages after this point are detected as gaps.
+                if pos > 0 and cid not in open_gaps and self.store.sync_position(cid) == 0:
+                    meta = by_id.get(cid) or {}
+                    if int(meta.get("unread") or 0) == 0 and int(meta.get("read_position") or 0) >= pos:
+                        self.store.mark_range_synced(cid, pos, pos)
         if chats:
             self._dirty.set()
 
     def _fetch_gap(self, chat, info):
         """Fetches what the store lacks of a chat up to the newest position its chat info reports, the newest
-        CATCH_UP_MESSAGES at most. A chat the store has nothing of is left alone: its history is not backfilled."""
-        newest = (info or {}).get("last_position") or 0
-        known = self.store.newest_position(chat)
-        if known and newest > known:
-            first = max(known + 1, newest - CATCH_UP_MESSAGES + 1)
-            for m in self.backend.history(chat, list(range(first, newest + 1))):
-                if self._catch_stop.is_set():
-                    return
-                self.on_message(m)
+        CATCH_UP_MESSAGES at most. Uses the contiguous sync_position watermark and persisted sync_gaps so an earlier
+        high-position preview or live push never skips intermediate messages."""
+        known = self.store.sync_position(chat)
+        gaps = self.store.sync_gaps(chat)
+        newest = max(int((info or {}).get("last_position") or 0), gaps[-1][1] if gaps else 0)
+        if (known > 0 and newest > known) or (gaps and newest > 0):
+            first = known + 1 if known > 0 else gaps[0][0]
+            if gaps:
+                first = min(first, gaps[0][0])
+            self._pull_sync_range(chat, first, newest)
 
     def _fetch_unpushed(self, chat, info):
         """Closes the gap of a group whose chat info the mute refresh just read. The long connection does not deliver
@@ -839,12 +927,12 @@ class Connector:
         except Exception as e:
             self._log("fetching unpushed messages failed: %s" % type(e).__name__)
 
-    def on_message(self, m):
+    def on_message(self, m, *, preview=False, from_history_sync=False):
         """One message, live or fetched. True when it is new."""
         mine = bool(self._account_id) and m.get("sender") == self._account_id
         name = "" if m.get("type") == "SYSTEM" else self._sender_name(m, mine)
         self.store.touch_chat(m["chat"], m.get("chat_kind") or "group", m.get("at") or 0)
-        if not self.store.add_message(m, name, mine):
+        if not self.store.add_message(m, name, mine, preview=preview, from_history_sync=from_history_sync):
             return False
         self._name_chat(m, name, mine)
         with self._lock:
@@ -3602,7 +3690,7 @@ class Connector:
             if self._is_excluded(chat["id"], chat.get("kind") or ""):
                 continue
             if chat["kind"] == "dm":
-                recent = self.store.messages(chat["id"], 0, CONTEXT_LINES)
+                recent = self.store.recent_messages(chat["id"], CONTEXT_LINES)
                 scopes, answered = {"": [m for m in recent if m["type"] != "SYSTEM"]}, {}
             else:
                 scopes = self.store.inbox_topics(chat["id"], since, CONTEXT_LINES)
@@ -3814,6 +3902,35 @@ class Connector:
                                                "position": "reaction:%s:%s" % (m["id"], types[0])}
                     break
 
+    def _direct_engagement(self, chat_id, root, recent, unanswered):
+        """Return (reply_to_me, participated_topic) for unanswered group messages.
+
+        - reply_to_me: an unanswered incoming message directly quotes/replies to a message I authored in this chat.
+        - participated_topic: this is a non-empty topic (root != "") in which I have previously posted.
+        """
+        if not unanswered:
+            return False, False
+        recent_by_id = {m["id"]: m for m in recent if m.get("id")}
+        reply_to_me = False
+        for m in unanswered:
+            parent = _clean_ref(m.get("parent"))
+            if not parent:
+                continue
+            target = recent_by_id.get(parent)
+            if target is None:
+                target = self._same_chat_message(chat_id, parent)
+            if target is not None and target.get("mine") and target.get("type") != "SYSTEM":
+                reply_to_me = True
+                break
+        clean_root = _clean_ref(root)
+        participated_topic = False
+        if clean_root:
+            if any(m.get("mine") for m in recent):
+                participated_topic = True
+            else:
+                participated_topic = self.store.has_own_topic_message(chat_id, clean_root)
+        return reply_to_me, participated_topic
+
     def _thing(self, chat, root, recent):
         if not recent:
             return None
@@ -3855,14 +3972,18 @@ class Connector:
             if chat.get("done") or (read_pos > 0 and read_pos >= last["position"]):
                 return self._ruled({"thread": thread, "kind": kind, "done": "read", "why": "飞书里已读"}, "fyi")
         opted_in = chat["id"] in self.inbox_triage_chats
-        if kind == "group" and not opted_in and chat.get("mute") == "muted":
+        reply_to_me, participated_topic = (
+            self._direct_engagement(chat["id"], root, recent, unanswered) if kind == "group" else (False, False)
+        )
+        direct_engagement = reply_to_me or participated_topic
+        if kind == "group" and not opted_in and not direct_engagement and chat.get("mute") == "muted":
             return None
         title = _title(chat)
         reply_to = "回复会以你本人的身份发给『%s』" % title
         if not dm:
             where = "的这个话题" if root else ""
             reply_to = "回复会以你本人的身份发到群『%s』%s，群里所有人都能看到" % (title, where)
-        if root or (kind == "group" and opted_in):
+        if root or (kind == "group" and (opted_in or direct_engagement)):
             older = "\n".join(_inbox_line(m) for m in recent[:-1])
             context = ("较早的消息：\n" + older + "\n\n" if older else "") + "最新消息：\n" + _inbox_line(last)
         else:
@@ -3879,17 +4000,19 @@ class Connector:
         # would make a keyword posted once match every later reply. It is left out when that message has no text.
         if last["text"]:
             thing["last_text"] = last["text"][:LAST_TEXT_MOST]
+        if last.get("at_me"):
+            thing["mentioned"] = True
         if last["sender"]:
             thing["tags"].append({"key": "sender", "value": last["sender"], "name": last["sender_name"]})
             if self.sender_external_enabled and not is_bot and last.get("sender_type") != "bot":
                 external = self._sender_external(last["sender"])
                 if external is not None:
                     thing["sender_external"] = external
-        if kind == "group" and not opted_in and chat.get("mute") != "normal":
+        if kind == "group" and not opted_in and not direct_engagement and chat.get("mute") != "normal":
             # Unknown mute state keeps the old fixed fold. Confirmed normal groups use model triage instead.
             thing["tier"], thing["why"] = "noise", "规则：群消息，没有 @ 你"
         # The fallback tier (capability fallback): used only when the triage model can't be called.
-        fallback_tier = "noise" if kind == "group" else ("fyi" if kind == "bot" else "action")
+        fallback_tier = "noise" if (kind == "group" and not direct_engagement) else ("fyi" if kind == "bot" else "action")
         return self._ruled(thing, fallback_tier)
 
     def _mention_my_quote_leaves_open(self, chat, root, recent):
@@ -3983,8 +4106,9 @@ class Connector:
                 if isinstance(st, dict) and st.get("unreadable"):
                     settled[thread] = "gone"
                     continue
-                recent = (self.store.topic_messages(chat, root, 0, CONTEXT_LINES) if root
-                          else [m for m in self.store.messages(chat, 0, CONTEXT_LINES) if m["type"] != "SYSTEM"])
+                recent = ([m for m in self.store.topic_messages(chat, root, 0, CONTEXT_LINES) if m["type"] != "SYSTEM"]
+                          if root
+                          else [m for m in self.store.recent_messages(chat, CONTEXT_LINES) if m["type"] != "SYSTEM"])
                 if row and row.get("kind") != "dm":
                     # A group thread is judged on what inbox.collect shows for it, by the same rule: the main timeline
                     # without what is filed under other topics, and cut at a mention the user's last message leaves
@@ -4010,11 +4134,16 @@ class Connector:
                     if unread_val == 0 and read_pos > 0 and last_pos > 0 and read_pos >= last_pos:
                         settled[thread] = "read"
                         continue
+                kind = (st or {}).get("kind") or row.get("kind") or ""
                 mute = (st or {}).get("mute") if st and st.get("mute") in ("muted", "normal") else row.get("mute")
                 unanswered = _unanswered(recent)
                 mentioned = any(m.get("at_me") for m in unanswered)
-                if (row.get("kind") != "dm" and not mentioned and mute == "muted"
-                        and chat not in self.inbox_triage_chats):
+                reply_to_me, participated_topic = (
+                    self._direct_engagement(chat, root, recent, unanswered)
+                    if kind != "dm" else (False, False)
+                )
+                if (kind != "dm" and not mentioned and not reply_to_me and not participated_topic
+                        and mute == "muted" and chat not in self.inbox_triage_chats):
                     settled[thread] = "muted"
             return {"settled": settled}
         finally:
@@ -4033,7 +4162,7 @@ class Connector:
             unread = int(chat.get("unread") or 0)
             if unread <= 0:
                 continue
-            recent = [m for m in self.store.messages(cid, 0, CONTEXT_LINES) if m["type"] != "SYSTEM"]
+            recent = [m for m in self.store.recent_messages(cid, CONTEXT_LINES) if m["type"] != "SYSTEM"]
             unanswered = _unanswered(recent)
             mentioned = any(m.get("at_me") for m in unanswered)
             entry = {"name": _title(chat), "unread": unread}
@@ -4052,7 +4181,7 @@ class Connector:
                 cid = chat["id"]
                 if cid in seen or chat.get("done") or self._is_excluded(cid, chat.get("kind") or ""):
                     continue
-                recent = [m for m in self.store.messages(cid, 0, CONTEXT_LINES) if m["type"] != "SYSTEM"]
+                recent = [m for m in self.store.recent_messages(cid, CONTEXT_LINES) if m["type"] != "SYSTEM"]
                 unanswered = _unanswered(recent)
                 if not unanswered:
                     continue
@@ -4090,7 +4219,7 @@ class Connector:
         }
         if not root:
             out["chat"]["reply"] = "larkx_send"
-        if rows and rows[0]["position"] > 1:
+        if rows and rows[0]["position"] > 1 and (not root or len(rows) >= limit):
             out["before"] = str(rows[0]["position"])
         return out
 

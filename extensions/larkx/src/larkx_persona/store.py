@@ -32,6 +32,9 @@ CREATE TABLE IF NOT EXISTS command_threads (
   PRIMARY KEY (command_group, chat));
 CREATE TABLE IF NOT EXISTS reactions (
   id TEXT PRIMARY KEY, mine TEXT NOT NULL DEFAULT '[]', checked_at REAL NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS sync_gaps (
+  chat TEXT NOT NULL, start_pos INTEGER NOT NULL, end_pos INTEGER NOT NULL,
+  PRIMARY KEY (chat, start_pos, end_pos));
 """
 
 
@@ -55,8 +58,9 @@ ON CONFLICT (id) DO UPDATE SET
   estimate = MAX(chats.estimate, excluded.estimate)
 """
 
-# Split the OR predicate into indexed arms and keep +position outside so SQLite uses
-# messages_topic (chat, root) and sqlite_autoindex_messages_1 (id) instead of scanning messages_chat.
+# Split the OR predicate into indexed arms so SQLite uses messages_topic (chat, root)
+# and sqlite_autoindex_messages_1 (id) instead of scanning messages_chat, and order by
+# timestamp + monotonic seq so negative-position topic replies sort after their root.
 _TOPIC_MESSAGES_SQL = """
 SELECT * FROM (
     SELECT * FROM messages
@@ -67,7 +71,7 @@ SELECT * FROM (
     WHERE chat = ? AND id = ? AND root != ?
       AND (? = 0 OR position < ?)
 )
-ORDER BY +position DESC, at DESC, seq DESC
+ORDER BY at DESC, seq DESC
 LIMIT ?
 """
 
@@ -156,6 +160,14 @@ class Store:
         ):
             if col not in columns:
                 self._db.execute("ALTER TABLE chats ADD COLUMN %s %s" % (col, ddl))
+        if "sync_position" not in columns:
+            self._db.execute("ALTER TABLE chats ADD COLUMN sync_position INTEGER NOT NULL DEFAULT 0")
+            # Backfill existing databases once from their highest positive non-history position.
+            self._db.execute(
+                "UPDATE chats SET sync_position = COALESCE("
+                "(SELECT MAX(position) FROM messages WHERE history_only = 0 AND messages.chat = chats.id"
+                " AND position > 0), 0)"
+            )
         # 0.1 named a direct chat it saw only through the user's own messages 私聊 ("direct chat") for good.
         self._db.execute("UPDATE chats SET name = '' WHERE kind = 'dm' AND name = '私聊'")
         self._db.commit()
@@ -178,25 +190,204 @@ class Store:
             self._db.commit()
             return cur.rowcount
 
-    def add_message(self, m, sender_name, mine, *, history_only=False):
+    def add_message(self, m, sender_name, mine, *, history_only=False, preview=False, from_history_sync=False):
         """Keeps a message once; True when it is new. If an existing message is later seen as recalled or deleted,
-        persists that state while still returning False."""
+        persists that state while still returning False.
+
+        For positive non-history positions, maintains the chat's contiguous sync_position watermark and durable
+        sync_gaps so an out-of-order feed preview or live push can never advance the watermark over missing messages."""
         recalled = 1 if m.get("recalled") else 0
         deleted = 1 if m.get("deleted") else 0
-        inserted = self._do(
-            "INSERT OR IGNORE INTO messages (id, chat, position, sender, sender_name, mine, type, text, at, root, parent,"
-            " at_me, at_all, sender_type, recalled, deleted, media, mentions, markdown, in_topic, history_only)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            m["id"], m["chat"], m.get("position") or 0, m.get("sender") or "", sender_name, 1 if mine else 0,
-            m.get("type") or "", m.get("text") or "", m.get("at") or 0, m.get("root") or "", m.get("parent") or "",
-            1 if m.get("at_me") else 0, 1 if m.get("at_all") else 0, m.get("sender_type") or "",
-            recalled, deleted, json.dumps(m.get("media") or [], ensure_ascii=False),
-            json.dumps(m.get("mentions") or [], ensure_ascii=False), m.get("markdown") or "",
-            1 if m.get("in_topic") else 0, int(history_only)) > 0
-        if not inserted and (recalled or deleted):
-            self._do("UPDATE messages SET recalled = MAX(recalled, ?), deleted = MAX(deleted, ?) WHERE id = ?",
-                     recalled, deleted, m["id"])
-        return inserted
+        pos = int(m.get("position") or 0)
+        chat = m["chat"]
+        with self._lock:
+            prev_max = 0
+            if not history_only and pos > 0:
+                row = self._db.execute(
+                    "SELECT MAX(position) AS p FROM messages WHERE history_only = 0 AND chat = ? AND position > 0",
+                    (chat,),
+                ).fetchone()
+                prev_max = int((row["p"] if row else 0) or 0)
+            cur = self._db.execute(
+                "INSERT OR IGNORE INTO messages (id, chat, position, sender, sender_name, mine, type, text, at, root, parent,"
+                " at_me, at_all, sender_type, recalled, deleted, media, mentions, markdown, in_topic, history_only)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (m["id"], chat, pos, m.get("sender") or "", sender_name, 1 if mine else 0,
+                 m.get("type") or "", m.get("text") or "", m.get("at") or 0, m.get("root") or "", m.get("parent") or "",
+                 1 if m.get("at_me") else 0, 1 if m.get("at_all") else 0, m.get("sender_type") or "",
+                 recalled, deleted, json.dumps(m.get("media") or [], ensure_ascii=False),
+                 json.dumps(m.get("mentions") or [], ensure_ascii=False), m.get("markdown") or "",
+                 1 if m.get("in_topic") else 0, int(history_only)),
+            )
+            inserted = cur.rowcount > 0
+            if not inserted and (recalled or deleted):
+                self._db.execute(
+                    "UPDATE messages SET recalled = MAX(recalled, ?), deleted = MAX(deleted, ?) WHERE id = ?",
+                    (recalled, deleted, m["id"]),
+                )
+            if not history_only and pos > 0:
+                self._record_sync_locked(chat, pos, prev_max, preview=preview, from_history_sync=from_history_sync)
+            self._db.commit()
+            return inserted
+
+    def _add_sync_gap_locked(self, chat, start_pos, end_pos):
+        start_pos, end_pos = int(start_pos), int(end_pos)
+        if start_pos <= 0 or end_pos < start_pos:
+            return
+        rows = self._db.execute(
+            "SELECT start_pos, end_pos FROM sync_gaps WHERE chat = ? ORDER BY start_pos, end_pos",
+            (chat,),
+        ).fetchall()
+        intervals = [(int(r["start_pos"]), int(r["end_pos"])) for r in rows]
+        intervals.append((start_pos, end_pos))
+        intervals.sort()
+        merged = []
+        for lo, hi in intervals:
+            if merged and lo <= merged[-1][1] + 1:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], hi))
+            else:
+                merged.append((lo, hi))
+        self._db.execute("DELETE FROM sync_gaps WHERE chat = ?", (chat,))
+        self._db.executemany(
+            "INSERT INTO sync_gaps (chat, start_pos, end_pos) VALUES (?, ?, ?)",
+            [(chat, lo, hi) for lo, hi in merged],
+        )
+
+    def _remove_sync_range_locked(self, chat, lo, hi):
+        lo, hi = int(lo), int(hi)
+        if hi < lo:
+            return
+        rows = self._db.execute(
+            "SELECT start_pos, end_pos FROM sync_gaps WHERE chat = ? ORDER BY start_pos, end_pos",
+            (chat,),
+        ).fetchall()
+        if not rows:
+            return
+        kept = []
+        for r in rows:
+            s, e = int(r["start_pos"]), int(r["end_pos"])
+            if e < lo or s > hi:
+                kept.append((s, e))
+                continue
+            if s < lo:
+                kept.append((s, lo - 1))
+            if e > hi:
+                kept.append((hi + 1, e))
+        self._db.execute("DELETE FROM sync_gaps WHERE chat = ?", (chat,))
+        if kept:
+            self._db.executemany(
+                "INSERT INTO sync_gaps (chat, start_pos, end_pos) VALUES (?, ?, ?)",
+                [(chat, s, e) for s, e in kept],
+            )
+
+    def _advance_contiguous_sync_locked(self, chat, sync_pos):
+        """Advance sync_pos across contiguous stored positive positions that are not blocked by an open sync gap."""
+        rows = self._db.execute(
+            "SELECT DISTINCT position FROM messages WHERE history_only = 0 AND chat = ? AND position > ?"
+            " ORDER BY position ASC",
+            (chat, sync_pos),
+        ).fetchall()
+        if not rows:
+            return sync_pos
+        gaps = [
+            (int(r["start_pos"]), int(r["end_pos"]))
+            for r in self._db.execute(
+                "SELECT start_pos, end_pos FROM sync_gaps WHERE chat = ? ORDER BY start_pos, end_pos",
+                (chat,),
+            ).fetchall()
+        ]
+        first_gap = gaps[0][0] if gaps else None
+        cur = sync_pos
+        for r in rows:
+            p = int(r["position"])
+            if first_gap is not None and p >= first_gap:
+                break
+            if p == cur + 1:
+                cur = p
+            elif p > cur + 1:
+                break
+        return cur
+
+    def _record_sync_locked(self, chat, pos, prev_max, *, preview=False, from_history_sync=False):
+        row = self._db.execute("SELECT sync_position FROM chats WHERE id = ?", (chat,)).fetchone()
+        if row is None:
+            return
+        sync_pos = int(row["sync_position"] or 0)
+        if preview:
+            # A feed preview message must never advance the contiguous sync watermark over missing messages.
+            if sync_pos > 0 and pos > sync_pos + 1:
+                gap_start = max(sync_pos, prev_max) + 1
+                if pos > gap_start:
+                    self._add_sync_gap_locked(chat, gap_start, pos - 1)
+            return
+        if from_history_sync:
+            self._remove_sync_range_locked(chat, pos, pos)
+            if sync_pos > 0 and pos == sync_pos + 1:
+                new_sync = self._advance_contiguous_sync_locked(chat, pos)
+                self._db.execute("UPDATE chats SET sync_position = ? WHERE id = ?", (new_sync, chat))
+            return
+        # Normal live / direct ingestion.
+        if sync_pos == 0:
+            has_gaps = self._db.execute("SELECT 1 FROM sync_gaps WHERE chat = ? LIMIT 1", (chat,)).fetchone() is not None
+            if not has_gaps and prev_max == 0:
+                self._db.execute("UPDATE chats SET sync_position = ? WHERE id = ?", (pos, chat))
+            elif prev_max > 0 and pos > prev_max + 1:
+                self._add_sync_gap_locked(chat, prev_max + 1, pos - 1)
+            return
+        if pos == sync_pos + 1:
+            self._remove_sync_range_locked(chat, pos, pos)
+            new_sync = self._advance_contiguous_sync_locked(chat, pos)
+            self._db.execute("UPDATE chats SET sync_position = ? WHERE id = ?", (new_sync, chat))
+        elif pos > sync_pos + 1:
+            gap_start = max(sync_pos, prev_max) + 1
+            if pos > gap_start:
+                self._add_sync_gap_locked(chat, gap_start, pos - 1)
+        else:
+            self._remove_sync_range_locked(chat, pos, pos)
+
+    def sync_position(self, chat):
+        """Highest contiguous synced positive position for chat (0 if never contiguously synced)."""
+        row = self._one("SELECT sync_position FROM chats WHERE id = ?", chat)
+        return int((row or {}).get("sync_position") or 0)
+
+    def sync_gaps(self, chat):
+        """Persisted missing positive-position intervals [(start_pos, end_pos), ...] for chat."""
+        rows = self._all("SELECT start_pos, end_pos FROM sync_gaps WHERE chat = ? ORDER BY start_pos, end_pos", chat)
+        return [(int(r["start_pos"]), int(r["end_pos"])) for r in rows]
+
+    def chats_with_sync_gaps(self):
+        """Chat IDs that currently have persisted missing positive-position intervals."""
+        rows = self._all("SELECT DISTINCT chat FROM sync_gaps ORDER BY chat")
+        return [r["chat"] for r in rows]
+
+    def add_sync_gap(self, chat, start_pos, end_pos):
+        with self._lock:
+            self._add_sync_gap_locked(chat, start_pos, end_pos)
+            self._db.commit()
+
+    def stored_positions_in_range(self, chat, lo, hi):
+        """Positive positions already stored as non-history messages for chat in [lo, hi]."""
+        rows = self._all(
+            "SELECT DISTINCT position FROM messages WHERE history_only = 0 AND chat = ?"
+            " AND position >= ? AND position <= ?",
+            chat, int(lo), int(hi),
+        )
+        return {int(r["position"]) for r in rows}
+
+    def mark_range_synced(self, chat, lo, hi):
+        """Record that [lo, hi] was authoritatively fetched from the server without error."""
+        lo, hi = int(lo), int(hi)
+        if hi < lo or hi <= 0:
+            return
+        with self._lock:
+            self._remove_sync_range_locked(chat, 1, hi)
+            row = self._db.execute("SELECT sync_position FROM chats WHERE id = ?", (chat,)).fetchone()
+            if row is not None:
+                cur = int(row["sync_position"] or 0)
+                new_sync = max(cur, hi)
+                new_sync = self._advance_contiguous_sync_locked(chat, new_sync)
+                self._db.execute("UPDATE chats SET sync_position = ? WHERE id = ?", (new_sync, chat))
+            self._db.commit()
 
     def mark_recalled(self, msg_id):
         self._do("UPDATE messages SET recalled = 1 WHERE id = ?", str(msg_id))
@@ -434,12 +625,26 @@ class Store:
         )
         return [_message(row) for row in reversed(rows)]
 
+    def has_own_topic_message(self, chat, root):
+        """Whether the signed-in user has posted in the topic rooted at root (as root or as a reply)."""
+        root = str(root or "").strip()
+        if root in ("", "0"):
+            return False
+        return self._one(
+            "SELECT 1 FROM messages WHERE chat = ? AND root = ? AND root NOT IN ('', '0')"
+            " AND mine = 1 AND type != 'SYSTEM'"
+            " UNION ALL "
+            "SELECT 1 FROM messages WHERE chat = ? AND id = ? AND mine = 1 AND type != 'SYSTEM'"
+            " LIMIT 1",
+            chat, root, chat, root,
+        ) is not None
+
     def oldest_position(self, chat):
         row = self._one("SELECT MIN(position) AS p FROM messages WHERE chat = ? AND position > 0", chat)
         return (row or {}).get("p") or 0
 
     def newest_position(self, chat):
-        row = self._one("SELECT MAX(position) AS p FROM messages WHERE history_only = 0 AND chat = ?", chat)
+        row = self._one("SELECT MAX(position) AS p FROM messages WHERE history_only = 0 AND chat = ? AND position > 0", chat)
         return (row or {}).get("p") or 0
 
     def after(self, seq, limit):

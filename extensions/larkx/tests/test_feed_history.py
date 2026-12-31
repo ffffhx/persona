@@ -81,6 +81,18 @@ class FeedHelpersTest(unittest.TestCase):
         self.assertEqual((by_id["500"]["kind"], by_id["500"]["mute"], by_id["500"]["collapsed"], by_id["500"]["done"]),
                          ("group", "muted", True, True))
 
+    def test_parse_feed_card_detects_personal_mention_and_excludes_at_all_only(self):
+        personal = feed.parse_feed_card(
+            {"id": "601", "type": 1, "feedType": 1, "status": 1, "atInfo": {"type": 1, "atUserId": "u_me"}},
+            {"id": "601", "name": "Muted Group", "type": 2, "isRemind": False, "lastMessagePosition": 10},
+        )
+        at_all_only = feed.parse_feed_card(
+            {"id": "602", "type": 1, "feedType": 1, "status": 1, "atInfo": {"type": 2}, "atCount": 1},
+            {"id": "602", "name": "Announcements", "type": 2, "isRemind": False, "lastMessagePosition": 10},
+        )
+        self.assertTrue(personal["has_at_me"])
+        self.assertFalse(at_all_only["has_at_me"])
+
     def test_universal_search_request_and_response_cursor_roundtrip(self):
         req = feed.build_message_search_request(
             "deploy", chat="c1", sender="u1", at_user="u2", since=100, until=200, limit=15)
@@ -573,16 +585,16 @@ class ConnectorHistorySettleSnapshotRecallTest(unittest.TestCase):
         # Self-root is deduplicated.
         self.assertEqual([m["id"] for m in self.store.topic_messages("c_big", "self_root", 0, 8)], ["self_root"])
 
-        # Ordering & before pagination match (position DESC, at DESC, seq DESC) reversed.
+        # Ordering matches chronological (at DESC, seq DESC) reversed so negative-position replies sort after root.
         msgs = self.store.topic_messages("c_big", "big_m_5", 0, 8)
-        self.assertEqual([m["id"] for m in msgs], ["rep_5_1", "rep_5_2", "big_m_5"])
+        self.assertEqual([m["id"] for m in msgs], ["big_m_5", "rep_5_1", "rep_5_2"])
         older = self.store.topic_messages("c_big", "big_m_5", 5, 8)
         self.assertEqual([m["id"] for m in older], ["rep_5_1", "rep_5_2"])
 
-        # Querying all 100 topics returns exact newest replies cleanly.
+        # Querying all 100 topics returns root first and newest replies last.
         for t in range(1, 101):
             rows = self.store.topic_messages("c_big", f"big_m_{t}", 0, 8)
-            self.assertEqual([r["id"] for r in rows], [f"rep_{t}_1", f"rep_{t}_2", f"big_m_{t}"])
+            self.assertEqual([r["id"] for r in rows], [f"big_m_{t}", f"rep_{t}_1", f"rep_{t}_2"])
 
     def test_upsert_feed_chats_batches_writes_and_preserves_conflict_rules(self):
         now = time.time()
