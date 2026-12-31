@@ -222,7 +222,7 @@ class AcceptVerificationsUiTest {
                             Spacer(Modifier.weight(1f))
                             AssistantTrays(
                                 host = host,
-                                state = remember { AssistantTrayState().apply { expanded = AssistantTray.NeedsYou } },
+                                state = remember { AssistantTrayState().apply { expanded = AssistantTray.Verify } },
                                 requests = emptyList(),
                                 inbox = emptyList(),
                                 maximumHeight = { AssistantTrayTokens.maximumHeight },

@@ -481,6 +481,11 @@ data class Todo(
     /** Owning direction conversation (`direction_id`) and effective direction (`effective_direction_id`); null when unset. */
     @SerialName("direction_id") val directionId: String? = null,
     @SerialName("effective_direction_id") val effectiveDirectionId: String? = null,
+    /** Server-owned decision freshness group ("current" or "recheck"); null from older hubs. */
+    val freshness: String? = null,
+    /** Stable reason code behind [freshness] (e.g. source_valid, needs_recheck_age, source_expired). */
+    @SerialName("freshness_reason") val freshnessReason: String? = null,
+    @WireTime @SerialName("freshness_checked_at") val freshnessCheckedAt: String? = null,
 ) {
     val isDone: Boolean get() = doneAt != null
     /** Closed by cancellation, including the legacy supervision-only representation; never counted as completed (#5732). */

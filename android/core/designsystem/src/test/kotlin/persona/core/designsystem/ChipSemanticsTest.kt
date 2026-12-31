@@ -228,6 +228,8 @@ class ChipSemanticsTest {
                     val palette = PersonaTheme.palette
                     observed[Triple(style, dark, AssistantTrayTone.Pending)] =
                         assistantTrayColor(AssistantTrayTone.Pending) to palette.needsYou.dot
+                    observed[Triple(style, dark, AssistantTrayTone.Verify)] =
+                        assistantTrayColor(AssistantTrayTone.Verify) to palette.caution
                     observed[Triple(style, dark, AssistantTrayTone.Progress)] =
                         assistantTrayColor(AssistantTrayTone.Progress) to palette.working.dot
                     observed[Triple(style, dark, AssistantTrayTone.Parked)] =

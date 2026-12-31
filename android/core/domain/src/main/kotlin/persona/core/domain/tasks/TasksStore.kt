@@ -1880,6 +1880,66 @@ class TasksStore(
     }
 
     /**
+     * Passes a `user_check` verification task: submits the open verification round via [acceptTask] when present,
+     * else closes the task via [setTodoDone] (matching Web `VerifyPassRow` for recovered/legacy `user_check` tasks
+     * without an explicit `ask` round).
+     */
+    fun passVerificationTask(todo: Todo, onError: (Throwable) -> Unit, onChanged: () -> Unit) {
+        if (todo.ask?.askedAt?.isNotBlank() == true) {
+            acceptTask(todo, onError, onChanged)
+            return
+        }
+        act("accept:${todo.id}", onError) {
+            withManager(todo.manager) {
+                setTodoDone(todo, true)
+            }
+            reloadTodos()
+        }
+    }
+
+    /**
+     * Returns a `user_check` verification task for rework by routing the owner's feedback message to the task's
+     * origin conversation (or [conversation] fallback), matching Web `GoalReturn`.
+     */
+    fun returnVerificationTask(
+        todo: Todo,
+        conversation: String,
+        message: String,
+        onError: (Throwable) -> Unit,
+        onDone: () -> Unit = {},
+    ) {
+        val targetConversation = todo.origin?.takeIf(String::isNotBlank) ?: conversation.takeIf(String::isNotBlank) ?: return
+        val trimmed = message.trim()
+        if (trimmed.isEmpty()) return
+        val askedAt = todo.ask?.askedAt?.trim()?.takeIf(String::isNotEmpty)
+        act(returnKey(todo.id), onError) {
+            withManager(todo.manager) {
+                if (askedAt != null) {
+                    api.routeWithDelivery(
+                        conversation = targetConversation,
+                        todoId = todo.id,
+                        text = trimmed,
+                        askedAt = askedAt,
+                        operationId = java.util.UUID.randomUUID().toString(),
+                    )
+                } else {
+                    api.route(targetConversation, todo.id, trimmed)
+                }
+            }
+            if (askedAt != null) {
+                synchronized(todosLock) {
+                    acceptedAsks += todo.id to askedAt
+                    _todos.update { rows ->
+                        rows.map { if (it.id == todo.id && it.ask?.askedAt == askedAt) it.withoutSettledAsk(askedAt) else it }
+                    }
+                }
+            }
+            reloadTodos()
+            onDone()
+        }
+    }
+
+    /**
      * Accepts the owner's displayed round and reports its delivery state
      * (`Delivered`, `Pending` on `200`/`202 delivered: "pending"`, or `RecordedForSupervisor` on `200 delivered: "none"`).
      *
@@ -2762,6 +2822,9 @@ class TasksStore(
 
         /** The [busy] key of a task's parked-watch check/stop actions. */
         fun watchControlKey(todoId: String) = "watch:$todoId"
+
+        /** The [busy] key of a task's verification return/rework action. */
+        fun returnKey(todoId: String) = "return:$todoId"
 
         /** The [busy] key of a conversation's batch verification acceptance. */
         fun acceptVerificationsKey(conversation: String) = "accept-verifications:$conversation"

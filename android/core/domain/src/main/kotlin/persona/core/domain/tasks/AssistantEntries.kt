@@ -9,6 +9,8 @@ import persona.core.contracts.SessionKey
 import persona.core.contracts.TaskPlan
 import persona.core.contracts.Todo
 import persona.core.contracts.TodoDecisionLater
+import persona.core.contracts.generated.TodoListSection
+import persona.core.contracts.generated.TodoPhase
 import persona.core.contracts.generated.TodoReason
 import persona.core.contracts.parseTime
 import java.time.Instant
@@ -96,6 +98,9 @@ data class AssistantEntries(
     val parkedCount: Int = parked.size,
     /** Each running or shelved task's top-level In progress root id (`part_of` grouping or hub tray `root`, #25810). */
     val runningRoots: Map<String, String> = emptyMap(),
+    /** Completed tasks accepted by their supervisor awaiting optional owner verification (`user_check`), matching Web
+     *  `AssistantEntries.verify`: visible in a calm To verify tray without inflating urgent red Needs you. */
+    val verify: List<NeedsYouEntry.Task> = emptyList(),
 )
 
 /** The one-hour interval used by earlier Android clients to escalate supervisor reviews. */
@@ -106,11 +111,54 @@ const val REVIEW_OVERDUE_MS = 60 * 60 * 1000L
 fun Todo.supervisorReviewing(now: Long): Boolean =
     hold?.unblock == HoldUnblock.Supervisor || (!isClosedForHistory() && supervision?.state == "pending_review")
 
-/** Whether the open task asks the owner to make a decision or verify the result. */
+/**
+ * Whether the open task asks the owner to make a decision (matching Web `taskAwaitsDecision`):
+ * plain optional `user_check` verifications return false so they route to [AssistantEntries.verify]
+ * rather than inflating urgent red Needs you; an explicit `decide`/`cannot` or question ask on a
+ * `user_check` task still awaits the owner's decision.
+ */
 @Suppress("UNUSED_PARAMETER")
 fun Todo.awaitsDecision(now: Long): Boolean {
     if (isClosedForHistory() || isCancelled) return false
-    return openAsk != null || supervision?.state == "needs_user" || supervision?.state == "user_check"
+    val ask = openAsk
+    val review = reviewState
+    if (review == "user_check") {
+        return ask != null && (
+            ask.outcome == "decide" ||
+                ask.outcome == "cannot" ||
+                !ask.question.isNullOrBlank() ||
+                !ask.options.isNullOrEmpty()
+            )
+    }
+    if (ask != null) return true
+    return review == "needs_user"
+}
+
+/**
+ * Whether an open owner decision is marked stale for rechecking (`freshness == "recheck"`), matching Web
+ * `recheckDecision`. Aged decisions stay out of urgent Needs you without demoting live agent approvals,
+ * failed starts, or owner delivery holds.
+ */
+fun Todo.recheckDecision(): Boolean {
+    if (freshness != "recheck") return false
+    val summary = view
+    if (summary != null) {
+        if (summary.reason != TodoReason.OwnerDecides && summary.reason != TodoReason.CanWait) return false
+        if (summary.asks.orEmpty().any { it.kind != "decision" || it.home != "todo" }) return false
+    }
+    return openAsk != null || ask != null || supervision?.state == "needs_user"
+}
+
+/**
+ * Whether the hub's known `todo.view` places [this] in `NeedsYou` (`null` when absent or unknown),
+ * matching Web `hubNeedsYouSection`.
+ */
+fun Todo.hubNeedsYouSection(now: Long): Boolean? {
+    val raw = view ?: return null
+    if (!isKnownTodoView(raw)) return null
+    val effective = effectiveTodoView(this, raw, now) ?: return null
+    if (!isKnownTodoView(effective)) return null
+    return effective.section == TodoListSection.NeedsYou
 }
 
 /** A decision held for the next briefing (`ask.for_briefing`): listed in To-dos and the briefing, never a conversation Needs you row. Once the hub sends a view, `owner_decides` means the hold ended (for example at the Can wait SLA). */
@@ -289,6 +337,7 @@ fun assistantEntries(
 
     val asking = mutableListOf<NeedsYouEntry>()
     val deciding = mutableListOf<Pair<NeedsYouEntry.Task, Int>>()
+    val verify = mutableListOf<Pair<NeedsYouEntry.Task, Int>>()
     val open = mutableListOf<Pair<RunningEntry.Task, Int>>()
     val parked = mutableListOf<RunningEntry.Task>()
     // open tasks with nothing of them at work, for the fold below: a parked task's subtree stays with it
@@ -297,6 +346,11 @@ fun assistantEntries(
     val finished = mutableListOf<FinishedEntry>()
     val folded = mutableSetOf<SessionKey>()
     val byTodo = todos.associateBy { it.id }
+    val openByView: (String) -> Boolean = { id ->
+        val td = byTodo[id]
+        td != null && !td.isClosedForHistory(lookup) && !td.isCancelled &&
+            (td.view?.let { v -> !isKnownTodoView(v) || v.phase != TodoPhase.Done } ?: true)
+    }
     // failed starts whose work finished in a related to-do: closed, as the To-dos page has them (#3713)
     val superseded = supersededFailedStarts(todos, lookup)
     // the main conversation watches every task (docs/assistant/unified-entry.md); another one the tasks it dispatched, supervises, or owns as a direction
@@ -342,13 +396,44 @@ fun assistantEntries(
         val waits = if (briefingHeld) false else if (status == TriageStatus.Failed) bucket == TodoBucket.Open
             else !todo.isClosedForHistory(lookup) && (status == TriageStatus.NeedsYou || status == TriageStatus.Interrupted)
         val decision = todo.awaitsDecision(now) && !briefingHeld
-        val deliveryApproval = todo.hold?.unblock == HoldUnblock.User
+        val deliveryApproval = !todo.isClosedForHistory(lookup) && !todo.isCancelled && todo.hold?.unblock == HoldUnblock.User
+        val userCheck = !briefingHeld && !todo.isClosedForHistory(lookup) && !todo.isCancelled && todo.reviewState == "user_check"
+        val later = todo.activeDecisionLater() != null
+        val dismissed = todo.decisionDismissed()
+        val hubSectionNeedsYou = todo.hubNeedsYouSection(now)
+        val hubNeedsYouHere: Boolean? = when {
+            briefingHeld -> false
+            hubSectionNeedsYou == null -> null
+            !hubSectionNeedsYou || todo.isClosedForHistory(lookup) -> false
+            else -> {
+                val ownerActionDeferred = later || dismissed
+                val quietAllowed = !todo.quiet || (!ownerActionDeferred && (
+                    todo.reviewState == "user_check" ||
+                        todo.reviewState == "needs_user" ||
+                        decision ||
+                        todo.view?.reason == TodoReason.OwnerDecides
+                    ))
+                if (!quietAllowed) {
+                    false
+                } else {
+                    val parentId = todo.partOf?.trim()?.takeIf(String::isNotEmpty)
+                    !(parentId != null && parentId != todo.id && !todo.id.startsWith("todo_od_") && openByView(parentId))
+                }
+            }
+        }
+        val isDecisionOnlyWait = status != TriageStatus.NeedsYou && status != TriageStatus.Failed
+        val hiddenDecision = !deliveryApproval && (
+            (todo.recheckDecision() && (todo.view != null || isDecisionOnlyWait)) ||
+                (status != TriageStatus.NeedsYou && (decision || userCheck) && (dismissed || later))
+            )
         when {
             asks.isNotEmpty() -> asking += NeedsYouEntry.Task(todo, status, asks)
-            waits || decision || deliveryApproval -> {
-                // Only the review decision is hidden once dismissed (web `assistantEntries`, #8262): an Agent that asks still shows.
-                val dismissed = status != TriageStatus.NeedsYou && decision && todo.decisionDismissed()
-                if (deliveryApproval || !dismissed) deciding += NeedsYouEntry.Task(todo, status, asks) to todo.entryRank(status, lookup)
+            deliveryApproval || (hubNeedsYouHere ?: (waits || decision)) -> {
+                // Only the review decision is hidden once dismissed, deferred, or marked recheck (web `assistantEntries`).
+                if (!hiddenDecision) deciding += NeedsYouEntry.Task(todo, status, asks) to todo.entryRank(status, lookup)
+            }
+            userCheck && !later && !dismissed -> {
+                verify += NeedsYouEntry.Task(todo, status, asks) to todo.entryRank(status, lookup)
             }
             todo.supervisorReviewing(now) -> {
                 val activity = todo.backgroundWork(lookup)
@@ -449,6 +534,7 @@ fun assistantEntries(
         runningCount = runningCount,
         parkedCount = groupParkedTasks(parked, todos, now).size,
         runningRoots = trayTaskRoots(runningList + shelvedList, todos),
+        verify = verify.sortedWith(compareBy<Pair<NeedsYouEntry.Task, Int>> { it.second }.thenByDescending { time(it.first.todo.createdAt) }).map { it.first },
     )
 }
 

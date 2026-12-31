@@ -46,14 +46,16 @@ object AssistantTrayTokens {
 /** Drawn leading/trailing edge-fade strengths (0 = none, 1 = full) for [AssistantTrayBar], exposed to UI tests. */
 internal val AssistantTrayFade = SemanticsPropertyKey<AgentFilterFades>("AssistantTrayFade")
 
-/** An entry's mark: [Pending] waits on the user, [Progress] is work under way, [Parked] is an external wait or hold
- *  outside active work, [Finished] the tasks that finished in the last 24 hours (#10922), in the done green of a
- *  finished row's check; [Agents] is the old Agents entry's. */
-enum class AssistantTrayTone { Pending, Progress, Parked, Agents, Finished }
+/** An entry's mark: [Pending] waits on the user, [Verify] awaits optional owner verification (`user_check`) in calm
+ *  orange, [Progress] is work under way, [Parked] is an external wait or hold outside active work, [Finished] the tasks
+ *  that finished in the last 24 hours (#10922), in the done green of a finished row's check; [Agents] is the old Agents
+ *  entry's. */
+enum class AssistantTrayTone { Pending, Verify, Progress, Parked, Agents, Finished }
 
 @Composable
 fun assistantTrayColor(tone: AssistantTrayTone): Color = when (tone) {
     AssistantTrayTone.Pending -> PersonaTheme.palette.needsYou.dot
+    AssistantTrayTone.Verify -> PersonaTheme.palette.caution
     AssistantTrayTone.Progress -> PersonaTheme.palette.working.dot
     AssistantTrayTone.Parked -> PersonaTheme.palette.idle.dot
     AssistantTrayTone.Agents, AssistantTrayTone.Finished -> PersonaTheme.palette.positive
@@ -145,21 +147,25 @@ private fun GlassDockCapsule(label: String, count: Int, tone: AssistantTrayTone,
     description: String, onClick: () -> Unit, modifier: Modifier, enabled: Boolean) {
     val palette = PersonaTheme.palette
     val waiting = tone == AssistantTrayTone.Pending && count > 0
+    val verifying = tone == AssistantTrayTone.Verify && count > 0
     val quietEmpty = count == 0 && !expanded
     val baseChipFill = if (palette.dark) Tokens.Common.Dark.Fill.chip else Tokens.Common.Light.Fill.chip
+    val verifyTint = palette.cautionRole?.tint ?: palette.caution.copy(alpha = if (palette.dark) 0.14f else 0.10f)
     val fill = when {
         expanded -> palette.accent
         waiting -> palette.needsYou.tint
+        verifying -> verifyTint
         quietEmpty -> baseChipFill.copy(alpha = baseChipFill.alpha * 0.55f)
         else -> baseChipFill
     }
     val words = when {
         expanded -> palette.onAccent
         waiting -> palette.needsYou.text
+        verifying -> palette.cautionText
         quietEmpty -> palette.ink3
         else -> palette.ink2
     }
-    val type = PersonaTheme.type.caption.copy(fontWeight = if (expanded || waiting) FontWeight.SemiBold else FontWeight.Medium)
+    val type = PersonaTheme.type.caption.copy(fontWeight = if (expanded || waiting || verifying) FontWeight.SemiBold else FontWeight.Medium)
     val countText = count.takeIf { it > 0 }?.let(::countBadgeText)
     Row(
         modifier
@@ -174,6 +180,9 @@ private fun GlassDockCapsule(label: String, count: Int, tone: AssistantTrayTone,
         horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (verifying && !expanded) {
+            Box(Modifier.size(Tokens.Size.dotS).clip(CircleShape).background(palette.caution))
+        }
         Text(label, style = type, color = words, maxLines = 1, softWrap = false)
         countText?.let {
             Text(it, style = type.copy(fontFeatureSettings = TabularFigures), color = words, maxLines = 1, softWrap = false)
@@ -186,6 +195,7 @@ private fun BriefTrayEntry(label: String, count: Int, tone: AssistantTrayTone, e
     description: String, onClick: () -> Unit, modifier: Modifier, enabled: Boolean) {
     val palette = PersonaTheme.palette
     val waiting = tone == AssistantTrayTone.Pending && count > 0
+    val verifying = tone == AssistantTrayTone.Verify && count > 0
     val quietEmpty = count == 0 && !expanded
     val fill = when {
         expanded -> palette.action
@@ -195,6 +205,7 @@ private fun BriefTrayEntry(label: String, count: Int, tone: AssistantTrayTone, e
     val ink = when {
         expanded -> palette.onAction
         waiting -> palette.needsYou.text
+        verifying -> palette.cautionText
         quietEmpty -> palette.ink3
         else -> palette.ink2
     }
@@ -205,9 +216,9 @@ private fun BriefTrayEntry(label: String, count: Int, tone: AssistantTrayTone, e
         else -> assistantTrayColor(tone)
     }
     val caretTint = if (expanded) palette.onAction else ink.copy(alpha = 0.72f)
-    val labelStyle = PersonaTheme.type.caption.copy(fontWeight = if (expanded || waiting) FontWeight.SemiBold else FontWeight.Medium)
+    val labelStyle = PersonaTheme.type.caption.copy(fontWeight = if (expanded || waiting || verifying) FontWeight.SemiBold else FontWeight.Medium)
     val countStyle = PersonaTheme.type.caption.copy(
-        fontWeight = if (expanded || waiting) FontWeight.SemiBold else FontWeight.Normal,
+        fontWeight = if (expanded || waiting || verifying) FontWeight.SemiBold else FontWeight.Normal,
         fontFeatureSettings = TabularFigures,
     )
     val countText = count.takeIf { it > 0 }?.let(::countBadgeText)
@@ -240,34 +251,40 @@ private fun BoardTrayEntry(label: String, count: Int, tone: AssistantTrayTone, e
     val palette = PersonaTheme.palette
     val shape = RoundedCornerShape(PersonaTheme.shapes.chip)
     val waiting = tone == AssistantTrayTone.Pending && count > 0
+    val verifying = tone == AssistantTrayTone.Verify && count > 0
     val quietEmpty = count == 0 && !expanded
+    val verifyTint = palette.cautionRole?.tint ?: palette.caution.copy(alpha = if (palette.dark) 0.14f else 0.10f)
     val fill = when {
         expanded -> palette.accentSoft
         waiting -> palette.needsYou.tint
+        verifying -> verifyTint
         quietEmpty -> palette.sunken.copy(alpha = palette.sunken.alpha * 0.6f)
         else -> palette.sunken
     }
     val borderSpec = when {
         expanded -> Tokens.Size.line to palette.accent
         waiting -> Tokens.Size.hairline to palette.needsYou.dot.copy(alpha = 0.45f)
+        verifying -> Tokens.Size.hairline to palette.caution.copy(alpha = 0.45f)
         else -> null
     }
     val ink = when {
         expanded -> palette.ink
         waiting -> palette.needsYou.text
+        verifying -> palette.cautionText
         quietEmpty -> palette.ink3
         else -> palette.ink2
     }
     val countInk = when {
         expanded -> palette.accent
         waiting -> palette.needsYou.text
+        verifying -> palette.cautionText
         else -> palette.ink3
     }
     val dotColor = if (quietEmpty) palette.idle.dot else assistantTrayColor(tone)
     val caretTint = if (expanded) palette.accent else ink.copy(alpha = 0.72f)
-    val labelStyle = PersonaTheme.type.caption.copy(fontWeight = if (expanded || waiting) FontWeight.SemiBold else FontWeight.Medium)
+    val labelStyle = PersonaTheme.type.caption.copy(fontWeight = if (expanded || waiting || verifying) FontWeight.SemiBold else FontWeight.Medium)
     val countStyle = PersonaTheme.type.caption.copy(
-        fontWeight = if (expanded || waiting) FontWeight.SemiBold else FontWeight.Normal,
+        fontWeight = if (expanded || waiting || verifying) FontWeight.SemiBold else FontWeight.Normal,
         fontFeatureSettings = TabularFigures,
     )
     val countText = count.takeIf { it > 0 }?.let(::countBadgeText)

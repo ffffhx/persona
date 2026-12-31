@@ -2,6 +2,8 @@ package persona.feature.chat
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -46,6 +48,7 @@ internal fun Todo.hasOwnerPrimaryAction(): Boolean {
 internal fun shouldShowTaskReceiptInDetail(todo: Todo): Boolean = todo.ask == null && !todo.isBlockedDecision
 
 /** Acceptance carries the exact round the user read, independently of any later task refresh. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TaskOwnerDecision(
     todo: Todo,
@@ -53,6 +56,7 @@ internal fun TaskOwnerDecision(
     prUrl: String? = null,
     enabled: Boolean = true,
     onOpen: (() -> Unit)? = null,
+    onRequestReturn: ((Todo) -> Unit)? = null,
 ) {
     if (todo.isBlockedDecision) {
         TaskDecisionCard(todo, host, enabled, onOpen)
@@ -141,26 +145,41 @@ internal fun TaskOwnerDecision(
                         enabled = enabled && !recheckWaiting,
                         loading = "accept:${todo.id}" in busy,
                     )
-                    if (onOpen != null) {
-                        JButton(
-                            stringResource(R.string.chat_link_open),
-                            onOpen,
-                            Modifier.testTag("assistant-open-${todo.id}"),
-                            kind = JButtonKind.Secondary,
-                            size = JButtonSize.Small,
-                            enabled = enabled,
-                        )
-                    }
-                    if (pr != null) {
-                        val uri = LocalUriHandler.current
-                        JButton(
-                            stringResource(R.string.chat_tray_pr_number, pr.second),
-                            { uri.openUri(pr.first) },
-                            Modifier.testTag("receipt-pr"),
-                            kind = JButtonKind.Secondary,
-                            size = JButtonSize.Small,
-                            icon = PersonaIcons.pullRequest,
-                        )
+                    if (onOpen != null || userCheck || pr != null) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+                            verticalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+                        ) {
+                            if (userCheck) {
+                                VerifyReturnButton(
+                                    todo = todo,
+                                    host = host,
+                                    enabled = enabled && !recheckWaiting,
+                                    onRequestReturn = onRequestReturn,
+                                )
+                            }
+                            if (onOpen != null) {
+                                JButton(
+                                    stringResource(R.string.chat_link_open),
+                                    onOpen,
+                                    Modifier.testTag("assistant-open-${todo.id}"),
+                                    kind = JButtonKind.Secondary,
+                                    size = JButtonSize.Small,
+                                    enabled = enabled,
+                                )
+                            }
+                            if (pr != null) {
+                                val uri = LocalUriHandler.current
+                                JButton(
+                                    stringResource(R.string.chat_tray_pr_number, pr.second),
+                                    { uri.openUri(pr.first) },
+                                    Modifier.testTag("receipt-pr"),
+                                    kind = JButtonKind.Secondary,
+                                    size = JButtonSize.Small,
+                                    icon = PersonaIcons.pullRequest,
+                                )
+                            }
+                        }
                     }
                 }
             } else if (pr != null) {

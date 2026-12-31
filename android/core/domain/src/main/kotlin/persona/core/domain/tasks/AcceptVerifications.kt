@@ -119,6 +119,23 @@ fun acceptAllVerificationsBatch(
     return AcceptVerificationsBatch(conversation = cleanConversation, items = out)
 }
 
+/**
+ * Builds the batch verification request from the displayed [AssistantEntries.verify] entries in tray order.
+ * Returns `null` outside the main conversation or when fewer than [ACCEPT_ALL_VERIFICATIONS_MIN] plain verifications
+ * are eligible.
+ */
+fun acceptAllVerificationsBatchForVerify(
+    conversation: String,
+    main: String?,
+    entries: List<NeedsYouEntry.Task>,
+    awaitingRecheckIds: Set<String> = emptySet(),
+): AcceptVerificationsBatch? = acceptAllVerificationsBatch(
+    conversation = conversation,
+    main = main,
+    rows = entries.map { TrayNeedsYouRow.Task(it) },
+    awaitingRecheckIds = awaitingRecheckIds,
+)
+
 /** Summarizes a server response from `POST /api/v1/todos/accept-verifications` into user-facing feedback state. */
 fun summarizeAcceptVerifications(response: AcceptVerificationsResponse): AcceptVerificationsFeedback {
     val hasExplicitCounts = response.accepted > 0 || response.handled > 0 || response.skipped > 0 || response.failed > 0

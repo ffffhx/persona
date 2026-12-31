@@ -65,7 +65,7 @@ import persona.core.designsystem.icons.PhIcons
 import persona.core.domain.answer.*
 import persona.core.domain.tasks.BackgroundWork
 import persona.core.domain.tasks.AcceptVerificationsBatch
-import persona.core.domain.tasks.acceptAllVerificationsBatch
+import persona.core.domain.tasks.acceptAllVerificationsBatchForVerify
 import persona.core.domain.tasks.FinishedEntry
 import persona.core.domain.tasks.HoldUnblock
 import persona.core.domain.tasks.hold
@@ -101,11 +101,12 @@ import persona.core.domain.tasks.heldPushDestination
 import kotlinx.coroutines.delay
 import persona.core.domain.sort.canApprove
 
-/** The entries above the Assistant's composer (#3387): Needs you, everything waiting on the user, and In progress,
- *  everything running that does not; each thing in one of them only (`persona.core.domain.tasks.assistantEntries`).
+/** The entries above the Assistant's composer (#3387): Needs you, everything waiting on the user, In progress,
+ *  everything running that does not, and To verify, completed tasks accepted by their supervisor awaiting optional
+ *  owner verification (`user_check`); each thing is in one of them only (`persona.core.domain.tasks.assistantEntries`).
  *  Finished (#10922) lists what the conversation handed out that finished in the last 24 hours, seen or not, while it has
  *  rows or its tray is open; Held pushes is the main conversation's, with low-distraction mode on. */
-internal enum class AssistantTray { NeedsYou, Running, Parked, Finished, HeldPushes }
+internal enum class AssistantTray { NeedsYou, Running, Verify, Parked, Finished, HeldPushes }
 
 @Stable
 internal class AssistantTrayState {
@@ -538,9 +539,11 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
         shownRequests.mapNotNull { r -> trayApproval(r, bySession[GroupKeys.rawKey(r.sessionKey)])?.let { r to it } }
     }
     val acceptVerificationsUi = remember(host.conversation) { AcceptVerificationsUiState() }
+    val verifyReturnState = remember(host.conversation) { VerifyReturnDialogState() }
     val acceptingVerifications = TasksStore.acceptVerificationsKey(host.conversation) in taskBusy
-    val verificationBatch = remember(host.conversation, main, needs.rows, awaitingRecheck) {
-        acceptAllVerificationsBatch(host.conversation, main, needs.rows, awaitingRecheck.keys)
+    val verifyCount = entries.verify.size
+    val verificationBatch = remember(host.conversation, main, entries.verify, awaitingRecheck) {
+        acceptAllVerificationsBatchForVerify(host.conversation, main, entries.verify, awaitingRecheck.keys)
     }
     val displayAcceptBatch = acceptVerificationsUi.activeBatch?.takeIf { acceptingVerifications } ?: verificationBatch
     val standalone = remember(host.conversation, main, host.sessions, todos, hierarchy) {
@@ -602,6 +605,7 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
                         val count = when (tray) {
                             AssistantTray.NeedsYou -> needsCount
                             AssistantTray.Running -> runningProjection.count
+                            AssistantTray.Verify -> verifyCount
                             AssistantTray.Parked -> entries.parkedCount
                             AssistantTray.Finished -> entries.finished.size
                             AssistantTray.HeldPushes -> heldGroups.total
@@ -639,11 +643,6 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
                     }
                     when (tray) {
                         AssistantTray.NeedsYou -> {
-                            acceptVerificationsUi.feedback?.let { banner ->
-                                item(key = "needs:accept-all-feedback") {
-                                    AcceptVerificationsFeedbackStrip(banner, onDismiss = acceptVerificationsUi::clearFeedback)
-                                }
-                            }
                             if (needsCount == 0) item { JEmptyState(stringResource(R.string.chat_tray_caught_up), "", icon = PhIcons.CheckCircle) }
                             // #4314: one group, as before; with several supervising conversations, each under its title,
                             // this conversation's first (its own cards, plans and drafts are in it), the rows unchanged.
@@ -741,6 +740,18 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
                                 }
                             }
                         }
+                        AssistantTray.Verify -> {
+                            verifyTrayItems(
+                                verifyEntries = entries.verify,
+                                progressByTodo = progressByTodo,
+                                acceptVerificationsUi = acceptVerificationsUi,
+                                host = host,
+                                enabled = enabled,
+                                taskBusy = taskBusy,
+                                awaitingRecheck = awaitingRecheck,
+                                onRequestReturn = { verifyReturnState.target = it },
+                            )
+                        }
                         // How a task ended, instead of a card in the chat (#8237): what finished in the last 24 hours,
                         // newest first, seen or not; one nobody opened yet is new (#10922). The board lists the older ones.
                         AssistantTray.Parked -> {
@@ -812,7 +823,7 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
                 }
             }
         }
-        if (state.expanded != AssistantTray.NeedsYou && !acceptVerificationsUi.shownExternally) {
+        if (state.expanded != AssistantTray.Verify && !acceptVerificationsUi.shownExternally) {
             acceptVerificationsUi.feedback?.let { banner ->
                 AcceptVerificationsFeedbackStrip(banner, onDismiss = acceptVerificationsUi::clearFeedback)
             }
@@ -863,6 +874,7 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
             showHeldEntry = showHeldEntry,
             needsCount = needsCount,
             runningCount = runningProjection.count,
+            verifyCount = verifyCount,
             parkedCount = entries.parkedCount,
             finishedCount = entries.finished.size,
             heldCount = heldGroups.total,
@@ -893,6 +905,10 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
         host = host,
         busy = acceptingVerifications,
         scope = scope,
+    )
+    VerifyReturnDialogHost(
+        state = verifyReturnState,
+        host = host,
     )
 }
 
@@ -1049,17 +1065,17 @@ private fun trayPanelAction(
     heldLoading: Boolean,
     onDismissSeen: (() -> Unit)?,
 ): (@Composable RowScope.() -> Unit)? = when {
-    tray == AssistantTray.NeedsYou && (acceptBatch != null || approvals.isNotEmpty()) -> ({
-        if (approvals.isNotEmpty()) {
-            JButton(
-                stringResource(R.string.chat_tray_approve_all),
-                { onApprove(approvals) },
-                modifier = Modifier.testTag("assistant-approve-all"),
-                kind = JButtonKind.Quiet,
-                size = JButtonSize.Small,
-                enabled = enabled && !busy,
-            )
-        }
+    tray == AssistantTray.NeedsYou && approvals.isNotEmpty() -> ({
+        JButton(
+            stringResource(R.string.chat_tray_approve_all),
+            { onApprove(approvals) },
+            modifier = Modifier.testTag("assistant-approve-all"),
+            kind = JButtonKind.Quiet,
+            size = JButtonSize.Small,
+            enabled = enabled && !busy,
+        )
+    })
+    tray == AssistantTray.Verify -> ({
         if (acceptBatch != null) {
             AcceptAllVerificationsButton(
                 count = acceptBatch.count,
@@ -1067,14 +1083,14 @@ private fun trayPanelAction(
                 loading = acceptingVerifications,
                 onClick = { onAcceptAll(acceptBatch) },
             )
-            JButton(
-                stringResource(R.string.chat_tasks_dock_all, dockCount),
-                { host.sheet.value = TaskSheet.Board },
-                modifier = Modifier.testTag("assistant-task-board"),
-                kind = JButtonKind.Quiet,
-                size = JButtonSize.Small,
-            )
         }
+        JButton(
+            stringResource(R.string.chat_tasks_dock_all, dockCount),
+            { host.sheet.value = TaskSheet.Board },
+            modifier = Modifier.testTag("assistant-task-board"),
+            kind = JButtonKind.Quiet,
+            size = JButtonSize.Small,
+        )
     })
     tray == AssistantTray.Running || tray == AssistantTray.Parked || tray == AssistantTray.Finished -> ({
         if (tray == AssistantTray.Finished) onDismissSeen?.let { onDismiss ->
@@ -1112,6 +1128,7 @@ private fun AssistantTrayEntries(
     showHeldEntry: Boolean,
     needsCount: Int,
     runningCount: Int,
+    verifyCount: Int,
     parkedCount: Int,
     finishedCount: Int,
     heldCount: Int,
@@ -1120,9 +1137,10 @@ private fun AssistantTrayEntries(
     // Content-width entries at the leading edge; overflowing trays or large fonts scroll with soft edge fades.
     AssistantTrayBar(Modifier.testTag("assistant-tray-bar")) {
         leading?.invoke()
-        // Parked and Finished are there while they have rows or their tray is open (an emptied tray stays reachable till it closes)
+        // Verify, Parked, and Finished are there while they have rows or their tray is open (an emptied tray stays reachable till it closes)
         for (tray in AssistantTray.entries.filter {
             (it != AssistantTray.HeldPushes || showHeldEntry) &&
+                (it != AssistantTray.Verify || verifyCount > 0 || state.expanded == AssistantTray.Verify) &&
                 (it != AssistantTray.Parked || parkedCount > 0 || state.expanded == AssistantTray.Parked) &&
                 (it != AssistantTray.Finished || finishedCount > 0 || state.expanded == AssistantTray.Finished)
         }) key(tray) {
@@ -1134,6 +1152,7 @@ private fun AssistantTrayEntries(
             val count = when (tray) {
                 AssistantTray.NeedsYou -> needsCount
                 AssistantTray.Running -> runningCount
+                AssistantTray.Verify -> verifyCount
                 AssistantTray.Parked -> parkedCount
                 AssistantTray.Finished -> finishedCount
                 AssistantTray.HeldPushes -> heldCount
@@ -1141,6 +1160,7 @@ private fun AssistantTrayEntries(
             val hint = stringResource(when (tray) {
                 AssistantTray.NeedsYou -> if (count > 0) R.string.chat_tray_hint_needs else R.string.chat_tray_hint_needs_empty
                 AssistantTray.Running -> if (count > 0) R.string.chat_tray_hint_running else R.string.chat_tray_hint_running_empty
+                AssistantTray.Verify -> R.string.chat_tray_hint_verify
                 AssistantTray.Parked -> R.string.chat_tray_hint_parked
                 AssistantTray.Finished -> R.string.chat_tray_hint_finished
                 AssistantTray.HeldPushes -> R.string.chat_tray_hint_held
@@ -1148,6 +1168,7 @@ private fun AssistantTrayEntries(
             AssistantTrayEntry(stringResource(tray.label), count, when (tray) {
                 AssistantTray.NeedsYou -> AssistantTrayTone.Pending
                 AssistantTray.Running -> AssistantTrayTone.Progress
+                AssistantTray.Verify -> AssistantTrayTone.Verify
                 AssistantTray.Parked -> AssistantTrayTone.Parked
                 AssistantTray.Finished -> AssistantTrayTone.Finished
                 AssistantTray.HeldPushes -> AssistantTrayTone.Pending
@@ -1301,15 +1322,17 @@ internal fun TaskRouteChip(host: AssistantTaskHost, modifier: Modifier = Modifie
 private val AssistantTray.label get() = when (this) {
     AssistantTray.NeedsYou -> R.string.chat_tray_entry_needs_you
     AssistantTray.Running -> R.string.chat_tray_entry_running
+    AssistantTray.Verify -> R.string.chat_tray_entry_verify
     AssistantTray.Parked -> R.string.chat_tray_entry_parked
     AssistantTray.Finished -> R.string.chat_tray_entry_finished
     AssistantTray.HeldPushes -> R.string.chat_tray_held_entry
 }
 
-/** The test tag part: `assistant-entry-needs` / `assistant-tray-running` / `assistant-tray-parked` / `assistant-tray-finished`. */
+/** The test tag part: `assistant-entry-needs` / `assistant-tray-running` / `assistant-tray-verify` / `assistant-tray-parked` / `assistant-tray-finished`. */
 internal val AssistantTray.tag get() = when (this) {
     AssistantTray.NeedsYou -> "needs"
     AssistantTray.Running -> "running"
+    AssistantTray.Verify -> "verify"
     AssistantTray.Parked -> "parked"
     AssistantTray.Finished -> "finished"
     AssistantTray.HeldPushes -> "held-pushes"
