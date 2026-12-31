@@ -21,14 +21,14 @@ const inboxListMemoOn = true
 var inboxMemoVerify bool
 
 // leanListed is a listed copy as a list asked with chain=last lists it (#4742): a done item keeps its newest chain
-// entry and says how many it has. nil when the copy is listed the same either way.
+// entry (an alert decision is not one: ChainTail) and says how many it has. nil when the copy is listed the same either way.
 func leanListed(c *InboxItem) *InboxItem {
-	chain, count, ok := inboxview.LeanChain(c.DoneAt != nil, c.Chain)
+	_, count, ok := inboxview.LeanChain(c.DoneAt != nil, c.Chain)
 	if !ok {
 		return nil
 	}
-	l := *c
-	l.Chain, l.ChainCount = chain, count
+	l, i := *c, record.ChainTail(c.Chain)
+	l.Chain, l.ChainCount = c.Chain[i:i+1], count
 	return &l
 }
 

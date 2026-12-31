@@ -89,6 +89,7 @@ type inboxBook struct {
 	// translation is the translation component (internal/assistant/inboxtranslate), with the translations made and the
 	// replies being translated: inboxtranslate() reads it and makes it at its first use (inbox_hub.go).
 	translation atomic.Pointer[inboxtranslate.Component]
+	alertPeriod inboxcontext.NeedsYouAlertPeriod // the needs-you alert's period, as the store keeps it (alertInboxNeedsYou)
 
 	// What the rounds and the hub's settings said of the sources (under srcMu, which is taken after mu when both
 	// are): the plugins' connectors (their new items are triaged before they enter; InboxConfig.Extensions names them

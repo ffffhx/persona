@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -386,6 +387,7 @@ func (b *Book) write(ctx context.Context, changed []*record.InboxItem, how saveO
 			}, b.core.Logf)
 		} else {
 			failed = inboxreconcile.PutRows(ctx, st, reservations.Writer(routing), how.from, how.post, b.core.Logf, rollback, rows, events, now)
+			inboxcontext.NeedsYouAnswersWrote(ctx, failed, len(rows), func(i int) string { return rows[i].ID }) // what a save of queued alerts' answers stored
 		}
 		how.receipt.Confirm(failed[rows[0].ID])
 	}

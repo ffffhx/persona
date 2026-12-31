@@ -3874,6 +3874,9 @@ class Connector:
             "at": rfc3339(last["at"]), "last": last_id,
             "can_reply": True, "reply_to": reply_to,
             "tags": [{"key": "chat", "value": chat["id"], "name": title}],
+            # One entry per unanswered incoming message, oldest first: the hub's needs-you alert reads who wrote each
+            # (InboxThing.messages). Only what the store already holds goes out; see _thing_message.
+            "messages": [_thing_message(m) for m in reversed(unanswered)],
         }
         # last_text holds only the newest message: matching watch keywords against context (the last few messages)
         # would make a keyword posted once match every later reply. It is left out when that message has no text.
@@ -5079,6 +5082,25 @@ def _thread_media(msg_id, media):
         out["ref"] = media_ref(msg_id, media["key"])
     if media.get("name"):
         out["name"] = media["name"]
+    return out
+
+
+def _thing_message(m):
+    """One unanswered incoming message as the hub's needs-you alert reads it (InboxThing.messages).
+
+    Only what the local store already holds is reported, and nothing is looked up for it: the message's id, whether
+    it mentions the user by name (an at-all alone does not, and a recalled message mentions nobody), and its sender's
+    id. The sender's kind is "bot" for an application's message, which the message itself says. It is left out for
+    everyone else: nothing here confirms that a person is a colleague or an outside contact, and the hub takes a
+    sender without a kind for neither.
+    """
+    out = {"id": str(m["id"])}
+    if m.get("at_me") and not m.get("recalled"):
+        out["mentioned"] = True
+    if m.get("sender"):
+        out["sender_id"] = m["sender"]
+    if m.get("sender_type") in ("bot", "agent"):
+        out["sender_kind"] = "bot"
     return out
 
 

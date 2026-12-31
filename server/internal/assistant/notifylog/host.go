@@ -55,11 +55,18 @@ type Component struct {
 	publishedBackgroundSeen assistantwire.BackgroundSeen
 	// claims are deterministic side-effect receipt IDs already attempted in this process; durable records cover restarts.
 	claims map[string]bool
+	// unsaved are the ids of records held here that no store is known to have taken: one added by a write that failed,
+	// or in a log with no store, stays in memory, and a later write that a store takes saves it with the rest. It holds
+	// no id whose record left the book (forgetUnsavedLocked).
+	unsaved map[string]bool
 	// pendingFailures are push.delivery_failed events that came before their record (pendingDeliveryFailureMaxAge).
 	pendingFailures map[string]pendingDeliveryFailure
 	// pendingOutbox holds final replay outcomes that arrived before their notification record.
 	pendingOutbox map[string]pendingOutboxResult
-	outboxDirty   bool // an updated receipt still needs a successful ledger write
+	// inboxReplays are final replay outcomes of records that name an inbox item, kept until the inbox takes them
+	// (inbox_replays.go).
+	inboxReplays []inboxReplay
+	outboxDirty  bool // an updated receipt still needs a successful ledger write
 	// view is the log as of its last change, for readers that must not wait on mu while a Postgres write holds it
 	// (View). nil until the log has been read once.
 	view atomic.Pointer[notificationView]

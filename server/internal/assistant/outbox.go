@@ -348,6 +348,7 @@ func (b *BusHub) handOver(ctx context.Context) error {
 			if err := s.settleCardOutbox(ctx, results, cards); err != nil {
 				return err
 			}
+			s.alertInboxNeedsYou(ctx, true) // only writes a queued needs-you alert's answer into its item's entries: no item is decided
 		}
 		if err := o.store.OutboxDone(ctx, append(append(stale, res.Done...), localDone...)); err != nil {
 			return err

@@ -325,6 +325,7 @@ func fillMigrated(it *InboxItem, t connector.InboxThing) {
 	it.Kind, it.Title, it.Sender, it.Preview, it.Context = t.Kind, t.Title, t.Sender, t.Preview, t.Context
 	it.UpdatedAt, it.Last, it.LastAlias, it.Rules = t.At, t.Last, "", t.Rules
 	it.KeepNewestText(cleanExternalText(t.LastText, inboxLastTextMax), t.Mentioned)
+	it.SenderExternal, it.AlertMessages = it.AlertMessages.With(t.SenderExternal, t.Messages)
 	it.Avatar, it.Count = t.Extra.Avatar, max(t.Extra.Count, 1)
 	setBlocks(it, t.Extra)
 	if where := whereOf(t.Tags); where != "" {

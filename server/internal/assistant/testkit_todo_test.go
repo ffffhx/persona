@@ -26,6 +26,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
@@ -885,65 +886,14 @@ func (m *orchPolicyMemStore) Feed(context.Context, string, time.Time, int) ([]db
 	return nil, nil
 }
 
-// memOutbox is OutboxStore in memory.
-type memOutbox struct {
-	mu    sync.Mutex
-	seq   int64
-	items []db.OutboxItem
-}
+// memOutbox is OutboxStore in memory: platformtest's Outbox, with the outbox's broadcasts as the kind that goes stale.
+type memOutbox struct{ platformtest.Outbox }
 
 func (m *memOutbox) OutboxAdd(_ context.Context, it db.OutboxItem, keep int, staleBefore time.Time) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if slices.ContainsFunc(m.items, func(x db.OutboxItem) bool { return x.ID == it.ID }) {
-		return nil
-	}
-	m.seq++
-	it.Seq = m.seq
-	if it.CreatedAt.IsZero() {
-		it.CreatedAt = time.Now()
-	}
-	m.items = append(m.items, it)
-	m.items = slices.DeleteFunc(m.items, func(x db.OutboxItem) bool { return x.Kind == outboxBroadcast && x.CreatedAt.Before(staleBefore) })
-	n := 0
-	for i := len(m.items) - 1; i >= 0; i-- {
-		if m.items[i].Kind == it.Kind {
-			if n++; n > keep {
-				m.items = slices.Delete(m.items, i, i+1)
-			}
-		}
-	}
-	return nil
+	return m.Add(it, outboxBroadcast, keep, staleBefore)
 }
 
-func (m *memOutbox) OutboxCount(context.Context) (int, error) { return m.len(), nil }
-
-func (m *memOutbox) OutboxItems(ctx context.Context, limit int) ([]db.OutboxItem, error) {
-	return m.OutboxItemsAfter(ctx, 0, limit)
-}
-
-func (m *memOutbox) OutboxItemsAfter(_ context.Context, after int64, limit int) ([]db.OutboxItem, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	start := 0
-	for start < len(m.items) && m.items[start].Seq <= after {
-		start++
-	}
-	return slices.Clone(m.items[start:min(start+limit, len(m.items))]), nil
-}
-
-func (m *memOutbox) OutboxDone(_ context.Context, ids []string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.items = slices.DeleteFunc(m.items, func(x db.OutboxItem) bool { return slices.Contains(ids, x.ID) })
-	return nil
-}
-
-func (m *memOutbox) len() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return len(m.items)
-}
+func (m *memOutbox) len() int { return m.Len() }
 
 // outboxHub is a hub on the bus that can be away (dials refused), and records what reaches it, in order.
 type outboxHub struct {

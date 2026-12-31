@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"context"
+	"os"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/healthtell"
@@ -32,6 +33,7 @@ func (s *Service) Run(ctx context.Context) {
 	if p := s.backgroundComponents.memoryProvenance; p != nil {
 		go p.RunPurges(ctx)
 	}
+	s.inbox.alertPeriod.Settle(ctx, s.store(), os.Getenv, s.born, time.Now(), s.logf) // before anything is decided: with the alert off, the period kept ends here
 	migration, cancelMigration := context.WithTimeout(ctx, 30*time.Second)
 	s.migrateSupervisors(migration)
 	s.MigrateRoutineRelayPushQuiet(migration)
@@ -106,6 +108,7 @@ func (s *Service) Run(ctx context.Context) {
 	go inboxrun.NewRunner(inboxRunHost{s}).LoopWithStore(ctx, s.Store()) // opt-in command sources + run-script rules (#32702, off until configured)
 	s.kernel.StartLoops(ctx)                                             // the loops the modules registered through the kernel (kernel/seam: knowledge, capture sort, rulebook views)
 	s.schedule().ScheduleLoop(ctx)
+	s.inbox.alertPeriod.Stops(ctx, s.store(), time.Now(), s.logf) // the next process reads it to go on with the needs-you alert's period
 	shutdown(s, s.shutdownDrainBudget())
 }
 

@@ -7508,12 +7508,22 @@ type ConnectorInboxThing struct {
 	// The connector's stable key of the thread.
 	Thread string `json:"thread"`
 	// One of the manifest's kinds.
-	Kind         string                 `json:"kind"`
-	Label        string                 `json:"label,omitempty"`
-	Title        string                 `json:"title,omitempty"`
-	Sender       string                 `json:"sender,omitempty"`
-	PreviewMedia []ConnectorThreadMedia `json:"preview_media,omitempty"`
-	Preview      string                 `json:"preview,omitempty"`
+	Kind   string `json:"kind"`
+	Label  string `json:"label,omitempty"`
+	Title  string `json:"title,omitempty"`
+	Sender string `json:"sender,omitempty"`
+	// Whether whoever made the newest move is outside the owner's organization: true an outside contact, false not
+	// outside it, which confirms nobody as a colleague. Left out when the connector cannot tell: the hub then treats the
+	// sender as it did before the field. The needs-you alert stays quiet for an outside sender. Optional: an older hub
+	// ignores it.
+	SenderExternal *bool `json:"sender_external,omitempty"`
+	// The thread's incoming messages the user has not answered yet, oldest first. The needs-you alert decides a group
+	// mention by the message that mentions the user and by who wrote it, and a Feishu direct chat by who wrote its
+	// newest message. Optional: without them, or without a sender's kind, the alert takes nobody for a colleague and
+	// stays quiet, and an older hub ignores them.
+	Messages     []ConnectorThingMessage `json:"messages,omitempty"`
+	PreviewMedia []ConnectorThreadMedia  `json:"preview_media,omitempty"`
+	Preview      string                  `json:"preview,omitempty"`
 	// The newest message's full text, at most 4000 characters, for matching watch-rule keywords; preview stays the short
 	// display line. Without it the hub matches against preview.
 	LastText string `json:"last_text,omitempty"`
@@ -7788,6 +7798,19 @@ type ConnectorTag struct {
 	Key   string `json:"key"`
 	Value string `json:"value"`
 	Name  string `json:"name,omitempty"`
+}
+
+// ConnectorThingMessage: one incoming message of an InboxThing that the user has not answered.
+type ConnectorThingMessage struct {
+	// The source's id of the message: the same for as long as the message exists.
+	ID string `json:"id"`
+	// The message @-mentions the user by name. A message that only mentions everyone does not.
+	Mentioned bool `json:"mentioned,omitempty"`
+	// The source's id of whoever wrote the message.
+	SenderID string `json:"sender_id,omitempty"`
+	// What the connector confirmed of the sender: colleague (a person of the owner's organization), external (a person
+	// outside it) or bot (an application). Left out when it confirmed nothing: the hub never takes that for a colleague.
+	SenderKind string `json:"sender_kind,omitempty"`
 }
 
 // ConnectorThingExtra: fields beyond the generic thing: rule_tier for a fallback connector; the rest only for a
@@ -17648,6 +17671,7 @@ var newDef = map[string]func() any{
 	"ConnectorOncallSignal":               func() any { return new(ConnectorOncallSignal) },
 	"ConnectorOncallSourceCandidate":      func() any { return new(ConnectorOncallSourceCandidate) },
 	"ConnectorTag":                        func() any { return new(ConnectorTag) },
+	"ConnectorThingMessage":               func() any { return new(ConnectorThingMessage) },
 	"ConnectorThingExtra":                 func() any { return new(ConnectorThingExtra) },
 	"ConnectorThingGroup":                 func() any { return new(ConnectorThingGroup) },
 	"ConnectorReleaseEntity":              func() any { return new(ConnectorReleaseEntity) },

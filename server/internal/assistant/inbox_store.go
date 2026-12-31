@@ -3,9 +3,13 @@ package assistant
 import (
 	"context"
 	"net/http"
+	"os"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/ledger"
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
+	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -79,6 +83,39 @@ func (s *Service) inboxChanged(ctx context.Context, items []assistantwire.InboxC
 	}
 	s.hub.InboxChanged(ctx, assistantwire.InboxChanged{Items: items})
 	s.tellInboxNeedsYou()
+	s.alertInboxNeedsYou(ctx, inboxcontext.NeedsYouAnswersOnly(ctx)) // a save of queued alerts' answers is no occasion to decide the inbox again
+}
+
+// alertInboxNeedsYou starts a needs-you alert pass after an inbox change (inboxcontext.StartNeedsYouAlerts: off unless
+// the environment names a mode, and never holding its caller up). The items and their lock are the ledger's
+// (NeedsYouAlertHost); the period, the saves and the push are handed to it here. answersOnly is for the outbox, whose
+// batches are no inbox change: that pass decides no item and only writes down queued alerts' answers.
+func (s *Service) alertInboxNeedsYou(ctx context.Context, answersOnly bool) {
+	b, ctx := &s.inbox, context.WithoutCancel(ctx)
+	since := func(mode string) time.Time {
+		return b.alertPeriod.Since(ctx, s.store(), mode, s.born, time.Now(), s.logf)
+	}
+	inboxcontext.StartNeedsYouAlerts(os.Getenv, answersOnly, b.Loaded(), since, func() inboxcontext.NeedsYouAlertHost[*InboxItem] {
+		own := func(it *InboxItem, owner string) bool { return isSelfAuthoredInboxItem(it, owner, nil) }
+		return b.NeedsYouAlertHost(own).
+			Outside(func() string { return s.hello(ctx).Owner }, func(items []*InboxItem) { s.saveInbox(ctx, items) }).
+			Replays(ctx, s.notifyLog().InboxReplays, pushgrade.Missed, s.saveInbox). // a queued alert's later answer joins its item's entries
+			Hub(s.hub != nil, func(id string) (_, _ bool, _ error) { return s.notifyLog().ClaimOnceWhy(ctx, id) },
+				func(id string, n Notification) (_, _, _ string, _ bool) { return pushInboxNeedsYouAlert(ctx, s, id, n) })
+	})
+}
+
+// pushInboxNeedsYouAlert asks the hub for an alert's push through the one entry every push of the assistant's takes
+// (pushResult) and writes it to the notifications log with what is known of where it went (NeedsYouAlertPushed). It
+// names P0 outside the owner's quiet hours and no level inside them (why: inboxcontext/needs_you_alert_pass.go). The
+// record carries the item's id; saved says a store took it, and only then does the item's chain entry carry its id.
+func pushInboxNeedsYouAlert(ctx context.Context, s *Service, itemID string, n Notification) (outcome, hubSaid, delivery string, saved bool) {
+	if _, quiet := autopullInQuietHours(s.settings(ctx), time.Now()); !quiet {
+		n.Level = assistantwire.LevelP0
+	}
+	res, err := s.pushResult(withCard(ctx, cardInboxNeedsYou), n) // the card ledger counts it as an alert the owner subscribed to
+	outcome, hubSaid, delivery, rec := inboxcontext.NeedsYouAlertPushed(n, itemID, cardInboxNeedsYou, err, answered(err), res, pushgrade.Missed(res))
+	return outcome, hubSaid, delivery, s.notifyLog().RecordSaved(ctx, rec, false)
 }
 
 // tellInboxNeedsYou tells the hub how many open items are in "Needs you" (EventInboxNeedsYou), for the roster's

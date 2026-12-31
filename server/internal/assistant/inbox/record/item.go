@@ -212,6 +212,15 @@ type InboxItem struct {
 	// a clipped body from formatted headers for the reply policy. Persisted; the list leaves it out, and the item's
 	// own page carries what ShownMailBodyTruncated makes of it, beside the context it describes.
 	MailBodyTruncated *bool `json:"mail_body_truncated,omitempty"`
+	// NeedsYouAlert is the alert decision made when the item entered "Needs you" with the messages it names, and the
+	// decisions made for the item before it (inboxcontext.RunNeedsYouAlerts). Persisted, never listed: the listed
+	// chain shows the decisions among its entries (inboxcontext.NeedsYouAlertShown); the stored chain holds none.
+	NeedsYouAlert *inboxcontext.NeedsYouAlertMark `json:"needs_you_alert,omitempty"`
+	// SenderExternal and AlertMessages are the item's own copy of what its connector said of its senders with the
+	// newest move: the word on the newest one, and the unanswered messages (inboxcontext.NeedsYouAlertSenders, which
+	// says what each means). The needs-you alert reads them. Persisted, never listed.
+	SenderExternal *bool                               `json:"sender_external,omitempty"`
+	AlertMessages  *inboxcontext.NeedsYouAlertMessages `json:"alert_messages,omitempty"`
 }
 
 type InboxTaskEventMark struct {
@@ -312,6 +321,7 @@ func (it *InboxItem) Listed() InboxItem {
 	c.ExternalAsked, c.ExternalRouteOf, c.externalMoves, c.externalChecking = "", "", nil, false
 	c.ChainSeq, c.SuggestSeq = 0, 0
 	c.ReplyApproval, c.ReplyPolicy = nil, nil
+	c.NeedsYouAlert, c.SenderExternal, c.AlertMessages = nil, nil, nil
 	c.ReplyContentSources, c.ReplyContextTruncated, c.MailBodyTruncated = nil, false, nil
 	c.ReplyInstruction, c.RejectedReplyDraft, c.RejectedReplyDrafts, c.HandedDrafts, c.HandedCards = nil, "", nil, nil, nil
 	c.Status = it.Section()
@@ -322,7 +332,7 @@ func (it *InboxItem) Listed() InboxItem {
 		c.Done(*it.DoneAt, "source_replied")
 	}
 	c.PreMergeTitle, c.PreMergeTitleBy, c.MergeTitle = "", "", ""
-	c.Chain, c.Preview = ListedChain(it), it.SourcePreview()
+	c.Chain, c.Preview = inboxcontext.NeedsYouAlertShown(ListedChain(it), it.NeedsYouAlert, ChainStep, needsYouAlertEntry), it.SourcePreview()
 	c.Handoffs = inboxreconcile.ListedHandoffs(it.Handoffs)
 	if g := CurrentSuggestion(it); g != nil {
 		g := *g

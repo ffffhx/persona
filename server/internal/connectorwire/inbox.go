@@ -81,6 +81,26 @@ const (
 	DoneReplied = "replied" // the user answered (here or elsewhere)
 )
 
+// The kinds of sender a connector may confirm for a ThingMessage (SenderKind). A connector names one only when its
+// source says so: a sender it cannot place is left without a kind, and the hub never takes that for a colleague.
+const (
+	ThingSenderColleague = "colleague" // a person of the owner's organization
+	ThingSenderExternal  = "external"  // a person outside it
+	ThingSenderBot       = "bot"       // an application, whichever organization runs it
+)
+
+// ThingMessage is one incoming message of an InboxThing that the user has not answered.
+type ThingMessage struct {
+	// ID is the source's id of the message: the same for as long as the message exists, wherever the thread files it.
+	ID string `json:"id"`
+	// Mentioned: the message @-mentions the user by name. A message that only mentions everyone does not.
+	Mentioned bool `json:"mentioned,omitempty"`
+	// SenderID is the source's id of whoever wrote the message, SenderKind what the connector confirmed of them (a
+	// ThingSender… kind), empty when it did not.
+	SenderID   string `json:"sender_id,omitempty"`
+	SenderKind string `json:"sender_kind,omitempty"`
+}
+
 // InboxThing is one thread a connector thinks may need the user. The hub turns things into inbox items: one open
 // item per thread gathers its later moves until the user deals with it; a move after that starts a new item. What
 // happens to an item afterwards (triage, the AI twin, done, kept for a while) is the hub's, the same for every source.
@@ -91,12 +111,24 @@ type InboxThing struct {
 	Thread string `json:"thread"`
 	// Kind is the connector's kind of thing ("review_requested"): prompts/inbox/kinds/<id>.md tells the models
 	// what it means; Label is the row's tag for people ("review requested").
-	Kind         string        `json:"kind"`
-	Label        string        `json:"label,omitempty"`
-	Title        string        `json:"title,omitempty"`
-	Sender       string        `json:"sender,omitempty"` // who made the newest move
-	PreviewMedia []ThreadMedia `json:"preview_media,omitempty"`
-	Preview      string        `json:"preview,omitempty"` // the newest move in a line
+	Kind   string `json:"kind"`
+	Label  string `json:"label,omitempty"`
+	Title  string `json:"title,omitempty"`
+	Sender string `json:"sender,omitempty"` // who made the newest move
+	// SenderExternal says whether whoever made the newest move is outside the owner's organization: true an outside
+	// contact, false not outside it, nil not known (a connector that cannot tell, or an older one; a JSON null reads
+	// the same). The needs-you alert stays quiet for an outside sender. False confirms nobody as a colleague, since
+	// an application of the owner's organization is not outside it either: a Feishu direct chat alerts only for a
+	// sender whose kind Messages confirms; in other sources a sender not known is treated as before the field.
+	SenderExternal *bool `json:"sender_external,omitempty"`
+	// Messages are the thread's incoming messages the user has not answered yet, oldest first, each with the source's
+	// own id. The needs-you alert decides a group mention by the message that mentions the user and by who wrote that
+	// message, and a Feishu direct chat by who wrote its newest one; SenderExternal and the thing's Sender are about
+	// the newest move only. Optional: without them, or without a sender's kind, the alert takes nobody for a
+	// colleague and stays quiet, and an older hub ignores them.
+	Messages     []ThingMessage `json:"messages,omitempty"`
+	PreviewMedia []ThreadMedia  `json:"preview_media,omitempty"`
+	Preview      string         `json:"preview,omitempty"` // the newest move in a line
 	// LastText is the newest message's full text, at most 4000 characters. Watch rules and source pre-filters look for
 	// their keywords and @ mentions in it, so a word past Preview's short line still matches; without it they use
 	// Preview. Preview stays what the Inbox row shows. Optional: an older hub ignores it.

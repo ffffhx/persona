@@ -316,6 +316,7 @@ func (b *Book) DetailJSON(id string) ([]byte, bool) {
 	c := it.ExtensionSlotCopy()
 	c.LastAlias = ""
 	c.ExternalReview, c.ExternalReviewGen = nil, 0
+	c.NeedsYouAlert, c.SenderExternal, c.AlertMessages = nil, nil, nil // the needs-you alert's own bookkeeping, no part of inbox.item
 	c.Handoffs = inboxreconcile.DetailHandoffs(it.Handoffs)
 	raw, _ := json.Marshal(&c)
 	return raw, true

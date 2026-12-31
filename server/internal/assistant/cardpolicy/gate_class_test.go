@@ -200,6 +200,7 @@ var independentSourceExpectations = map[string]sourceExpectation{
 	"owner_accepted":             {7, assistantwire.PushGateSubscribed},
 	"kb_outage":                  {7, assistantwire.PushGateSubscribed},
 	"lark_undelivered":           {7, assistantwire.PushGateSubscribed},
+	"inbox_needs_you":            {7, assistantwire.PushGateSubscribed},
 	"confirm_outbound":           {0, assistantwire.PushGateSilent},
 	"plan_waiting":               {0, assistantwire.PushGateSilent},
 	"agent_plan":                 {0, assistantwire.PushGateSilent},

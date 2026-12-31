@@ -7620,6 +7620,20 @@ export interface ConnectorInboxThing {
   label?: string;
   title?: string;
   sender?: string;
+  /**
+   * Whether whoever made the newest move is outside the owner's organization: true an outside contact, false not
+   * outside it, which confirms nobody as a colleague. Left out when the connector cannot tell: the hub then treats
+   * the sender as it did before the field. The needs-you alert stays quiet for an outside sender. Optional: an older
+   * hub ignores it.
+   */
+  sender_external?: boolean;
+  /**
+   * The thread's incoming messages the user has not answered yet, oldest first. The needs-you alert decides a group
+   * mention by the message that mentions the user and by who wrote it, and a Feishu direct chat by who wrote its
+   * newest message. Optional: without them, or without a sender's kind, the alert takes nobody for a colleague and
+   * stays quiet, and an older hub ignores them.
+   */
+  messages?: ConnectorThingMessage[];
   preview_media?: ConnectorThreadMedia[];
   preview?: string;
   /**
@@ -7930,6 +7944,24 @@ export interface ConnectorTag {
   key: string;
   value: string;
   name?: string;
+}
+
+/**
+ * One incoming message of an InboxThing that the user has not answered.
+ */
+export interface ConnectorThingMessage {
+  /** The source's id of the message: the same for as long as the message exists. */
+  id: string;
+  /** The message @-mentions the user by name. A message that only mentions everyone does not. */
+  mentioned?: boolean;
+  /** The source's id of whoever wrote the message. */
+  sender_id?: string;
+  /**
+   * What the connector confirmed of the sender: colleague (a person of the owner's organization), external (a person
+   * outside it) or bot (an application). Left out when it confirmed nothing: the hub never takes that for a
+   * colleague.
+   */
+  sender_kind?: string;
 }
 
 /**

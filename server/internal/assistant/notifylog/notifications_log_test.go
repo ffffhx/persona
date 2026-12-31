@@ -550,3 +550,54 @@ func TestClaimOnceCoversMemoryAndDurableRecord(t *testing.T) {
 		t.Fatal("durable notification record did not suppress a duplicate receipt")
 	}
 }
+
+// ClaimOnceWhy refuses what ClaimOnce refuses and says why: the id was claimed before and no record is written
+// yet, the log holds a record with the id, or the log could not be read. A log that cannot be read claims nothing,
+// so the claim can be taken once it can.
+func TestClaimOnceWhyTellsWhyAClaimWasRefused(t *testing.T) {
+	ctx := t.Context()
+	l := newTestLog(t)
+	if claimed, recorded, err := l.ClaimOnceWhy(ctx, "ntf_alert"); !claimed || recorded || err != nil {
+		t.Fatalf("first claim: %v %v %v, want it taken", claimed, recorded, err)
+	}
+	if claimed, recorded, err := l.ClaimOnceWhy(ctx, "ntf_alert"); claimed || recorded || err != nil {
+		t.Fatalf("claimed before, no record yet: %v %v %v, want refused with neither", claimed, recorded, err)
+	}
+	l.Record(ctx, assistantwire.NotificationRecord{ID: "ntf_alert", Kind: assistantwire.NotificationKindNotifyUser,
+		Source: "inbox_needs_you", Title: "Needs you: Example chat", At: time.Now()}, false)
+	if claimed, recorded, err := l.ClaimOnceWhy(ctx, "ntf_alert"); claimed || !recorded || err != nil {
+		t.Fatalf("the log holds the record: %v %v %v, want refused as recorded", claimed, recorded, err)
+	}
+	if claimed, recorded, err := l.ClaimOnceWhy(ctx, ""); claimed || recorded || err != nil {
+		t.Fatalf("no id: %v %v %v, want refused", claimed, recorded, err)
+	}
+
+	unread := newTestLog(t)
+	unread.h.MemStore().FailKey(notificationsKey, errors.New("transient notifications read failure"))
+	if claimed, recorded, err := unread.ClaimOnceWhy(ctx, "ntf_alert"); claimed || recorded || err == nil {
+		t.Fatalf("the log cannot be read: %v %v %v, want refused with the error", claimed, recorded, err)
+	}
+	if unread.ClaimOnce(ctx, "ntf_alert") {
+		t.Fatal("ClaimOnce took a claim on a log that cannot be read")
+	}
+	if len(unread.claims) != 0 {
+		t.Fatalf("claims %v, want none taken on a log that cannot be read", unread.claims)
+	}
+}
+
+// A record that names the inbox item its alert is about keeps it: the list carries the item's id, and a later write
+// under the same id that names no item (a hold's own record of the same push) does not lose it.
+func TestRecordKeepsTheInboxItemItNames(t *testing.T) {
+	l := newTestLog(t)
+	ctx := context.Background()
+	l.Record(ctx, assistantwire.NotificationRecord{ID: "inbox-needs-you-item-1-abc", Kind: assistantwire.NotificationKindNotifyUser,
+		Source: "inbox_needs_you", Title: "Needs you: Example chat", InboxItemID: "item-1"}, false)
+	if rec, ok := listNotificationsForTest(t, l)["inbox-needs-you-item-1-abc"]; !ok || rec.InboxItemID != "item-1" {
+		t.Fatalf("the record does not name its item: %+v (found %v)", rec, ok)
+	}
+	l.Record(ctx, assistantwire.NotificationRecord{ID: "inbox-needs-you-item-1-abc", Kind: assistantwire.NotificationKindNotifyUser,
+		Source: "inbox_needs_you", Title: "again"}, false)
+	if rec, ok := listNotificationsForTest(t, l)["inbox-needs-you-item-1-abc"]; !ok || rec.InboxItemID != "item-1" {
+		t.Fatalf("a rewrite of the record lost its item: %+v (found %v)", rec, ok)
+	}
+}

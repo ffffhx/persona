@@ -37,11 +37,11 @@ const (
 	ChainConfirmed  = record.ChainConfirmed
 	ChainRejected   = record.ChainRejected
 	ChainInstructed = record.ChainInstructed
+	ChainReopened   = record.ChainReopened
 
 	ChainFailed = "failed"
 
 	// Following up (docs/assistant/inbox.md "Following up"): drawn from text with a generic icon by apps from before.
-	ChainReopened     = "reopened"      // new messages reopened a handled event
 	ChainWaiting      = "waiting"       // the processing conversation waits on the other side, until a time to look again
 	ChainCheck        = "check"         // it was looked at again when that time came
 	ChainAgentStopped = "agent_stopped" // an Agent started for it stopped, with its last words
@@ -93,8 +93,9 @@ func seenOf(it *InboxItem) inboxSeen {
 
 // noteReceived records the batch that just came into the item (its Last moved from prev's). A batch immediately after
 // another received batch merges into that entry: its count and messages join the earlier ones, its time becomes the
-// entry's, and the entry keeps the first batch's id and link. messages, when the caller has them (mail), are the
-// batch's; else they are read from the item. Under b.mu.
+// entry's, and the entry keeps the first batch's id and link. Alert entries an earlier version wrote after that entry
+// do not come between the two (inboxcontext.ChainTail); they stay where they are. messages, when the caller has them
+// (mail), are the batch's; else they are read from the item. Under b.mu.
 func (b *inboxBook) noteReceived(it *InboxItem, prev inboxSeen, messages []InboxChainMessage, sourceEvent ...string) {
 	// Only this message's event (captureExternalInbox, below) carries the full text; later ones match on the preview.
 	defer it.DropNewestText()
@@ -132,8 +133,8 @@ func (b *inboxBook) noteReceived(it *InboxItem, prev inboxSeen, messages []Inbox
 		messages = []InboxChainMessage{{Sender: it.Sender, Text: clip(oneLine(it.Preview), chainMessageText)}}
 	}
 	e.Messages = inboxcontext.TailSlice(messages, chainMessagesMax)
-	if len(it.Chain) > 0 && it.Chain[len(it.Chain)-1].Kind == ChainReceived {
-		last := &it.Chain[len(it.Chain)-1]
+	if i := record.ChainTail(it.Chain); i >= 0 && it.Chain[i].Kind == ChainReceived {
+		last := &it.Chain[i]
 		b.Relist(it.ID)
 		last.Count += e.Count
 		last.At, last.Via = e.At, e.Via

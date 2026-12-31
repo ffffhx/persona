@@ -527,70 +527,21 @@ func (idx *inboxForwardTodoIndex) matchRepoNumCandidates(candidates []repoNumCan
 	return todoForwardMatch{}, false, false
 }
 
-// isSelfAuthoredInboxItem returns true when the Inbox item was authored by the owner themselves or by Persona.
+// isSelfAuthoredInboxItem returns true when the Inbox item was authored by the owner themselves or by Persona
+// (the rules: inboxcontext.SelfAuthored). An item that is not there counts as one.
 func isSelfAuthoredInboxItem(it *InboxItem, owner string, ownEmails []string) bool {
 	if it == nil {
 		return true
 	}
-	if it.Source == inboxPostSource && it.Kind != inboxcontext.DeploymentSkipKind {
-		return true
-	}
-	if it.DoneBy == connector.DoneReplied || it.DoneBy == "replied" {
-		return true
-	}
-	if it.RepliedOf != "" && it.Last != "" && it.RepliedOf == it.Last {
-		return true
-	}
-	if it.Agent != nil && it.Agent.SentOf != "" && it.Last != "" && it.Agent.SentOf == it.Last {
-		return true
-	}
-	if it.Connector != nil {
-		for _, tag := range it.Connector.Tags {
-			if strings.EqualFold(strings.TrimSpace(tag.Key), "self") && strings.EqualFold(strings.TrimSpace(tag.Value), "true") {
-				return true
-			}
-		}
-	}
-
-	mailAccount := ""
-	if it.Mail != nil {
-		mailAccount = it.AccountName
-	}
-	matchesOwn := inboxcontext.MatchOwnerAuthor(owner, ownEmails, mailAccount)
-
-	if matchesOwn(it.Sender) {
-		return true
-	}
-	if it.Lark != nil && matchesOwn(it.Lark.SenderID) {
-		return true
+	v := inboxcontext.Authored(it.Sender, it.Lark, it.Connector).OfKind(it.Kind, it.Source == inboxPostSource).
+		FiledBy(it.DoneBy).RepliedAt(it.RepliedOf).NewestAt(it.Last)
+	if it.Agent != nil {
+		v = v.SentAt(it.Agent.SentOf)
 	}
 	if it.Mail != nil {
-		if matchesOwn(it.Mail.From.Email) || matchesOwn(it.Mail.From.Name) {
-			return true
-		}
+		v = v.Mail(it.AccountName, it.Mail.From)
 	}
-	if it.Connector != nil {
-		// Prefer explicit event sender over object author tags (e.g., an MR's owner
-		// when another reviewer or CI posts an event on that MR).
-		hasExplicitSender := strings.TrimSpace(it.Sender) != ""
-		for _, tag := range it.Connector.Tags {
-			k := strings.ToLower(strings.TrimSpace(tag.Key))
-			if k == "sender" && strings.TrimSpace(tag.Value) != "" {
-				hasExplicitSender = true
-				if matchesOwn(tag.Value) {
-					return true
-				}
-			}
-		}
-		if !hasExplicitSender {
-			for _, tag := range it.Connector.Tags {
-				if strings.EqualFold(strings.TrimSpace(tag.Key), "author") && matchesOwn(tag.Value) {
-					return true
-				}
-			}
-		}
-	}
-	return false
+	return inboxcontext.SelfAuthored(v, owner, ownEmails)
 }
 
 func inboxTodoForwardKey(itemID, todoID string) string {

@@ -148,23 +148,36 @@ func (c *Component) startWarm(ctx context.Context) <-chan struct{} {
 // ClaimOnce atomically reserves a deterministic external-receipt ID. Existing durable records and claims suppress
 // repeated completion observations; a failed log read fails closed rather than risking a duplicate interruption.
 func (c *Component) ClaimOnce(ctx context.Context, id string) bool {
+	claimed, _, _ := c.ClaimOnceWhy(ctx, id)
+	return claimed
+}
+
+// ClaimOnceWhy is ClaimOnce for a caller that writes down why a claim was refused. recorded says that the log holds
+// a saved record with this id, and err that the log could not be read: nothing is known of the id then, and the claim
+// is refused as ClaimOnce refuses it. A claim refused with neither was taken before in this process, by a caller
+// whose record is not written yet or was written here and never saved (RecordSaved): that one is refused all the
+// same, and is not called recorded until a write of the log saves it.
+func (c *Component) ClaimOnceWhy(ctx context.Context, id string) (claimed, recorded bool, err error) {
 	if id == "" {
-		return false
+		return false, false, nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.loadLocked(ctx); err != nil {
 		c.host.Logf("assistant: load notifications for receipt claim: %v", err)
-		return false
+		return false, false, err
 	}
-	if slices.ContainsFunc(c.items, func(rec assistantwire.NotificationRecord) bool { return string(rec.ID) == id }) || c.claims[id] {
-		return false
+	if slices.ContainsFunc(c.items, func(rec assistantwire.NotificationRecord) bool { return string(rec.ID) == id }) {
+		return false, !c.unsaved[id], nil
+	}
+	if c.claims[id] {
+		return false, false, nil
 	}
 	if c.claims == nil {
 		c.claims = make(map[string]bool)
 	}
 	c.claims[id] = true
-	return true
+	return true, false, nil
 }
 
 // ClaimP0Fallback atomically checks whether notification id is eligible for a one-shot P0 fallback and reserves its
@@ -373,6 +386,7 @@ func (c *Component) saveLocked(ctx context.Context, now time.Time) error {
 			delete(c.reopenedRuns, id)
 		}
 	}
+	c.forgetUnsavedLocked()
 	c.publishViewLocked() // publish updated items with prior committed watermarks; slow Postgres must not block item readers
 	if c.host.Store() != nil {
 		if err := c.host.Store().PutSetting(ctx, notificationsKey, persistedNotifications{
@@ -385,11 +399,28 @@ func (c *Component) saveLocked(ctx context.Context, now time.Time) error {
 		}); err != nil {
 			return err
 		}
+		clear(c.unsaved) // the whole book was written: every record held here is saved now. Without a store none is.
 	}
 	c.publishedBackgroundSeen = c.backgroundSeen.Clone()
 	c.outboxDirty = false
 	c.publishViewLocked()
 	return nil
+}
+
+// forgetUnsavedLocked drops the unsaved ids whose records left the book, so a store that stays down, or a log with
+// no store, holds no more of them than the book holds records. The claims are not touched: an id claimed in this
+// process stays refused.
+func (c *Component) forgetUnsavedLocked() {
+	if len(c.unsaved) == 0 {
+		return
+	}
+	held := make(map[string]bool, len(c.unsaved))
+	for _, rec := range c.items {
+		if id := string(rec.ID); c.unsaved[id] {
+			held[id] = true
+		}
+	}
+	c.unsaved = held
 }
 
 // BackgroundSeen returns the committed monotonic read watermarks for detached background surfaces, or nil if unset.
@@ -524,11 +555,19 @@ func startingAck(rec assistantwire.NotificationRecord, needsOwner bool) assistan
 // are the log's own, so in's Ack, DeliveryOutcome, DeliveryFollowupSent and Fallback* are ignored; its DeliveryReason
 // counts only with DeliveryFailed.
 func (c *Component) Record(ctx context.Context, in assistantwire.NotificationRecord, needsOwner bool) {
+	c.RecordSaved(ctx, in, needsOwner)
+}
+
+// RecordSaved is Record for a caller that writes down whether the record was saved: true only when a store took the
+// write. It is false when there is nothing to record, the log could not be read, the write failed, or the log has no
+// store to write to. A record that was not saved stays in the log here, so its push is not asked for twice in this
+// process, and is not called recorded (ClaimOnceWhy) until a later write of the whole book saves it.
+func (c *Component) RecordSaved(ctx context.Context, in assistantwire.NotificationRecord, needsOwner bool) (saved bool) {
 	machine, session := string(in.MachineID), string(in.SessionID)
 	title := textfmt.Clip(strings.TrimSpace(in.Title), MaxTitleRunes)
 	body := textfmt.Clip(strings.TrimSpace(in.Body), MaxBodyRunes)
 	if title == "" && body == "" {
-		return
+		return false
 	}
 	id := string(in.ID)
 	if id == "" {
@@ -584,6 +623,7 @@ func (c *Component) Record(ctx context.Context, in assistantwire.NotificationRec
 		SessionID:            wireids.SessionID(session),
 		ConversationTitle:    convTitle,
 		TodoID:               wireids.TodoID(todoID),
+		InboxItemID:          in.InboxItemID,
 		TaskID:               assistantwire.ScheduledTaskID(taskID),
 		TaskTitle:            textfmt.Clip(strings.TrimSpace(taskTitle), MaxTitleRunes),
 		RunID:                assistantwire.ScheduleRunID(runID),
@@ -607,11 +647,13 @@ func (c *Component) Record(ctx context.Context, in assistantwire.NotificationRec
 	if err := c.loadLocked(ctx); err != nil {
 		c.mu.Unlock()
 		c.host.Logf("assistant: load notifications: %v", err)
-		return
+		return false
 	}
-	if pending, ok := c.takePendingOutboxLocked(rec.ID); ok {
+	var replay *inboxReplay // the answer that came before this record, for the inbox once the record is in the book
+	if pending, at, ok := c.takePendingOutboxLocked(rec.ID); ok {
 		rec.Held, rec.HeldReason = pending.Held, pending.Reason
 		c.outboxDirty = true
+		replay = &inboxReplay{id: string(rec.ID), result: pending, at: at}
 	}
 	if pending, ok := c.takePendingFailureLocked(rec.ID, rec.PushID, rec.At); ok {
 		if pending.pushID != "" {
@@ -647,6 +689,9 @@ func (c *Component) Record(ctx context.Context, in assistantwire.NotificationRec
 		if rec.PushID == "" && existing.PushID != "" {
 			rec.PushID = existing.PushID
 		}
+		if rec.InboxItemID == "" && existing.InboxItemID != "" {
+			rec.InboxItemID = existing.InboxItemID // a later write of the same push (a hold's own record) names no item
+		}
 		if rec.PushLevel == "" && existing.PushLevel != "" {
 			rec.PushLevel = existing.PushLevel
 		}
@@ -669,15 +714,29 @@ func (c *Component) Record(ctx context.Context, in assistantwire.NotificationRec
 		c.items[idx] = rec
 	} else {
 		c.items = append(c.items, rec)
+		// Not saved until a store takes it: a write that fails, or a log with no store to write to, leaves it so.
+		if c.unsaved == nil {
+			c.unsaved = make(map[string]bool)
+		}
+		c.unsaved[string(rec.ID)] = true
 	}
-	if err := c.saveLocked(ctx, rec.At); err != nil {
+	err := c.saveLocked(ctx, rec.At)
+	if err != nil {
 		c.host.Logf("assistant: save notifications: %v", err)
+	}
+	saved = err == nil && !c.unsaved[string(rec.ID)]
+	if replay != nil {
+		// Kept with the item the record names once it is merged, and handed out only while the record is saved
+		// (InboxReplays): a record no store took keeps its answer here until a later write saves it.
+		replay.itemID = string(rec.InboxItemID)
+		c.keepInboxReplayLocked(*replay)
 	}
 	c.mu.Unlock()
 	c.host.NotificationsChanged(ctx)
 	if triggerFollowup {
 		c.host.DeliveryFollowUpSoon(ctx, rec.ID)
 	}
+	return saved
 }
 
 // SettleOutbox applies final replay outcomes to records the manager wrote while their pushes were queued. Missing,
@@ -693,6 +752,7 @@ func (c *Component) SettleOutbox(ctx context.Context, results []assistantwire.Ou
 		return fmt.Errorf("load notifications for outbox settlement: %w", err)
 	}
 	now := time.Now().UTC().Round(0)
+	var replays []inboxReplay
 	for _, item := range results {
 		if !knownReplayOutcome(item) {
 			continue
@@ -707,6 +767,7 @@ func (c *Component) SettleOutbox(ctx context.Context, results []assistantwire.Ou
 		if rec.Held != res.Held || rec.HeldReason != res.Reason {
 			rec.Held, rec.HeldReason, c.outboxDirty = res.Held, res.Reason, true
 		}
+		replays = append(replays, inboxReplay{id: string(rec.ID), itemID: string(rec.InboxItemID), result: res, at: now})
 	}
 	changed := c.outboxDirty
 	if changed {
@@ -714,6 +775,10 @@ func (c *Component) SettleOutbox(ctx context.Context, results []assistantwire.Ou
 			c.mu.Unlock()
 			return fmt.Errorf("save notifications after outbox settlement: %w", err)
 		}
+	}
+	// Kept for the inbox only once the log holds the answers: a settlement whose write failed is tried again whole.
+	for _, r := range replays {
+		c.keepInboxReplayLocked(r)
 	}
 	c.mu.Unlock()
 	if changed {
@@ -747,17 +812,18 @@ func (c *Component) rememberPendingOutboxLocked(id string, result assistantwire.
 	c.pendingOutbox[id] = pendingOutboxResult{result: result, at: now.Round(0)}
 }
 
-func (c *Component) takePendingOutboxLocked(id assistantwire.NotificationID) (assistantwire.NotifyResult, bool) {
+// takePendingOutboxLocked takes the final replay outcome that came before the record of id, with when it came.
+func (c *Component) takePendingOutboxLocked(id assistantwire.NotificationID) (assistantwire.NotifyResult, time.Time, bool) {
 	key := string(id)
 	pending, ok := c.pendingOutbox[key]
 	if !ok {
-		return assistantwire.NotifyResult{}, false
+		return assistantwire.NotifyResult{}, time.Time{}, false
 	}
 	delete(c.pendingOutbox, key)
 	if time.Now().UTC().Round(0).Sub(pending.at.Round(0)) > pendingOutboxResultMaxAge {
-		return assistantwire.NotifyResult{}, false
+		return assistantwire.NotifyResult{}, time.Time{}, false
 	}
-	return pending.result, true
+	return pending.result, pending.at, true
 }
 
 func pendingFailureKey(prefix, value string) string { return prefix + ":" + value }
@@ -1394,8 +1460,10 @@ func (c *Component) persistCandidateLocked(
 		}); err != nil {
 			return err
 		}
+		clear(c.unsaved) // nextItems is the whole book with this change: a record held unsaved is written with it
 	}
 	c.items = nextItems
+	c.forgetUnsavedLocked()
 	c.ackedRuns = nextAcked
 	c.reopenedRuns = nextReopened
 	c.backgroundSeen = nextSeen.Clone()

@@ -1654,6 +1654,58 @@ class ConnectorTest(unittest.TestCase):
         self.c.on_message(message("q2", "g1", 2, kind="group", root="q1"))
         self.assertEqual(self.thing("g1:q1")["last"], "2")
 
+    def test_a_thing_lists_its_unanswered_messages_with_their_own_senders(self):
+        # Every id and sender here is made up. The list is oldest first; a mention is the user's own (an at-all alone
+        # is none), each message keeps its own sender, and only an application's message has a kind.
+        self.sign_in()
+        self.c.on_message(message("m1", "g1", 1, kind="group", sender="u_a", at_me=True))
+        self.c.on_message(dict(message("m2", "g1", 2, kind="group", sender="app_1"), sender_type="bot"))
+        self.c.on_message(dict(message("m3", "g1", 3, kind="group", sender="u_b"), at_all=True))
+        thing = self.thing("g1")
+        self.assertEqual(thing["kind"], "mention")
+        self.assertEqual(thing["messages"], [
+            {"id": "m1", "mentioned": True, "sender_id": "u_a"},
+            {"id": "m2", "sender_id": "app_1", "sender_kind": "bot"},
+            {"id": "m3", "sender_id": "u_b"},
+        ])
+        # A direct chat: the sender is reported by id and nobody is called a colleague.
+        self.c.on_message(message("d1", "c1", 1, sender="u_a"))
+        self.assertEqual(self.thing("c1")["messages"], [{"id": "d1", "sender_id": "u_a"}])
+        # The user's answer settles the group's thing: it lists nothing.
+        self.c.on_message(message("mine", "g1", 4, kind="group", sender=ME))
+        self.assertNotIn("messages", self.thing("g1"))
+
+    def test_a_listed_message_says_only_what_the_store_holds(self):
+        listed = connector_mod._thing_message
+        base = {"id": "m1", "sender": "u_a", "sender_type": "user", "at_me": True, "at_all": True, "recalled": False}
+        self.assertEqual(listed(base), {"id": "m1", "mentioned": True, "sender_id": "u_a"})
+        self.assertEqual(listed(dict(base, recalled=True)), {"id": "m1", "sender_id": "u_a"})  # recalled: mentions nobody
+        self.assertEqual(listed(dict(base, at_me=False)), {"id": "m1", "sender_id": "u_a"})  # only the at-all
+        self.assertEqual(listed(dict(base, at_me=False, sender="app_1", sender_type="agent")),
+                         {"id": "m1", "sender_id": "app_1", "sender_kind": "bot"})
+        self.assertEqual(listed({"id": 7, "sender": "", "sender_type": ""}), {"id": "7"})  # an older row: no sender kept
+
+    def test_listing_messages_looks_nobody_up_while_sender_external_is_off(self):
+        # Every id and sender here is made up. With the outside-contact report off (the default), listing each
+        # unanswered message with its own sender asks the backend nothing and caches nothing, and no message is called
+        # a colleague or an outside contact: only what the store holds (an application's message) has a kind.
+        self.sign_in()
+        self.backend.external = {"u_a": True, "u_b": False}
+        self.c.on_message(message("d1", "c1", 1, sender="u_a"))
+        self.c.on_message(message("m1", "g1", 1, kind="group", sender="u_b", at_me=True))
+        self.c.on_message(dict(message("m2", "g1", 2, kind="group", sender="app_1"), sender_type="bot"))
+        self.assertFalse(self.c.sender_external_enabled)
+        with mock.patch.object(self.backend, "sender_external", wraps=self.backend.sender_external) as lookup:
+            things = self.c.inbox_collect({})["things"]
+            self.c.inbox_collect({})
+        lookup.assert_not_called()
+        self.assertEqual(self.c._external_cache, {})
+        for thing in things:
+            self.assertNotIn("sender_external", thing)
+        listed = sorted((m for thing in things for m in thing.get("messages", [])), key=lambda m: m["id"])
+        self.assertEqual([m["id"] for m in listed], ["d1", "m1", "m2"])
+        self.assertEqual([m.get("sender_kind") for m in listed], [None, None, "bot"])
+
     def test_topic_replies_with_a_shared_non_positive_position_update_the_item(self):
         # Feishu gives every reply in a topic the same non-positive position; only main-chat messages count up.
         self.sign_in()

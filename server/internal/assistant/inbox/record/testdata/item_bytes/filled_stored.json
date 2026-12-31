@@ -1457,5 +1457,13 @@
   "error": "Error-1279",
   "at": "2026-01-03T00:24:05Z"
  },
- "mail_body_truncated": true
+ "mail_body_truncated": true,
+ "needs_you_alert": {
+  "of": "",
+  "reason": "",
+  "outcome": "",
+  "at": "0001-01-01T00:00:00Z"
+ },
+ "sender_external": true,
+ "alert_messages": null
 }
