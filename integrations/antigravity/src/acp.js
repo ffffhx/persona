@@ -284,7 +284,7 @@ notify(method,params,path="",meta){if(method==="session/cancel"){this.log(`agy a
       if (!sentOnce) { sentOnce = true; opts?.onSent?.(); }
     }
     : undefined;
-  const allowAuthRefresh = opts?.allowAuthRefresh !== false;
+  const allowAuthRefresh = opts?.allowAuthRefresh !== false && opts?.inspectOnly !== true;
   try {
     for (let retry = 0; retry < 2; retry++) {
       checkCancelled();
@@ -336,8 +336,9 @@ notify(method,params,path="",meta){if(method==="session/cancel"){this.log(`agy a
         if (detached) throw error;
         checkCancelled();
         if (transientTransport) {
-          this.log(JSON.stringify({ event: "agy_native_auth_refresh", outcome: "skipped_transient_transport", method }));
-          throw this._proxyUnavailableError();
+          const promptExecuted = Boolean(attempt && (attempt.started || Date.now() - sentAt > 1000));
+          this.log(JSON.stringify({ event: "agy_native_auth_refresh", outcome: promptExecuted ? "prompt_not_replayed" : "skipped_transient_transport", method }));
+          throw this._proxyUnavailableError(!promptExecuted);
         }
         if (resourceError !== "unknown") {
           error.resourceError = resourceError;
@@ -387,10 +388,24 @@ notify(method,params,path="",meta){if(method==="session/cancel"){this.log(`agy a
           // Authentication stderr may contain sign-in URLs or delayed provider diagnostics.
           this.oauthAuthChildren ??= new WeakSet;
           this.oauthAuthChildren.add(child);
+          const authLogOffset = this._nativeLogOffset(child);
+          const authStderrOffset = this._stderrOffset(child);
           try { await this._rawCall("authenticate", { methodId: "oauth-personal" }, limit); }
           catch (failure) {
+            // Capture auth-phase log/stderr deltas BEFORE _forget/_kill teardown can remove native.log.
+            const authDetail = this._readTransportDetailDelta(child, authLogOffset, authStderrOffset);
+            let transientAuthTransport = isTransientTransportError(failure, authDetail);
             if (failure?.acpTimeout && this._forget(child, nativeAuthError("timeout"))) this._kill(child, "auth_timeout");
             if (!failure?.acpTimeout && (this.closed || this.recycledChildren?.has(child))) throw nativeAuthError("connection_changed");
+            if (!transientAuthTransport) {
+              try {
+                if (this.proxy) await this._checkProxy();
+                else await this._checkEnvLoopbackProxy(child);
+              } catch (proxyErr) {
+                if (isTransientTransportError(proxyErr)) transientAuthTransport = true;
+              }
+            }
+            if (transientAuthTransport) throw this._proxyUnavailableError(!attempt?.started);
             throw failure;
           }
         }, this.log);
@@ -432,10 +447,16 @@ _readTransportDetailDelta(child, logOffset, stderrOffset) {
   const stderrDelta = this._readStderrDelta(child, stderrOffset);
   return logDelta && stderrDelta ? `${logDelta}\n${stderrDelta}` : (logDelta || stderrDelta);
 }
-_proxyUnavailableError() {
+_proxyUnavailableError(undelivered = true) {
   return Object.assign(
-    new RpcError("Antigravity local proxy or network is temporarily unavailable. Retry shortly.", "agy_proxy_unavailable", { delivered: "none", retryable: true }),
-    { transientTransport: true },
+    new RpcError(
+      undelivered
+        ? "Antigravity local proxy or network is temporarily unavailable. Retry shortly."
+        : "Antigravity local proxy or network became unavailable after prompt activity. The prompt was not replayed.",
+      "agy_proxy_unavailable",
+      undelivered ? { delivered: "none", retryable: true } : { retryable: false },
+    ),
+    undelivered ? { transientTransport: true } : { transientTransport: true, noPromptReplay: true },
   );
 }
 _checkEnvLoopbackProxy(child) {
@@ -856,7 +877,7 @@ mcpPromptIssue(sessionId) {
   if (!this.guest) return mcpReceiptIssue(loaded.mcpReceipt);
   return undefined;
 }
-async _recoverMcpPreload({ sessionId, params, originMethod, probe, seq, signal, timeoutMs, reason, previousResult, budgetMs, assertLoaded, lastAttemptMs = 0 }) {
+async _recoverMcpPreload({ sessionId, params, originMethod, probe, seq, signal, timeoutMs, reason, previousResult, budgetMs, assertLoaded, lastAttemptMs = 0, allowAuthRefresh = true }) {
   const child = probe.child;
   const maxRetries = this.mcpPreloadRetryLimit;
   const recoveryBudgetMs = Number.isFinite(budgetMs) && budgetMs > 0 ? budgetMs : this.mcpPreloadRecoveryBudgetMs;
@@ -938,7 +959,7 @@ async _recoverMcpPreload({ sessionId, params, originMethod, probe, seq, signal, 
     let res;
     try {
       res = await this.call("session/resume", resumeParams, Math.min(timeoutMs || remainingMs, remainingMs), {
-        signal, opSeq: seq, expectedProc: child, assertLoaded,
+        signal, opSeq: seq, expectedProc: child, assertLoaded, allowAuthRefresh,
         prepareParams: (p) => this._prepareMcp(p, child, probe, replaceReceipt),
       });
     } catch (err) {
@@ -1284,15 +1305,16 @@ async _ensureSessionLoadedAttempt(sessionId, cwd, mcpServers = [], additionalDir
     // Not shorter than the 45s a cold Persona MCP server may take to list its tools.
     const timeoutMs = 45e3;
     const { _coldRetryBudgetMs: _coldBudget, ...callOpts } = opts || {};
+    const allowAuthRefresh = opts?.allowAuthRefresh !== false && !inspectOnly;
     let res = await this.call("session/resume", params, timeoutMs, {
-      ...callOpts, opSeq: seq,
+      ...callOpts, allowAuthRefresh, opSeq: seq,
       prepareParams: (p, child) => this._prepareMcp(p, child, probe),
     });
     if (signal?.aborted) throw abortError(signal);
     if (servers.length && !this._sessionSeqValid(sessionId, probe.child, seq)) throw this._mcpUnavailable("session/resume", "session_changed");
     const reason = this._mcpPreloadIssue(probe);
     if (reason) {
-      res = await this._recoverMcpPreload({ sessionId, params, originMethod: "session/resume", probe, seq, signal, timeoutMs, reason, previousResult: res, budgetMs: coldRetryBudgetMs, assertLoaded: opts?.assertLoaded, lastAttemptMs: Date.now() - started });
+      res = await this._recoverMcpPreload({ sessionId, params, originMethod: "session/resume", probe, seq, signal, timeoutMs, reason, previousResult: res, budgetMs: coldRetryBudgetMs, assertLoaded: opts?.assertLoaded, lastAttemptMs: Date.now() - started, allowAuthRefresh });
     } else {
       this._markMcpHealthy(sessionId);
     }

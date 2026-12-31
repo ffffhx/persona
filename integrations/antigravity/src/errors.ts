@@ -22,7 +22,7 @@ const TRANSIENT_TRANSPORT_CODES = new Set([
   "agy_proxy_unavailable",
 ]);
 const TRANSIENT_TRANSPORT_RE =
-  /\b(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN|EPIPE|ECONNABORTED|proxyconnect)\b|context deadline exceeded|connection refused|connection reset by peer|network is unreachable|no route to host|socket hang up|i\/o timeout|tls handshake timeout|timeout awaiting response headers|dial (?:tcp|unix)\b|configured native agy proxy is unavailable|failed to get load code assist response/i;
+  /\b(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN|EPIPE|ECONNABORTED|proxyconnect)\b|context deadline exceeded|connection refused|connection reset by peer|network is unreachable|no route to host|socket hang up|i\/o timeout|tls handshake timeout|timeout awaiting response headers|dial (?:tcp|unix)\b|configured native agy proxy is unavailable/i;
 const CAPACITY_UNAVAILABLE_RE = /\b(?:no capacity(?:\s+available)?|at capacity|capacity\s+(?:is\s+)?(?:temporarily\s+)?unavailable)\b/i;
 // Antigravity's mediaresolve pre-request inline media budget error (24 MiB / 25,165,824 B hard limit across mixed
 // video/image/media history). Non-transient: retries and in-place /compact context summarization hit the same limit.
@@ -384,13 +384,21 @@ function isTransientTransportError(error: unknown, detailText?: string): boolean
     cause?: { code?: unknown; message?: unknown };
     data?: {
       code?: unknown;
+      reason?: unknown;
       message?: unknown;
       detail?: unknown;
-      error?: { code?: unknown; message?: unknown };
+      error?: { code?: unknown; reason?: unknown; message?: unknown };
     };
   };
   if (errObj.transientTransport === true) return true;
-  const codes = [errObj.code, errObj.cause?.code, errObj.data?.code, errObj.data?.error?.code];
+  const codes = [
+    errObj.code,
+    errObj.cause?.code,
+    errObj.data?.code,
+    errObj.data?.reason,
+    errObj.data?.error?.code,
+    errObj.data?.error?.reason,
+  ];
   if (codes.some((value) => typeof value === "string" && TRANSIENT_TRANSPORT_CODES.has(value))) {
     return true;
   }
@@ -399,7 +407,9 @@ function isTransientTransportError(error: unknown, detailText?: string): boolean
     errObj.cause?.message,
     errObj.data?.message,
     errObj.data?.detail,
+    errObj.data?.reason,
     errObj.data?.error?.message,
+    errObj.data?.error?.reason,
   ];
   return texts.some((value) => typeof value === "string" && TRANSIENT_TRANSPORT_RE.test(value));
 }
