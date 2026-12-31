@@ -48,6 +48,74 @@ func (b *inboxBook) captureExternalInbox(it *InboxItem, sourceEvent []string) {
 	}
 }
 
+func (b *inboxBook) captureConnectorMentionEvents(it *InboxItem, events []connector.InboxMentionEvent) bool {
+	if !b.externalCapture || it == nil || len(it.ExternalPath) == 0 || !it.Open() || it.Read || it.Kind == "bot_handoff" || len(events) == 0 {
+		return false
+	}
+	if b.seenMentionEvents == nil {
+		b.seenMentionEvents = map[string]struct{}{}
+	}
+	thread := ""
+	if it.Connector != nil {
+		thread = it.Connector.Thread
+	}
+	var captured []assistantwire.ExternalInboxEvent
+	for _, me := range events {
+		id := strings.TrimSpace(me.ID)
+		if id == "" || id == it.Last {
+			continue
+		}
+		dedupeKey := it.Source + "\n" + thread + "\n" + id
+		if _, ok := b.seenMentionEvents[dedupeKey]; ok {
+			continue
+		}
+		b.seenMentionEvents[dedupeKey] = struct{}{}
+		ev := inboxExternalMentionEvent(it, me, id)
+		captured = append(captured, externalInboxEvents(it, ev, []string{id})...)
+	}
+	if len(captured) == 0 {
+		return false
+	}
+	b.RoundWrite(it)
+	it.CaptureMoves(captured)
+	return true
+}
+
+func inboxExternalMentionEvent(it *InboxItem, me connector.InboxMentionEvent, id string) assistantwire.ExternalInboxEvent {
+	var senders []string
+	if s := cleanExternalText(me.Sender, 256); s != "" {
+		senders = append(senders, s)
+	}
+	if sid := cleanExternalText(me.SenderID, 256); sid != "" {
+		senders = append(senders, sid)
+	}
+	event := assistantwire.ExternalInboxEvent{
+		Path:     it.ExternalPath,
+		InboxID:  assistantwire.ExternalInboxItemID(it.ID),
+		Cursor:   id,
+		Title:    cleanExternalText(it.Title, 120),
+		Summary:  cleanExternalText(me.Text, 600),
+		Kind:     assistantwire.ExternalEventKind("mention"),
+		Payload:  inboxEventBody(it),
+		Body:     cleanExternalText(me.Text, inboxLastTextMax),
+		Senders:  senders,
+		Mentions: taskapp.ExternalEventMentions(true, false, "mention"),
+	}
+	if len(event.Path) > 0 {
+		event.Ref = event.Path[0]
+	}
+	event.URL = taskapp.SourceURL(record.SourceLink(it).URL)
+	if it.Connector != nil {
+		if event.URL == "" {
+			event.URL = taskapp.SourceURL(it.Connector.OpenURL)
+		}
+		if refURL := inboxExternalTag(it.Connector.Tags, connector.TagExternalObject); refURL != "" {
+			event.URL = taskapp.SourceURL(refURL)
+		}
+	}
+	return event
+}
+
 func (b *inboxBook) captureTerminalExternalInbox(it *InboxItem, ref assistantwire.ExternalRef, state assistantwire.ExternalEntityState, cursor string) bool {
 	if !b.externalCapture || it == nil || len(it.ExternalPath) == 0 || !state.IsTerminal() ||
 		it.VisibilityExcluded || b.MutedByLocked(it) != nil || it.Kind == "bot_handoff" {

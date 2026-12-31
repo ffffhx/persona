@@ -100,8 +100,9 @@ type InboxThing struct {
 	// LastText is the newest message's full text, at most 4000 characters. Watch rules and source pre-filters look for
 	// their keywords and @ mentions in it, so a word past Preview's short line still matches; without it they use
 	// Preview. Preview stays what the Inbox row shows. Optional: an older hub ignores it.
-	LastText  string `json:"last_text,omitempty"`
-	Mentioned bool   `json:"mentioned,omitempty"`
+	LastText      string              `json:"last_text,omitempty"`
+	Mentioned     bool                `json:"mentioned,omitempty"`
+	MentionEvents []InboxMentionEvent `json:"mention_events,omitempty"`
 	// Context is the thread as text, for triage, drafting and the AI twin.
 	Context string `json:"context,omitempty"` // the thread as text, for triage, drafting and the AI twin
 	// ContentCoverage classifies the worst extracted visibility across the item's new activity batch
@@ -182,6 +183,17 @@ type InboxThing struct {
 	// connector fronts several: the item keeps and lists it, so the apps can group by it and an Inbox scope can name
 	// it (docs/assistant/inbox.md "Channels and scopes"). Optional; one that does not hold (ThingChannel.Usable) is none.
 	Channel *ThingChannel `json:"channel,omitempty"`
+}
+
+// InboxMentionEvent describes one verified owner @-mention message in a thread's unanswered activity earlier than
+// the thing's newest move, keyed independently by its own message cursor or id so watches do not miss recovered
+// or buried mentions while ordinary follow-ups stay unmarked. Optional: an older hub ignores it.
+type InboxMentionEvent struct {
+	ID       string    `json:"id"`
+	Sender   string    `json:"sender,omitempty"`
+	SenderID string    `json:"sender_id,omitempty"`
+	Text     string    `json:"text,omitempty"`
+	At       time.Time `json:"at,omitempty"`
 }
 
 // OwnerResponseKind is what the user did in the source (OwnerResponse.Kind): a closed set. A kind this hub does not

@@ -675,16 +675,29 @@ class Connector:
                 if not self._maybe_agent(m, prior_chat=prior_chat):
                     self._maybe_guest_dm(m, prior_chat)
 
-    def _is_excluded(self, chat_id, kind=""):
-        """Whether chat_id is excluded from inbox, snapshot, archive and history by privacy configuration."""
+    def _is_excluded(self, chat_id, kind="", *, kind_unknown=None):
+        """Whether chat_id is excluded from inbox, snapshot, archive and history by privacy configuration.
+
+        When inbox_exclude_direct_chats is enabled, any verified DM or unresolved/unknown chat classification fails
+        closed so a DM whose live event omitted chatType can never slip into the inbox."""
         cid = str(chat_id or "").strip()
         if cid and cid in self.inbox_exclude_chats:
             return True
         if self.inbox_exclude_direct_chats:
-            if not kind and cid:
-                row = self.store.chat(cid)
-                kind = (row or {}).get("kind") or ""
-            if kind == "dm":
+            row = self.store.chat(cid) if cid else None
+            stored_kind = (row or {}).get("kind") or ""
+            stored_unknown = bool((row or {}).get("kind_unknown")) if row is not None else False
+            if kind == "dm" or stored_kind == "dm":
+                return True
+            if kind_unknown is True:
+                return True
+            if kind_unknown is None:
+                if row is not None:
+                    if stored_unknown:
+                        return True
+                elif not kind:
+                    return True
+            if not kind and not stored_kind:
                 return True
         return False
 
@@ -700,7 +713,8 @@ class Connector:
             return
         row = self.store.chat(chat_id) or {}
         kind = row.get("kind") or m.get("chat_kind") or "group"
-        if self._is_excluded(chat_id, kind) or row.get("bot") or kind == "bot":
+        kind_unknown = bool(row.get("kind_unknown")) if row else bool(m.get("chat_kind_unknown"))
+        if self._is_excluded(chat_id, kind, kind_unknown=kind_unknown) or row.get("bot") or kind == "bot":
             return
         if kind != "dm" and not m.get("at_me"):
             return
@@ -751,7 +765,9 @@ class Connector:
 
     def catch_up(self):
         """Syncs existing conversations from the feed, pulls initial unread messages for the inbox, and closes gaps."""
-        self._sync_feed_on_connect()
+        attempted = self._sync_feed_on_connect() or {}
+        if self._catch_stop.is_set():
+            return
         seen = set()
         candidates = list(self.store.chats(CATCH_UP_CHATS))
         for cid in self.store.chats_with_sync_gaps():
@@ -769,27 +785,58 @@ class Connector:
                 info = self.backend.chat_info(cid) or {}
                 if chat.get("kind") == "group":
                     self._record_mute(cid, info)
+                # Avoid pulling the exact same range a second time in the same reconnect cycle if
+                # _sync_feed_on_connect already attempted it up to or beyond info.last_position.
+                if cid in attempted and int(info.get("last_position") or 0) <= attempted[cid]:
+                    continue
                 self._fetch_gap(cid, info)
             except Exception as e:
                 self._log("catching up failed: %s" % type(e).__name__)
 
     def _pull_sync_range(self, chat, first, last_pos):
-        """Pull missing positive positions in [first, last_pos] and advance sync watermark only on clean completion."""
-        first = max(int(first), int(last_pos) - CATCH_UP_MESSAGES + 1, 1)
+        """Pull missing positive positions in [first, last_pos] (up to CATCH_UP_MESSAGES per call), verifying actual
+        stored coverage before clearing gaps or advancing sync_position. Earlier persisted gaps outside the capped
+        tail are preserved and drained on subsequent calls."""
+        first = max(int(first), 1)
         last_pos = int(last_pos)
         if last_pos < first:
             return True
-        have = self.store.stored_positions_in_range(chat, first, last_pos)
-        missing = [pos for pos in range(first, last_pos + 1) if pos not in have]
-        if missing:
-            for m in self.backend.history(chat, missing):
+        tail_lo = max(first, last_pos - CATCH_UP_MESSAGES + 1, 1)
+        have_tail = self.store.stored_positions_in_range(chat, tail_lo, last_pos)
+        missing = [pos for pos in range(tail_lo, last_pos + 1) if pos not in have_tail]
+        budget = max(0, CATCH_UP_MESSAGES - len(missing))
+        extra = []
+        if budget > 0:
+            for g_lo, g_hi in self.store.sync_gaps(chat):
+                if g_lo >= tail_lo or budget <= 0:
+                    break
+                sub_hi = min(g_hi, tail_lo - 1)
+                have_gap = self.store.stored_positions_in_range(chat, g_lo, sub_hi)
+                for pos in range(g_lo, sub_hi + 1):
+                    if pos not in have_gap:
+                        extra.append(pos)
+                        budget -= 1
+                        if budget <= 0:
+                            break
+        requested = sorted(set(extra + missing))
+        if requested:
+            for m in self.backend.history(chat, requested):
                 if self._catch_stop.is_set():
                     return False
+                if not isinstance(m, dict) or m.get("chat") != chat or not m.get("id"):
+                    continue
                 self.on_message(m, from_history_sync=True)
         if self._catch_stop.is_set():
             return False
-        self.store.mark_range_synced(chat, first, last_pos)
-        return True
+        earlier_gaps = [g for g in self.store.sync_gaps(chat) if g[0] < tail_lo]
+        still_missing = self.store.reconcile_sync_pull(
+            chat,
+            requested,
+            window_lo=tail_lo,
+            window_hi=last_pos,
+            allow_cap_advance=(tail_lo > first and not earlier_gaps),
+        )
+        return not still_missing and not self.store.sync_gaps(chat)
 
     def _sync_feed_on_connect(self):
         """Populate known conversations from Feishu's feed and close the gaps it shows: chats the store has messages
@@ -798,12 +845,12 @@ class Connector:
         positions behind a newer feed preview message."""
         feed_fn = getattr(self.backend, "feed_cards", None)
         if not feed_fn or not self._signed_in:
-            return
+            return {}
         try:
             result = feed_fn(limit=FEED_SYNC_LIMIT, include_done=False, include_box=True) or {}
         except Exception as e:
             self._log("syncing feed failed: %s" % type(e).__name__)
-            return
+            return {}
         now = time.time()
         chats = result.get("chats") or []
         valid_chats = [item for item in chats if isinstance(item, dict) and item.get("id")]
@@ -831,9 +878,11 @@ class Connector:
         behind = []
         for cid, item in by_id.items():
             if self._catch_stop.is_set():
-                return
+                return {}
             last_pos = max(int(item.get("last_position") or 0), preview_max_pos.get(cid, 0))
             known = self.store.sync_position(cid)
+            observed = self.store.newest_position(cid) if known == 0 else 0
+            anchor = known or observed
             persisted_gaps = self.store.sync_gaps(cid)
             if persisted_gaps:
                 last_pos = max(last_pos, persisted_gaps[-1][1])
@@ -845,14 +894,14 @@ class Connector:
                 or item.get("mute") != "muted"
                 or cid in self.inbox_triage_chats
             )
-            if known > 0 and (last_pos > known or persisted_gaps):
-                first = known + 1
+            if anchor > 0 and (last_pos > anchor or persisted_gaps):
+                first = anchor + 1
                 if persisted_gaps:
                     first = min(first, persisted_gaps[0][0])
                 behind.append((item, first, last_pos, has_at_me))
             elif persisted_gaps and last_pos > 0:
                 behind.append((item, persisted_gaps[0][0], last_pos, has_at_me))
-            elif known == 0 and last_pos > 0 and (unread > 0 or has_at_me) and wanted and not item.get("done"):
+            elif anchor == 0 and last_pos > 0 and (unread > 0 or has_at_me) and wanted and not item.get("done"):
                 first = max(1, last_pos - max(unread, CONTEXT_LINES) + 1)
                 behind.append((item, first, last_pos, has_at_me))
 
@@ -870,14 +919,16 @@ class Connector:
 
         behind.sort(key=_gap_priority)
         open_gaps = set()
+        attempted = {}
         for idx, (item, first, last_pos, _) in enumerate(behind):
             if self._catch_stop.is_set():
-                return
+                return attempted
             cid = item["id"]
             if idx >= FEED_GAP_CHATS:
                 self.store.add_sync_gap(cid, max(first, last_pos - CATCH_UP_MESSAGES + 1, 1), last_pos)
                 open_gaps.add(cid)
                 continue
+            attempted[cid] = last_pos
             try:
                 if not self._pull_sync_range(cid, first, last_pos):
                     open_gaps.add(cid)
@@ -890,7 +941,7 @@ class Connector:
         # do not affect sync_position, so they are always ingested directly.
         for m in preview_messages:
             if self._catch_stop.is_set():
-                return
+                return attempted
             pos = int(m.get("position") or 0)
             cid = m["chat"]
             if pos <= 0 or cid not in open_gaps:
@@ -903,16 +954,20 @@ class Connector:
                         self.store.mark_range_synced(cid, pos, pos)
         if chats:
             self._dirty.set()
+        return attempted
 
     def _fetch_gap(self, chat, info):
         """Fetches what the store lacks of a chat up to the newest position its chat info reports, the newest
-        CATCH_UP_MESSAGES at most. Uses the contiguous sync_position watermark and persisted sync_gaps so an earlier
-        high-position preview or live push never skips intermediate messages."""
+        CATCH_UP_MESSAGES at most. Uses the contiguous sync_position watermark (falling back to the observed
+        preview frontier when sync_position is 0) and persisted sync_gaps so neither preview-only chats nor
+        earlier high-position previews lose subsequent or intermediate messages."""
         known = self.store.sync_position(chat)
+        observed = self.store.newest_position(chat) if known == 0 else 0
+        anchor = known or observed
         gaps = self.store.sync_gaps(chat)
         newest = max(int((info or {}).get("last_position") or 0), gaps[-1][1] if gaps else 0)
-        if (known > 0 and newest > known) or (gaps and newest > 0):
-            first = known + 1 if known > 0 else gaps[0][0]
+        if (anchor > 0 and newest > anchor) or (gaps and newest > 0):
+            first = anchor + 1 if anchor > 0 else gaps[0][0]
             if gaps:
                 first = min(first, gaps[0][0])
             self._pull_sync_range(chat, first, newest)
@@ -931,7 +986,8 @@ class Connector:
         """One message, live or fetched. True when it is new."""
         mine = bool(self._account_id) and m.get("sender") == self._account_id
         name = "" if m.get("type") == "SYSTEM" else self._sender_name(m, mine)
-        self.store.touch_chat(m["chat"], m.get("chat_kind") or "group", m.get("at") or 0)
+        kind_unknown = bool(m.get("chat_kind_unknown")) or not str(m.get("chat_kind") or "").strip()
+        self.store.touch_chat(m["chat"], m.get("chat_kind") or "group", m.get("at") or 0, unknown=kind_unknown)
         if not self.store.add_message(m, name, mine, preview=preview, from_history_sync=from_history_sync):
             return False
         self._name_chat(m, name, mine)
@@ -2579,6 +2635,10 @@ class Connector:
             info = self.backend.chat_info(m["chat"]) or {}
         except Exception:
             info = {}
+        info_kind = str(info.get("kind") or "").strip()
+        if info_kind in CHAT_KINDS and chat.get("kind_unknown"):
+            self.store.touch_chat(m["chat"], info_kind, m.get("at") or 0, unknown=False)
+            chat = self.store.chat(m["chat"]) or chat
         name = info.get("name") or ""
         if chat["kind"] == "group":
             self._record_mute(m["chat"], info)
@@ -3690,13 +3750,13 @@ class Connector:
             if self._is_excluded(chat["id"], chat.get("kind") or ""):
                 continue
             if chat["kind"] == "dm":
-                recent = self.store.recent_messages(chat["id"], CONTEXT_LINES)
+                recent = self.store.recent_messages(chat["id"], CONTEXT_LINES, include_history=False)
                 scopes, answered = {"": [m for m in recent if m["type"] != "SYSTEM"]}, {}
             else:
                 scopes = self.store.inbox_topics(chat["id"], since, CONTEXT_LINES)
                 answered = self._answered_elsewhere(chat, since)
             for root, recent in scopes.items():
-                thing = self._thing(chat, root, recent)
+                thing = self._thing(chat, root, recent, since=since)
                 replied = answered.pop(root, None)
                 if replied and not (thing and thing.get("done")):
                     thing = replied
@@ -3902,16 +3962,12 @@ class Connector:
                                                "position": "reaction:%s:%s" % (m["id"], types[0])}
                     break
 
-    def _direct_engagement(self, chat_id, root, recent, unanswered):
-        """Return (reply_to_me, participated_topic) for unanswered group messages.
-
-        - reply_to_me: an unanswered incoming message directly quotes/replies to a message I authored in this chat.
-        - participated_topic: this is a non-empty topic (root != "") in which I have previously posted.
-        """
-        if not unanswered:
-            return False, False
+    def _qualifying_direct_reply(self, chat_id, root, recent, unanswered, since=0.0):
+        """Return the newest unanswered incoming message in (chat_id, root) that directly replies to an
+        owner-authored message, checking `unanswered` first and falling back to SQLite beyond CONTEXT_LINES."""
+        if not recent or recent[-1].get("mine"):
+            return None
         recent_by_id = {m["id"]: m for m in recent if m.get("id")}
-        reply_to_me = False
         for m in unanswered:
             parent = _clean_ref(m.get("parent"))
             if not parent:
@@ -3920,8 +3976,48 @@ class Connector:
             if target is None:
                 target = self._same_chat_message(chat_id, parent)
             if target is not None and target.get("mine") and target.get("type") != "SYSTEM":
-                reply_to_me = True
-                break
+                return m
+        # If the owner already replied inside recent, any earlier direct reply before that reply was answered.
+        if any(m.get("mine") for m in recent):
+            return None
+        cutoff = float(since) if since else (time.time() - INBOX_DAYS * 86400)
+        return self.store.latest_unanswered_direct_reply(chat_id, root, cutoff)
+
+    def _unanswered_mentions_for_scope(self, chat_id, root, recent, unanswered, since=0.0):
+        """Return all unanswered verified at_me messages in (chat_id, root), oldest first, including mentions
+        buried behind later ordinary messages or pushed beyond CONTEXT_LINES."""
+        if not recent or recent[-1].get("mine"):
+            return []
+        by_id = {}
+        ordered = []
+        # If an owner message exists in recent, only mentions after the latest owner message are unanswered.
+        if any(m.get("mine") for m in recent):
+            for m in reversed(unanswered):
+                if m.get("at_me") and m["id"] not in by_id and not self._answered_under_itself(chat_id, m):
+                    by_id[m["id"]] = m
+                    ordered.append(m)
+            return ordered
+        cutoff = float(since) if since else (time.time() - INBOX_DAYS * 86400)
+        for m in self.store.unanswered_mentions(chat_id, root, cutoff):
+            if m["id"] not in by_id and not self._answered_under_itself(chat_id, m):
+                by_id[m["id"]] = m
+                ordered.append(m)
+        for m in reversed(unanswered):
+            if m.get("at_me") and m["id"] not in by_id and not self._answered_under_itself(chat_id, m):
+                by_id[m["id"]] = m
+                ordered.append(m)
+        return ordered
+
+    def _direct_engagement(self, chat_id, root, recent, unanswered, since=0.0):
+        """Return (direct_reply, participated_topic) for unanswered group messages.
+
+        - direct_reply: the newest unanswered incoming message that directly quotes/replies to a message I authored
+          in this chat (None if none), independent of the 8-message presentation context window.
+        - participated_topic: this is a non-empty topic (root != "") in which I have previously posted.
+        """
+        if not unanswered:
+            return None, False
+        direct_reply = self._qualifying_direct_reply(chat_id, root, recent, unanswered, since=since)
         clean_root = _clean_ref(root)
         participated_topic = False
         if clean_root:
@@ -3929,9 +4025,9 @@ class Connector:
                 participated_topic = True
             else:
                 participated_topic = self.store.has_own_topic_message(chat_id, clean_root)
-        return reply_to_me, participated_topic
+        return direct_reply, participated_topic
 
-    def _thing(self, chat, root, recent):
+    def _thing(self, chat, root, recent, *, since=0.0):
         if not recent:
             return None
         last = recent[-1]
@@ -3945,14 +4041,22 @@ class Connector:
             if m["mine"]:
                 break
             unanswered.append(m)
-        mentioned = any(m["at_me"] for m in unanswered)
+        if last["mine"]:
+            mentioned = False
+            unanswered_mentions = []
+        else:
+            unanswered_mentions = (
+                self._unanswered_mentions_for_scope(chat["id"], root, recent, unanswered, since=since)
+                if not dm and not is_bot else []
+            )
+            mentioned = any(m["at_me"] for m in unanswered) or bool(unanswered_mentions)
         kind = "bot" if is_bot else ("dm" if dm else ("mention" if mentioned else "group"))
         if last["mine"]:
             waiting = self._mention_my_quote_leaves_open(chat, root, recent)
             if waiting is not None:
                 # The thread is still about that mention: it is reported as it stood when the mention came in, so
                 # neither the user's message nor the message it quotes is passed off as the answer.
-                return self._thing(chat, root, waiting)
+                return self._thing(chat, root, waiting, since=since)
             # Keep last absent on settlement: the hub uses it to recognize a reply it sent for a suggestion.
             # owner_response hands the reply itself to the hub, which may judge whether it settles the request.
             mine = []
@@ -3967,17 +4071,33 @@ class Connector:
                 reply["on"] = last["parent"]
             return self._ruled({"thread": thread, "kind": kind, "done": "replied", "why": "你后来回复了",
                                 "owner_response": reply}, "fyi")
+        read_pos = int(chat.get("read_position") or 0)
         if not root and last["position"] > 0 and int(chat.get("unread") or 0) == 0:
-            read_pos = int(chat.get("read_position") or 0)
             if chat.get("done") or (read_pos > 0 and read_pos >= last["position"]):
                 return self._ruled({"thread": thread, "kind": kind, "done": "read", "why": "飞书里已读"}, "fyi")
         opted_in = chat["id"] in self.inbox_triage_chats
-        reply_to_me, participated_topic = (
-            self._direct_engagement(chat["id"], root, recent, unanswered) if kind == "group" else (False, False)
+        direct_reply, participated_topic = (
+            self._direct_engagement(chat["id"], root, recent, unanswered, since=since)
+            if kind == "group" else (None, False)
         )
+        reply_to_me = direct_reply is not None
         direct_engagement = reply_to_me or participated_topic
         if kind == "group" and not opted_in and not direct_engagement and chat.get("mute") == "muted":
             return None
+        # In a muted non-opted-in group's main timeline admitted solely by a direct reply to the owner, anchor the
+        # inbox item on the qualifying direct reply itself so later unrelated chatter neither replaces it nor hides it
+        # once it scrolls past the 8-message presentation context window.
+        if (kind == "group" and not root and not opted_in and chat.get("mute") == "muted"
+                and reply_to_me and direct_reply["id"] != last["id"]):
+            anchored = self.store.scope_messages_upto(chat["id"], root, direct_reply, CONTEXT_LINES)
+            if anchored:
+                recent = anchored
+            else:
+                recent = [direct_reply]
+            last = recent[-1]
+            last_id = str(last["position"] if last["position"] > 0 else last["id"])
+            if last["position"] > 0 and (chat.get("done") or (read_pos > 0 and read_pos >= last["position"])):
+                return self._ruled({"thread": thread, "kind": kind, "done": "read", "why": "飞书里已读"}, "fyi")
         title = _title(chat)
         reply_to = "回复会以你本人的身份发给『%s』" % title
         if not dm:
@@ -4002,6 +4122,22 @@ class Connector:
             thing["last_text"] = last["text"][:LAST_TEXT_MOST]
         if last.get("at_me"):
             thing["mentioned"] = True
+        earlier_mentions = [m for m in unanswered_mentions if m["id"] != last["id"]]
+        if earlier_mentions:
+            mention_events = []
+            for m in earlier_mentions:
+                mid = str(m["position"] if m["position"] > 0 else m["id"])
+                ev = {"id": mid}
+                if m.get("sender_name"):
+                    ev["sender"] = m["sender_name"]
+                if m.get("sender"):
+                    ev["sender_id"] = m["sender"]
+                if m.get("text"):
+                    ev["text"] = m["text"][:LAST_TEXT_MOST]
+                if m.get("at"):
+                    ev["at"] = rfc3339(m["at"])
+                mention_events.append(ev)
+            thing["mention_events"] = mention_events
         if last["sender"]:
             thing["tags"].append({"key": "sender", "value": last["sender"], "name": last["sender_name"]})
             if self.sender_external_enabled and not is_bot and last.get("sender_type") != "bot":
@@ -4100,15 +4236,19 @@ class Connector:
                 if row is None:
                     row = self.store.chat(chat) or {}
                     chat_rows[chat] = row
-                if self._is_excluded(chat, (st or {}).get("kind") or row.get("kind") or ""):
+                st_kind = (st or {}).get("kind") or ""
+                st_known = bool(st_kind) and not bool((st or {}).get("kind_unknown"))
+                if self._is_excluded(chat, st_kind or row.get("kind") or "", kind_unknown=(False if st_known else None)):
                     settled[thread] = "excluded"
                     continue
                 if isinstance(st, dict) and st.get("unreadable"):
                     settled[thread] = "gone"
                     continue
-                recent = ([m for m in self.store.topic_messages(chat, root, 0, CONTEXT_LINES) if m["type"] != "SYSTEM"]
+                recent = ([m for m in self.store.topic_messages(chat, root, 0, CONTEXT_LINES, include_history=False)
+                           if m["type"] != "SYSTEM"]
                           if root
-                          else [m for m in self.store.recent_messages(chat, CONTEXT_LINES) if m["type"] != "SYSTEM"])
+                          else [m for m in self.store.recent_messages(chat, CONTEXT_LINES, include_history=False)
+                                if m["type"] != "SYSTEM"])
                 if row and row.get("kind") != "dm":
                     # A group thread is judged on what inbox.collect shows for it, by the same rule: the main timeline
                     # without what is filed under other topics, and cut at a mention the user's last message leaves
@@ -4123,10 +4263,10 @@ class Connector:
                 if recent and recent[-1]["mine"]:
                     settled[thread] = "replied"
                     continue
+                read_pos = int((st or {}).get("read_position") or row.get("read_position") or 0)
+                done_flag = bool((st or {}).get("done") if st and "done" in st else row.get("done"))
                 if not root:
-                    done_flag = bool((st or {}).get("done") if st and "done" in st else row.get("done"))
                     unread_val = (st or {}).get("unread") if st and "unread" in st else row.get("unread")
-                    read_pos = int((st or {}).get("read_position") or row.get("read_position") or 0)
                     last_pos = int((st or {}).get("last_position") or row.get("last_position") or self.store.newest_position(chat) or 0)
                     if done_flag:
                         settled[thread] = "read"
@@ -4137,11 +4277,20 @@ class Connector:
                 kind = (st or {}).get("kind") or row.get("kind") or ""
                 mute = (st or {}).get("mute") if st and st.get("mute") in ("muted", "normal") else row.get("mute")
                 unanswered = _unanswered(recent)
-                mentioned = any(m.get("at_me") for m in unanswered)
-                reply_to_me, participated_topic = (
-                    self._direct_engagement(chat, root, recent, unanswered)
-                    if kind != "dm" else (False, False)
+                mentioned = any(m.get("at_me") for m in unanswered) or (
+                    bool(self._unanswered_mentions_for_scope(chat, root, recent, unanswered, since=since))
+                    if kind != "dm" else False
                 )
+                direct_reply, participated_topic = (
+                    self._direct_engagement(chat, root, recent, unanswered, since=since)
+                    if kind != "dm" else (None, False)
+                )
+                reply_to_me = direct_reply is not None
+                if (not root and kind != "dm" and not mentioned and reply_to_me and not participated_topic
+                        and mute == "muted" and chat not in self.inbox_triage_chats):
+                    if read_pos > 0 and int(direct_reply.get("position") or 0) > 0 and read_pos >= int(direct_reply["position"]):
+                        settled[thread] = "read"
+                        continue
                 if (kind != "dm" and not mentioned and not reply_to_me and not participated_topic
                         and mute == "muted" and chat not in self.inbox_triage_chats):
                     settled[thread] = "muted"
@@ -4162,7 +4311,8 @@ class Connector:
             unread = int(chat.get("unread") or 0)
             if unread <= 0:
                 continue
-            recent = [m for m in self.store.recent_messages(cid, CONTEXT_LINES) if m["type"] != "SYSTEM"]
+            recent = [m for m in self.store.recent_messages(cid, CONTEXT_LINES, include_history=False)
+                      if m["type"] != "SYSTEM"]
             unanswered = _unanswered(recent)
             mentioned = any(m.get("at_me") for m in unanswered)
             entry = {"name": _title(chat), "unread": unread}
@@ -4181,7 +4331,8 @@ class Connector:
                 cid = chat["id"]
                 if cid in seen or chat.get("done") or self._is_excluded(cid, chat.get("kind") or ""):
                     continue
-                recent = [m for m in self.store.recent_messages(cid, CONTEXT_LINES) if m["type"] != "SYSTEM"]
+                recent = [m for m in self.store.recent_messages(cid, CONTEXT_LINES, include_history=False)
+                          if m["type"] != "SYSTEM"]
                 unanswered = _unanswered(recent)
                 if not unanswered:
                     continue

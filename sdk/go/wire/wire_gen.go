@@ -7501,6 +7501,16 @@ type ConnectorCollectResult struct {
 	Things []ConnectorInboxThing `json:"things,omitempty"`
 }
 
+// ConnectorInboxMentionEvent: one verified owner @-mention message in a thread's unanswered activity earlier than the
+// thing's newest move, keyed independently by its own message cursor or id.
+type ConnectorInboxMentionEvent struct {
+	ID       string    `json:"id"`
+	Sender   string    `json:"sender,omitempty"`
+	SenderID string    `json:"sender_id,omitempty"`
+	Text     string    `json:"text,omitempty"`
+	At       time.Time `json:"at,omitzero"`
+}
+
 // ConnectorInboxThing: one thread that may need the user; the hub makes inbox items of them. With group it is a batch
 // of a conversation's new messages instead (docs "Event grouping"); with id and meta it is an event (group.append's
 // answer).
@@ -7521,6 +7531,10 @@ type ConnectorInboxThing struct {
 	// match with the mention term "me". An @all alone, a mention of a bot, or a mention of someone with the owner's
 	// display name is not one. Optional: an older hub ignores it.
 	Mentioned bool `json:"mentioned,omitempty"`
+	// Verified owner @-mention messages in the thread's unanswered activity earlier than the newest move, each keyed by
+	// its own message cursor or id so watches do not miss recovered or buried mentions while ordinary follow-ups stay
+	// unmarked. Optional: an older hub ignores it.
+	MentionEvents []ConnectorInboxMentionEvent `json:"mention_events,omitempty"`
 	// The thread as text, for triage, drafting and the AI twin.
 	Context         string                   `json:"context,omitempty"`
 	ContentCoverage ConnectorContentCoverage `json:"content_coverage,omitempty"`
@@ -17641,6 +17655,7 @@ var newDef = map[string]func() any{
 	"ConnectorMediaParams":                func() any { return new(ConnectorMediaParams) },
 	"ConnectorMedia":                      func() any { return new(ConnectorMedia) },
 	"ConnectorCollectResult":              func() any { return new(ConnectorCollectResult) },
+	"ConnectorInboxMentionEvent":          func() any { return new(ConnectorInboxMentionEvent) },
 	"ConnectorInboxThing":                 func() any { return new(ConnectorInboxThing) },
 	"ConnectorThingChannel":               func() any { return new(ConnectorThingChannel) },
 	"ConnectorOwnerPromise":               func() any { return new(ConnectorOwnerPromise) },

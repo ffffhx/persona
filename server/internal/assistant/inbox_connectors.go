@@ -264,6 +264,9 @@ func (b *inboxBook) applyConnector(id, name string, things []connector.InboxThin
 					changed = append(changed, open)
 				}
 			}
+			if len(t.MentionEvents) > 0 && b.captureConnectorMentionEvents(open, t.MentionEvents) && !containsItem(changed, open) {
+				changed = append(changed, open)
+			}
 			// The thread's picture is the conversation's now, not a move's: a new one (or a connector that began to send
 			// one) shows on the open item at once. An older thing says nothing of it, as of the rest.
 			if av := inboxview.ThingAvatar(t); open.Connector != nil && open.Connector.Avatar != av && (t.At.IsZero() || !t.At.Before(open.UpdatedAt)) {
@@ -318,6 +321,9 @@ func (b *inboxBook) applyConnector(id, name string, things []connector.InboxThin
 		b.setConnectorExternalPath(it, t)
 		initOwnerResponse(it, t.OwnerResponse) // judged once triage makes it Needs you
 		b.noteReceived(it, inboxSeen{}, nil)
+		if len(t.MentionEvents) > 0 {
+			b.captureConnectorMentionEvents(it, t.MentionEvents)
+		}
 		if t.Tier != "" {
 			b.NoteTierLocked(it)
 		}

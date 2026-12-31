@@ -124,7 +124,8 @@ type inboxBook struct {
 	settleSeen    map[string]string // the newest later position the settle model said "open" to, by item
 	settleNoGroup map[string]bool   // connector ids known to lack group.tool / messages_around support
 	settleGrouped map[string]bool   // connector ids last seen with Group capability enabled
-	settlePass    time.Time         // when the last handled-elsewhere pass started
+	settlePass        time.Time           // when the last handled-elsewhere pass started
+	seenMentionEvents map[string]struct{} // source\nthread\nid keys already captured from InboxThing.MentionEvents, under mu
 	// pace: when the triage model may be asked again (triagepace): cooldowns, the rule-tiered retries, failed asks.
 	pace triagepace.Book
 	// mailBaselines: by mail folder key, the baseline, UIDVALIDITY and generation (inbox_mail.go mailBaseline),

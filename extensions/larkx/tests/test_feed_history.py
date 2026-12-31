@@ -544,17 +544,18 @@ class ConnectorHistorySettleSnapshotRecallTest(unittest.TestCase):
     def test_topic_messages_uses_indexed_plan_and_preserves_ordering_and_isolation(self):
         # Verify SQLite uses messages_topic + unique id index rather than scanning messages_chat.
         for before in (0, 500):
-            plan = [
-                row["detail"]
-                for row in self.store._db.execute(
-                    "EXPLAIN QUERY PLAN " + _TOPIC_MESSAGES_SQL,
-                    ("c_big", "root_1", before, before, "c_big", "root_1", "root_1", before, before, 8),
-                ).fetchall()
-            ]
-            joined = "\n".join(plan)
-            self.assertIn("USING INDEX messages_topic", joined)
-            self.assertIn("USING INDEX sqlite_autoindex_messages_1", joined)
-            self.assertNotIn("messages_chat", joined)
+            for inc in (1, 0):
+                plan = [
+                    row["detail"]
+                    for row in self.store._db.execute(
+                        "EXPLAIN QUERY PLAN " + _TOPIC_MESSAGES_SQL,
+                        ("c_big", "root_1", inc, before, before, "c_big", "root_1", "root_1", inc, before, before, "root_1", 8),
+                    ).fetchall()
+                ]
+                joined = "\n".join(plan)
+                self.assertIn("USING INDEX messages_topic", joined)
+                self.assertIn("USING INDEX sqlite_autoindex_messages_1", joined)
+                self.assertNotIn("messages_chat", joined)
 
         # Seed a synthetic large chat with 2,000 main-stream messages and 100 distinct topics.
         now = time.time()

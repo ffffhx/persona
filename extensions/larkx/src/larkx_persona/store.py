@@ -1,9 +1,13 @@
 """What the program has seen, in SQLite in the plugin's data directory: status and inbox.collect answer from here (apart
 from the bounded mute and reaction refreshes), and the archive's cursor is a row number."""
+import heapq
 import json
 import os
 import sqlite3
 import threading
+
+MIGRATION_GAP_WINDOW = 50
+GAP_MISS_LIMIT = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS chats (
@@ -35,16 +39,25 @@ CREATE TABLE IF NOT EXISTS reactions (
 CREATE TABLE IF NOT EXISTS sync_gaps (
   chat TEXT NOT NULL, start_pos INTEGER NOT NULL, end_pos INTEGER NOT NULL,
   PRIMARY KEY (chat, start_pos, end_pos));
+CREATE TABLE IF NOT EXISTS sync_gap_misses (
+  chat TEXT NOT NULL, position INTEGER NOT NULL, misses INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (chat, position));
 """
 
 
 _UPSERT_FEED_CHAT_SQL = """
-INSERT INTO chats (id, name, kind, last_at, mute, checked_at, bot, topic, collapsed, done,
+INSERT INTO chats (id, name, kind, kind_unknown, last_at, mute, checked_at, bot, topic, collapsed, done,
                    unread, read_position, last_position, estimate)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (id) DO UPDATE SET
   name = CASE WHEN excluded.name != '' THEN excluded.name ELSE chats.name END,
-  kind = excluded.kind,
+  kind = CASE
+    WHEN excluded.kind_unknown = 1 THEN chats.kind
+    WHEN chats.kind IN ('bot', 'official', 'system') AND excluded.kind IN ('dm', 'group') THEN chats.kind
+    WHEN chats.kind = 'dm' AND chats.kind_unknown = 0 AND excluded.kind = 'group' THEN chats.kind
+    ELSE excluded.kind
+  END,
+  kind_unknown = CASE WHEN excluded.kind_unknown = 1 THEN chats.kind_unknown ELSE 0 END,
   last_at = MAX(chats.last_at, excluded.last_at),
   mute = CASE WHEN excluded.mute != 'unknown' THEN excluded.mute ELSE chats.mute END,
   checked_at = CASE WHEN excluded.mute != 'unknown' THEN excluded.checked_at ELSE chats.checked_at END,
@@ -60,20 +73,98 @@ ON CONFLICT (id) DO UPDATE SET
 
 # Split the OR predicate into indexed arms so SQLite uses messages_topic (chat, root)
 # and sqlite_autoindex_messages_1 (id) instead of scanning messages_chat, and order by
-# timestamp + monotonic seq so negative-position topic replies sort after their root.
+# timestamp + root-before-reply + monotonic seq so negative-position topic replies sort after their root.
 _TOPIC_MESSAGES_SQL = """
 SELECT * FROM (
     SELECT * FROM messages
     WHERE chat = ? AND root = ? AND root NOT IN ('', '0')
+      AND (? = 1 OR history_only = 0)
       AND (? = 0 OR position < ?)
     UNION ALL
     SELECT * FROM messages
     WHERE chat = ? AND id = ? AND root != ?
+      AND (? = 1 OR history_only = 0)
       AND (? = 0 OR position < ?)
 )
-ORDER BY at DESC, seq DESC
+ORDER BY at DESC, CASE WHEN id = ? THEN 0 ELSE 1 END DESC, seq DESC
 LIMIT ?
 """
+
+
+def _topo_order_tie_bucket(bucket):
+    """Order one equal-timestamp oldest-first bucket so any root/parent precedes its descendants,
+    preserving original (seq) order for unrelated ties."""
+    by_id = {}
+    for idx, m in enumerate(bucket):
+        mid = str(m.get("id") or "").strip()
+        if mid and mid not in by_id:
+            by_id[mid] = idx
+    k = len(bucket)
+    deps = [set() for _ in range(k)]
+    children = [[] for _ in range(k)]
+    for idx, m in enumerate(bucket):
+        mid = str(m.get("id") or "").strip()
+        for ref_key in ("root", "parent"):
+            ref = str(m.get(ref_key) or "").strip()
+            if ref and ref not in ("0", mid) and ref in by_id:
+                anc = by_id[ref]
+                if anc != idx and anc not in deps[idx]:
+                    deps[idx].add(anc)
+                    children[anc].append(idx)
+    if not any(deps):
+        return list(bucket)
+    indeg = [len(d) for d in deps]
+    ready = [idx for idx in range(k) if indeg[idx] == 0]
+    heapq.heapify(ready)
+    ordered = []
+    picked = [False] * k
+    while ready:
+        cur = heapq.heappop(ready)
+        picked[cur] = True
+        ordered.append(bucket[cur])
+        for ch in children[cur]:
+            indeg[ch] -= 1
+            if indeg[ch] == 0:
+                heapq.heappush(ready, ch)
+    if len(ordered) < k:
+        for idx in range(k):
+            if not picked[idx]:
+                ordered.append(bucket[idx])
+    return ordered
+
+
+def _order_same_timestamp_causally(rows):
+    """Within each equal-timestamp run of oldest-first message rows, enforce parent/root-before-descendant order."""
+    if len(rows) < 2:
+        return rows
+    out = []
+    i = 0
+    n = len(rows)
+    while i < n:
+        j = i + 1
+        at_val = rows[i].get("at")
+        while j < n and rows[j].get("at") == at_val:
+            j += 1
+        if j - i == 1:
+            out.append(rows[i])
+        else:
+            out.extend(_topo_order_tie_bucket(rows[i:j]))
+        i = j
+    return out
+
+
+def _contiguous_intervals(positions):
+    """Collapse a set/iterable of positive integers into sorted inclusive (lo, hi) ranges."""
+    ordered = sorted({int(p) for p in positions if int(p) > 0})
+    if not ordered:
+        return []
+    out = [[ordered[0], ordered[0]]]
+    for p in ordered[1:]:
+        if p == out[-1][1] + 1:
+            out[-1][1] = p
+        else:
+            out.append([p, p])
+    return [(lo, hi) for lo, hi in out]
 
 
 def _feed_chat_params(item, checked_at):
@@ -83,9 +174,12 @@ def _feed_chat_params(item, checked_at):
     if not cid:
         return None
     name = str(item.get("name") or "").strip()
-    kind = item.get("kind") or "group"
+    raw_kind = item.get("kind")
+    kind_unknown = bool(item.get("kind_unknown")) or not raw_kind
+    kind = raw_kind or "group"
     if kind not in ("dm", "group", "bot", "official", "system"):
         kind = "group"
+        kind_unknown = True
     mute = item.get("mute") or "unknown"
     if mute not in ("muted", "normal", "unknown"):
         mute = "unknown"
@@ -102,7 +196,7 @@ def _feed_chat_params(item, checked_at):
     last_pos = max(0, int(item.get("last_position") or 0))
     estimate = max(0, int(item.get("estimate") or last_pos))
     return (
-        cid, name, kind, last_at, mute, float(checked_at) if mute != "unknown" else 0.0,
+        cid, name, kind, 1 if kind_unknown else 0, last_at, mute, float(checked_at) if mute != "unknown" else 0.0,
         bot, topic, collapsed, done, unread, read_pos, last_pos, estimate,
         1 if has_collapsed else 0, 1 if has_done else 0, 1 if has_unread else 0,
     )
@@ -157,17 +251,44 @@ class Store:
             ("read_position", "INTEGER NOT NULL DEFAULT 0"),
             ("last_position", "INTEGER NOT NULL DEFAULT 0"),
             ("estimate", "INTEGER NOT NULL DEFAULT 0"),
+            ("kind_unknown", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if col not in columns:
                 self._db.execute("ALTER TABLE chats ADD COLUMN %s %s" % (col, ddl))
         if "sync_position" not in columns:
             self._db.execute("ALTER TABLE chats ADD COLUMN sync_position INTEGER NOT NULL DEFAULT 0")
-            # Backfill existing databases once from their highest positive non-history position.
-            self._db.execute(
-                "UPDATE chats SET sync_position = COALESCE("
-                "(SELECT MAX(position) FROM messages WHERE history_only = 0 AND messages.chat = chats.id"
-                " AND position > 0), 0)"
-            )
+            # Derive a conservative contiguous watermark from retained positive non-history positions and
+            # reconstruct any recent missing intervals into sync_gaps so pre-existing gaps are not skipped.
+            rows = self._db.execute(
+                "SELECT chat, position FROM messages WHERE history_only = 0 AND position > 0"
+                " GROUP BY chat, position ORDER BY chat, position ASC"
+            ).fetchall()
+            by_chat = {}
+            for r in rows:
+                by_chat.setdefault(r["chat"], []).append(int(r["position"]))
+            for chat_id, positions in by_chat.items():
+                max_pos = positions[-1]
+                window_lo = max(1, max_pos - MIGRATION_GAP_WINDOW + 1)
+                recent = [p for p in positions if p >= window_lo]
+                prev_before = 0
+                for p in positions:
+                    if p < window_lo:
+                        prev_before = p
+                    else:
+                        break
+                gaps = []
+                if prev_before > 0 and recent and recent[0] > prev_before + 1:
+                    gaps.append((max(prev_before + 1, window_lo), recent[0] - 1))
+                for a, b in zip(recent, recent[1:]):
+                    if b > a + 1:
+                        gaps.append((a + 1, b - 1))
+                if gaps:
+                    sync_pos = gaps[0][0] - 1
+                    for lo, hi in gaps:
+                        self._add_sync_gap_locked(chat_id, lo, hi)
+                else:
+                    sync_pos = max_pos
+                self._db.execute("UPDATE chats SET sync_position = ? WHERE id = ?", (sync_pos, chat_id))
         # 0.1 named a direct chat it saw only through the user's own messages 私聊 ("direct chat") for good.
         self._db.execute("UPDATE chats SET name = '' WHERE kind = 'dm' AND name = '私聊'")
         self._db.commit()
@@ -191,8 +312,8 @@ class Store:
             return cur.rowcount
 
     def add_message(self, m, sender_name, mine, *, history_only=False, preview=False, from_history_sync=False):
-        """Keeps a message once; True when it is new. If an existing message is later seen as recalled or deleted,
-        persists that state while still returning False.
+        """Keeps a message once; True when it is new (or promoted once from history_only to live/synced). If an
+        existing message is later seen as recalled or deleted, persists that state while still returning False.
 
         For positive non-history positions, maintains the chat's contiguous sync_position watermark and durable
         sync_gaps so an out-of-order feed preview or live push can never advance the watermark over missing messages."""
@@ -200,6 +321,14 @@ class Store:
         deleted = 1 if m.get("deleted") else 0
         pos = int(m.get("position") or 0)
         chat = m["chat"]
+        params = (
+            m["id"], chat, pos, m.get("sender") or "", sender_name, 1 if mine else 0,
+            m.get("type") or "", m.get("text") or "", m.get("at") or 0, m.get("root") or "", m.get("parent") or "",
+            1 if m.get("at_me") else 0, 1 if m.get("at_all") else 0, m.get("sender_type") or "",
+            recalled, deleted, json.dumps(m.get("media") or [], ensure_ascii=False),
+            json.dumps(m.get("mentions") or [], ensure_ascii=False), m.get("markdown") or "",
+            1 if m.get("in_topic") else 0, int(history_only),
+        )
         with self._lock:
             prev_max = 0
             if not history_only and pos > 0:
@@ -212,20 +341,35 @@ class Store:
                 "INSERT OR IGNORE INTO messages (id, chat, position, sender, sender_name, mine, type, text, at, root, parent,"
                 " at_me, at_all, sender_type, recalled, deleted, media, mentions, markdown, in_topic, history_only)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (m["id"], chat, pos, m.get("sender") or "", sender_name, 1 if mine else 0,
-                 m.get("type") or "", m.get("text") or "", m.get("at") or 0, m.get("root") or "", m.get("parent") or "",
-                 1 if m.get("at_me") else 0, 1 if m.get("at_all") else 0, m.get("sender_type") or "",
-                 recalled, deleted, json.dumps(m.get("media") or [], ensure_ascii=False),
-                 json.dumps(m.get("mentions") or [], ensure_ascii=False), m.get("markdown") or "",
-                 1 if m.get("in_topic") else 0, int(history_only)),
+                params,
             )
             inserted = cur.rowcount > 0
+            if not inserted and not history_only:
+                existing = self._db.execute(
+                    "SELECT history_only, recalled, deleted FROM messages WHERE id = ?",
+                    (m["id"],),
+                ).fetchone()
+                if existing is not None and int(existing["history_only"] or 0) == 1:
+                    # Promote an independently confirmed live/synced message out of history-only cache exactly once,
+                    # assigning a fresh monotonic seq so archive cursor reads (seq > cursor) never miss it.
+                    merged_recalled = max(recalled, int(existing["recalled"] or 0))
+                    merged_deleted = max(deleted, int(existing["deleted"] or 0))
+                    promoted_params = params[:14] + (merged_recalled, merged_deleted) + params[16:]
+                    self._db.execute("DELETE FROM messages WHERE id = ? AND history_only = 1", (m["id"],))
+                    self._db.execute(
+                        "INSERT INTO messages (id, chat, position, sender, sender_name, mine, type, text, at, root, parent,"
+                        " at_me, at_all, sender_type, recalled, deleted, media, mentions, markdown, in_topic, history_only)"
+                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        promoted_params,
+                    )
+                    inserted = True
             if not inserted and (recalled or deleted):
                 self._db.execute(
                     "UPDATE messages SET recalled = MAX(recalled, ?), deleted = MAX(deleted, ?) WHERE id = ?",
                     (recalled, deleted, m["id"]),
                 )
             if not history_only and pos > 0:
+                self._db.execute("DELETE FROM sync_gap_misses WHERE chat = ? AND position = ?", (chat, pos))
                 self._record_sync_locked(chat, pos, prev_max, preview=preview, from_history_sync=from_history_sync)
             self._db.commit()
             return inserted
@@ -319,6 +463,8 @@ class Store:
                 gap_start = max(sync_pos, prev_max) + 1
                 if pos > gap_start:
                     self._add_sync_gap_locked(chat, gap_start, pos - 1)
+            elif sync_pos == 0 and prev_max > 0 and pos > prev_max + 1:
+                self._add_sync_gap_locked(chat, prev_max + 1, pos - 1)
             return
         if from_history_sync:
             self._remove_sync_range_locked(chat, pos, pos)
@@ -329,8 +475,9 @@ class Store:
         # Normal live / direct ingestion.
         if sync_pos == 0:
             has_gaps = self._db.execute("SELECT 1 FROM sync_gaps WHERE chat = ? LIMIT 1", (chat,)).fetchone() is not None
-            if not has_gaps and prev_max == 0:
-                self._db.execute("UPDATE chats SET sync_position = ? WHERE id = ?", (pos, chat))
+            if not has_gaps and (prev_max == 0 or pos == prev_max + 1):
+                new_sync = self._advance_contiguous_sync_locked(chat, pos)
+                self._db.execute("UPDATE chats SET sync_position = ? WHERE id = ?", (new_sync, chat))
             elif prev_max > 0 and pos > prev_max + 1:
                 self._add_sync_gap_locked(chat, prev_max + 1, pos - 1)
             return
@@ -374,20 +521,104 @@ class Store:
         )
         return {int(r["position"]) for r in rows}
 
-    def mark_range_synced(self, chat, lo, hi):
-        """Record that [lo, hi] was authoritatively fetched from the server without error."""
+    def mark_range_synced(self, chat, lo, hi, *, allow_cap_advance=False):
+        """Record that every position in [lo, hi] is confirmed synced. Never clears gaps before lo."""
         lo, hi = int(lo), int(hi)
         if hi < lo or hi <= 0:
             return
         with self._lock:
-            self._remove_sync_range_locked(chat, 1, hi)
+            self._remove_sync_range_locked(chat, lo, hi)
+            self._db.execute(
+                "DELETE FROM sync_gap_misses WHERE chat = ? AND position >= ? AND position <= ?",
+                (chat, lo, hi),
+            )
             row = self._db.execute("SELECT sync_position FROM chats WHERE id = ?", (chat,)).fetchone()
             if row is not None:
                 cur = int(row["sync_position"] or 0)
-                new_sync = max(cur, hi)
-                new_sync = self._advance_contiguous_sync_locked(chat, new_sync)
-                self._db.execute("UPDATE chats SET sync_position = ? WHERE id = ?", (new_sync, chat))
+                gap_row = self._db.execute(
+                    "SELECT start_pos FROM sync_gaps WHERE chat = ? ORDER BY start_pos ASC LIMIT 1",
+                    (chat,),
+                ).fetchone()
+                first_gap = int(gap_row["start_pos"]) if gap_row else None
+                if first_gap is None or first_gap > hi:
+                    if cur == 0 or lo <= cur + 1 or allow_cap_advance:
+                        new_sync = max(cur, hi)
+                        new_sync = self._advance_contiguous_sync_locked(chat, new_sync)
+                        self._db.execute("UPDATE chats SET sync_position = ? WHERE id = ?", (new_sync, chat))
             self._db.commit()
+
+    def reconcile_sync_pull(self, chat, requested, *, window_lo=0, window_hi=0, miss_limit=GAP_MISS_LIMIT,
+                            allow_cap_advance=False):
+        """Verify actual stored coverage after a history() pull, keeping unreturned positions open in sync_gaps
+        until stored or retired after miss_limit separate empty pulls, and advancing sync_position only across
+        confirmed contiguous coverage with no earlier open gap."""
+        req_set = sorted({int(p) for p in (requested or ()) if int(p) > 0})
+        window_lo, window_hi = int(window_lo), int(window_hi)
+        check_lo = min(req_set[0] if req_set else window_lo, window_lo if window_lo > 0 else (req_set[0] if req_set else 0))
+        check_hi = max(req_set[-1] if req_set else window_hi, window_hi)
+        if check_lo <= 0 or check_hi < check_lo:
+            return []
+        with self._lock:
+            stored = {
+                int(r["position"])
+                for r in self._db.execute(
+                    "SELECT DISTINCT position FROM messages WHERE history_only = 0 AND chat = ?"
+                    " AND position >= ? AND position <= ?",
+                    (chat, check_lo, check_hi),
+                ).fetchall()
+            }
+            confirmed = set()
+            if window_lo > 0 and window_hi >= window_lo:
+                for p in stored:
+                    if window_lo <= p <= window_hi:
+                        confirmed.add(p)
+            still_missing = []
+            for p in req_set:
+                if p in stored:
+                    self._db.execute("DELETE FROM sync_gap_misses WHERE chat = ? AND position = ?", (chat, p))
+                    confirmed.add(p)
+                else:
+                    row = self._db.execute(
+                        "SELECT misses FROM sync_gap_misses WHERE chat = ? AND position = ?",
+                        (chat, p),
+                    ).fetchone()
+                    misses = int(row["misses"] if row else 0) + 1
+                    if misses >= int(miss_limit):
+                        self._db.execute("DELETE FROM sync_gap_misses WHERE chat = ? AND position = ?", (chat, p))
+                        confirmed.add(p)
+                    else:
+                        self._db.execute(
+                            "INSERT INTO sync_gap_misses (chat, position, misses) VALUES (?, ?, ?)"
+                            " ON CONFLICT (chat, position) DO UPDATE SET misses = excluded.misses",
+                            (chat, p, misses),
+                        )
+                        still_missing.append(p)
+            for lo, hi in _contiguous_intervals(confirmed):
+                self._remove_sync_range_locked(chat, lo, hi)
+            for lo, hi in _contiguous_intervals(still_missing):
+                self._add_sync_gap_locked(chat, lo, hi)
+            row = self._db.execute("SELECT sync_position FROM chats WHERE id = ?", (chat,)).fetchone()
+            if row is not None:
+                cur = int(row["sync_position"] or 0)
+                gap_row = self._db.execute(
+                    "SELECT start_pos FROM sync_gaps WHERE chat = ? ORDER BY start_pos ASC LIMIT 1",
+                    (chat,),
+                ).fetchone()
+                first_gap = int(gap_row["start_pos"]) if gap_row else None
+                new_sync = cur
+                for lo, hi in _contiguous_intervals(confirmed):
+                    if first_gap is not None and first_gap <= lo:
+                        break
+                    if new_sync == 0 or lo <= new_sync + 1 or (allow_cap_advance and lo == window_lo):
+                        cap_hi = hi if first_gap is None else min(hi, first_gap - 1)
+                        if cap_hi > new_sync:
+                            new_sync = cap_hi
+                if new_sync > 0:
+                    new_sync = self._advance_contiguous_sync_locked(chat, new_sync)
+                if new_sync > cur:
+                    self._db.execute("UPDATE chats SET sync_position = ? WHERE id = ?", (new_sync, chat))
+            self._db.commit()
+            return still_missing
 
     def mark_recalled(self, msg_id):
         self._do("UPDATE messages SET recalled = 1 WHERE id = ?", str(msg_id))
@@ -407,13 +638,18 @@ class Store:
                  " AND type='GENERAL_CALENDAR' AND text=?",
                  m["text"], m["chat"], m["id"], m["position"], placeholder)
 
-    def touch_chat(self, chat, kind, at):
+    def touch_chat(self, chat, kind, at, *, unknown=False):
+        unknown_flag = 1 if unknown else 0
         self._do(
-            "INSERT INTO chats (id, kind, last_at) VALUES (?, ?, ?)"
+            "INSERT INTO chats (id, kind, kind_unknown, last_at) VALUES (?, ?, ?, ?)"
             " ON CONFLICT (id) DO UPDATE SET last_at = MAX(last_at, excluded.last_at),"
-            " kind = CASE WHEN chats.kind IN ('bot', 'official', 'system') AND excluded.kind IN ('dm', 'group')"
-            "             THEN chats.kind ELSE excluded.kind END",
-            chat, kind, at)
+            " kind = CASE"
+            "   WHEN excluded.kind_unknown = 1 THEN chats.kind"
+            "   WHEN chats.kind IN ('bot', 'official', 'system') AND excluded.kind IN ('dm', 'group') THEN chats.kind"
+            "   WHEN chats.kind = 'dm' AND chats.kind_unknown = 0 AND excluded.kind = 'group' THEN chats.kind"
+            "   ELSE excluded.kind END,"
+            " kind_unknown = CASE WHEN excluded.kind_unknown = 1 THEN chats.kind_unknown ELSE 0 END",
+            chat, kind, unknown_flag, at)
 
     def upsert_feed_chats(self, items, checked_at):
         """Batch-upsert conversation metadata from PullFeedCards or chat_read_states in one transaction."""
@@ -523,10 +759,17 @@ class Store:
         rows = self._all("SELECT * FROM messages WHERE %s ORDER BY position DESC, at DESC, seq DESC LIMIT ?" % where, *args, limit)
         return [_message(r) for r in reversed(rows)]
 
-    def recent_messages(self, chat, limit):
-        """Up to limit messages of chat by time, oldest first, topic replies included (read group messages)."""
-        rows = self._all("SELECT * FROM messages WHERE chat = ? ORDER BY at DESC, seq DESC LIMIT ?", chat, int(limit))
-        return [_message(r) for r in reversed(rows)]
+    def recent_messages(self, chat, limit, *, include_history=True):
+        """Up to limit messages of chat by time, oldest first, topic replies included.
+        Pass include_history=False for inbox/snapshot projections so cached history-only rows never leak."""
+        if include_history:
+            rows = self._all("SELECT * FROM messages WHERE chat = ? ORDER BY at DESC, seq DESC LIMIT ?", chat, int(limit))
+        else:
+            rows = self._all(
+                "SELECT * FROM messages WHERE history_only = 0 AND chat = ? ORDER BY at DESC, seq DESC LIMIT ?",
+                chat, int(limit),
+            )
+        return _order_same_timestamp_causally([_message(r) for r in reversed(rows)])
 
     def own_messages(self, chat, since):
         """The user's own messages of chat since the given time, oldest first, for cross-topic reply evidence."""
@@ -589,10 +832,11 @@ class Store:
     def inbox_topics(self, chat, since, limit):
         """Recent group messages partitioned by topic, with the empty key for chat-level traffic."""
         # Ranked by time, not position: every reply inside a topic shares one non-positive position.
+        # Within a topic at equal timestamp, the topic's own root sorts before replies regardless of seq.
         rows = self._all(
             """
             WITH scoped AS (
-                SELECT m.seq, m.position, m.at,
+                SELECT m.seq, m.id, m.position, m.at,
                     CASE WHEN m.root NOT IN ('', '0') THEN m.root
                          WHEN EXISTS (SELECT 1 FROM messages AS reply
                                       WHERE reply.history_only = 0 AND reply.chat = m.chat AND reply.root = m.id
@@ -601,7 +845,7 @@ class Store:
                 FROM messages AS m WHERE m.history_only = 0 AND m.chat = ? AND m.at >= ? AND m.type != 'SYSTEM'
             ), ranked AS (
                 SELECT seq, topic, ROW_NUMBER() OVER (
-                    PARTITION BY topic ORDER BY at DESC, seq DESC
+                    PARTITION BY topic ORDER BY at DESC, CASE WHEN topic != '' AND id = topic THEN 0 ELSE 1 END DESC, seq DESC
                 ) AS rank FROM scoped
             )
             SELECT messages.*, ranked.topic FROM ranked JOIN messages USING (seq)
@@ -611,19 +855,126 @@ class Store:
         for row in rows:
             topic = row.pop("topic")
             topics.setdefault(topic, []).append(_message(row))
-        return topics
+        return {topic: _order_same_timestamp_causally(msgs) for topic, msgs in topics.items()}
 
-    def topic_messages(self, chat, root, before, limit):
+    def topic_messages(self, chat, root, before, limit, *, include_history=True):
         root = str(root or "")
         if root in ("", "0"):
             return []
+        inc = 1 if include_history else 0
         rows = self._all(
             _TOPIC_MESSAGES_SQL,
-            chat, root, before, before,
-            chat, root, root, before, before,
-            limit,
+            chat, root, inc, before, before,
+            chat, root, root, inc, before, before,
+            root, limit,
         )
-        return [_message(row) for row in reversed(rows)]
+        return _order_same_timestamp_causally([_message(row) for row in reversed(rows)])
+
+    def latest_unanswered_direct_reply(self, chat, root, since):
+        """Newest unanswered live/synced incoming message in (chat, root) since `since` that directly replies
+        to an owner-authored message in `chat`, independent of the presentation context window."""
+        clean_root = str(root or "").strip()
+        if clean_root == "0":
+            clean_root = ""
+        if clean_root:
+            row = self._one(
+                "SELECT m.* FROM messages AS m"
+                " WHERE m.history_only = 0 AND m.chat = ? AND m.mine = 0 AND m.type != 'SYSTEM'"
+                "   AND m.at >= ? AND m.root = ? AND m.parent NOT IN ('', '0')"
+                "   AND EXISTS (SELECT 1 FROM messages AS p WHERE p.chat = m.chat AND p.id = m.parent"
+                "               AND p.mine = 1 AND p.type != 'SYSTEM')"
+                "   AND NOT EXISTS (SELECT 1 FROM messages AS o WHERE o.history_only = 0 AND o.chat = m.chat"
+                "                   AND o.mine = 1 AND o.type != 'SYSTEM' AND o.root = ?"
+                "                   AND (o.at > m.at OR (o.at = m.at AND o.seq > m.seq)))"
+                " ORDER BY m.at DESC, m.seq DESC LIMIT 1",
+                chat, float(since), clean_root, clean_root,
+            )
+        else:
+            row = self._one(
+                "SELECT m.* FROM messages AS m"
+                " WHERE m.history_only = 0 AND m.chat = ? AND m.mine = 0 AND m.type != 'SYSTEM'"
+                "   AND m.at >= ? AND m.root IN ('', '0') AND m.parent NOT IN ('', '0')"
+                "   AND NOT EXISTS (SELECT 1 FROM messages AS r WHERE r.history_only = 0 AND r.chat = m.chat"
+                "                   AND r.root = m.id AND r.root NOT IN ('', '0') AND r.type != 'SYSTEM')"
+                "   AND EXISTS (SELECT 1 FROM messages AS p WHERE p.chat = m.chat AND p.id = m.parent"
+                "               AND p.mine = 1 AND p.type != 'SYSTEM')"
+                "   AND NOT EXISTS (SELECT 1 FROM messages AS o WHERE o.history_only = 0 AND o.chat = m.chat"
+                "                   AND o.mine = 1 AND o.type != 'SYSTEM' AND o.root IN ('', '0')"
+                "                   AND NOT EXISTS (SELECT 1 FROM messages AS r2 WHERE r2.history_only = 0"
+                "                                   AND r2.chat = o.chat AND r2.root = o.id"
+                "                                   AND r2.root NOT IN ('', '0') AND r2.type != 'SYSTEM')"
+                "                   AND (o.at > m.at OR (o.at = m.at AND o.seq > m.seq)))"
+                " ORDER BY m.at DESC, m.seq DESC LIMIT 1",
+                chat, float(since),
+            )
+        return _message(row)
+
+    def unanswered_mentions(self, chat, root, since):
+        """All unanswered live/synced incoming at_me messages in (chat, root) since `since`, oldest first,
+        independent of the presentation context window."""
+        clean_root = str(root or "").strip()
+        if clean_root == "0":
+            clean_root = ""
+        if clean_root:
+            rows = self._all(
+                "SELECT m.* FROM messages AS m"
+                " WHERE m.history_only = 0 AND m.chat = ? AND m.mine = 0 AND m.at_me = 1"
+                "   AND m.type != 'SYSTEM' AND m.at >= ?"
+                "   AND (m.root = ? OR m.id = ?)"
+                "   AND NOT EXISTS (SELECT 1 FROM messages AS o WHERE o.history_only = 0 AND o.chat = m.chat"
+                "                   AND o.mine = 1 AND o.type != 'SYSTEM' AND o.root = ?"
+                "                   AND (o.at > m.at OR (o.at = m.at AND o.seq > m.seq)))"
+                " ORDER BY m.at ASC, CASE WHEN m.id = ? THEN 0 ELSE 1 END ASC, m.seq ASC",
+                chat, float(since), clean_root, clean_root, clean_root, clean_root,
+            )
+        else:
+            rows = self._all(
+                "SELECT m.* FROM messages AS m"
+                " WHERE m.history_only = 0 AND m.chat = ? AND m.mine = 0 AND m.at_me = 1"
+                "   AND m.type != 'SYSTEM' AND m.at >= ? AND m.root IN ('', '0')"
+                "   AND NOT EXISTS (SELECT 1 FROM messages AS r WHERE r.history_only = 0 AND r.chat = m.chat"
+                "                   AND r.root = m.id AND r.root NOT IN ('', '0') AND r.type != 'SYSTEM')"
+                "   AND NOT EXISTS (SELECT 1 FROM messages AS o WHERE o.history_only = 0 AND o.chat = m.chat"
+                "                   AND o.mine = 1 AND o.type != 'SYSTEM' AND o.root IN ('', '0')"
+                "                   AND NOT EXISTS (SELECT 1 FROM messages AS r2 WHERE r2.history_only = 0"
+                "                                   AND r2.chat = o.chat AND r2.root = o.id"
+                "                                   AND r2.root NOT IN ('', '0') AND r2.type != 'SYSTEM')"
+                "                   AND (o.parent IN ('', '0') OR o.parent = m.id)"
+                "                   AND (o.at > m.at OR (o.at = m.at AND o.seq > m.seq)))"
+                " ORDER BY m.at ASC, m.seq ASC",
+                chat, float(since),
+            )
+        return _order_same_timestamp_causally([_message(r) for r in rows])
+
+    def scope_messages_upto(self, chat, root, target, limit):
+        """Up to limit live/synced non-SYSTEM messages in (chat, root) up to and including target, oldest first."""
+        clean_root = str(root or "").strip()
+        if clean_root == "0":
+            clean_root = ""
+        if clean_root:
+            rows = self._all(
+                "SELECT * FROM ("
+                "  SELECT * FROM messages WHERE history_only = 0 AND chat = ? AND root = ? AND root NOT IN ('', '0')"
+                "    AND type != 'SYSTEM' AND (at < ? OR (at = ? AND seq <= ?))"
+                "  UNION ALL"
+                "  SELECT * FROM messages WHERE history_only = 0 AND chat = ? AND id = ? AND root != ?"
+                "    AND type != 'SYSTEM' AND (at < ? OR (at = ? AND seq <= ?))"
+                ") ORDER BY at DESC, CASE WHEN id = ? THEN 0 ELSE 1 END DESC, seq DESC LIMIT ?",
+                chat, clean_root, target["at"], target["at"], target["seq"],
+                chat, clean_root, clean_root, target["at"], target["at"], target["seq"],
+                clean_root, int(limit),
+            )
+        else:
+            rows = self._all(
+                "SELECT m.* FROM messages AS m"
+                " WHERE m.history_only = 0 AND m.chat = ? AND m.type != 'SYSTEM' AND m.root IN ('', '0')"
+                "   AND NOT EXISTS (SELECT 1 FROM messages AS r WHERE r.history_only = 0 AND r.chat = m.chat"
+                "                   AND r.root = m.id AND r.root NOT IN ('', '0') AND r.type != 'SYSTEM')"
+                "   AND (m.at < ? OR (m.at = ? AND m.seq <= ?))"
+                " ORDER BY m.at DESC, m.seq DESC LIMIT ?",
+                chat, target["at"], target["at"], target["seq"], int(limit),
+            )
+        return _order_same_timestamp_causally([_message(r) for r in reversed(rows)])
 
     def has_own_topic_message(self, chat, root):
         """Whether the signed-in user has posted in the topic rooted at root (as root or as a reply)."""

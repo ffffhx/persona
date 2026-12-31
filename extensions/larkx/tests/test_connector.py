@@ -3453,6 +3453,368 @@ class Wave1ReliabilityTest(unittest.TestCase):
         self.assertEqual(dm_thing["last"], "dm_peer_neg")
         self.assertEqual(self.c.inbox_settle({"threads": ["c_dm_neg"]})["settled"], {})
 
+    # --- Round-1 blind review P1-01..P1-08 revert-to-red regression tests ---
+
+    def test_p1_01_unknown_chat_type_live_reply_cannot_bypass_direct_chat_exclusion(self):
+        self.c.inbox_exclude_direct_chats = True
+        self.c.store.upsert_feed_chat(
+            {"id": "c_priv_dm", "name": "Private Peer", "kind": "dm", "mute": "muted", "last_at": self.base},
+            self.base,
+        )
+        self.c.on_message(message("dm_m100", "c_priv_dm", 100, kind="dm", sender=ME, text="my private note", at=self.base))
+        # WS cmd 6 reply omitting chatType -> normalize marks chat_kind_unknown=True while defaulting chat_kind="group".
+        raw_reply = normalize({
+            "msg_id": "dm_m101", "chat_id": "c_priv_dm", "msg_type_name": "TEXT", "position": 101,
+            "from_id": "u_a", "content": "private reply", "root_id": "dm_m100", "parent_id": "dm_m100",
+            "create_time": self.base + 10,
+        }, lambda *_: "")
+        self.assertTrue(raw_reply.get("chat_kind_unknown"))
+        self.c.on_message(raw_reply)
+
+        self.assertEqual(self.c.store.chat("c_priv_dm")["kind"], "dm")
+        things = self._things_by_thread()
+        self.assertNotIn("c_priv_dm", things)
+        self.assertNotIn("c_priv_dm:dm_m100", things)
+        settled = self.c.inbox_settle({"threads": ["c_priv_dm", "c_priv_dm:dm_m100"]})["settled"]
+        self.assertEqual(settled, {"c_priv_dm": "excluded", "c_priv_dm:dm_m100": "excluded"})
+
+        # Brand-new chat whose only event omits chatType must fail closed until classification is resolved.
+        unknown_first = normalize({
+            "msg_id": "u_m1", "chat_id": "c_unknown_first", "msg_type_name": "TEXT", "position": 1,
+            "from_id": "u_a", "content": "@Alex Chen hi", "at_me": True, "create_time": self.base + 20,
+        }, lambda *_: "")
+        self.c.on_message(unknown_first)
+        self.assertNotIn("c_unknown_first", self._things_by_thread())
+        self.assertEqual(self.c.inbox_settle({"threads": ["c_unknown_first"]})["settled"].get("c_unknown_first"), "excluded")
+        # Once verified as a group, it becomes eligible.
+        self.c.store.upsert_feed_chat(
+            {"id": "c_unknown_first", "name": "Verified Group", "kind": "group", "mute": "normal", "last_at": self.base + 25},
+            self.base + 25,
+        )
+        self.assertIn("c_unknown_first", self._things_by_thread())
+
+    def test_p1_02_baseline_db_migration_reconstructs_preexisting_gaps(self):
+        with tempfile.TemporaryDirectory() as mig_dir:
+            db_path = os.path.join(mig_dir, "legacy.db")
+            conn = sqlite3.connect(db_path)
+            conn.executescript("""
+                CREATE TABLE chats (
+                  id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'group',
+                  last_at REAL NOT NULL DEFAULT 0, mute TEXT NOT NULL DEFAULT 'unknown', checked_at REAL NOT NULL DEFAULT 0,
+                  bot INTEGER NOT NULL DEFAULT 0, topic INTEGER NOT NULL DEFAULT 0, collapsed INTEGER NOT NULL DEFAULT 0,
+                  done INTEGER NOT NULL DEFAULT 0, unread INTEGER NOT NULL DEFAULT 0, read_position INTEGER NOT NULL DEFAULT 0,
+                  last_position INTEGER NOT NULL DEFAULT 0, estimate INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE messages (
+                  seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, chat TEXT NOT NULL,
+                  position INTEGER NOT NULL DEFAULT 0, sender TEXT NOT NULL DEFAULT '', sender_name TEXT NOT NULL DEFAULT '',
+                  mine INTEGER NOT NULL DEFAULT 0, type TEXT NOT NULL DEFAULT '', text TEXT NOT NULL DEFAULT '',
+                  at REAL NOT NULL DEFAULT 0, root TEXT NOT NULL DEFAULT '', parent TEXT NOT NULL DEFAULT '',
+                  at_me INTEGER NOT NULL DEFAULT 0, at_all INTEGER NOT NULL DEFAULT 0, sender_type TEXT NOT NULL DEFAULT '',
+                  recalled INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0, media TEXT NOT NULL DEFAULT '[]',
+                  mentions TEXT NOT NULL DEFAULT '[]', markdown TEXT NOT NULL DEFAULT '', in_topic INTEGER NOT NULL DEFAULT 0,
+                  history_only INTEGER NOT NULL DEFAULT 0
+                );
+            """)
+            conn.execute("INSERT INTO chats (id, name, kind, last_at, mute, last_position) VALUES (?, ?, ?, ?, ?, ?)",
+                         ("g_mig", "Migrated Group", "group", self.base + 20, "muted", 102))
+            conn.execute(
+                "INSERT INTO messages (id, chat, position, sender, sender_name, mine, type, text, at, history_only)"
+                " VALUES (?, ?, ?, ?, ?, 0, 'TEXT', ?, ?, 0)",
+                ("mig_100", "g_mig", 100, "u_a", "Alice", "before", self.base),
+            )
+            conn.execute(
+                "INSERT INTO messages (id, chat, position, sender, sender_name, mine, type, text, at, history_only)"
+                " VALUES (?, ?, ?, ?, ?, 0, 'TEXT', ?, ?, 0)",
+                ("mig_102", "g_mig", 102, "u_b", "Bob", "after", self.base + 20),
+            )
+            conn.commit()
+            conn.close()
+
+            migrated_store = Store(db_path)
+            try:
+                self.assertEqual(migrated_store.sync_position("g_mig"), 100)
+                self.assertEqual(migrated_store.sync_gaps("g_mig"), [(101, 101)])
+
+                backend = Backend()
+                backend.chats["g_mig"] = {"name": "Migrated Group", "last_position": 102, "mute": "muted"}
+                m101 = message("mig_101", "g_mig", 101, kind="group", sender="u_a",
+                               text="@Alex Chen recovered after migration", at_me=True, at=self.base + 10)
+                pulled = []
+                backend.history = lambda chat, positions: pulled.append((chat, list(positions))) or (
+                    [m101] if 101 in positions else []
+                )
+                backend.feed_cards = lambda **_: {
+                    "chats": [{"id": "g_mig", "name": "Migrated Group", "kind": "group", "mute": "muted",
+                               "last_position": 102, "last_at": self.base + 20}],
+                    "messages": [],
+                }
+                c_mig = Connector(backend, migrated_store, Hub())
+                c_mig._signed_in = True
+                c_mig._link_up = True
+                c_mig._account = "Alex Chen"
+                c_mig._account_id = ME
+                try:
+                    c_mig.catch_up()
+                    self.assertTrue(any(chat == "g_mig" and 101 in pos for chat, pos in pulled), pulled)
+                    self.assertIsNotNone(migrated_store.message("mig_101"))
+                    self.assertEqual(migrated_store.sync_position("g_mig"), 102)
+                    self.assertEqual(migrated_store.sync_gaps("g_mig"), [])
+                finally:
+                    c_mig.close()
+            finally:
+                try:
+                    migrated_store.close()
+                except Exception:
+                    pass
+
+    def test_p1_03_empty_and_capped_history_pulls_never_falsely_close_gaps(self):
+        # Sub-case A: empty history response without raising must keep [(101, 101)] open for next reconnect.
+        self.backend.chats["g_empty"] = {"name": "Empty Pull", "last_position": 102, "mute": "muted"}
+        self.c.on_message(message("e100", "g_empty", 100, kind="group", sender="u_a", text="base", at=self.base))
+        self.c.on_message(message("e102", "g_empty", 102, kind="group", sender="u_b", text="later", at=self.base + 20))
+        self.assertEqual(self.c.store.sync_position("g_empty"), 100)
+        self.assertEqual(self.c.store.sync_gaps("g_empty"), [(101, 101)])
+
+        e101 = message("e101", "g_empty", 101, kind="group", sender="u_a",
+                       text="@Alex Chen delayed availability", at_me=True, at=self.base + 10)
+        self.backend.feed_cards = lambda **_: {
+            "chats": [{"id": "g_empty", "name": "Empty Pull", "kind": "group", "mute": "muted",
+                       "last_position": 102, "last_at": self.base + 20}],
+            "messages": [],
+        }
+        calls = []
+        self.backend.history = lambda chat, positions: calls.append((chat, list(positions))) or []
+        self.c.catch_up()
+        self.assertEqual(self.c.store.sync_position("g_empty"), 100)
+        self.assertEqual(self.c.store.sync_gaps("g_empty"), [(101, 101)])
+
+        # Next reconnect: 101 is now available and must be pulled and stored.
+        calls.clear()
+        self.backend.history = lambda chat, positions: calls.append((chat, list(positions))) or (
+            [e101] if 101 in positions else []
+        )
+        self.c.catch_up()
+        self.assertTrue(any(chat == "g_empty" and 101 in pos for chat, pos in calls), calls)
+        self.assertIsNotNone(self.c.store.message("e101"))
+        self.assertEqual(self.c.store.sync_position("g_empty"), 102)
+        self.assertEqual(self.c.store.sync_gaps("g_empty"), [])
+
+        # Sub-case B: capped pull (last_pos = 152, 50 missing positions 103..152) must preserve earlier gap [(101, 101)].
+        self.c.on_message(message("c100", "g_cap", 100, kind="group", sender="u_a", text="base", at=self.base))
+        self.c.on_message(message("c102", "g_cap", 102, kind="group", sender="u_b", text="jump", at=self.base + 2))
+        self.assertEqual(self.c.store.sync_gaps("g_cap"), [(101, 101)])
+        all_cap = {
+            p: message("c%d" % p, "g_cap", p, kind="group", sender="u_a", text="msg %d" % p,
+                       at_me=(p == 101), at=self.base + p)
+            for p in range(101, 153)
+        }
+        self.backend.history = lambda chat, positions: [all_cap[p] for p in positions if p in all_cap]
+        ok1 = self.c._pull_sync_range("g_cap", 101, 152)
+        self.assertFalse(ok1)
+        self.assertEqual(self.c.store.sync_gaps("g_cap"), [(101, 101)])
+        self.assertEqual(self.c.store.sync_position("g_cap"), 100)
+        # Second pass drains the preserved earlier gap 101 and advances sync_position to 152.
+        ok2 = self.c._pull_sync_range("g_cap", 101, 152)
+        self.assertTrue(ok2)
+        self.assertIsNotNone(self.c.store.message("c101"))
+        self.assertEqual(self.c.store.sync_gaps("g_cap"), [])
+        self.assertEqual(self.c.store.sync_position("g_cap"), 152)
+
+        # Sub-case C: permanently unavailable position retires after bounded retries instead of looping forever.
+        self.c.on_message(message("p200", "g_perm", 200, kind="group", sender="u_a", text="base", at=self.base))
+        self.c.on_message(message("p202", "g_perm", 202, kind="group", sender="u_b", text="after", at=self.base + 5))
+        self.backend.history = lambda chat, positions: []
+        self.assertFalse(self.c._pull_sync_range("g_perm", 201, 202))
+        self.assertEqual(self.c.store.sync_gaps("g_perm"), [(201, 201)])
+        self.assertFalse(self.c._pull_sync_range("g_perm", 201, 202))
+        self.assertEqual(self.c.store.sync_gaps("g_perm"), [(201, 201)])
+        self.assertTrue(self.c._pull_sync_range("g_perm", 201, 202))
+        self.assertEqual(self.c.store.sync_gaps("g_perm"), [])
+        self.assertEqual(self.c.store.sync_position("g_perm"), 202)
+
+    def test_p1_04_muted_preview_only_chat_recovers_subsequent_unpushed_mention(self):
+        m100 = message("mp100", "g_muted_prev", 100, kind="group", sender="u_a", text="ordinary preview", at=self.base)
+        m101 = message("mp101", "g_muted_prev", 101, kind="group", sender="u_b",
+                       text="@Alex Chen missed push", at_me=True, at=self.base + 30)
+        self.backend.feed_cards = lambda **_: {
+            "chats": [{"id": "g_muted_prev", "name": "Muted Preview", "kind": "group", "mute": "muted",
+                       "unread": 1, "read_position": 99, "last_position": 100, "last_at": self.base}],
+            "messages": [m100],
+        }
+        self.c._sync_feed_on_connect()
+        self.assertIsNotNone(self.c.store.message("mp100"))
+
+        # Make the chat due for stale-mute refresh; server now has unpushed mention at 101.
+        self.c.store.mute_chat("g_muted_prev", "muted", 0)
+        self.backend.chats["g_muted_prev"] = {"name": "Muted Preview", "last_position": 101, "mute": "muted"}
+        self.backend.history = lambda chat, positions: [m101] if chat == "g_muted_prev" and 101 in positions else []
+
+        self.c._refresh_mutes([self.c.store.chat("g_muted_prev")], now=time.time())
+        self.assertIsNotNone(self.c.store.message("mp101"))
+        things = self._things_by_thread()
+        self.assertIn("g_muted_prev", things)
+        self.assertEqual(things["g_muted_prev"]["kind"], "mention")
+        self.assertIs(things["g_muted_prev"].get("mentioned"), True)
+
+    def test_p1_05_history_only_promotion_and_dm_topic_history_isolation(self):
+        # Sub-case A: reading a missing mention via larkx_history caches it as history_only=1;
+        # later catch-up must promote it once (with fresh monotonic seq for archive.changes) so inbox sees it.
+        self.backend.chats["g_hist"] = {"name": "Hist Group", "last_position": 102, "mute": "muted"}
+        self.c.on_message(message("h100", "g_hist", 100, kind="group", sender="u_a", text="start", at=self.base))
+        self.c.on_message(message("h102", "g_hist", 102, kind="group", sender="u_b", text="later", at=self.base + 20))
+        h101 = message("h101", "g_hist", 101, kind="group", sender="u_a",
+                       text="@Alex Chen cached first via history", at_me=True, at=self.base + 10)
+        self.backend.history = lambda chat, positions: [h101] if chat == "g_hist" and 101 in positions else []
+        self.c.tools_call({"name": "larkx_history", "args": {"chat": "g_hist", "limit": 5}})
+        self.assertEqual(self.c.store.message("h101")["history_only"], 1)
+        # Advance archive cursor past h100 and h102 before catch-up promotes h101.
+        arch1 = self.c.archive_changes({})
+        cursor_before = arch1["next"]
+
+        self.backend.feed_cards = lambda **_: {
+            "chats": [{"id": "g_hist", "name": "Hist Group", "kind": "group", "mute": "muted",
+                       "last_position": 102, "last_at": self.base + 20}],
+            "messages": [],
+        }
+        self.c.catch_up()
+        promoted = self.c.store.message("h101")
+        self.assertEqual(promoted["history_only"], 0)
+        self.assertEqual(self.c.store.sync_position("g_hist"), 102)
+        self.assertEqual(self.c.store.sync_gaps("g_hist"), [])
+        self.assertEqual(self._things_by_thread()["g_hist"]["kind"], "mention")
+        # Archive cursor sees the promoted row once.
+        arch2 = self.c.archive_changes({"cursor": cursor_before})
+        archived_ids = [m["id"] for b in arch2["batches"] for m in b["messages"]]
+        self.assertEqual(archived_ids, ["h101"])
+        # Duplicate delivery after promotion returns False.
+        self.assertFalse(self.c.on_message(h101))
+
+        # Sub-case B: reading a DM topic reply via larkx_thread (history_only=1) must NOT create inbox or snapshot noise.
+        self.c.on_message(message("dm_root", "c_dm_hist", 50, kind="dm", sender=ME, text="my dm", at=self.base))
+        dm_hist_reply = message("dm_rep_hist", "c_dm_hist", -3, kind="dm", sender="u_a",
+                                text="@Alex Chen cached reply", root="dm_root", parent="dm_root",
+                                at_me=True, at=self.base + 30, in_topic=True)
+        self.backend.thread_messages = lambda chat, tid, **_: {
+            "thread_id": tid, "root_id": "dm_root", "reply_count": 1, "before": 0, "messages": [dm_hist_reply],
+        }
+        self.c.tools_call({"name": "larkx_thread", "args": {"chat": "c_dm_hist", "thread_id": "dm_root"}})
+        self.assertEqual(self.c.store.message("dm_rep_hist")["history_only"], 1)
+
+        dm_thing = self._things_by_thread().get("c_dm_hist")
+        self.assertEqual((dm_thing or {}).get("done"), "replied")
+        self.assertEqual(self.c.inbox_settle({"threads": ["c_dm_hist"]})["settled"].get("c_dm_hist"), "replied")
+        snap = self.c.snapshot_get({})
+        self.assertFalse(any(e.get("preview") == "@Alex Chen cached reply" for e in snap["chats"]["at_me"]))
+
+    def test_p1_06_recovered_mention_preserved_independently_for_watch_while_followup_stays_unmarked(self):
+        self.backend.chats["g_watch_rec"] = {"name": "Watch Recovery", "last_position": 100, "mute": "muted"}
+        self.c.on_message(message("w100", "g_watch_rec", 100, kind="group", sender="u_a", text="base", at=self.base))
+        w101 = message("w101", "g_watch_rec", 101, kind="group", sender="u_a",
+                       text="@Alex Chen urgent blocker", at_me=True, at=self.base + 10)
+        w102 = message("w102", "g_watch_rec", 102, kind="group", sender="u_b",
+                       text="ordinary follow-up", at_me=False, at=self.base + 20)
+        # 102 arrives first; reconnect recovers 101; collect inbox once.
+        self.c.on_message(w102)
+        self.backend.history = lambda chat, positions: [w101] if chat == "g_watch_rec" and 101 in positions else []
+        self.backend.feed_cards = lambda **_: {
+            "chats": [{"id": "g_watch_rec", "name": "Watch Recovery", "kind": "group", "mute": "muted",
+                       "unread": 2, "last_position": 102, "last_at": self.base + 20}],
+            "messages": [w102],
+        }
+        self.c.catch_up()
+
+        thing = self._things_by_thread()["g_watch_rec"]
+        self.assertEqual(thing["kind"], "mention")
+        self.assertEqual(thing["last"], "102")
+        self.assertEqual(thing["last_text"], "ordinary follow-up")
+        self.assertNotIn("mentioned", thing)
+        events = thing.get("mention_events") or []
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["id"], "101")
+        self.assertEqual(events[0]["sender_id"], "u_a")
+        self.assertEqual(events[0]["text"], "@Alex Chen urgent blocker")
+        # Idempotent across repeated inbox_collect calls.
+        self.assertEqual(self._things_by_thread()["g_watch_rec"], thing)
+
+    def test_p1_07_muted_group_direct_reply_stays_anchored_past_unrelated_chatter_and_context_window(self):
+        self.backend.chats["g_reply_win"] = {"name": "Muted Direct Window", "last_position": 0, "mute": "muted"}
+        self.c.on_message(message("rw100", "g_reply_win", 100, kind="group", sender=ME,
+                                  text="Please confirm the config", at=self.base))
+        self.c.on_message(message("rw101", "g_reply_win", 101, kind="group", sender="u_a",
+                                  text="Confirmed, ready to go", parent="rw100", at=self.base + 10))
+        thing_101 = self._things_by_thread()["g_reply_win"]
+        self.assertEqual(thing_101["last"], "101")
+        self.assertEqual(thing_101["preview"], "Confirmed, ready to go")
+
+        # 102..108: unrelated chatter must NOT replace the qualifying direct reply as the inbox item's newest message.
+        for pos in range(102, 109):
+            self.c.on_message(message("rw%d" % pos, "g_reply_win", pos, kind="group", sender="u_b",
+                                      text="unrelated chatter %d" % pos, at=self.base + pos))
+        thing_108 = self._things_by_thread()["g_reply_win"]
+        self.assertEqual(thing_108["last"], "101")
+        self.assertEqual(thing_108["preview"], "Confirmed, ready to go")
+        self.assertEqual(self.c.inbox_settle({"threads": ["g_reply_win"]})["settled"], {})
+
+        # 109..110: pushes 101 completely outside the 8-message CONTEXT_LINES window; must remain collected and unsettled.
+        for pos in (109, 110):
+            self.c.on_message(message("rw%d" % pos, "g_reply_win", pos, kind="group", sender="u_b",
+                                      text="unrelated chatter %d" % pos, at=self.base + pos))
+        thing_110 = self._things_by_thread()["g_reply_win"]
+        self.assertEqual(thing_110["last"], "101")
+        self.assertEqual(thing_110["preview"], "Confirmed, ready to go")
+        self.assertEqual(self.c.inbox_settle({"threads": ["g_reply_win"]})["settled"], {})
+
+        # Owner finally replies -> settles cleanly as replied.
+        self.c.on_message(message("rw111", "g_reply_win", 111, kind="group", sender=ME,
+                                  text="Thanks!", at=self.base + 111))
+        self.assertEqual(self._things_by_thread()["g_reply_win"].get("done"), "replied")
+        self.assertEqual(self.c.inbox_settle({"threads": ["g_reply_win"]})["settled"].get("g_reply_win"), "replied")
+
+    def test_p1_08_equal_timestamp_reverse_arrival_and_batch_copy_never_false_replied(self):
+        tie_at = time.time() - 25
+        # 1) Delayed history recovery reverse arrival in group topic: negative reply inserted FIRST (lower seq),
+        # owner positive root inserted SECOND (higher seq), identical timestamp -> must NOT settle as replied.
+        self.backend.chats["g_tie_rev"] = {"name": "Tie Group", "last_position": 100, "mute": "normal"}
+        self.c.on_message(message("rev_rep", "g_tie_rev", -1, kind="group", sender="u_b",
+                                  text="Peer reply arrived first", root="rev_root", parent="rev_root",
+                                  at=tie_at, in_topic=True))
+        self.c.on_message(message("rev_root", "g_tie_rev", 100, kind="group", sender=ME,
+                                  text="Owner root recovered second", at=tie_at))
+        self.assertLess(self.c.store.message("rev_rep")["seq"], self.c.store.message("rev_root")["seq"])
+        self.assertEqual([r["id"] for r in self.c.store.topic_messages("g_tie_rev", "rev_root", 0, 8)],
+                         ["rev_root", "rev_rep"])
+        thing = self._things_by_thread()["g_tie_rev:rev_root"]
+        self.assertNotIn("done", thing)
+        self.assertEqual(thing["last"], "rev_rep")
+        self.assertEqual(self.c.inbox_settle({"threads": ["g_tie_rev:rev_root"]})["settled"], {})
+
+        # 2) Same reverse arrival in DM: negative reply inserted first, owner positive root second, equal timestamp.
+        self.c.on_message(message("dm_rev_rep", "c_dm_tie_rev", -1, kind="dm", sender="u_a",
+                                  text="DM reply arrived first", root="dm_rev_root", parent="dm_rev_root",
+                                  at=tie_at, in_topic=True))
+        self.c.on_message(message("dm_rev_root", "c_dm_tie_rev", 100, kind="dm", sender=ME,
+                                  text="DM root recovered second", at=tie_at))
+        self.assertLess(self.c.store.message("dm_rev_rep")["seq"], self.c.store.message("dm_rev_root")["seq"])
+        dm_thing = self._things_by_thread()["c_dm_tie_rev"]
+        self.assertNotIn("done", dm_thing)
+        self.assertEqual(dm_thing["last"], "dm_rev_rep")
+        self.assertEqual(self.c.inbox_settle({"threads": ["c_dm_tie_rev"]})["settled"], {})
+
+        # 3) Unrelated ties at identical timestamp keep seq order.
+        self.c.on_message(message("unrel_1", "g_unrel", 1, kind="group", sender="u_a", text="first", at=tie_at))
+        self.c.on_message(message("unrel_2", "g_unrel", 2, kind="group", sender="u_b", text="second", at=tie_at))
+        self.assertEqual([r["id"] for r in self.c.store.recent_messages("g_unrel", 8)], ["unrel_1", "unrel_2"])
+
+        # 4) Batch-copy / thread_messages chronological sorter puts owner positive root BEFORE negative reply on equal at.
+        from extensions.larkx.src.larkx_persona.real import _sort_messages_chronologically
+        rep_batch = message("b_rep", "g_tie_rev", -1, kind="group", sender="u_b",
+                            text="Peer reply", root="b_root", parent="b_root", at=tie_at, in_topic=True)
+        root_batch = message("b_root", "g_tie_rev", 100, kind="group", sender=ME,
+                             text="Owner root", at=tie_at)
+        sorted_batch = _sort_messages_chronologically([rep_batch, root_batch])
+        self.assertEqual([m["id"] for m in sorted_batch], ["b_root", "b_rep"])
+
 
 if __name__ == "__main__":
     unittest.main()

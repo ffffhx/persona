@@ -88,6 +88,21 @@ def mute_of(info):
     return states[0] if states and len(set(states)) == 1 else "unknown"
 
 
+def chat_kind_known(info, card=None):
+    """Whether info/card carries an explicit Feishu chat or card type rather than falling back to group."""
+    info = info if isinstance(info, dict) else {}
+    card = card if isinstance(card, dict) else {}
+    card_type = _enum_int(card.get("type"), {
+        "CHAT": 1, "MAIL": 2, "DOC": 3, "THREAD": 4, "BOX": 5, "OPENAPP": 6,
+        "TOPIC": 7, "APP_CHAT": 8, "SUBSCRIPTION": 10, "MSG_THREAD": 11,
+        "MY_AI": 12, "APP_FEED": 13, "KNOWLEDGE_AI": 14,
+    })
+    if card_type in _BOT_CARD_TYPES or card_type == 10 or info.get("isP2pAi") or info.get("isP2pOfficialBotAi"):
+        return True
+    chat_type = _enum_int(info.get("type"), {"P2P": 1, "GROUP": 2, "TOPIC_GROUP": 3})
+    return chat_type in (1, 2, 3)
+
+
 def classify_chat(info, card=None):
     """Return (kind, is_bot, is_topic) using Persona's five chat-domain kinds: dm, group, bot, official, system."""
     info = info if isinstance(info, dict) else {}
@@ -208,6 +223,7 @@ def parse_feed_card(card, chat_info, *, default_feed_type=1, collapsed_override=
         return None
     info = chat_info if isinstance(chat_info, dict) else {}
     kind, is_bot, is_topic = classify_chat(info, card)
+    kind_unknown = not chat_kind_known(info, card)
     feed_type = _enum_int(card.get("feedType"), {"INBOX": 1, "DONE": 2}) or default_feed_type
     parent_card = _int(card.get("parentCardId"))
     collapsed = bool(collapsed_override or parent_card > 0)
@@ -218,7 +234,7 @@ def parse_feed_card(card, chat_info, *, default_feed_type=1, collapsed_override=
         _timestamp(card.get("updateTimeMs"), card.get("updateTime")),
         _timestamp(info.get("updateTimeMs"), info.get("updateTime")),
     )
-    return {
+    out = {
         "id": chat_id,
         "name": str(info.get("name") or "").strip(),
         "kind": kind,
@@ -236,6 +252,9 @@ def parse_feed_card(card, chat_info, *, default_feed_type=1, collapsed_override=
         "is_dissolved": bool(info.get("isDissolved")),
         "has_at_me": _feed_has_personal_mention(card, info),
     }
+    if kind_unknown:
+        out["kind_unknown"] = True
+    return out
 
 
 def parse_feed_cards_response(resp, *, default_feed_type=1, collapsed=False):
@@ -286,12 +305,14 @@ def parse_feed_cards_response(resp, *, default_feed_type=1, collapsed=False):
         if cid in seen or not cid or cid == "0":
             continue
         kind, is_bot, is_topic = classify_chat(info)
+        kind_unknown = not chat_kind_known(info)
         last_pos = _int(info.get("lastMessagePosition"))
         seen.add(cid)
         items.append({
             "id": cid,
             "name": str(info.get("name") or "").strip(),
             "kind": kind,
+            **({"kind_unknown": True} if kind_unknown else {}),
             "bot": is_bot,
             "topic": is_topic,
             "mute": mute_of(info),
@@ -326,6 +347,7 @@ def parse_chat_read_state(chat_id, info, card=None, *, unauthorized=False):
             }
         return {"id": str(chat_id), "unreadable": False}
     kind, is_bot, is_topic = classify_chat(info, card)
+    kind_unknown = not chat_kind_known(info, card)
     feed_type = _enum_int((card or {}).get("feedType"), {"INBOX": 1, "DONE": 2})
     last_pos = _int(info.get("lastMessagePosition"))
     read_pos = _int(info.get("readPosition"))
@@ -333,6 +355,7 @@ def parse_chat_read_state(chat_id, info, card=None, *, unauthorized=False):
         "id": str(chat_id),
         "name": str(info.get("name") or "").strip(),
         "kind": kind,
+        **({"kind_unknown": True} if kind_unknown else {}),
         "bot": is_bot,
         "topic": is_topic,
         "mute": mute_of(info),

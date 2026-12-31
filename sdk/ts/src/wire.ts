@@ -7609,6 +7609,18 @@ export interface ConnectorCollectResult {
 }
 
 /**
+ * One verified owner @-mention message in a thread's unanswered activity earlier than the thing's newest move, keyed
+ * independently by its own message cursor or id.
+ */
+export interface ConnectorInboxMentionEvent {
+  id: string;
+  sender?: string;
+  sender_id?: string;
+  text?: string;
+  at?: string;
+}
+
+/**
  * One thread that may need the user; the hub makes inbox items of them. With group it is a batch of a conversation's
  * new messages instead (docs "Event grouping"); with id and meta it is an event (group.append's answer).
  */
@@ -7633,6 +7645,12 @@ export interface ConnectorInboxThing {
    * owner's display name is not one. Optional: an older hub ignores it.
    */
   mentioned?: boolean;
+  /**
+   * Verified owner @-mention messages in the thread's unanswered activity earlier than the newest move, each keyed by
+   * its own message cursor or id so watches do not miss recovered or buried mentions while ordinary follow-ups stay
+   * unmarked. Optional: an older hub ignores it.
+   */
+  mention_events?: ConnectorInboxMentionEvent[];
   /** The thread as text, for triage, drafting and the AI twin. */
   context?: string;
   content_coverage?: ConnectorContentCoverage;

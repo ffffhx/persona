@@ -609,3 +609,118 @@ func TestLarkXInboxThingStructuredMentionTriggersWatchWithDisplayName(t *testing
 		t.Fatalf("mentions=[me] filter failed to match display-name event with structured mentioned=true: %+v", ev)
 	}
 }
+
+// End-to-end verification for Round-1 P1-06: when LarkX recovers an earlier verified display-name @mention (101)
+// behind an ordinary follow-up (102), MentionEvents preserves 101 independently for watch_source(mentions=["me"])
+// in both single-collect and already-open-item recovery paths, keeps 102 unmarked, and deduplicates 101 on repeat polls.
+func TestLarkXRecoveredMentionEventTriggersWatchAndDeduplicates(t *testing.T) {
+	decodeThing := func(raw string) connector.InboxThing {
+		var thing connector.InboxThing
+		if err := json.Unmarshal([]byte(raw), &thing); err != nil {
+			t.Fatalf("unmarshal connector InboxThing: %v", err)
+		}
+		return thing
+	}
+
+	filter := &w.ExternalPreFilter{Mentions: []string{"me"}}
+	now := time.Now().UTC().Truncate(time.Second)
+
+	recoveredPayload := fmt.Sprintf(`{
+		"thread": "oc_wave1_rec",
+		"kind": "mention",
+		"title": "Core Group",
+		"sender": "Bob",
+		"preview": "ordinary follow-up",
+		"last_text": "ordinary follow-up",
+		"at": %q,
+		"last": "102",
+		"mention_events": [{
+			"id": "101",
+			"sender": "Alice",
+			"sender_id": "u_a",
+			"text": "@Alex Chen urgent blocker",
+			"at": %q
+		}],
+		"tags": [{"key": "chat", "value": "oc_wave1_rec", "name": "Core Group"}]
+	}`, now.Format(time.RFC3339), now.Add(-10*time.Second).Format(time.RFC3339))
+
+	// Case A: Single inbox_collect after recovering 101 behind 102.
+	hSingle := newInboxHub(t)
+	hSingle.Service.inbox.externalCapture = true
+	thing := decodeThing(recoveredPayload)
+	hSingle.Service.inbox.Hold()
+	hSingle.Service.inbox.applyConnector("larkx", "LarkX", []connector.InboxThing{thing}, now)
+	itSingle := hSingle.Service.inbox.look().Items()[connectorInboxItemID("larkx", thing.Thread, thing.Last)]
+	hSingle.Service.inbox.Release()
+	if itSingle == nil {
+		t.Fatalf("expected open InboxItem for recovered mention")
+	}
+	moves := itSingle.CapturedMoves()
+	var matched101, matched102 bool
+	for _, ev := range moves {
+		if ev.Cursor == "101" && taskapp.ExternalFilterMatches(filter, ev) {
+			matched101 = true
+		}
+		if ev.Cursor == "102" && taskapp.ExternalFilterMatches(filter, ev) {
+			matched102 = true
+		}
+	}
+	if !matched101 {
+		t.Fatalf("expected mentions=[me] watch to match recovered mention event 101, moves=%+v", moves)
+	}
+	if matched102 {
+		t.Fatalf("ordinary follow-up 102 must stay unmarked and must not match mentions=[me], moves=%+v", moves)
+	}
+
+	// Case B: Poll 1 collected 102 before 101 was recovered; Poll 2 delivers 101 via mention_events; Poll 3 deduplicates.
+	hTwoPoll := newInboxHub(t)
+	hTwoPoll.Service.inbox.externalCapture = true
+	beforeRecovery := decodeThing(fmt.Sprintf(`{
+		"thread": "oc_wave1_rec",
+		"kind": "group",
+		"title": "Core Group",
+		"sender": "Bob",
+		"preview": "ordinary follow-up",
+		"last_text": "ordinary follow-up",
+		"at": %q,
+		"last": "102",
+		"tags": [{"key": "chat", "value": "oc_wave1_rec", "name": "Core Group"}]
+	}`, now.Format(time.RFC3339)))
+	itemID := connectorInboxItemID("larkx", beforeRecovery.Thread, beforeRecovery.Last)
+
+	hTwoPoll.Service.inbox.Hold()
+	hTwoPoll.Service.inbox.applyConnector("larkx", "LarkX", []connector.InboxThing{beforeRecovery}, now)
+	itTwo := hTwoPoll.Service.inbox.look().Items()[itemID]
+	poll1Moves := slices.Clone(itTwo.CapturedMoves())
+	itTwo.RouteChecked(nil)
+	hTwoPoll.Service.inbox.Release()
+	for _, ev := range poll1Moves {
+		if taskapp.ExternalFilterMatches(filter, ev) {
+			t.Fatalf("poll 1 ordinary follow-up unexpectedly matched mentions=[me]: %+v", ev)
+		}
+	}
+
+	// Poll 2: 101 recovered while open item is already at last="102".
+	hTwoPoll.Service.inbox.Hold()
+	changed2 := hTwoPoll.Service.inbox.applyConnector("larkx", "LarkX", []connector.InboxThing{thing}, now.Add(time.Second))
+	poll2Moves := slices.Clone(hTwoPoll.Service.inbox.look().Items()[itemID].CapturedMoves())
+	hTwoPoll.Service.inbox.look().Items()[itemID].RouteChecked(nil)
+	hTwoPoll.Service.inbox.Release()
+	if len(changed2) == 0 || len(poll2Moves) == 0 {
+		t.Fatalf("poll 2 failed to capture recovered mention 101 on already-open item: changed=%d moves=%+v", len(changed2), poll2Moves)
+	}
+	if !slices.ContainsFunc(poll2Moves, func(ev w.ExternalInboxEvent) bool {
+		return ev.Cursor == "101" && taskapp.ExternalFilterMatches(filter, ev)
+	}) {
+		t.Fatalf("poll 2 captured moves did not match mentions=[me] for 101: %+v", poll2Moves)
+	}
+
+	// Poll 3: repeating the exact same payload must deduplicate 101 and produce zero new captured moves.
+	hTwoPoll.Service.inbox.Hold()
+	changed3 := hTwoPoll.Service.inbox.applyConnector("larkx", "LarkX", []connector.InboxThing{thing}, now.Add(2*time.Second))
+	poll3Moves := slices.Clone(hTwoPoll.Service.inbox.look().Items()[itemID].CapturedMoves())
+	hTwoPoll.Service.inbox.Release()
+	if len(changed3) != 0 || len(poll3Moves) != 0 {
+		t.Fatalf("poll 3 failed to deduplicate mention event 101: changed=%d moves=%+v", len(changed3), poll3Moves)
+	}
+}
