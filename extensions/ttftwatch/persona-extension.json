@@ -1,0 +1,281 @@
+{
+  "manifest_version": 1,
+  "id": "ttftwatch",
+  "name": "TTFT / TPS 看板",
+  "version": "0.1.5",
+  "icon": "assets/icon.svg",
+  "description": "被动观测并聚合展示各模型 × 代理出口节点（Proxy / Direct）的 TTFT 首字延迟与 TPS 生成速度 P50/P95 历史趋势、最快节点对比与 24 小时分布。",
+  "publisher": "local",
+  "engines": {
+    "extension_protocol": 1,
+    "plugin_protocol": 1
+  },
+  "activation_events": [
+    "on_startup"
+  ],
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/ttftwatch-linux-amd64",
+      "linux-arm64": "bin/ttftwatch-linux-arm64",
+      "darwin-amd64": "bin/ttftwatch-darwin-amd64",
+      "darwin-arm64": "bin/ttftwatch-darwin-arm64"
+    },
+    "http": true
+  },
+  "contributes": {
+    "ui": [
+      {
+        "id": "dashboard",
+        "title": "TTFT / TPS 看板",
+        "placement": "nav_page",
+        "icon": "bolt",
+        "icon_color": "indigo",
+        "fallback_ui": "dashboard-native",
+        "web_bundle": {
+          "tier": "privileged",
+          "entry": "index.html",
+          "files": [
+            {
+              "path": "app.js",
+              "sha256": "d75e5a1d7a069064fc70ca7494bb80a1067a199efbbc966cd99a2fd69216f87e",
+              "bytes": 47701
+            },
+            {
+              "path": "index.html",
+              "sha256": "0cb0121b3520331c67c80d6b644d8999e4a1c83b9fdadc4183f494ac5aab459f",
+              "bytes": 4696
+            },
+            {
+              "path": "styles.css",
+              "sha256": "ca809a3459e96e7b3f5b4e20d8474bf1572c121e2d6e550e4459bd2ec4badc4b",
+              "bytes": 14519
+            }
+          ],
+          "allowed_queries": [
+            "summary",
+            "status",
+            "export_samples"
+          ],
+          "allowed_actions": [
+            "record_sample",
+            "import_samples",
+            "prune"
+          ]
+        }
+      },
+      {
+        "id": "dashboard-native",
+        "title": "TTFT / TPS 看板",
+        "placement": "extension_page"
+      },
+      {
+        "id": "dashboard-card",
+        "title": "TTFT / TPS 看板",
+        "placement": "overview_card",
+        "opens": "dashboard"
+      }
+    ],
+    "mcp_tools": [
+      {
+        "id": "ttftwatch_summary",
+        "description": "Query aggregated passive Model × Proxy Node TTFT (ms) and TPS (tok/s) P50/P95 percentiles, fastest proxy node, active egress snapshot, model spread, and 24-hour distribution for today, 7d, or 30d.",
+        "access": "read",
+        "agents": true,
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "range": {
+              "type": "string",
+              "enum": [
+                "today",
+                "7d",
+                "30d"
+              ],
+              "description": "Time window (default 7d)."
+            },
+            "model": {
+              "type": "string",
+              "description": "Optional exact model filter for hourly breakdown."
+            },
+            "proxy": {
+              "type": "string",
+              "description": "Optional exact proxy_node filter for hourly breakdown."
+            },
+            "include_legacy": {
+              "type": "boolean",
+              "description": "Optional flag to include legacy L3 first_block samples (default false)."
+            }
+          }
+        }
+      },
+      {
+        "id": "ttftwatch_compare_proxies",
+        "description": "Compare proxy nodes ranked by P50 TTFT and P50 TPS over a time range (optionally scoped to a specific model) to recommend the fastest egress node.",
+        "access": "read",
+        "agents": true,
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "range": {
+              "type": "string",
+              "enum": [
+                "today",
+                "7d",
+                "30d"
+              ]
+            },
+            "model": {
+              "type": "string",
+              "description": "Optional model name to rank proxies specifically for that model."
+            },
+            "include_legacy": {
+              "type": "boolean",
+              "description": "Optional flag to include legacy L3 first_block samples (default false)."
+            }
+          }
+        }
+      },
+      {
+        "id": "ttftwatch_record_sample",
+        "description": "Record a passive model × proxy TTFT/TPS observation idempotently (supports precision upgrade stream_ttft > first_item > first_block and TPS enrichment on matching machine_id + sample_key).",
+        "access": "write",
+        "audience": "owner_internal",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "machine_id": {
+              "type": "string"
+            },
+            "agent": {
+              "type": "string",
+              "enum": [
+                "agy",
+                "codex",
+                "claude",
+                "hub_ai"
+              ]
+            },
+            "launcher": {
+              "type": "string",
+              "description": "Optional launcher/profile ID (e.g. codex-company, codex, agy-ultra, agy-pro, claude, hub_ai)."
+            },
+            "provider": {
+              "type": "string",
+              "description": "Optional upstream provider ID (e.g. enterprise_gateway, openai, antigravity, anthropic, deepseek)."
+            },
+            "account": {
+              "type": "string",
+              "description": "Optional account/plan label (e.g. Team Plan 62, Codex Plus, Ultra, Pro)."
+            },
+            "endpoint": {
+              "type": "string",
+              "description": "Optional upstream hostname (no secrets), e.g. api.example.com or api.openai.com."
+            },
+            "model": {
+              "type": "string"
+            },
+            "ttft_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 300000
+            },
+            "ttfb_ms": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 300000
+            },
+            "output_tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "gen_duration_ms": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "precision": {
+              "type": "string",
+              "enum": [
+                "stream_ttft",
+                "first_item",
+                "first_block"
+              ]
+            },
+            "egress_ip": {
+              "type": "string"
+            },
+            "proxy_node": {
+              "type": "string"
+            },
+            "region": {
+              "type": "string"
+            },
+            "routing": {
+              "type": "string",
+              "enum": [
+                "proxy",
+                "direct"
+              ]
+            },
+            "sample_key": {
+              "type": "string"
+            },
+            "ts": {
+              "type": "integer",
+              "description": "Unix milliseconds; defaults to now."
+            }
+          },
+          "required": [
+            "machine_id",
+            "agent",
+            "model",
+            "ttft_ms",
+            "precision",
+            "sample_key"
+          ]
+        }
+      }
+    ],
+    "schedules": [
+      {
+        "id": "prune_old",
+        "title": "每日清理过期 TTFT/TPS 采样",
+        "cron": "30 3 * * *",
+        "durable": true
+      }
+    ],
+    "prompt_sections": [
+      {
+        "id": "ttftwatch_guide",
+        "files": {
+          "zh-Hans": "assistant/guide.zh-Hans.md",
+          "en": "assistant/guide.en.md"
+        },
+        "tools": [
+          "ttftwatch_summary",
+          "ttftwatch_compare_proxies"
+        ]
+      }
+    ]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "keep_days": {
+        "type": "integer",
+        "title": "样本保留天数",
+        "description": "保留最近多少天的模型 × 代理 TTFT/TPS 历史采样（默认 35 天，覆盖 30 天视图）",
+        "default": 35,
+        "minimum": 7,
+        "maximum": 365
+      }
+    }
+  },
+  "secrets": [
+    {
+      "name": "report_secret",
+      "title": "上报密钥",
+      "description": "节点采集器向 /api/v1/extensions/ttftwatch/ingest 推送 TTFT/TPS 样本与出口快照时在请求头 X-TTFT-Secret 中携带的密钥",
+      "required": false
+    }
+  ]
+}

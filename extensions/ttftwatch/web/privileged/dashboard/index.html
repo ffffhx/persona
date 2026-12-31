@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>TTFT / TPS 看板 · Persona</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app" class="page-shell">
+    <header class="page-header">
+      <div class="header-copy">
+        <div class="title-row">
+          <h1>模型 × 代理节点 TTFT / TPS 看板</h1>
+          <span id="zone-pill" class="meta-pill">加载中…</span>
+        </div>
+        <p class="subtitle">按来源账号（公司 Codex / 个人 Codex / AGY / Claude / Hub AI）与出口节点聚合首字延迟（TTFT）和流式生成速度（TPS，部分模型可能含思考 token）</p>
+      </div>
+      <div class="header-actions">
+        <div class="seg-group" id="range-group" role="tablist" aria-label="时间范围">
+          <button type="button" class="seg-btn" data-range="today">今日</button>
+          <button type="button" class="seg-btn active" data-range="7d">7 天</button>
+          <button type="button" class="seg-btn" data-range="30d">30 天</button>
+        </div>
+        <div class="seg-group" id="metric-group" role="tablist" aria-label="指标模式">
+          <button type="button" class="seg-btn active" data-metric="both">双指标</button>
+          <button type="button" class="seg-btn" data-metric="ttft">TTFT</button>
+          <button type="button" class="seg-btn" data-metric="tps">TPS</button>
+        </div>
+        <button id="btn-export" type="button" class="btn">导出 JSON</button>
+        <button id="btn-prune" type="button" class="btn">清理过期</button>
+      </div>
+    </header>
+
+    <section id="egress-banner" class="egress-banner hidden" aria-label="当前活跃出口"></section>
+
+    <section id="kpi-strip" class="kpi-grid" aria-label="核心性能指标"></section>
+
+    <section id="hour-card" class="card hour-card" aria-label="24 小时趋势分布"></section>
+
+    <div class="toolbar">
+      <div class="seg-group" id="view-group" role="tablist" aria-label="聚合维度">
+        <button type="button" class="seg-btn active" data-view="model">按模型家族</button>
+        <button type="button" class="seg-btn" data-view="proxy">按代理节点</button>
+      </div>
+      <div id="precision-pills" class="pill-group"></div>
+    </div>
+
+    <section id="filter-bar" class="filter-panel hidden" aria-label="筛选与分组控制">
+      <div class="filter-row filter-row-primary">
+        <div id="family-filter-bar" class="pill-group" role="group" aria-label="按模型家族筛选"></div>
+        <div id="expand-controls" class="expand-controls">
+          <button type="button" id="btn-expand-toggle" class="btn btn-compact">全部展开</button>
+        </div>
+      </div>
+      <div class="filter-row filter-row-secondary">
+        <div class="search-field">
+          <svg class="search-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.8" fill="none" stroke="currentColor" stroke-width="1.5" />
+            <path d="M10.7 10.7L14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+          <input
+            id="filter-search"
+            class="search-input"
+            type="search"
+            placeholder="搜索模型、变体、账号或节点…"
+            autocomplete="off"
+            aria-label="关键词搜索"
+          />
+          <button type="button" id="btn-search-clear" class="search-clear hidden" aria-label="清空搜索">×</button>
+        </div>
+        <select id="filter-account" class="select filter-select" aria-label="按账号或来源筛选">
+          <option value="">全部账号 / 来源</option>
+        </select>
+        <select id="filter-proxy" class="select filter-select" aria-label="按代理出口节点筛选">
+          <option value="">全部代理节点</option>
+        </select>
+        <button type="button" id="btn-hide-low" class="toggle-pill" aria-pressed="false" title="隐藏样本数小于 5 次的零星变体">
+          <span class="toggle-dot" aria-hidden="true"></span>
+          <span>隐藏低样本 (&lt;5 次)</span>
+        </button>
+        <button type="button" id="btn-reset-filters" class="btn btn-ghost btn-compact hidden">重置</button>
+      </div>
+      <div id="filter-summary" class="filter-summary hidden" aria-live="polite"></div>
+    </section>
+
+    <main id="matrix-region" class="list-stack" aria-live="polite"></main>
+  </div>
+
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

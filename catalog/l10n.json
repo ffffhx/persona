@@ -3194,5 +3194,15 @@
         "Doubao"
       ]
     }
+  },
+  "ttftwatch": {
+    "en": {
+      "name": "TTFT / TPS Dashboard",
+      "description": "Passively observe and aggregate model × proxy egress node TTFT first-token latency and TPS streaming speed (P50/P95), fastest node comparison, and 24-hour distribution."
+    },
+    "ja": {
+      "name": "TTFT / TPS ダッシュボード",
+      "description": "モデル × プロキシ出口ノードごとの TTFT 初回トークン遅延と TPS 生成速度（P50/P95）、最速ノード比較、24時間分布を受動観測・集計します。"
+    }
   }
 }

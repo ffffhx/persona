@@ -9,6 +9,14 @@
       "license_file": "assets/LICENSE",
       "attribution": "Original bell and pulse artwork for Feishu On-Call."
     },
+    "ttftwatch-original": {
+      "repository": "https://github.com/nwverse/persona",
+      "revision": "main",
+      "license": "MIT",
+      "license_url": "https://raw.githubusercontent.com/nwverse/persona/main/LICENSE",
+      "license_file": "assets/LICENSE",
+      "attribution": "Original lightning speed badge artwork for TTFT / TPS Dashboard."
+    },
     "meeting-times-original": {
       "repository": "https://github.com/nwverse/persona",
       "revision": "main",
@@ -2007,6 +2015,17 @@
       "height": 512,
       "trademark_owner": "doubao-asr contributors",
       "usage": "Original icon of this Persona transcription extension, drawn from flat geometric shapes (microphone, sound-wave bars and transcript lines) by tools/draw_icon.go; it depicts no existing character and is not the mark of any external service. Doubao and ByteDance marks identify the public service this integration talks to and imply no affiliation or endorsement."
+    },
+    "ttftwatch": {
+      "path": "assets/icon.svg",
+      "source_id": "ttftwatch-original",
+      "source_url": "https://github.com/nwverse/persona/blob/main/extensions/ttftwatch/assets/icon.svg",
+      "sha256": "3a403a6b50d3c06dfe9e8eca27d316bb8694be358711ee01436e06c24cf2a607",
+      "format": "svg",
+      "width": 256,
+      "height": 256,
+      "trademark_owner": "None",
+      "usage": "Original lightning speed badge icon for TTFT / TPS Dashboard."
     }
   }
 }
