@@ -1,5 +1,6 @@
 {
   "reply_target_changed": "New messages arrived in this conversation. Review them and update the draft before sending.",
+  "reply_target_changed_latest": "New messages arrived in this conversation (latest: {latest}). Review them and update the draft before sending.",
   "by_rules": "By rules",
   "muted": "Muted: {name}",
   "source_lark": "Lark",

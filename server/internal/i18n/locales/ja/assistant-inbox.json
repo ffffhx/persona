@@ -1,5 +1,6 @@
 {
   "reply_target_changed": "会話に新しいメッセージが届きました。送信する前に内容を確認し、下書きを作り直してください。",
+  "reply_target_changed_latest": "会話に新しいメッセージが届きました（最新: {latest}）。送信する前に内容を確認し、下書きを作り直してください。",
   "by_rules": "ルールによる",
   "muted": "ミュート中：{name}",
   "source_lark": "Lark",

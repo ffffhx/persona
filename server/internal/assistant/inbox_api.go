@@ -598,6 +598,9 @@ func (s *Service) writeInboxSendError(w http.ResponseWriter, r *http.Request, wh
 			}
 		}
 	}
+	if code == inboxsend.CodeReplyTargetChanged && len(items) > 0 {
+		items[0].NameNewerMessages(l, body, ChainHandling) // which message it was, where the item's chain can tell
+	}
 	apierr.WriteBody(w, f.Status(), withItem(body))
 	return true
 }
