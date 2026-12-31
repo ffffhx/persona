@@ -265,142 +265,47 @@ func TestNotificationsLogDeduplicatesLongRoutineRuns(t *testing.T) {
 	}
 }
 
-// Two queued needs-you alerts get their final answers from the outbox while a third item waits to be decided. The
-// pass the outbox starts writes each answer into its item and decides nothing: the waiting item is left alone and no
-// push is asked for, also not by the pass the save's own announcement starts. One save writes one row and fails the
-// other: only the answer whose row the store took leaves the notifications log, the other stays for a later pass.
+// A queued needs-you alert gets its final answer from the outbox while a second item waits to be decided. The pass the
+// outbox starts writes the answer into its item and decides nothing, and neither does the pass the save's own
+// announcement starts: with every goroutine at rest the waiting item is left alone and no push was asked for. The
+// queueing, the hand-over and the store's part are tested where they live (inboxcontext/integration, inbox/ledger).
 // Every id, chat and answer here is made up.
-func TestQueuedNeedsYouAlertAnswersAreWrittenWithoutDecidingTheInbox(t *testing.T) {
+func TestQueuedNeedsYouAlertAnswerDecidesNothingBesideIt(t *testing.T) {
 	t.Setenv(inboxcontext.NeedsYouAlertEnv, "on")
 	t.Setenv(inboxcontext.NeedsYouAlertQuietEnv, "")
-	synctest.Test(t, func(t *testing.T) { queuedNeedsYouAlertAnswers(t, agentHub(t)) })
-}
-
-func queuedNeedsYouAlertAnswers(t *testing.T, h *inboxHub) {
-	ctx, s := t.Context(), h.Service
-	now := time.Now().UTC()
-	first, firstPush := queuedNeedsYouAlert(t, s, "first", now)
-	second, secondPush := queuedNeedsYouAlert(t, s, "second", now)
-	waiting := needsYouChat("waiting", now) // in "Needs you" and not decided yet: a deciding pass would decide it
-	if waiting.Section() != StatusAction || !waiting.Tiered() {
-		t.Fatalf("premise: the waiting item is in %q, sorted %v, want it sorted into Needs you", waiting.Section(), waiting.Tiered())
-	}
-	putItems(s, first, second, waiting)
-	h.st.imu.Lock()
-	h.st.downID = "second"
-	h.st.imu.Unlock()
-
-	held := func() []string {
-		var ids []string
-		s.notifyLog().InboxReplays(nil, func(id, _ string, _ assistantwire.NotifyResult, _ time.Time) { ids = append(ids, id) })
-		return ids
-	}
-	later := func(it *InboxItem) bool {
+	synctest.Test(t, func(t *testing.T) {
+		h := agentHub(t)
+		ctx, s, now, colleague := t.Context(), h.Service, time.Now().UTC(), false
+		chat := func(id string) *InboxItem { // a colleague's direct chat sorted into "Needs you"
+			return &InboxItem{ID: id, Source: "larkx", Kind: KindDM, Title: "Example chat", Sender: "Example Sender", Preview: "hello",
+				Last: "100", TriagedAt: "100", Tier: TierAction, SenderExternal: &colleague, ArrivedAt: now, UpdatedAt: now}
+		}
+		first, waiting, push := chat("first"), chat("waiting"), inboxcontext.NeedsYouAlertID("first", "100")
+		stamp, _ := json.Marshal(now)
+		entry := `{"id":"a1","of":"100","at":` + string(stamp) + `,"outcome":"queued","reason":"dm","notification_id":"` + push + `","push_id":"` + push + `","text":"Alert queued"}`
+		raw := `{"of":"100","reason":"dm","outcome":"queued","notification_id":"` + push + `","at":` + string(stamp) + `,"log_seq":1,"log":[` + entry + `]}`
+		first.NeedsYouAlert = new(inboxcontext.NeedsYouAlertMark)
+		rec := assistantwire.NotificationRecord{ID: assistantwire.NotificationID(push), Kind: assistantwire.NotificationKindNotifyUser,
+			Source: cardInboxNeedsYou, Title: "Needs you: Example chat", At: now, InboxItemID: "first"}
+		if err := json.Unmarshal([]byte(raw), first.NeedsYouAlert); err != nil || !s.notifyLog().RecordSaved(ctx, rec, false) {
+			t.Fatalf("premise: the queued marker (%v) and its saved record", err)
+		}
+		putItems(s, first, waiting)
+		one := 1
+		answer := assistantwire.OutboxNotificationResult{ID: assistantwire.NotificationID(push), Result: assistantwire.NotifyResult{OK: true, Devices: &one}}
+		if err := s.notifyLog().SettleOutbox(ctx, []assistantwire.OutboxNotificationResult{answer}); err != nil {
+			t.Fatalf("settle the outbox's answer: %v", err)
+		}
+		s.alertInboxNeedsYou(ctx, true) // what the outbox does once it settled a batch
+		synctest.Wait()                 // the pass, its save and every pass the save's announcement started have ended
 		s.inbox.Hold()
-		defer s.inbox.Release()
-		raw, _ := json.Marshal(it.NeedsYouAlert)
-		return strings.Contains(string(raw), `"outcome":"later_sent"`)
-	}
-	untouched := func() bool { // the waiting item is not decided and no push was asked for
-		s.inbox.Hold()
-		decided := waiting.NeedsYouAlert != nil
+		mark, _ := json.Marshal(first.NeedsYouAlert)
+		decided := waiting.NeedsYouAlert != nil || waiting.Section() != StatusAction || !waiting.Tiered()
 		s.inbox.Release()
 		h.f.mu.Lock()
 		defer h.f.mu.Unlock()
-		return !decided && len(h.f.pushes) == 0
-	}
-
-	one := 1
-	answer := assistantwire.NotifyResult{OK: true, Devices: &one}
-	if err := s.notifyLog().SettleOutbox(ctx, []assistantwire.OutboxNotificationResult{
-		{ID: assistantwire.NotificationID(firstPush), Result: answer}, {ID: assistantwire.NotificationID(secondPush), Result: answer}}); err != nil {
-		t.Fatalf("settle the outbox's answers: %v", err)
-	}
-	s.alertInboxNeedsYou(ctx, true) // what the outbox does once it settled a batch
-	synctest.Wait()                 // the pass, its save and every pass the save's announcement started have ended
-	if !later(first) || !later(second) {
-		t.Fatalf("later entry kept: first %v, second %v, want both items to keep theirs", later(first), later(second))
-	}
-	if got := held(); len(got) != 1 || got[0] != secondPush {
-		t.Fatalf("the log holds %v, want only the answer whose row failed kept for a later pass", got)
-	}
-	if row, writes := h.st.stored("first"); writes != 1 || !strings.Contains(row, `"outcome":"later_sent"`) {
-		t.Fatalf("first: written %d times, row %s, want its row stored once with the later entry", writes, row)
-	}
-	if row, writes := h.st.stored("second"); writes != 0 || row != "" {
-		t.Fatalf("second: written %d times, row %s, want nothing stored for the failed row", writes, row)
-	}
-	if !untouched() {
-		t.Fatal("the pass that wrote the answers, or one its save started, decided the waiting item or asked for a push")
-	}
-}
-
-// needsYouChat is a colleague's direct chat sorted into "Needs you", its newest message not decided yet.
-func needsYouChat(id string, now time.Time) *InboxItem {
-	colleague := false
-	return &InboxItem{ID: id, Source: "larkx", Kind: KindDM, Title: "Example chat", Sender: "Example Sender", Preview: "hello",
-		Last: "100", TriagedAt: "100", Tier: TierAction, SenderExternal: &colleague, ArrivedAt: now, UpdatedAt: now}
-}
-
-// queuedNeedsYouAlert is such a chat whose alert the outbox kept, with the alert's notification id: the item's marker
-// holds the queued entry and the notifications log its saved record.
-func queuedNeedsYouAlert(t *testing.T, s *Service, id string, now time.Time) (*InboxItem, string) {
-	t.Helper()
-	stamp, _ := json.Marshal(now)
-	it, push := needsYouChat(id, now), inboxcontext.NeedsYouAlertID(id, "100")
-	entry := `{"id":"a1","of":"100","at":` + string(stamp) + `,"outcome":"queued","reason":"dm","notification_id":"` + push + `","push_id":"` + push + `","text":"Alert queued"}`
-	raw := `{"of":"100","reason":"dm","outcome":"queued","notification_id":"` + push + `","at":` + string(stamp) + `,"log_seq":1,"log":[` + entry + `]}`
-	it.NeedsYouAlert = new(inboxcontext.NeedsYouAlertMark)
-	if err := json.Unmarshal([]byte(raw), it.NeedsYouAlert); err != nil {
-		t.Fatalf("build the queued marker of %s: %v", id, err)
-	}
-	rec := assistantwire.NotificationRecord{ID: assistantwire.NotificationID(push), Kind: assistantwire.NotificationKindNotifyUser,
-		Source: cardInboxNeedsYou, Title: "Needs you: Example chat", At: now, InboxItemID: assistantwire.ExternalInboxItemID(id)}
-	if !s.notifyLog().RecordSaved(t.Context(), rec, false) {
-		t.Fatalf("premise: the record of %s was not saved", id)
-	}
-	return it, push
-}
-
-// The outbox's own hand-over writes a queued needs-you alert's answer: nothing here settles the log or starts a pass.
-// The alert's push is kept while the hub is away. The hub comes back, an older one that takes each push by itself,
-// and answers it with a device: the hand-over empties the outbox, and the item's row is stored once with the later
-// entry under the queued alert's notification id. The hub took one push, the alert's, and the item beside it that
-// waits to be decided was left alone, so no deciding pass wrote the entry in the outbox's stead. All of it is made up.
-func TestTheOutboxWritesAQueuedNeedsYouAlertsAnswer(t *testing.T) {
-	t.Setenv(inboxcontext.NeedsYouAlertEnv, "on")
-	t.Setenv(inboxcontext.NeedsYouAlertQuietEnv, "")
-	h, out, st := newOutboxHub(t), &memOutbox{}, newInboxMemStore()
-	h.legacy, h.notifyReply = true, json.RawMessage(`{"ok":true,"devices":1}`)
-	b := startOutboxManager(t, h, out)
-	waitForCondition(t, 5*time.Second, "the manager to start", func() bool { return b.service() != nil })
-	ctx, s, store := t.Context(), b.service(), func() Store { return st }
-	s.storeFn.Store(&store) // the inbox's rows and the notifications log are kept where the test reads them
-	if err := s.inboxReady(ctx); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now().UTC()
-	it, id := queuedNeedsYouAlert(t, s, "first", now)
-	waiting := needsYouChat("waiting", now)
-	putItems(s, it, waiting)
-	if res, err := b.NotifyRequest(ctx, NotifyRequest{Notification: Notification{ID: id, Kind: NotifyPush, Title: "Needs you: Example chat"}}); err != nil || !res.Queued {
-		t.Fatalf("the alert's push with the hub away = %+v, %v, want it queued", res, err)
-	}
-	h.up.Store(true)
-	waitForCondition(t, 10*time.Second, "the hand-over to empty the outbox and the item's row to be stored", func() bool {
-		_, writes := st.stored("first")
-		return out.len() == 0 && writes > 0
+		if !strings.Contains(string(mark), `"outcome":"later_sent"`) || decided || len(h.f.pushes) != 0 {
+			t.Fatalf("marker %s, waiting item decided or not in Needs you: %v, pushes %d: want the later entry kept and nothing decided or pushed", mark, decided, len(h.f.pushes))
+		}
 	})
-	later := `"outcome":"later_sent","reason":"dm","notification_id":"` + id + `","push_id":"` + id + `"`
-	if row, writes := st.stored("first"); writes != 1 || strings.Count(row, later) != 1 {
-		t.Fatalf("written %d times, row %s, want one row with one later entry %s", writes, row, later)
-	}
-	if took := strings.Join(h.taken(), "\n"); strings.Count(took, "push ") != 1 || !strings.Contains(took, "push "+id) {
-		t.Fatalf("the hub took %q, want one push, the queued alert's", took)
-	}
-	s.inbox.Hold()
-	defer s.inbox.Release()
-	if waiting.NeedsYouAlert != nil {
-		t.Fatal("a deciding pass ran beside the outbox's: the waiting item was decided")
-	}
 }

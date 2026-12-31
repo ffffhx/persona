@@ -174,6 +174,7 @@ type host struct {
 	resumed   int
 	counts    int
 	count     func()
+	told      func(ctx context.Context)
 }
 
 func (h *host) Store() platform.Store { return h.store }
@@ -200,7 +201,10 @@ func (h *host) Forgotten(id string) {
 	defer h.mu.Unlock()
 	h.forgotten = append(h.forgotten, id)
 }
-func (h *host) Changed(_ context.Context, items []assistantwire.InboxChangedItem) {
+func (h *host) Changed(ctx context.Context, items []assistantwire.InboxChangedItem) {
+	if h.told != nil {
+		h.told(ctx) // what a test reads off the announcement's context
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.announced++

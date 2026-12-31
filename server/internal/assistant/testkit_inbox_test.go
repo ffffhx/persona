@@ -641,9 +641,7 @@ type inboxMemStore struct {
 	ids  map[string]int
 	fail error // InboxItems fails
 	down error // PutInboxItem fails (inboxWriteFails)
-	// downID: PutInboxItem fails for this id alone, so one save can write some rows and fail another.
-	downID string
-	feed   []db.FeedRow
+	feed []db.FeedRow
 }
 
 // The inbox's store keeps the assistant feed too (a hand-off's write-back card, inbox_handoff_card.go).
@@ -676,19 +674,9 @@ func (s *inboxMemStore) PutInboxItem(_ context.Context, id string, data []byte, 
 	if s.down != nil {
 		return s.down
 	}
-	if s.downID != "" && id == s.downID {
-		return errMuteStoreDown
-	}
 	s.rows[id], s.done[id] = data, doneAt
 	s.ids[id]++
 	return nil
-}
-
-// stored is the row kept for id and how many times it was written.
-func (s *inboxMemStore) stored(id string) (string, int) {
-	s.imu.Lock()
-	defer s.imu.Unlock()
-	return string(s.rows[id]), s.ids[id]
 }
 
 func (s *inboxMemStore) InboxItems(_ context.Context, doneSince time.Time, each func(raw []byte) error) error {
