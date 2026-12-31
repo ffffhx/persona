@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isTransientTransportError } from "./errors.js";
 
 export interface QuotaBucketInput {
   id?: unknown;
@@ -282,6 +283,12 @@ export function quotaFromUsageCli({ code, stdout = "", stderr = "" }: UsageCliRu
     }
   }
   if (!envelope) {
+    if (isTransientTransportError(undefined, `${stdout}\n${stderr}`)) {
+      throw Object.assign(new Error("agy usage --json failed due to a transient proxy or network error"), {
+        unsupported: false,
+        transientTransport: true,
+      });
+    }
     throw Object.assign(new Error("agy usage --json gave no usage answer"), {
       unsupported: (typeof code === "number" && code !== 0) || UNSUPPORTED_CMD_RE.test(stdout) || UNSUPPORTED_CMD_RE.test(stderr),
     });

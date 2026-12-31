@@ -14,6 +14,72 @@ export interface SupervisedNativeProxy {
 
 const PROXY_ENV_NAMES = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "GRPC_PROXY"] as const;
 const NO_PROXY_ENV_NAMES = ["NO_PROXY", "NO_GRPC_PROXY"] as const;
+const LOOPBACK_PROXY_LOOKUP = [
+  "HTTPS_PROXY",
+  "https_proxy",
+  "ALL_PROXY",
+  "all_proxy",
+  "HTTP_PROXY",
+  "http_proxy",
+] as const;
+const LOOPBACK_PROXY_PROTOCOLS = new Set(["http:", "https:", "socks:", "socks4:", "socks4a:", "socks5:", "socks5h:"]);
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "[::1]", "::1", "localhost"]);
+
+export interface LoopbackProxyTarget {
+  host: string;
+  port: number;
+}
+
+export function loopbackProxyTarget(
+  env: Record<string, string | undefined> | undefined,
+): LoopbackProxyTarget | undefined {
+  if (!env) return undefined;
+  const noProxy = String(env.NO_PROXY ?? env.no_proxy ?? "").trim();
+  if (noProxy === "*") return undefined;
+  for (const name of LOOPBACK_PROXY_LOOKUP) {
+    const raw = String(env[name] ?? "").trim();
+    if (!raw) continue;
+    const url = URL.parse(raw) ?? URL.parse(`http://${raw}`);
+    if (!url || !LOOPBACK_PROXY_PROTOCOLS.has(url.protocol)) continue;
+    if (!LOOPBACK_HOSTS.has(url.hostname.toLowerCase())) continue;
+    const port = Number(url.port || (url.protocol === "https:" ? 443 : url.protocol === "http:" ? 80 : 0));
+    if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
+    return { host: url.hostname.replace(/^\[|\]$/g, ""), port };
+  }
+  return undefined;
+}
+
+export function checkLoopbackProxy(
+  env: Record<string, string | undefined> | undefined,
+  timeoutMs = 1500,
+): Promise<void> {
+  const target = loopbackProxyTarget(env);
+  if (!target) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const socket = connect({ host: target.host, port: target.port });
+    let settled = false;
+    const fail = (err?: NodeJS.ErrnoException): void => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      const code = err?.code || "ETIMEDOUT";
+      reject(
+        Object.assign(new Error(`The configured local proxy is unavailable (${code}).`), {
+          code,
+          transientTransport: true,
+        }),
+      );
+    };
+    socket.setTimeout(timeoutMs, () => fail());
+    socket.once("error", fail);
+    socket.once("connect", () => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve();
+    });
+  });
+}
 
 function refused(message: string): SupervisedNativeProxy {
   return {
@@ -81,7 +147,12 @@ export function supervisedNativeProxy(
         const socket = connect({ host: url.hostname.replace(/^\[|\]$/g, ""), port });
         const unavailable = (): void => {
           socket.destroy();
-          reject(new Error("The configured native AGY proxy is unavailable."));
+          reject(
+            Object.assign(new Error("The configured native AGY proxy is unavailable."), {
+              code: "agy_proxy_unavailable",
+              transientTransport: true,
+            }),
+          );
         };
         socket.setTimeout(1500, unavailable);
         socket.once("error", unavailable);

@@ -1,6 +1,7 @@
 import { hash, randomBytes, randomUUID } from "node:crypto";
-import { acpErrorLog, acpModelId, acpResourceError, isAuthenticationRequired, nativeAuthError } from "./errors.js";
+import { acpErrorLog, acpModelId, acpResourceError, isAuthenticationRequired, isTransientTransportError, nativeAuthError } from "./errors.js";
 import { NativeOAuthRecovery, isNativeOAuthChannel, profileIdOf } from "./pool.js";
+import { checkLoopbackProxy } from "./required-proxy.js";
 import { fileSignInEnv } from "./sign-in.js";
 import{RpcError}from"../../runtime-sdk/index.js";
 import{assistantSearchPaths}from"./compat.js";import{nativeMethodMissing,nativePortOf}from"./probe.js";import{spawn}from"node:child_process";import{EventEmitter}from"node:events";import{createInterface}from"node:readline";import{closeSync,constants,existsSync,fstatSync,lstatSync,mkdirSync,mkdtempSync,openSync,readdirSync,readFileSync,readSync,realpathSync,rmSync,statSync,writeFileSync}from"node:fs";import{tmpdir}from"node:os";import{join,dirname,delimiter,isAbsolute,sep}from"node:path";import{request}from"node:http";const launchPath=(value,cwd)=>value.split(delimiter).map(entry=>isAbsolute(entry)?entry:cwd+sep+entry).join(delimiter),mergeNoProxyList=(...lists)=>{const out=[],seen=new Set;for(const raw of lists){if(typeof raw!="string")continue;for(const part of raw.split(",")){const item=part.trim();if(!item)continue;const key=item.toLowerCase();seen.has(key)||(seen.add(key),out.push(item))}}return out.join(",")},sessionPath=(value,cwd)=>value&&!isAbsolute(value)?cwd+sep+value:value,MCP_PRELOAD_TIMEOUT_MARKER="Failed to preload the session's MCP servers",GOOGLE_UNREACHABLE_MARKER="failed to get load code assist response",GOOGLE_REACHED_MARKER="loadCodeAssist Trace",DEFAULT_MCP_PRELOAD_RETRY_LIMIT=2,DEFAULT_MCP_PRELOAD_RECOVERY_BUDGET_MS=45e3,
@@ -61,7 +62,7 @@ const STUCK_IDLE_MISSING_INPUTS_RE = /\bIDLE while (\d+) of the turn's (\d+) use
 const STUCK_LOG_SESSION_RE = /\bSession\s+([\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})\b/i;
 const STUCK_LOG_UUID_RE = /\b[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\b/gi;
 const STUCK_LOG_TS_RE = /^(\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)/;
-const STUCK_LOG_SCAN_MAX_BYTES = 128 * 1024, STUCK_LOG_CARRY_MAX_CHARS = 4096;
+const STUCK_LOG_SCAN_MAX_BYTES = 128 * 1024, STUCK_LOG_CARRY_MAX_CHARS = 4096, STDERR_TAIL_MAX_CHARS = 16384;
 function stuckLineSessionId(line) {
   const explicit = STUCK_LOG_SESSION_RE.exec(line);
   if (explicit) return explicit[1].toLowerCase();
@@ -186,7 +187,7 @@ _childEnv(){const parent=this.launchCwd,env={...process.env};for(const k of this
   Object.assign(env, { HOME, ANTIGRAVITY_CLI_CONFIG_DIR, PERSONA_AGY_PROFILE, AGY_CLI_FORCE_FILE_TOKEN_STORAGE });
 }env.ANTIGRAVITY_CLI_CONFIG_DIR&&!isAbsolute(env.ANTIGRAVITY_CLI_CONFIG_DIR)&&(env.ANTIGRAVITY_CLI_CONFIG_DIR=parent+sep+env.ANTIGRAVITY_CLI_CONFIG_DIR);return Object.assign(env,fileSignInEnv(env))}
 // `agy usage --json` with this worker's env and proxy, from a private dir; its process group dies with it.
-async usageCli({timeoutMs=15e3,signal}={}){if(signal?.aborted)throw abortError(signal);if(this.proxy)await awaitSignal(this._checkProxy(),signal);if(signal?.aborted)throw abortError(signal);const args=["usage","--json"],env=this._childEnv(),launch=this.proxy?this.proxy.command(this.bin,args,env):{bin:this.bin,args,env},dir=mkdtempSync(join(tmpdir(),"persona-usage-agy-")),group=process.platform!=="win32";try{return await new Promise((resolve,reject)=>{let child,reason,settled=!1;const out=[[],[]],size=[0,0],killGroup=()=>{try{group?process.kill(-child.pid,"SIGKILL"):child.kill("SIGKILL")}catch{}},stop=why=>{reason??=why,killGroup()},onAbort=()=>stop(abortError(signal)),settle=code=>{settled||(settled=!0,clearTimeout(timer),signal?.removeEventListener("abort",onAbort),reason?reject(reason):resolve({code,stdout:Buffer.concat(out[0]).toString("utf8"),stderr:Buffer.concat(out[1]).toString("utf8")}))},timer=setTimeout(()=>stop(new Error(`agy usage --json timed out after ${timeoutMs}ms`)),timeoutMs);try{child=spawn(launch.bin,launch.args,{cwd:dir,env:launch.env,stdio:["ignore","pipe","pipe"],detached:group,windowsHide:!0})}catch(error){reason=error,settle(null);return}[child.stdout,child.stderr].forEach((stream,i)=>stream.on("data",chunk=>{size[i]<1<<20&&(out[i].push(chunk),size[i]+=chunk.length)})),child.once("exit",()=>{group&&child.pid&&killGroup()}),child.once("error",error=>{reason??=error,child.pid||settle(null)}),child.once("close",settle),signal?.aborted?onAbort():signal?.addEventListener("abort",onAbort,{once:!0})})}finally{rmSync(dir,{recursive:!0,force:!0})}}
+async usageCli({timeoutMs=15e3,signal}={}){if(signal?.aborted)throw abortError(signal);const env=this._childEnv();if(this.proxy)await awaitSignal(this._checkProxy(),signal);else await awaitSignal(checkLoopbackProxy(env),signal);if(signal?.aborted)throw abortError(signal);const args=["usage","--json"],launch=this.proxy?this.proxy.command(this.bin,args,env):{bin:this.bin,args,env},dir=mkdtempSync(join(tmpdir(),"persona-usage-agy-")),group=process.platform!=="win32";try{return await new Promise((resolve,reject)=>{let child,reason,settled=!1;const out=[[],[]],size=[0,0],killGroup=()=>{try{group?process.kill(-child.pid,"SIGKILL"):child.kill("SIGKILL")}catch{}},stop=why=>{reason??=why,killGroup()},onAbort=()=>stop(abortError(signal)),settle=code=>{settled||(settled=!0,clearTimeout(timer),signal?.removeEventListener("abort",onAbort),reason?reject(reason):resolve({code,stdout:Buffer.concat(out[0]).toString("utf8"),stderr:Buffer.concat(out[1]).toString("utf8")}))},timer=setTimeout(()=>stop(new Error(`agy usage --json timed out after ${timeoutMs}ms`)),timeoutMs);try{child=spawn(launch.bin,launch.args,{cwd:dir,env:launch.env,stdio:["ignore","pipe","pipe"],detached:group,windowsHide:!0})}catch(error){reason=error,settle(null);return}[child.stdout,child.stderr].forEach((stream,i)=>stream.on("data",chunk=>{size[i]<1<<20&&(out[i].push(chunk),size[i]+=chunk.length)})),child.once("exit",()=>{group&&child.pid&&killGroup()}),child.once("error",error=>{reason??=error,child.pid||settle(null)}),child.once("close",settle),signal?.aborted?onAbort():signal?.addEventListener("abort",onAbort,{once:!0})})}finally{rmSync(dir,{recursive:!0,force:!0})}}
 async _start(startupSignal) {
   if (startupSignal?.aborted) throw abortError(startupSignal);
   // A failed or aborted start can clear this.proc before the old process exits.
@@ -227,7 +228,7 @@ async _start(startupSignal) {
   if (child.pid) {
     try { writeOwnerFile(launchDirectory, process.pid, child.pid); } catch {}
   }
-  this.proc=child,this.startedAt=startedAt,this.nativeLogs.set(child,paths),this.loadedSessions.clear(),child.on("error",err=>{this.log(`agy acp process error: ${err.message}`),this._forget(child,err),isChildExited(child)&&this._removeNativeLog(child)}),createInterface({input:child.stdout,crlfDelay:1/0}).on("line",line=>{const trimmed=line.trim();if(!trimmed)return;let msg;try{msg=JSON.parse(trimmed)}catch{return}this._onMessage(msg,child)}),child.stderr.on("data",chunk=>{const raw=String(chunk);this._observeStuckIdleText(child,raw,"stderr");if(this.oauthAuthChildren?.has(child))return;const s=raw.trim();s&&this.log(`agy acp stderr: ${s}`)}),child.stdin.on("error",err=>{this.log(`agy acp stdin error: ${err.message}`),this._forget(child,err)&&this._kill(child,"error")}),child.on("exit",(code,sig)=>{const reason=this.killReasons.get(child)||(code===0&&!sig?"normal":"unexpected");this.log(`agy acp exited (code=${code}, sig=${sig}, reason=${reason})`),this._forget(child,new Error(`agy acp exited (${code??sig})`)),this._removeNativeLog(child)}),child.on("close",()=>{this._removeNativeLog(child)}),child.pid&&this.emit("process",child.pid);const stale=()=>{this._throwIfStartCancelled(startupSignal);if(this.proc!==child)throw new Error("agy acp process changed during startup")};let init;try{init=await this._rawCall("initialize",{protocolVersion:1,clientCapabilities:this.onElicitationRequest?{elicitation:{form:{},url:{}}}:{},clientInfo:{name:"persona",version:"0.1.0"}},this.initTimeoutMs,startupSignal);stale();this.authMethods=Array.isArray(init?.authMethods)?init.authMethods.filter(m=>typeof m?.id==="string").map(m=>({id:m.id})):[];if(this.authMethod&&Array.isArray(init?.authMethods)&&init.authMethods.some(m=>m?.id===this.authMethod))await this._rawCall("authenticate",{methodId:this.authMethod},this.initTimeoutMs,startupSignal);stale()}catch(err){throw this._forget(child,err)&&this._kill(child,startupSignal?.aborted?"start_aborted":"error"),err}return this.agentVersion=init?.agentInfo?.version||"",this.supportsAdditionalDirectories=!!(init?.agentCapabilities?.sessionCapabilities?.additionalDirectories||init?.agentCapabilities?.session_capabilities?.additionalDirectories),this.ready=!0,init}_policyError(detail){return new RpcError(`${this.guest?"Guest":"Inbox"} ${detail}`,this.guest?"guest_policy_error":"inbox_policy_error")}_assertInboxAttested(){if(!this.inbox&&!this.guest)return;if(!this.proc||!this.proc.pid||this.proc!==this.attestedProc||this.proc.pid!==this.attestedPid)throw this._policyError("worker must be attested before loading or resuming a session")}_forget(child,err){if(this.proc!==child)return!1;this.proc=null,this.startedAt=0,this.ready=!1,this.readyPromise=null,this.attestedProc=null,this.attestedPid=0,this.loadedSessions.clear(),this._clearMcpStale(),this.availableModels=null,this.authMethods=[],this.agentVersion="",this.supportsAdditionalDirectories=!1;const pending=[...this.pending.values()];this.pending.clear();this.late.clear();for(const p of pending)p.reject(err);return this.emit("process",0),!0}_kill(child,reason="unknown"){child&&!this.killReasons.has(child)&&this.killReasons.set(child,formatKillReason(reason));try{child.stdin?.end()}catch{}if(isChildExited(child))return Promise.resolve();const gone=new Promise(resolve=>{const timer=setTimeout(()=>{if(!isChildExited(child)){const why=this.killReasons.get(child)||"unknown";this.log(`agy acp did not exit ${this.killGraceMs}ms after SIGTERM (reason=${why}), killing it`);try{child.kill("SIGKILL")}catch{}}},this.killGraceMs);timer.unref?.(),child.once("exit",()=>{clearTimeout(timer),resolve()});try{child.kill("SIGTERM")}catch{}});return this.dying.add(gone),gone.then(()=>{this.dying.delete(gone),this.emit("dyingSettled")}),gone}assertWritable(){if(this.closed)throw this.closeError||stoppedError();if(!this.proc||!this.proc.stdin.writable)throw new Error("agy acp process is not writable")}_send(obj){this.assertWritable();this.proc.stdin.write(`${JSON.stringify(obj)}
+  this.proc=child,this.startedAt=startedAt,this.nativeLogs.set(child,paths),this.loadedSessions.clear(),child.on("error",err=>{this.log(`agy acp process error: ${err.message}`),this._forget(child,err),isChildExited(child)&&this._removeNativeLog(child)}),createInterface({input:child.stdout,crlfDelay:1/0}).on("line",line=>{const trimmed=line.trim();if(!trimmed)return;let msg;try{msg=JSON.parse(trimmed)}catch{return}this._onMessage(msg,child)}),child.stderr.on("data",chunk=>{const raw=String(chunk);this._observeStderrChunk(child,raw);this._observeStuckIdleText(child,raw,"stderr");if(this.oauthAuthChildren?.has(child))return;const s=raw.trim();s&&this.log(`agy acp stderr: ${s}`)}),child.stdin.on("error",err=>{this.log(`agy acp stdin error: ${err.message}`),this._forget(child,err)&&this._kill(child,"error")}),child.on("exit",(code,sig)=>{const reason=this.killReasons.get(child)||(code===0&&!sig?"normal":"unexpected");this.log(`agy acp exited (code=${code}, sig=${sig}, reason=${reason})`),this._forget(child,new Error(`agy acp exited (${code??sig})`)),this._removeNativeLog(child)}),child.on("close",()=>{this._removeNativeLog(child)}),child.pid&&this.emit("process",child.pid);const stale=()=>{this._throwIfStartCancelled(startupSignal);if(this.proc!==child)throw new Error("agy acp process changed during startup")};let init;try{init=await this._rawCall("initialize",{protocolVersion:1,clientCapabilities:this.onElicitationRequest?{elicitation:{form:{},url:{}}}:{},clientInfo:{name:"persona",version:"0.1.0"}},this.initTimeoutMs,startupSignal);stale();this.authMethods=Array.isArray(init?.authMethods)?init.authMethods.filter(m=>typeof m?.id==="string").map(m=>({id:m.id})):[];if(this.authMethod&&Array.isArray(init?.authMethods)&&init.authMethods.some(m=>m?.id===this.authMethod))await this._rawCall("authenticate",{methodId:this.authMethod},this.initTimeoutMs,startupSignal);stale()}catch(err){throw this._forget(child,err)&&this._kill(child,startupSignal?.aborted?"start_aborted":"error"),err}return this.agentVersion=init?.agentInfo?.version||"",this.supportsAdditionalDirectories=!!(init?.agentCapabilities?.sessionCapabilities?.additionalDirectories||init?.agentCapabilities?.session_capabilities?.additionalDirectories),this.ready=!0,init}_policyError(detail){return new RpcError(`${this.guest?"Guest":"Inbox"} ${detail}`,this.guest?"guest_policy_error":"inbox_policy_error")}_assertInboxAttested(){if(!this.inbox&&!this.guest)return;if(!this.proc||!this.proc.pid||this.proc!==this.attestedProc||this.proc.pid!==this.attestedPid)throw this._policyError("worker must be attested before loading or resuming a session")}_forget(child,err){if(this.proc!==child)return!1;this.proc=null,this.startedAt=0,this.ready=!1,this.readyPromise=null,this.attestedProc=null,this.attestedPid=0,this.loadedSessions.clear(),this._clearMcpStale(),this.availableModels=null,this.authMethods=[],this.agentVersion="",this.supportsAdditionalDirectories=!1;const pending=[...this.pending.values()];this.pending.clear();this.late.clear();for(const p of pending)p.reject(err);return this.emit("process",0),!0}_kill(child,reason="unknown"){child&&!this.killReasons.has(child)&&this.killReasons.set(child,formatKillReason(reason));try{child.stdin?.end()}catch{}if(isChildExited(child))return Promise.resolve();const gone=new Promise(resolve=>{const timer=setTimeout(()=>{if(!isChildExited(child)){const why=this.killReasons.get(child)||"unknown";this.log(`agy acp did not exit ${this.killGraceMs}ms after SIGTERM (reason=${why}), killing it`);try{child.kill("SIGKILL")}catch{}}},this.killGraceMs);timer.unref?.(),child.once("exit",()=>{clearTimeout(timer),resolve()});try{child.kill("SIGTERM")}catch{}});return this.dying.add(gone),gone.then(()=>{this.dying.delete(gone),this.emit("dyingSettled")}),gone}assertWritable(){if(this.closed)throw this.closeError||stoppedError();if(!this.proc||!this.proc.stdin.writable)throw new Error("agy acp process is not writable")}_send(obj){this.assertWritable();this.proc.stdin.write(`${JSON.stringify(obj)}
 `)}_reply(child,obj){try{if(child&&child===this.proc&&child.stdin.writable){child.stdin.write(`${JSON.stringify(obj)}
 `);return}this.log(`agy acp: dropped the answer to request ${obj.id}, the agy process that asked is gone`)}catch(err){this.log(`agy acp: could not answer request ${obj.id}: ${err?.message||err}`)}}_checkProxy(){return this._proxyFlight??=Promise.resolve().then(()=>this.proxy.check()).finally(()=>{this._proxyFlight=null})}_rawCall(method, params, timeoutMs = 60_000, signal, late, onSent) {
   if (signal?.aborted) return Promise.reject(abortError(signal));
@@ -283,10 +284,13 @@ notify(method,params,path="",meta){if(method==="session/cancel"){this.log(`agy a
       if (!sentOnce) { sentOnce = true; opts?.onSent?.(); }
     }
     : undefined;
+  const allowAuthRefresh = opts?.allowAuthRefresh !== false;
   try {
     for (let retry = 0; retry < 2; retry++) {
       checkCancelled();
       const sentAt = Date.now();
+      const logOffset = this._nativeLogOffset(child);
+      const stderrOffset = this._stderrOffset(child);
       try {
         if (opts?.verifyMcp) {
           const issue = this.mcpPromptIssue(params.sessionId);
@@ -320,7 +324,10 @@ notify(method,params,path="",meta){if(method==="session/cancel"){this.log(`agy a
             (!sessionId || sessionId === params.sessionId) && !attempt.started && !cancelled && !detached &&
             (opts?.confirmNoActivity?.() ?? true)
           : ![...this.promptAttempts].some(active => active.sessionId === params?.sessionId);
-        const refreshAuth = resourceError === "unknown" && isAuthenticationRequired(error) &&
+        const authRequired = resourceError === "unknown" && isAuthenticationRequired(error);
+        const transportDetail = authRequired ? this._readTransportDetailDelta(child, logOffset, stderrOffset) : "";
+        const transientTransport = authRequired && isTransientTransportError(error, transportDetail);
+        const refreshAuth = allowAuthRefresh && authRequired && !transientTransport &&
           this._canRefreshAuth() && method.startsWith("session/");
         if (DIAGNOSTIC_STAGES.has(method) && !refreshAuth && !(detached && signal?.aborted)) {
           error.acpFailureLogged = true;
@@ -328,6 +335,10 @@ notify(method,params,path="",meta){if(method==="session/cancel"){this.log(`agy a
         }
         if (detached) throw error;
         checkCancelled();
+        if (transientTransport) {
+          this.log(JSON.stringify({ event: "agy_native_auth_refresh", outcome: "skipped_transient_transport", method }));
+          throw this._proxyUnavailableError();
+        }
         if (resourceError !== "unknown") {
           error.resourceError = resourceError;
           error.noPromptReplay = true;
@@ -350,6 +361,18 @@ notify(method,params,path="",meta){if(method==="session/cancel"){this.log(`agy a
           throw nativeAuthError("prompt_started");
         }
         if (retry) throw recovery.fail("retry_exhausted", this.log);
+        try {
+          if (this.proxy) await awaitSignal(this._checkProxy(), signal);
+          else await awaitSignal(this._checkEnvLoopbackProxy(child), signal);
+        } catch (proxyErr) {
+          checkCancelled();
+          if (isTransientTransportError(proxyErr)) {
+            this.log(JSON.stringify({ event: "agy_native_auth_refresh", outcome: "skipped_proxy_unavailable", method }));
+            throw this._proxyUnavailableError();
+          }
+          throw proxyErr;
+        }
+        checkCancelled();
         if (credential?.ready) {
           await credential.ready;
           checkCancelled();
@@ -381,6 +404,44 @@ notify(method,params,path="",meta){if(method==="session/cancel"){this.log(`agy a
 }
 _canRefreshAuth() {
   return !this.authMethod && isNativeOAuthChannel(this.channelSpec) && this.authMethods.some(method => method.id === "oauth-personal");
+}
+_observeStderrChunk(child, raw) {
+  const paths = child && this.nativeLogs.get(child);
+  if (!paths || !raw) return;
+  const chunks = paths.stderrChunks ??= [];
+  paths.stderrTotal = (paths.stderrTotal || 0) + raw.length;
+  chunks.push({ end: paths.stderrTotal, text: raw });
+  while (chunks.length > 1 && paths.stderrTotal - chunks[0].end > STDERR_TAIL_MAX_CHARS) chunks.shift();
+}
+_stderrOffset(child = this.proc) {
+  return (child && this.nativeLogs.get(child)?.stderrTotal) || 0;
+}
+_readStderrDelta(child, startOffset) {
+  const paths = child && this.nativeLogs.get(child);
+  if (!paths?.stderrChunks?.length) return "";
+  let out = "";
+  for (const chunk of paths.stderrChunks) {
+    if (chunk.end <= startOffset) continue;
+    const chunkStart = chunk.end - chunk.text.length;
+    out += startOffset > chunkStart ? chunk.text.slice(startOffset - chunkStart) : chunk.text;
+  }
+  return out;
+}
+_readTransportDetailDelta(child, logOffset, stderrOffset) {
+  const logDelta = this._readNativeLogDelta(child, logOffset);
+  const stderrDelta = this._readStderrDelta(child, stderrOffset);
+  return logDelta && stderrDelta ? `${logDelta}\n${stderrDelta}` : (logDelta || stderrDelta);
+}
+_proxyUnavailableError() {
+  return Object.assign(
+    new RpcError("Antigravity local proxy or network is temporarily unavailable. Retry shortly.", "agy_proxy_unavailable", { delivered: "none", retryable: true }),
+    { transientTransport: true },
+  );
+}
+_checkEnvLoopbackProxy(child) {
+  const hasExplicitProxy = Object.keys(this.env || {}).some(k => /^(?:https?|all)_proxy$/i.test(k) && String(this.env[k] || "").trim());
+  if (!hasExplicitProxy && !isPositivePid(child?.pid)) return Promise.resolve();
+  return checkLoopbackProxy(this._childEnv());
 }
 _markPromptActivity(sessionId) {
   for (const attempt of this.promptAttempts) if (!sessionId || attempt.sessionId === sessionId) attempt.started = true;
@@ -442,7 +503,7 @@ _restoreLaunchDir(paths, child) {
   this.log(JSON.stringify({ event: "agy_launch_dir", outcome: "recreated" }));
   return true;
 }
-nativeLog(child=this.proc){const file=this.nativeLogs.get(child)?.file;try{return file?readFileSync(file,"utf8"):""}catch{return""}}startNative(child=this.proc,opts){const state=this.nativeLogs.get(child);if(!(!state||this.nativePort(child)))return state.ready??=this.call("session/list",{},2e4,opts).catch(error=>{throw delete state.ready,error})}nativePort(child=this.proc){const state=this.nativeLogs.get(child);if(!state?.port&&state?.file){const port=nativePortOf(this.nativeLog(child));port&&(state.port=port)}return state?.port}async nativeRequest(method,params,opts){
+nativeLog(child=this.proc){const file=this.nativeLogs.get(child)?.file;try{return file?readFileSync(file,"utf8"):""}catch{return""}}startNative(child=this.proc,opts){const state=this.nativeLogs.get(child);if(!(!state||this.nativePort(child)))return state.ready??=this.call("session/list",{},2e4,{...opts,allowAuthRefresh:!1}).catch(error=>{throw delete state.ready,error})}nativePort(child=this.proc){const state=this.nativeLogs.get(child);if(!state?.port&&state?.file){const port=nativePortOf(this.nativeLog(child));port&&(state.port=port)}return state?.port}async nativeRequest(method,params,opts){
   if (this.inbox || this.guest) this._assertInboxAttested();
   if (opts?.expectedProc) {
     if (this.proc !== opts.expectedProc || this.closed || !this.ready) throw abortError();

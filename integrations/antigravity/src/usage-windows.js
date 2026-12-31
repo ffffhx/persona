@@ -1,3 +1,4 @@
+import { isTransientTransportError } from "./errors.js";
 import { isNativeOAuthChannel, profileIdOf } from "./pool.js";
 import { quotaFromUsageCli, usageAccountFromQuota } from "./usage.js";
 
@@ -56,11 +57,11 @@ export function createUsageWindows({
         const valid = () => current() && target.proc && !target.recycling && target.credential === credential &&
           credential?.current && credential.sequence === target.sequence;
         if (!valid()) return;
-        const quota = await target.nativeRequest("RetrieveUserQuotaSummary", { request: { forceRefresh: force } });
+        const quota = await target.nativeRequest("RetrieveUserQuotaSummary", { request: { forceRefresh: force } }, { allowAuthRefresh: false });
         if (!valid()) return;
         let status;
         try {
-          status = await target.nativeRequest("GetUserStatus", { metadata: {} });
+          status = await target.nativeRequest("GetUserStatus", { metadata: {} }, { allowAuthRefresh: false });
           state.statusError = undefined;
         } catch (error) {
           if (!valid()) return;
@@ -86,6 +87,8 @@ export function createUsageWindows({
         if (error?.unsupported) {
           cliRetryAt = Date.now() + cliRetryMs;
           log("agy usage windows: this agy has no usage --json, reading through ACP");
+        } else if (!live && isTransientTransportError(error)) {
+          throw error;
         } else if (target) log(`agy usage --json: ${error.message}`);
         else throw error;
         return viaAcp();

@@ -7,6 +7,22 @@ const STREAMED_VERIFICATION_REQUIRED_RE = /^⚠\uFE0F?\s+(Verification Required\
 const VERIFICATION_REQUIRED_TEXT_RE = /^(?:⚠\uFE0F?\s*)?Verification Required\b/i;
 const CANCELLED_STATUSES = ["CORTEX_STEP_STATUS_CANCELLED", "CORTEX_STEP_STATUS_CANCELED"] as const;
 const AUTH_REQUIRED_RE = /\bauth(?:entication)?[ _-]required\b/i;
+const TRANSIENT_TRANSPORT_CODES = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EPIPE",
+  "ECONNABORTED",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_SOCKET",
+  "agy_proxy_unavailable",
+]);
+const TRANSIENT_TRANSPORT_RE =
+  /\b(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN|EPIPE|ECONNABORTED|proxyconnect)\b|context deadline exceeded|connection refused|connection reset by peer|network is unreachable|no route to host|socket hang up|i\/o timeout|tls handshake timeout|timeout awaiting response headers|dial (?:tcp|unix)\b|configured native agy proxy is unavailable|failed to get load code assist response/i;
 const CAPACITY_UNAVAILABLE_RE = /\b(?:no capacity(?:\s+available)?|at capacity|capacity\s+(?:is\s+)?(?:temporarily\s+)?unavailable)\b/i;
 // Antigravity's mediaresolve pre-request inline media budget error (24 MiB / 25,165,824 B hard limit across mixed
 // video/image/media history). Non-transient: retries and in-place /compact context summarization hit the same limit.
@@ -356,9 +372,42 @@ function streamedErrorInfo(text: unknown): TurnErrorInfo | null {
   return null;
 }
 
+function isTransientTransportError(error: unknown, detailText?: string): boolean {
+  if (typeof detailText === "string" && detailText && TRANSIENT_TRANSPORT_RE.test(detailText)) {
+    return true;
+  }
+  if (!error || typeof error !== "object") return false;
+  const errObj = error as {
+    transientTransport?: unknown;
+    code?: unknown;
+    message?: unknown;
+    cause?: { code?: unknown; message?: unknown };
+    data?: {
+      code?: unknown;
+      message?: unknown;
+      detail?: unknown;
+      error?: { code?: unknown; message?: unknown };
+    };
+  };
+  if (errObj.transientTransport === true) return true;
+  const codes = [errObj.code, errObj.cause?.code, errObj.data?.code, errObj.data?.error?.code];
+  if (codes.some((value) => typeof value === "string" && TRANSIENT_TRANSPORT_CODES.has(value))) {
+    return true;
+  }
+  const texts = [
+    errObj.message,
+    errObj.cause?.message,
+    errObj.data?.message,
+    errObj.data?.detail,
+    errObj.data?.error?.message,
+  ];
+  return texts.some((value) => typeof value === "string" && TRANSIENT_TRANSPORT_RE.test(value));
+}
+
 // Inspect only protocol error discriminators; never copy provider payloads into recovery errors.
 function isAuthenticationRequired(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
+  if (isTransientTransportError(error)) return false;
   const errObj = error as {
     code?: unknown;
     message?: unknown;
@@ -404,6 +453,7 @@ export {
   isInlineMediaBudgetError,
   isInterruptedErrorStep,
   isInterruptedErrorText,
+  isTransientTransportError,
   nativeAuthError,
   nativeErrorStep,
   streamedErrorInfo,

@@ -1,5 +1,7 @@
 import { execFile, type ExecFileException } from "node:child_process";
 import { promisify, stripVTControlCharacters } from "node:util";
+import { isTransientTransportError } from "./errors.js";
+import { checkLoopbackProxy } from "./required-proxy.js";
 import { fileSignInEnv } from "./sign-in.js";
 
 const run = promisify(execFile);
@@ -162,6 +164,9 @@ export async function discoverModels(
   if (proxy) {
     await proxy.check();
     signal?.throwIfAborted();
+  } else {
+    await checkLoopbackProxy(childEnv);
+    signal?.throwIfAborted();
   }
   const launch = proxy ? proxy.command(bin, childArgs, childEnv) : { bin, args: childArgs, env: childEnv };
 
@@ -197,7 +202,8 @@ export async function discoverModels(
     const fullDetail = stripVTControlCharacters(err.stderr ?? "").replace(/[\s\x00-\x1f\x7f]+/g, " ").trim();
     const key = String(env.GEMINI_API_KEY ?? "").trim();
     const safeDetail = key ? fullDetail.replaceAll(key, "***") : fullDetail;
-    const authRequired = !timedOut && SIGNIN_STDERR_RE.test(safeDetail);
+    const transientTransport = !timedOut && isTransientTransportError(err, safeDetail);
+    const authRequired = !timedOut && !transientTransport && SIGNIN_STDERR_RE.test(safeDetail);
     let detail = safeDetail;
     if (detail.length > 200) detail = `…${detail.slice(-199)}`;
     if (authRequired && !SIGNIN_DETAIL_RE.test(detail)) message += ": sign-in required";
@@ -205,6 +211,7 @@ export async function discoverModels(
     throw Object.assign(new Error(message), {
       code: timedOut ? SIGNIN_TIMEOUT : err.code,
       ...(authRequired ? { authRequired: true } : {}),
+      ...(transientTransport ? { transientTransport: true } : {}),
     });
   } finally {
     signal?.removeEventListener("abort", abort);
