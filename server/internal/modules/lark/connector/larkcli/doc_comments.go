@@ -306,6 +306,37 @@ func (d *documentInbox) markReadable(gen uint64, link string) {
 	delete(d.warnings, link)
 }
 
+// resetAccountState drops all account-bound document cache state (things, seen ledgers, cursors,
+// ownership, warnings, auto-discovered docs) and bumps the generation so any in-flight poll stops
+// before writing back. Configured watch options are preserved.
+func (d *documentInbox) resetAccountState() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.resetAccountStateLocked()
+}
+
+func (d *documentInbox) resetAccountStateLocked() {
+	d.gen++
+	d.login = ""
+	d.missingScopes = nil
+	d.things = map[string]connectorwire.InboxThing{}
+	d.owned, d.ownedAt = nil, time.Time{}
+	d.warnings = map[string]string{}
+	d.rateUntil = time.Time{}
+	for link, doc := range d.docs {
+		if doc.Auto {
+			delete(d.docs, link)
+			continue
+		}
+		doc.Things = map[string]connectorwire.InboxThing{}
+		doc.Seen = map[string]string{}
+		doc.Cursor = ""
+		doc.Owner = ""
+		doc.Unreadable = false
+		doc.RetryAt = time.Time{}
+	}
+}
+
 // setLogin records the current lark-cli login. When the OpenID switches to another account, cached
 // document things, seen ledgers, cursors, and auto-discovered owned docs are cleared so one account's
 // document comments never leak into another. When only granted scopes change for the same account,
@@ -316,29 +347,19 @@ func (d *documentInbox) setLogin(login string) {
 	if d.login == login {
 		return
 	}
-	prevOpenID, _, _ := strings.Cut(d.login, "\x00")
-	nextOpenID, _, _ := strings.Cut(login, "\x00")
-	d.login = login
-	d.missingScopes = nil
-	if prevOpenID != "" && prevOpenID != nextOpenID {
-		d.gen++
-		d.things = map[string]connectorwire.InboxThing{}
-		d.owned, d.ownedAt = nil, time.Time{}
-		d.warnings = map[string]string{}
-		for link, doc := range d.docs {
-			if doc.Auto {
-				delete(d.docs, link)
-				continue
-			}
-			doc.Things = map[string]connectorwire.InboxThing{}
-			doc.Seen = map[string]string{}
-			doc.Cursor = ""
-			doc.Owner = ""
-			doc.Unreadable = false
-			doc.RetryAt = time.Time{}
-		}
+	if d.login == "" {
+		d.login = login
 		return
 	}
+	prevOpenID, _, _ := strings.Cut(d.login, "\x00")
+	nextOpenID, _, _ := strings.Cut(login, "\x00")
+	if prevOpenID != nextOpenID {
+		d.resetAccountStateLocked()
+		d.login = login
+		return
+	}
+	d.login = login
+	d.missingScopes = nil
 	for _, doc := range d.docs {
 		doc.RetryAt = time.Time{}
 	}
@@ -386,23 +407,24 @@ func (c *Connector) pollDocuments(ctx context.Context) bool {
 	return c.pollDocumentsRound(ctx)
 }
 
-func (c *Connector) clearDocumentThings() {
+func (c *Connector) resetDocumentAccountState() {
 	if c == nil || c.docs == nil {
 		return
 	}
-	c.docs.mu.Lock()
-	had := len(c.docs.things) > 0
-	c.docs.things = map[string]connectorwire.InboxThing{}
-	for _, doc := range c.docs.docs {
-		if len(doc.Things) > 0 {
-			had = true
-		}
-		doc.Things = map[string]connectorwire.InboxThing{}
+	c.docs.resetAccountState()
+}
+
+func (c *Connector) syncDocumentLogin(auth adapter.AuthStatus) {
+	if c == nil || c.docs == nil {
+		return
 	}
-	if had {
-		c.docs.gen++
+	if !auth.LoggedIn || auth.Expired || auth.OpenID == "" {
+		c.docs.resetAccountState()
+		return
 	}
-	c.docs.mu.Unlock()
+	granted := append([]string(nil), auth.GrantedScopes...)
+	sort.Strings(granted)
+	c.docs.setLogin(auth.OpenID + "\x00" + strings.Join(granted, " "))
 }
 
 func (c *Connector) pollDocumentsRound(ctx context.Context) bool {
@@ -415,17 +437,15 @@ func (c *Connector) pollDocumentsRound(ctx context.Context) bool {
 	auth, err := c.runner.AuthStatus(ctx)
 	if err != nil {
 		if kind := adapter.KindOf(err); kind == adapter.KindNotLoggedIn || kind == adapter.KindExpired {
-			c.clearDocumentThings()
+			c.resetDocumentAccountState()
 		}
 		return false
 	}
-	if !auth.LoggedIn || auth.OpenID == "" {
-		c.clearDocumentThings()
+	if !auth.LoggedIn || auth.Expired || auth.OpenID == "" {
+		c.resetDocumentAccountState()
 		return false
 	}
-	granted := append([]string(nil), auth.GrantedScopes...)
-	sort.Strings(granted)
-	c.docs.setLogin(auth.OpenID + "\x00" + strings.Join(granted, " "))
+	c.syncDocumentLogin(auth)
 	gen := c.docs.generation()
 	c.refreshOwned(ctx, auth.OpenID, gen)
 	resolved := c.resolveWatched(ctx, gen)
@@ -744,6 +764,7 @@ func (c *Connector) pollDocument(ctx context.Context, doc *watchedDocument, me s
 	c.docs.mu.Unlock()
 	pageToken := ""
 	moved := false
+	complete := true
 	pages := 0
 	for pages < maxCommentPages {
 		if c.docs.generation() != gen {
@@ -764,9 +785,12 @@ func (c *Connector) pollDocument(ctx context.Context, doc *watchedDocument, me s
 			if c.docs.generation() != gen {
 				return false, nil
 			}
-			replies, err := c.commentReplies(ctx, doc.URL, comment)
+			replies, repliesComplete, err := c.commentReplies(ctx, doc.URL, comment)
 			if err != nil {
 				return moved, err
+			}
+			if !repliesComplete {
+				complete = false
 			}
 			if changed, latest := c.consumeComment(doc, comment, replies, me, cursor, lang, gen); changed {
 				moved = true
@@ -775,20 +799,26 @@ func (c *Connector) pollDocument(ctx context.Context, doc *watchedDocument, me s
 				cursor = maxCursor(cursor, latest)
 			}
 		}
-		if !page.HasMore || page.PageToken == "" {
+		if !page.HasMore {
+			break
+		}
+		if page.PageToken == "" || pages >= maxCommentPages {
+			complete = false
 			break
 		}
 		pageToken = page.PageToken
 	}
-	c.docs.mu.Lock()
-	if c.docs.gen == gen && c.docs.docs[doc.URL] == doc {
-		doc.Cursor = cursor
+	if complete {
+		c.docs.mu.Lock()
+		if c.docs.gen == gen && c.docs.docs[doc.URL] == doc {
+			doc.Cursor = cursor
+		}
+		c.docs.mu.Unlock()
 	}
-	c.docs.mu.Unlock()
 	return moved, nil
 }
 
-func (c *Connector) commentReplies(ctx context.Context, link string, comment adapter.Comment) ([]adapter.Reply, error) {
+func (c *Connector) commentReplies(ctx context.Context, link string, comment adapter.Comment) ([]adapter.Reply, bool, error) {
 	replies := append([]adapter.Reply(nil), comment.ReplyList.Replies...)
 	pageToken := comment.ReplyList.PageToken
 	more := comment.ReplyList.HasMore
@@ -801,7 +831,7 @@ func (c *Connector) commentReplies(ctx context.Context, link string, comment ada
 	if len(replies) == 0 {
 		page, err := c.runner.ListReplies(ctx, link, comment.ID, "", 100)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		replies = append(replies, page.Replies...)
 		pageToken, more = page.PageToken, page.HasMore
@@ -810,13 +840,13 @@ func (c *Connector) commentReplies(ctx context.Context, link string, comment ada
 	for more && pageToken != "" && pages < maxReplyPages {
 		page, err := c.runner.ListReplies(ctx, link, comment.ID, pageToken, 100)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		replies = append(replies, page.Replies...)
 		pageToken, more = page.PageToken, page.HasMore
 		pages++
 	}
-	return replies, nil
+	return replies, !more, nil
 }
 
 type commentEvent struct {
@@ -849,7 +879,16 @@ func (c *Connector) consumeComment(doc *watchedDocument, comment adapter.Comment
 		}
 		events = append(events, commentEvent{ID: id, UserID: reply.UserID, Content: reply.Content, At: wireTime(reply.UpdateTime, reply.CreateTime), Mention: rawMentions(reply.Content, me)})
 	}
-	participated := comment.UserID == me
+	sort.SliceStable(events, func(i, j int) bool {
+		if events[i].Root != events[j].Root {
+			return events[i].Root
+		}
+		if !events[i].At.IsZero() && !events[j].At.IsZero() && !events[i].At.Equal(events[j].At) {
+			return events[i].At.Before(events[j].At)
+		}
+		return false
+	})
+	participated := me != "" && comment.UserID == me
 	c.docs.mu.Lock()
 	if c.docs.gen != gen || c.docs.docs[doc.URL] != doc {
 		c.docs.mu.Unlock()
@@ -857,16 +896,14 @@ func (c *Connector) consumeComment(doc *watchedDocument, comment adapter.Comment
 	}
 	ownedAll := c.docs.options.OwnedAllComments && me != "" && doc.Owner == me
 	c.docs.mu.Unlock()
-	for _, event := range events {
-		if event.UserID == me {
-			participated = true
-		}
-	}
 	var candidate *commentEvent
 	latest := ""
 	for _, event := range events {
 		if event.ID == "" {
 			continue
+		}
+		if me != "" && event.UserID == me {
+			participated = true
 		}
 		revision := eventRevision(event)
 		c.docs.mu.Lock()
@@ -875,11 +912,11 @@ func (c *Connector) consumeComment(doc *watchedDocument, comment adapter.Comment
 			return false, ""
 		}
 		seen := doc.Seen[event.ID]
-		if cursor != "" && revision <= cursor && seen != "" {
+		if seen == revision {
 			c.docs.mu.Unlock()
 			continue
 		}
-		if seen == revision {
+		if seen != "" && !event.At.IsZero() && revision < seen {
 			c.docs.mu.Unlock()
 			continue
 		}

@@ -828,3 +828,279 @@ func TestDocumentCommentsClearedOnLogoutAndAccountSwitch(t *testing.T) {
 		t.Fatalf("logged-out Collect leaked stale doc things: %+v", things)
 	}
 }
+
+// P1-02 regression: Logout and account switching via Status/login clear all cached document state
+// immediately — even when Collect runs before any subsequent document poll — while preserving watch
+// options and same-account scope refreshes.
+func TestLogoutAndAccountSwitchClearDocCommentsBeforeNextPoll(t *testing.T) {
+	dir := t.TempDir()
+	authFile := filepath.Join(dir, "auth.json")
+	writeAuth := func(raw string) {
+		t.Helper()
+		if err := os.WriteFile(authFile, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fakeBin := filepath.Join(dir, "fake-lark-cli.sh")
+	script := `#!/bin/sh
+set -eu
+case " $* " in
+  *" --version "*) echo "lark-cli version 1.0.99" ;;
+  *" auth status "*) cat ` + strconv.Quote(authFile) + ` ;;
+  *" auth logout "*) echo '{"ok":true,"data":{}}' ;;
+  *" drive +inspect "*)
+    echo '{"ok":true,"data":{"file_token":"doxcnPrivA","title":"Account A Private Doc","file_type":"docx","url":"https://example.feishu.cn/docx/doxcnPrivA","canonical_url":"https://example.feishu.cn/docx/doxcnPrivA"}}'
+    ;;
+  *" drive +list-comments "*)
+    echo '{"ok":true,"data":{"items":[{"comment_id":"cmt_priv_a","user_id":"ou_peer","create_time":"2030-01-02T10:00:00Z","update_time":"2030-01-02T10:00:00Z","quote":"Confidential","content":{"elements":[{"type":"person","person":{"user_id":"ou_acct_a"}},{"type":"text_run","text_run":{"text":" private note for A"}}]}}],"has_more":false}}'
+    ;;
+  *" drive +list-replies "*)
+    echo '{"ok":true,"data":{"items":[],"has_more":false}}'
+    ;;
+  *) echo '{"ok":true,"data":{}}' ;;
+esac
+`
+	if err := os.WriteFile(fakeBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2030, 1, 2, 12, 0, 0, 0, time.UTC)
+	newConn := func() *Connector {
+		return &Connector{
+			runner: adapter.New(adapter.Config{Bin: fakeBin, Profile: "example", Timeout: time.Second, Now: func() time.Time { return now }}),
+			docs:   newDocumentInbox(),
+			now:    func() time.Time { return now },
+		}
+	}
+
+	scopes := "im:chat:read im:message:readonly im:message.group_msg:get_as_user im:message.p2p_msg:get_as_user im:message.reactions:read search:message search:docs:read contact:user:search docs:document.content:read docs:document.comment:read wiki:space:retrieve wiki:node:retrieve"
+	acctAAuth := `{"appId":"cli_test","brand":"feishu","identity":"user","identities":{"user":{"status":"ready","available":true,"openId":"ou_acct_a","userName":"Account A","tokenStatus":"valid","scope":"` + scopes + `","expiresAt":"2030-01-08T12:00:00Z","refreshExpiresAt":"2030-01-15T12:00:00Z"}}}`
+	acctBAuth := `{"appId":"cli_test","brand":"feishu","identity":"user","identities":{"user":{"status":"ready","available":true,"openId":"ou_acct_b","userName":"Account B","tokenStatus":"valid","scope":"` + scopes + `","expiresAt":"2030-01-08T12:00:00Z","refreshExpiresAt":"2030-01-15T12:00:00Z"}}}`
+	link := "https://example.feishu.cn/docx/doxcnPrivA"
+
+	t.Run("Logout clears cached doc things, seen, cursor, and auto docs immediately without next poll", func(t *testing.T) {
+		writeAuth(acctAAuth)
+		c := newConn()
+		if err := c.SetOptions(json.RawMessage(`{"documents":["` + link + `"]}`)); err != nil {
+			t.Fatal(err)
+		}
+		if !c.pollDocuments(context.Background()) {
+			t.Fatal("Account A initial poll did not move")
+		}
+		c.docs.mu.Lock()
+		c.docs.docs["https://example.feishu.cn/docx/auto_a"] = &watchedDocument{URL: "https://example.feishu.cn/docx/auto_a", Auto: true}
+		genBefore := c.docs.gen
+		c.docs.mu.Unlock()
+		if things, _ := c.Collect(context.Background()); len(things) != 1 {
+			t.Fatalf("expected 1 cached thing for Account A, got %+v", things)
+		}
+
+		// Logout -> Account B signs in -> Collect runs WITHOUT any intervening document poll.
+		if err := c.Logout(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		writeAuth(acctBAuth)
+		now = now.Add(time.Minute)
+		if st := c.Status(context.Background()); st.State != connectorwire.StateOK || st.Account != "Account B" {
+			t.Fatalf("Account B status = %+v", st)
+		}
+		if things, _ := c.Collect(context.Background()); len(things) != 0 {
+			t.Fatalf("Account B Collect leaked Account A cached doc things after Logout: %+v", things)
+		}
+		c.docs.mu.Lock()
+		genAfter := c.docs.gen
+		_, hasAuto := c.docs.docs["https://example.feishu.cn/docx/auto_a"]
+		docA := c.docs.docs[link]
+		seenLen, cursor := len(docA.Seen), docA.Cursor
+		optsDocs := append([]string(nil), c.docs.options.Documents...)
+		c.docs.mu.Unlock()
+		if genAfter <= genBefore || hasAuto || seenLen != 0 || cursor != "" {
+			t.Fatalf("Logout did not reset doc state: gen %d->%d auto=%v seen=%d cursor=%q", genBefore, genAfter, hasAuto, seenLen, cursor)
+		}
+		if !slices.Equal(optsDocs, []string{link}) {
+			t.Fatalf("Logout lost configured watch list: %+v", optsDocs)
+		}
+	})
+
+	t.Run("External account switch clears cached doc things on Status before Collect with no poll", func(t *testing.T) {
+		writeAuth(acctAAuth)
+		c := newConn()
+		if err := c.SetOptions(json.RawMessage(`{"documents":["` + link + `"]}`)); err != nil {
+			t.Fatal(err)
+		}
+		if !c.pollDocuments(context.Background()) {
+			t.Fatal("Account A initial poll did not move")
+		}
+		if things, _ := c.Collect(context.Background()); len(things) != 1 {
+			t.Fatalf("expected 1 cached thing for Account A, got %+v", things)
+		}
+
+		// Simulate out-of-band CLI account switch without calling c.Logout or c.pollDocuments.
+		writeAuth(acctBAuth)
+		now = now.Add(time.Minute)
+		if st := c.Status(context.Background()); st.State != connectorwire.StateOK || st.Account != "Account B" {
+			t.Fatalf("Account B status = %+v", st)
+		}
+		if things, _ := c.Collect(context.Background()); len(things) != 0 {
+			t.Fatalf("Account B Collect leaked Account A cached doc things after Status switch: %+v", things)
+		}
+	})
+}
+
+// P1-03 regression: incomplete comment/reply pagination must not commit doc.Cursor, and an edited
+// reply whose revision exceeds its own prior Seen revision must not be suppressed by an unrelated
+// newer cursor.
+func TestIncompletePaginationDoesNotCommitCursorAndAllowsEditedMentionRecovery(t *testing.T) {
+	dir := t.TempDir()
+	phaseFile := filepath.Join(dir, "phase")
+	writePhase := func(p string) {
+		t.Helper()
+		if err := os.WriteFile(phaseFile, []byte(p), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fakeBin := filepath.Join(dir, "fake-lark-cli.sh")
+	script := `#!/bin/sh
+set -eu
+PHASE=$(cat ` + strconv.Quote(phaseFile) + `)
+case " $* " in
+  *" --version "*) echo "lark-cli version 1.0.99" ;;
+  *" auth status "*)
+    echo '{"appId":"cli_test","brand":"feishu","identity":"user","identities":{"user":{"status":"ready","available":true,"openId":"ou_me","userName":"Alice","tokenStatus":"valid","scope":"im:chat:read im:message:readonly docs:document.comment:read","expiresAt":"2030-01-08T12:00:00Z","refreshExpiresAt":"2030-01-15T12:00:00Z"}}}'
+    ;;
+  *" drive +inspect "*)
+    echo '{"ok":true,"data":{"file_token":"doxcnPage1","title":"Paginated Doc","file_type":"docx","url":"https://example.feishu.cn/docx/doxcnPage1","canonical_url":"https://example.feishu.cn/docx/doxcnPage1"}}'
+    ;;
+  *" drive +list-comments "*)
+    if [ "$PHASE" = "1" ]; then
+      # Step 1: Reply R seen at 10:00 without a mention (complete pagination).
+      echo '{"ok":true,"data":{"items":[{"comment_id":"cmt_target","user_id":"ou_peer_a","create_time":"2030-01-02T09:55:00Z","update_time":"2030-01-02T10:00:00Z","content":{"elements":[{"type":"text_run","text_run":{"text":"Thread root"}}]},"reply_list":{"replies":[{"reply_id":"rep_r","user_id":"ou_peer_b","create_time":"2030-01-02T10:00:00Z","update_time":"2030-01-02T10:00:00Z","content":{"elements":[{"type":"text_run","text_run":{"text":"Initial draft"}}]}}],"has_more":false}}],"has_more":false}}'
+    elif [ "$PHASE" = "2" ]; then
+      # Step 2: Unrelated comment at 10:10 on page 1, but has_more=true with missing page_token!
+      echo '{"ok":true,"data":{"items":[{"comment_id":"cmt_newer","user_id":"ou_peer_c","create_time":"2030-01-02T10:10:00Z","update_time":"2030-01-02T10:10:00Z","content":{"elements":[{"type":"text_run","text_run":{"text":"Unrelated newer comment"}}]},"reply_list":{"replies":[],"has_more":false}}],"has_more":true,"page_token":""}}'
+    else
+      # Step 3: Pagination recovers; reply R was edited at 10:05 to mention ou_me.
+      echo '{"ok":true,"data":{"items":[{"comment_id":"cmt_newer","user_id":"ou_peer_c","create_time":"2030-01-02T10:10:00Z","update_time":"2030-01-02T10:10:00Z","content":{"elements":[{"type":"text_run","text_run":{"text":"Unrelated newer comment"}}]},"reply_list":{"replies":[],"has_more":false}},{"comment_id":"cmt_target","user_id":"ou_peer_a","create_time":"2030-01-02T09:55:00Z","update_time":"2030-01-02T10:05:00Z","content":{"elements":[{"type":"text_run","text_run":{"text":"Thread root"}}]},"reply_list":{"replies":[{"reply_id":"rep_r","user_id":"ou_peer_b","create_time":"2030-01-02T10:00:00Z","update_time":"2030-01-02T10:05:00Z","content":{"elements":[{"type":"person","person":{"user_id":"ou_me"}},{"type":"text_run","text_run":{"text":" edited to mention you"}}]}}],"has_more":false}}],"has_more":false}}'
+    fi
+    ;;
+  *" drive +list-replies "*)
+    echo '{"ok":true,"data":{"items":[],"has_more":false}}'
+    ;;
+  *) echo '{"ok":true,"data":{}}' ;;
+esac
+`
+	if err := os.WriteFile(fakeBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2030, 1, 2, 12, 0, 0, 0, time.UTC)
+	c := &Connector{
+		runner: adapter.New(adapter.Config{Bin: fakeBin, Profile: "example", Timeout: time.Second, Now: func() time.Time { return now }}),
+		docs:   newDocumentInbox(),
+		now:    func() time.Time { return now },
+	}
+	link := "https://example.feishu.cn/docx/doxcnPage1"
+	if err := c.SetOptions(json.RawMessage(`{"documents":["` + link + `"]}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Phase 1: reply R seen at 10:00 without mention -> cursor commits at 10:00, no alert.
+	writePhase("1")
+	if c.pollDocuments(context.Background()) {
+		t.Fatal("phase 1 non-mention should not produce an alert")
+	}
+	c.docs.mu.Lock()
+	cursorAfter1 := c.docs.docs[link].Cursor
+	c.docs.mu.Unlock()
+	if cursorAfter1 != "2030-01-02T10:00:00Z" {
+		t.Fatalf("cursor after phase 1 = %q, want 2030-01-02T10:00:00Z", cursorAfter1)
+	}
+
+	// Phase 2: incomplete pagination (has_more=true, empty page_token) -> cursor MUST NOT advance to 10:10!
+	writePhase("2")
+	if c.pollDocuments(context.Background()) {
+		t.Fatal("phase 2 unrelated comment should not produce an alert")
+	}
+	c.docs.mu.Lock()
+	cursorAfter2 := c.docs.docs[link].Cursor
+	c.docs.mu.Unlock()
+	if cursorAfter2 != "2030-01-02T10:00:00Z" {
+		t.Fatalf("incomplete pagination advanced cursor to %q (want unchanged 2030-01-02T10:00:00Z)", cursorAfter2)
+	}
+
+	// Even if doc.Cursor was already at 10:10 from an earlier complete poll, an unseen edit of R at
+	// 10:05 (> R's stored Seen 10:00) MUST still be admitted when pagination recovers in Phase 3.
+	c.docs.mu.Lock()
+	c.docs.docs[link].Cursor = "2030-01-02T10:10:00Z"
+	c.docs.mu.Unlock()
+	writePhase("3")
+	if !c.pollDocuments(context.Background()) {
+		t.Fatal("phase 3 edited mention on reply R was suppressed")
+	}
+	things, _ := c.Collect(context.Background())
+	if len(things) != 1 || things[0].Tier != connectorwire.TierAction || !strings.Contains(things[0].Preview, "edited to mention you") {
+		t.Fatalf("phase 3 things = %+v", things)
+	}
+}
+
+// P1-04 regression: replying in a thread must only admit subsequent peer replies chronologically,
+// never retroactively admitting an earlier ordinary root comment or earlier peer reply.
+func TestSelfReplyDoesNotRetroactivelyAdmitEarlierOrdinaryComment(t *testing.T) {
+	c := &Connector{docs: newDocumentInbox(), now: func() time.Time { return time.Date(2030, 1, 2, 12, 0, 0, 0, time.UTC) }}
+	doc := &watchedDocument{
+		URL:       "https://example.feishu.cn/docx/doxcnChrono",
+		Canonical: "https://example.feishu.cn/docx/doxcnChrono",
+		Token:     "doxcnChrono",
+		Title:     "Chronological Participation Doc",
+		Type:      "docx",
+		Seen:      map[string]string{},
+		Things:    map[string]connectorwire.InboxThing{},
+	}
+	c.docs.docs[doc.URL] = doc
+
+	root := adapter.Comment{
+		ID:         "cmt_ordinary",
+		UserID:     "ou_peer_a",
+		CreateTime: json.RawMessage(`"2030-01-02T10:00:00Z"`),
+		UpdateTime: json.RawMessage(`"2030-01-02T10:05:00Z"`),
+		Content:    json.RawMessage(`{"elements":[{"type":"text_run","text_run":{"text":"Ordinary root without mention"}}]}`),
+	}
+	// Include both an earlier peer reply (10:02) and user's own reply (10:05), supplied out of order.
+	repliesBeforePeerFollowup := []adapter.Reply{
+		{
+			ID:         "rep_me",
+			UserID:     "ou_me",
+			CreateTime: json.RawMessage(`"2030-01-02T10:05:00Z"`),
+			Content:    json.RawMessage(`{"elements":[{"type":"text_run","text_run":{"text":"I will take a look"}}]}`),
+		},
+		{
+			ID:         "rep_peer_earlier",
+			UserID:     "ou_peer_b",
+			CreateTime: json.RawMessage(`"2030-01-02T10:02:00Z"`),
+			Content:    json.RawMessage(`{"elements":[{"type":"text_run","text_run":{"text":"Earlier peer note before I joined"}}]}`),
+		},
+	}
+
+	moved, cursor := c.consumeComment(doc, root, repliesBeforePeerFollowup, "ou_me", "", i18n.ZhHans, c.docs.gen)
+	if moved {
+		t.Fatalf("self reply retroactively admitted earlier ordinary comment/reply: %+v", c.docs.things)
+	}
+	if len(c.docs.things) != 0 {
+		t.Fatalf("unexpected inbox things before post-participation reply: %+v", c.docs.things)
+	}
+
+	// Next poll: a colleague replies at 10:10 AFTER user's 10:05 participation -> MUST be admitted,
+	// even though rep_me is already recorded in doc.Seen!
+	repliesWithFollowup := append(repliesBeforePeerFollowup, adapter.Reply{
+		ID:         "rep_peer_after",
+		UserID:     "ou_peer_c",
+		CreateTime: json.RawMessage(`"2030-01-02T10:10:00Z"`),
+		Content:    json.RawMessage(`{"elements":[{"type":"text_run","text_run":{"text":"Thanks, updated the numbers"}}]}`),
+	})
+	moved, _ = c.consumeComment(doc, root, repliesWithFollowup, "ou_me", cursor, i18n.ZhHans, c.docs.gen)
+	if !moved {
+		t.Fatal("post-participation peer reply was not admitted")
+	}
+	thing := c.docs.things["doc:"+doc.URL+":"+root.ID]
+	if !strings.Contains(thing.Preview, "Thanks, updated the numbers") {
+		t.Fatalf("unexpected post-participation thing = %+v", thing)
+	}
+}

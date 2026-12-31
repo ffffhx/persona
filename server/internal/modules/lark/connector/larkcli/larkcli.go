@@ -159,6 +159,9 @@ func (c *Connector) Status(ctx context.Context) connectorwire.Status {
 	}
 	auth, err := c.runner.AuthStatus(ctx)
 	if err != nil {
+		if kind := adapter.KindOf(err); kind == adapter.KindNotLoggedIn || kind == adapter.KindExpired {
+			c.resetDocumentAccountState()
+		}
 		return c.statusForError(ctx, st, err)
 	}
 	st.Account = auth.UserName
@@ -166,11 +169,14 @@ func (c *Connector) Status(ctx context.Context) connectorwire.Status {
 		st.Account = auth.OpenID
 	}
 	if auth.Expired {
+		c.resetDocumentAccountState()
 		return c.statusExpired(ctx, st)
 	}
 	if !auth.LoggedIn {
+		c.resetDocumentAccountState()
 		return c.statusNotSignedIn(ctx, st)
 	}
+	c.syncDocumentLogin(auth)
 	missing := append([]string(nil), auth.MissingScopes...)
 	missing = append(missing, missingRequiredScopes(auth.GrantedScopes)...)
 	if c.docs != nil {
@@ -481,8 +487,10 @@ func (c *Connector) pollLogin(ctx context.Context) (connectorwire.Prompt, error)
 		return c.loginPrompt(p.Info(), c.loginError(ctx, statusErr)), nil
 	}
 	if !auth.LoggedIn {
+		c.resetDocumentAccountState()
 		return c.loginPrompt(p.Info(), i18n.T(c.lang(ctx), "hub-connectors.login_not_complete")), nil
 	}
+	c.syncDocumentLogin(auth)
 	account := auth.UserName
 	if account == "" {
 		account = auth.OpenID
@@ -525,6 +533,7 @@ func (c *Connector) Logout(ctx context.Context) error {
 		return &adapter.Error{Kind: adapter.KindNotInstalled}
 	}
 	c.cancelPending()
+	c.resetDocumentAccountState()
 	return c.runner.AuthLogout(ctx)
 }
 

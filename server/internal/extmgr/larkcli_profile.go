@@ -317,11 +317,19 @@ func (h *Manager) newLarkCLIConnector(profile string) cliport.Connector {
 	}
 	lc.SetStateStore(h.store)
 	lc.SetInboxSource(h.cfg.Lark.Prefer, func(ctx context.Context) bool {
-		gateway := h.connectors.Get(connector.Lark)
-		if gateway == nil {
+		if h == nil || h.connectors == nil {
 			return false
 		}
-		return connector.StatusOf(ctx, gateway).State == connector.StateOK
+		for _, id := range []string{connector.Lark, "larkx"} {
+			gw := h.connectors.Get(id)
+			if gw == nil || !h.connectors.Enabled(id) || !h.connectors.Feeds(id, connector.FeedInbox) || h.inboxVisibilityBlocksSource(id) {
+				continue
+			}
+			if connector.StatusOf(ctx, gw).State == connector.StateOK {
+				return true
+			}
+		}
+		return false
 	})
 	return lc
 }
