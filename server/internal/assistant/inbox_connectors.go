@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/ledger"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
+	"github.com/nwverse/persona/server/internal/assistant/inboxread"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/inboxrun"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
@@ -137,6 +138,29 @@ func (b *inboxBook) applyConnector(id, name string, things []connector.InboxThin
 		}
 		return it.Connector.Thread, true
 	}, nil)
+	var siblingDocComments map[string]*InboxItem
+	if id == "larkx" || id == "larkcli" {
+		sibling := "larkcli"
+		if id == "larkcli" {
+			sibling = "larkx"
+		}
+		b.Each(func(it *InboxItem) {
+			if it.Source != sibling || it.Connector == nil {
+				return
+			}
+			key, ok := inboxread.MatchLarkDocComment(it.Source, it.Kind, it.Last, larkDocCommentTags(it.Connector.Tags))
+			if !ok {
+				return
+			}
+			if siblingDocComments == nil {
+				siblingDocComments = map[string]*InboxItem{}
+			}
+			prior := siblingDocComments[key]
+			if prior == nil || (it.DoneAt == nil && prior.DoneAt != nil) || (it.DoneAt == nil) == (prior.DoneAt == nil) && it.UpdatedAt.After(prior.UpdatedAt) {
+				siblingDocComments[key] = it
+			}
+		})
+	}
 	for _, t := range things {
 		// Explicit migration can re-present an already persisted move under a new thread. Keep its original member.
 		migratedDuplicate := false
@@ -307,6 +331,13 @@ func (b *inboxBook) applyConnector(id, name string, things []connector.InboxThin
 		if b.Has(itemID) {
 			continue // this move started an item already (one handled since): adding it again would replace that item
 		}
+		if len(siblingDocComments) > 0 {
+			if docKey, ok := inboxread.MatchLarkDocComment(id, t.Kind, t.Last, larkDocCommentTags(t.Tags)); ok {
+				if existing := siblingDocComments[docKey]; existing != nil && (existing.DoneAt == nil || !t.At.After(existing.UpdatedAt)) {
+					continue // the sibling Lark connector (larkcli <-> larkx) already owns an item for this (doc_token, comment_id)
+				}
+			}
+		}
 		it := &InboxItem{ID: itemID, Source: id, Account: id, AccountName: name, StartedAt: t.At, Count: inboxview.MoveCount(t)}
 		fillConnectorItem(it, t)
 		it.Connector.Replay = scoped
@@ -425,6 +456,14 @@ func (b *inboxBook) applyConnectorTerminalEntityLocked(rc entityReconCtx, id str
 func connectorInboxItemID(source, thread, last string) string {
 	sum := sha1.Sum([]byte(thread + "\n" + last))
 	return source + ":" + hex.EncodeToString(sum[:8])
+}
+
+func larkDocCommentTags(tags []connector.Tag) [][3]string {
+	out := make([][3]string, 0, len(tags))
+	for _, tag := range tags {
+		out = append(out, [3]string{tag.Key, tag.Name, tag.Value})
+	}
+	return out
 }
 
 // settleThing ends an open item a thing says is over: the user's own reply in the source is recorded as such (and the

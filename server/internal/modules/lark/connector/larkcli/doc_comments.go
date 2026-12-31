@@ -881,8 +881,11 @@ func (c *Connector) consumeComment(doc *watchedDocument, comment adapter.Comment
 
 func (c *Connector) documentThing(doc *watchedDocument, comment adapter.Comment, event commentEvent, me, thread string, lang i18n.Lang) connectorwire.InboxThing {
 	c.docs.mu.Lock()
-	docURL, docCanonical, docType, docTitle := doc.URL, doc.Canonical, doc.Type, doc.Title
+	docURL, docCanonical, docType, docTitle, docToken := doc.URL, doc.Canonical, doc.Type, doc.Title, doc.Token
 	c.docs.mu.Unlock()
+	if strings.TrimSpace(docToken) == "" {
+		docToken = documentTokenFromURL(docCanonical, docURL)
+	}
 	at := event.At
 	if at.IsZero() {
 		at = time.Now()
@@ -912,9 +915,16 @@ func (c *Connector) documentThing(doc *watchedDocument, comment adapter.Comment,
 	}
 	contextText += "\nNotice: " + notice
 	last := event.ID + "@" + eventRevision(event)
+	var tags []connectorwire.Tag
+	if strings.TrimSpace(docToken) != "" {
+		tags = append(tags, connectorwire.Tag{Key: "doc", Value: strings.TrimSpace(docToken), Name: documentFirstNonEmpty(docTitle, docToken)})
+	}
+	if strings.TrimSpace(comment.ID) != "" {
+		tags = append(tags, connectorwire.Tag{Key: "comment", Value: strings.TrimSpace(comment.ID), Name: strings.TrimSpace(comment.ID)})
+	}
 	thing := connectorwire.InboxThing{
 		Thread: thread, Kind: "doc", Label: i18n.T(lang, "hub-connectors.doc_comment_label"), Title: documentFirstNonEmpty(docTitle, docURL), Sender: event.UserID,
-		Preview: preview, Context: contextText, At: at, Last: last, URL: commentURL,
+		Preview: preview, Context: contextText, At: at, Last: last, URL: commentURL, Tags: tags,
 		Extra: &connectorwire.ThingExtra{Count: 1, Doc: docBlock}, Rules: c.rules(),
 	}
 	if event.Mention {
@@ -998,6 +1008,7 @@ func valueMentions(v any, id string) bool {
 				if fmt.Sprint(value) == id {
 					return true
 				}
+				continue
 			}
 			if valueMentions(value, id) {
 				return true
@@ -1171,6 +1182,20 @@ func documentType(link string) string {
 		}
 	}
 	return "other"
+}
+
+func documentTokenFromURL(links ...string) string {
+	for _, link := range links {
+		u, err := url.Parse(strings.TrimSpace(link))
+		if err != nil {
+			continue
+		}
+		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+		if len(parts) >= 2 && strings.TrimSpace(parts[1]) != "" {
+			return strings.TrimSpace(parts[1])
+		}
+	}
+	return ""
 }
 
 func normalizeDocumentType(kind string) string {

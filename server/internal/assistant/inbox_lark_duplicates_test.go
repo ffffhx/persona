@@ -148,3 +148,90 @@ func TestInboxLarkDuplicateLeavesUncertainPairsVisible(t *testing.T) {
 		})
 	}
 }
+
+func TestInboxLarkDocCommentCrossSourceDedup(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	cliThing := connector.InboxThing{
+		Thread:  "doc:https://example.feishu.cn/docx/doxcnShared42:cmt_42",
+		Kind:    "doc",
+		Title:   "Shared Spec",
+		Sender:  "ou_peer",
+		Preview: "@某人（@了我） please confirm",
+		Context: "Document: Shared Spec\nComment: please confirm",
+		At:      now,
+		Last:    "rep_42@2030-01-01T00:00:00Z",
+		Tier:    TierAction,
+		Tags: []connector.Tag{
+			{Key: "doc", Value: "doxcnShared42", Name: "Shared Spec"},
+			{Key: "comment", Value: "cmt_42", Name: "cmt_42"},
+		},
+	}
+	larkxThing := connector.InboxThing{
+		Thread:  "doc:doxcnShared42:cmt_42",
+		Kind:    "mention",
+		Title:   "云文档：Shared Spec",
+		Sender:  "Bob",
+		Preview: "please confirm",
+		Context: "云文档：Shared Spec\nBob：please confirm",
+		At:      now,
+		Last:    "rep_42",
+		Tier:    TierAction,
+		Tags: []connector.Tag{
+			{Key: "doc", Value: "doxcnShared42", Name: "Shared Spec"},
+			{Key: "comment", Value: "cmt_42", Name: "cmt_42"},
+		},
+	}
+
+	// Ingestion-time deduplication in both arrival orders: only one InboxItem is stored.
+	for _, tc := range []struct {
+		name              string
+		firstID, secondID string
+		firstT, secondT   connector.InboxThing
+		wantSurvivingSrc  string
+	}{
+		{"larkx first then larkcli", "larkx", "larkcli", larkxThing, cliThing, "larkx"},
+		{"larkcli first then larkx", "larkcli", "larkx", cliThing, larkxThing, "larkcli"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := memoInbox(t, nil)
+			h.Service.inbox.Hold()
+			h.Service.inbox.applyConnector(tc.firstID, tc.firstID, []connector.InboxThing{tc.firstT}, now)
+			h.Service.inbox.applyConnector(tc.secondID, tc.secondID, []connector.InboxThing{tc.secondT}, now)
+			h.Service.inbox.SettleRound()
+			items := h.Service.inbox.Held().Items()
+			h.Service.inbox.Release()
+			if len(items) != 1 {
+				t.Fatalf("expected 1 deduplicated doc comment item, got %d: %+v", len(items), items)
+			}
+			for _, it := range items {
+				if it.Source != tc.wantSurvivingSrc {
+					t.Fatalf("surviving source = %q, want %q", it.Source, tc.wantSurvivingSrc)
+				}
+			}
+		})
+	}
+
+	// Read-model deduplication when pre-existing larkcli + larkx doc items already coexist in storage.
+	t.Run("read model collapses pre-existing paired doc comment items", func(t *testing.T) {
+		h := memoInbox(t, nil)
+		cliItem := &InboxItem{
+			ID: "larkcli:doc42", Source: "larkcli", Kind: "doc", Title: "Shared Spec", Sender: "ou_peer",
+			Last: cliThing.Last, Preview: cliThing.Preview, Context: cliThing.Context, UpdatedAt: now, Tier: TierAction,
+			Connector: &InboxConnector{Thread: cliThing.Thread, CanReply: false, Tags: cliThing.Tags},
+		}
+		larkxItem := &InboxItem{
+			ID: "larkx:doc42", Source: "larkx", Kind: "mention", Title: larkxThing.Title, Sender: larkxThing.Sender,
+			Last: larkxThing.Last, Preview: larkxThing.Preview, Context: larkxThing.Context, UpdatedAt: now, Tier: TierAction,
+			Connector: &InboxConnector{Thread: larkxThing.Thread, CanReply: false, Tags: larkxThing.Tags},
+		}
+		h.Service.inbox.Hold()
+		h.Service.inbox.look().Items()[cliItem.ID] = cliItem
+		h.Service.inbox.look().Items()[larkxItem.ID] = larkxItem
+		h.Service.inbox.Release()
+
+		rows := h.Service.inboxList(true)
+		if len(rows) != 1 || rows[0].ID != larkxItem.ID {
+			t.Fatalf("read model did not collapse paired doc items: got %+v", rows)
+		}
+	})
+}

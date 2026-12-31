@@ -91,6 +91,13 @@ _CARD_STATUS_ENUM = {
 }
 
 
+MAX_TIMESTAMP_SECONDS = 4102444800.0  # 2100-01-01T00:00:00Z
+
+
+class DocMentionAPIError(RuntimeError):
+    """Raised when an upstream API payload returns a non-zero code or explicit error."""
+
+
 def _int(value, default=0):
     if isinstance(value, bool) or value is None:
         return default
@@ -132,10 +139,16 @@ def _timestamp(value, fallback=0):
 
 
 def _rfc3339(at):
-    ts = float(at or 0)
-    if ts <= 0:
+    try:
+        ts = float(at or 0)
+    except (TypeError, ValueError):
+        ts = 0.0
+    if ts <= 0 or ts > MAX_TIMESTAMP_SECONDS:
         ts = time.time()
-    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (OverflowError, OSError, ValueError):
+        return datetime.fromtimestamp(time.time(), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _clean_str(value, limit=0):
@@ -178,6 +191,104 @@ def make_dedup_key(doc_token, comment_id="", reply_id=""):
     cid = _clean_str(comment_id) or "doc"
     rid = _clean_str(reply_id) or cid
     return "%s:%s:%s" % (dt, cid, rid)
+
+
+def doc_mention_thread(event):
+    """Canonical inbox thread key `doc:<doc_token>:<anchor>` for a DocMentionEvent."""
+    if not isinstance(event, dict):
+        return ""
+    doc_token = _clean_str(event.get("doc_token")) or "doc"
+    anchor = (
+        _clean_str(event.get("comment_id"))
+        or _clean_str(event.get("block_id"))
+        or _clean_str(event.get("doc_message_id"))
+        or "mention"
+    )
+    return "doc:%s:%s" % (doc_token, anchor)
+
+
+def validate_api_payload(payload, source_name="api"):
+    """Validate an API response dict; raises DocMentionAPIError on non-zero code or explicit error.
+
+    Returns a list of non-fatal completeness error markers (e.g. `has_more=True` truncated pagination)
+    so callers keep partial results while refusing to advance the scan watermark past un-fetched pages.
+    """
+    if not isinstance(payload, dict):
+        return []
+    if "code" in payload:
+        raw_code = payload.get("code")
+        if raw_code not in (None, 0, "0"):
+            msg = _clean_str(payload.get("msg") or payload.get("message") or payload.get("error"), 120)
+            detail = "code=%s%s" % (raw_code, (" " + msg) if msg else "")
+            raise DocMentionAPIError("%s:%s" % (source_name, detail))
+    if payload.get("ok") is False or (payload.get("error") not in (None, "", False)):
+        msg = _clean_str(payload.get("error") or payload.get("msg") or payload.get("message"), 120)
+        raise DocMentionAPIError("%s:error%s" % (source_name, (":" + msg) if msg else ""))
+    incomplete = []
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else None
+    if payload.get("has_more") is True or (data is not None and data.get("has_more") is True):
+        incomplete.append("incomplete_pagination:%s" % source_name)
+    items = None
+    if data is not None and isinstance(data.get("items"), list):
+        items = data["items"]
+    elif isinstance(payload.get("items"), list):
+        items = payload["items"]
+    elif isinstance(payload.get("comments"), list):
+        items = payload["comments"]
+    if isinstance(items, list):
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            rl = item.get("reply_list") if isinstance(item.get("reply_list"), dict) else {}
+            if rl.get("has_more") is True or item.get("reply_more") is True:
+                incomplete.append("incomplete_replies:%s" % source_name)
+                break
+    return incomplete
+
+
+def extract_doc_feed_ids(payload):
+    """Return non-hidden, non-deleted DOC (type=3) feed IDs seen in a PullFeedCardsResponse or PushDocFeedRequest."""
+    if not isinstance(payload, dict):
+        return []
+    if "status" in payload and "docFeed" in payload:
+        push_status = _enum_int(payload.get("status"), _PUSH_DOC_STATUS_ENUM)
+        if push_status in _SKIP_PUSH_STATUSES:
+            return []
+    hidden = set()
+    found = []
+    seen = set()
+
+    def add(fid):
+        s = _clean_str(fid)
+        if s and s != "0" and s not in hidden and s not in seen:
+            seen.add(s)
+            found.append(s)
+
+    cards = payload.get("cards")
+    if isinstance(cards, list):
+        for card in cards:
+            if not isinstance(card, dict):
+                continue
+            ctype = _enum_int(card.get("type"), {"DOC": DOC_CARD_TYPE})
+            if ctype != DOC_CARD_TYPE:
+                continue
+            fid = _clean_str(card.get("id"))
+            if not fid or fid == "0":
+                continue
+            status = _enum_int(card.get("status"), _CARD_STATUS_ENUM)
+            if card.get("isHide") is True or status in (2, 3):
+                hidden.add(fid)
+                continue
+            add(fid)
+    raw_feeds = payload.get("docFeeds")
+    if isinstance(raw_feeds, dict):
+        for k, df in raw_feeds.items():
+            if isinstance(df, dict):
+                add(df.get("id") or k)
+    single_feed = payload.get("docFeed")
+    if isinstance(single_feed, dict):
+        add(single_feed.get("id") or single_feed.get("token"))
+    return [fid for fid in found if fid not in hidden]
 
 
 def _extract_doc_token_from_url(url):
@@ -669,7 +780,9 @@ def extract_comment_mentions(doc_meta, comments_payload, owner_ids, *, since=0.0
         for idx, reply in enumerate(replies):
             if not isinstance(reply, dict):
                 continue
-            reply_id = _clean_str(reply.get("reply_id") or reply.get("id")) or ("r%d" % idx)
+            raw_reply_id = _clean_str(reply.get("reply_id") or reply.get("id"))
+            # Align root comments without an explicit reply_id with DOC=3 feed dedup (`token:comment:comment`).
+            reply_id = raw_reply_id or (comment_id if idx == 0 else ("r%d" % idx))
             sender_id = _clean_str(reply.get("user_id") or reply.get("open_id") or comment.get("user_id"))
             if sender_id and sender_id in owners:
                 continue
@@ -982,13 +1095,18 @@ class FileMentionState:
 
 
 class StoreMentionState:
-    """Adapter persisting doc mention dedup state and watermark in LarkX's SQLite Store."""
+    """Account-isolated adapter persisting doc mention dedup state and watermark in LarkX's SQLite Store."""
 
-    def __init__(self, store):
+    def __init__(self, store, account_id):
+        acct = _clean_str(account_id)
+        if not acct:
+            raise ValueError("account_id is required for StoreMentionState")
         self._store = store
+        self._account_id = acct
+        self._watermark_key = "%s:%s" % (META_DOC_MENTION_WATERMARK, acct)
 
     def watermark(self):
-        raw = self._store.get_meta(META_DOC_MENTION_WATERMARK, "0")
+        raw = self._store.get_meta(self._watermark_key, "0")
         try:
             return max(0.0, float(raw or 0.0))
         except (TypeError, ValueError):
@@ -997,16 +1115,16 @@ class StoreMentionState:
     def set_watermark(self, value):
         cur = self.watermark()
         nxt = max(cur, float(value or 0.0))
-        self._store.set_meta(META_DOC_MENTION_WATERMARK, "%.6f" % nxt)
+        self._store.set_meta(self._watermark_key, "%.6f" % nxt)
 
     def has(self, dedup_key):
-        return self._store.has_doc_mention(dedup_key)
+        return self._store.has_doc_mention(self._account_id, dedup_key)
 
     def record(self, event, seen_at):
-        return self._store.add_doc_mention(event, seen_at)
+        return self._store.add_doc_mention(self._account_id, event, seen_at)
 
     def prune(self, before_at):
-        return self._store.prune_doc_mentions(before_at)
+        return self._store.prune_doc_mentions(before_at, account_id=self._account_id)
 
     def save(self):
         pass
@@ -1063,6 +1181,7 @@ class DocMentionScanner:
 
         for payload in feed_payloads or ():
             try:
+                errors.extend(validate_api_payload(payload, "feed"))
                 candidates.extend(extract_doc_feed_mentions(payload, owner_ids=self.owner_ids))
             except Exception as exc:
                 errors.append("feed:%s" % type(exc).__name__)
@@ -1070,8 +1189,11 @@ class DocMentionScanner:
         doc_list = list(docs or ())
         if list_docs is not None:
             try:
-                fetched_docs = list_docs(scan_since) or []
-                doc_list.extend(d for d in fetched_docs if isinstance(d, dict))
+                fetched_docs = list_docs(scan_since)
+                if isinstance(fetched_docs, dict):
+                    errors.extend(validate_api_payload(fetched_docs, "list_docs"))
+                    fetched_docs = fetched_docs.get("hits") or fetched_docs.get("items") or []
+                doc_list.extend(d for d in (fetched_docs or ()) if isinstance(d, dict))
             except Exception as exc:
                 errors.append("list_docs:%s" % type(exc).__name__)
 
@@ -1086,6 +1208,7 @@ class DocMentionScanner:
                 try:
                     comments_payload = list_comments(doc_meta)
                     if comments_payload is not None:
+                        errors.extend(validate_api_payload(comments_payload, "comments:" + token))
                         candidates.extend(
                             extract_comment_mentions(
                                 doc_meta,
@@ -1101,6 +1224,7 @@ class DocMentionScanner:
                 try:
                     body_payload = read_body(doc_meta)
                     if body_payload is not None:
+                        errors.extend(validate_api_payload(body_payload, "body:" + token))
                         candidates.extend(
                             extract_body_mentions(
                                 body_payload,
@@ -1176,8 +1300,15 @@ def format_doc_mention_inbox_thing(event, *, rules=""):
         ctx_lines.append("%s 在文档中 @ 了你" % sender_name)
 
     tags = [{"key": "doc", "value": doc_token, "name": doc_title}]
+    if comment_id:
+        tags.append({"key": "comment", "value": comment_id, "name": comment_id})
     if sender_id:
         tags.append({"key": "sender", "value": sender_id, "name": sender_name})
+
+    comment_url = doc_url
+    if doc_url and comment_id and "comment_id=" not in doc_url:
+        sep = "&" if "?" in doc_url else "?"
+        comment_url = "%s%scomment_id=%s" % (doc_url, sep, comment_id)
 
     extra = {
         "rule_tier": "action",
@@ -1206,9 +1337,13 @@ def format_doc_mention_inbox_thing(event, *, rules=""):
         "at": _rfc3339(event.get("at")),
         "last": str(last_id),
         "can_reply": False,
+        "tier": "action",
+        "why": "规则：云文档评论提到了你",
         "tags": tags,
         "extra": extra,
     }
+    if comment_url:
+        thing["url"] = comment_url
     if text:
         thing["last_text"] = text
     if rules:
@@ -1255,6 +1390,10 @@ def main(argv=None):
         feed_payloads=feed_payloads,
         now=args.now,
     )
+    if result["errors"]:
+        sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
+        sys.stderr.write("doc_mentions scan errors: %s\n" % ", ".join(result["errors"]))
+        return 1
     if result["changed"] or args.always_print:
         sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
     return 0

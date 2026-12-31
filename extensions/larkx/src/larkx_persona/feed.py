@@ -271,6 +271,12 @@ def parse_feed_doc_cards(resp, *, owner_ids=()):
     return extract_doc_feed_mentions(resp, owner_ids=owner_ids)
 
 
+def parse_feed_doc_ids(resp):
+    """Return non-hidden, non-deleted DOC (type=3) feed IDs from PullFeedCardsResponse."""
+    from .doc_mentions import extract_doc_feed_ids
+    return extract_doc_feed_ids(resp)
+
+
 def parse_chat_read_state(chat_id, info, card=None, *, unauthorized=False):
     """Combine PullChatsByIds + PullFeedCardsByIds data for one conversation."""
     if unauthorized:

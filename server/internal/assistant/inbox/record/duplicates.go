@@ -24,7 +24,7 @@ func (d DuplicateIndex) Linked(id string) bool {
 func BuildDuplicateIndex(items map[string]*InboxItem, all bool, cutoff time.Time, cut inboxview.DoneCut) DuplicateIndex {
 	found := inboxview.FindLarkDuplicates(items, all, func(it *InboxItem) (inboxview.LarkDuplicateCandidate, bool) {
 		// FindLarkDuplicates applies the source-family filter itself; here only the kind, the window and connector shape gate.
-		if it.Kind != KindMention || it.Connector == nil ||
+		if (it.Kind != KindMention && it.Kind != "doc") || it.Connector == nil ||
 			!cut.Shows(it.ID, it.MergedInto, it.DoneAt, it.Connector != nil, cutoff, all) {
 			return inboxview.LarkDuplicateCandidate{}, false
 		}

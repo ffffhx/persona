@@ -218,12 +218,18 @@ func FindLarkDuplicates[T any](
 }
 
 func larkMentionMatchKey(c LarkDuplicateCandidate) (string, bool) {
-	if c.kind != "mention" || c.last == "" || c.updatedAt.IsZero() || c.title == "" || c.sender == "" {
+	if (c.kind != "mention" && c.kind != "doc") || c.last == "" {
 		return "", false
 	}
 	tags := make([][3]string, 0, len(c.tags))
 	for _, tag := range c.tags {
 		tags = append(tags, [3]string{tag.Key, tag.Name, tag.Value})
+	}
+	if key, ok := inboxread.MatchLarkDocComment(c.source, c.kind, c.last, tags); ok {
+		return key, true
+	}
+	if c.kind != "mention" || c.updatedAt.IsZero() || c.title == "" || c.sender == "" {
+		return "", false
 	}
 	return inboxread.MatchLarkMention(c.source, c.kind, c.title, c.sender, c.last, c.preview, c.context, c.updatedAt, tags)
 }

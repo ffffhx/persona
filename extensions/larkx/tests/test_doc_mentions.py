@@ -732,6 +732,387 @@ class ConnectorAndRealBackendIntegrationTest(unittest.TestCase):
             self.assertEqual(plugin.connector.doc_mention_owner_open_id, "ou_owner_cfg")
             self.assertEqual(plugin.connector.doc_mention_overlap_seconds, 600)
 
+    def test_p1_01_account_isolation_dedup_migration_and_stale_session_rejection(self):
+        now = time.time()
+        self.c.doc_mention_monitor_enabled = True
+        self.c._account_id = "u_acct_a"
+        self.c._account_gen = 1
+
+        push_a = {
+            "status": 1,
+            "docFeed": {"id": "df_a", "token": "doxcnSecretA", "title": "Restricted Doc A", "url": "https://example.feishu.cn/docx/doxcnSecretA"},
+            "docMessages": {
+                "dm_a": {
+                    "id": "dm_a", "type": 2, "docFeedId": "df_a", "fromId": "u_peer",
+                    "createTime": int(now), "isAtMe": True, "content": "Confidential A",
+                    "extra": json.dumps({"comment_id": "cmt_shared", "reply_id": "rep_shared"}),
+                }
+            },
+        }
+        self.c._on_doc_feed(push_a, generation=1, account_id="u_acct_a")
+        things_a = {t["thread"]: t for t in self.c.inbox_collect({})["things"]}
+        self.assertIn("doc:doxcnSecretA:cmt_shared", things_a)
+
+        # Logout immediately stops exposing Account A's doc mentions.
+        self.c.logout({})
+        self.assertEqual([t for t in self.c.inbox_collect({})["things"] if t["thread"].startswith("doc:")], [])
+
+        # Sign in as Account B on the same SQLite database: Account A's mentions must never leak.
+        self.c._signed_in = True
+        self.c._account_id = "u_acct_b"
+        self.c._account_gen = 2
+        self.assertEqual([t for t in self.c.inbox_collect({})["things"] if t["thread"].startswith("doc:")], [])
+
+        # Stale session callback carrying Account A's generation/account_id is rejected.
+        self.c._on_doc_feed(push_a, generation=1, account_id="u_acct_a")
+        self.assertEqual([t for t in self.c.inbox_collect({})["things"] if t["thread"].startswith("doc:")], [])
+
+        # Account B has its own dedup namespace and watermark for the same (doc_token, comment_id, reply_id).
+        self.c._on_doc_feed(push_a, generation=2, account_id="u_acct_b")
+        things_b = {t["thread"]: t for t in self.c.inbox_collect({})["things"]}
+        self.assertIn("doc:doxcnSecretA:cmt_shared", things_b)
+
+        # Legacy un-scoped doc_mentions table migrates idempotently without leaking old rows to any account.
+        with tempfile.TemporaryDirectory() as tmp2:
+            import sqlite3
+            db_path = os.path.join(tmp2, "legacy.db")
+            conn = sqlite3.connect(db_path)
+            conn.execute(
+                "CREATE TABLE doc_mentions (dedup_key TEXT PRIMARY KEY, doc_token TEXT, comment_id TEXT,"
+                " reply_id TEXT, source TEXT, at REAL, seen_at REAL, settled INTEGER, payload TEXT)"
+            )
+            conn.execute(
+                "INSERT INTO doc_mentions VALUES ('tok:c1:r1', 'tok', 'c1', 'r1', 'doc_feed', ?, ?, 0, '{}')",
+                (now, now),
+            )
+            conn.commit()
+            conn.close()
+            migrated = Store(db_path)
+            self.addCleanup(migrated.close)
+            self.assertEqual(migrated.doc_mentions_since("u_acct_b", now - 3600), [])
+
+    def test_p1_02_production_reconnect_and_scheduled_scan_recover_missed_mentions_and_disabled_noop(self):
+        now = time.time()
+        pulled_feed_ids = []
+        body_read_urls = []
+        comment_checked_tokens = []
+
+        class _ScanBackend(FixtureBackend):
+            def __init__(self):
+                super().__init__()
+                self.listen_doc_feed_arg = None
+                self.feed_calls = []
+
+            def listen(self, on_message, on_link, stop, *, on_doc_feed=None):
+                self.listen_doc_feed_arg = on_doc_feed
+                on_link("up")
+                stop.wait()
+
+            def feed_cards(self, *, limit=500, include_done=True, include_box=True, owner_ids=None, include_doc_cards=True):
+                self.feed_calls.append({"owner_ids": owner_ids, "include_doc_cards": include_doc_cards})
+                return {
+                    "chats": [],
+                    "messages": [],
+                    "doc_mentions": [],
+                    "doc_feed_ids": ["df_missed_1"] if include_doc_cards else [],
+                }
+
+            def pull_doc_feeds(self, doc_feed_ids, *, owner_ids=()):
+                pulled_feed_ids.extend(doc_feed_ids)
+                return [{
+                    "dedup_key": "doxcnPull1:cmt_p1:rep_p1",
+                    "doc_token": "doxcnPull1",
+                    "doc_type": "docx",
+                    "doc_title": "Hydrated Feed Doc",
+                    "doc_url": "https://example.feishu.cn/docx/doxcnPull1",
+                    "source": "doc_feed",
+                    "comment_id": "cmt_p1",
+                    "reply_id": "rep_p1",
+                    "block_id": "",
+                    "doc_message_id": "dm_p1",
+                    "sender_id": "u_b",
+                    "sender_name": "Bob",
+                    "mentioned_ids": list(owner_ids),
+                    "quote": "",
+                    "text": "Recovered via pull_doc_feeds",
+                    "at": now,
+                    "event_type": "comment",
+                    "is_solved": False,
+                }]
+
+            def search_docs(self, query="", **kwargs):
+                return {
+                    "hits": [{
+                        "token": "doxcnBodyScan1",
+                        "kind": "doc",
+                        "doc_type": "docx",
+                        "title": "Missed Body Doc",
+                        "url": "https://example.feishu.cn/docx/doxcnBodyScan1",
+                        "update_at": now,
+                    }],
+                    "next": "",
+                    "more": False,
+                }
+
+            def list_doc_comments(self, doc_meta):
+                comment_checked_tokens.append(doc_meta["token"])
+                return {
+                    "code": 0,
+                    "data": {
+                        "items": [{
+                            "comment_id": "cmt_scan_1",
+                            "user_id": "ou_bob",
+                            "create_time": int(now),
+                            "reply_list": {
+                                "replies": [{
+                                    "reply_id": "rep_scan_1",
+                                    "user_id": "ou_bob",
+                                    "create_time": int(now),
+                                    "content": {
+                                        "elements": [
+                                            {"type": "person", "person": {"user_id": "ou_owner_scan"}},
+                                            {"type": "text_run", "text_run": {"text": " recovered by scanner"}},
+                                        ]
+                                    },
+                                }]
+                            },
+                        }]
+                    },
+                }
+
+            def read_document(self, raw_url):
+                body_read_urls.append(raw_url)
+                return {
+                    "token": "doxcnBodyScan1",
+                    "title": "Missed Body Doc",
+                    "url": raw_url,
+                    "kind": "docx",
+                    "blocks": {
+                        "blk_scan_1": {
+                            "id": "blk_scan_1",
+                            "data": {
+                                "type": "text",
+                                "text": {
+                                    "apool": {"numToAttrib": {"0": ["inline-component", json.dumps({"type": "user", "data": {"uid": "ou_owner_scan"}})]}},
+                                    "initialAttributedTexts": {"text": {"0": "Body action @Alice"}},
+                                },
+                            },
+                        }
+                    },
+                }
+
+        # Disabled mode: no doc feed callback, include_doc_cards=False, zero pull_doc_feeds/comment/body scans.
+        b_off = _ScanBackend()
+        with tempfile.TemporaryDirectory() as tmp_off:
+            s_off = Store(os.path.join(tmp_off, "off.db"))
+            c_off = Connector(b_off, s_off, _FakeHub())
+            self.addCleanup(c_off.close)
+            c_off._signed_in = True
+            c_off._account_id = ME
+            c_off.doc_mention_monitor_enabled = False
+            c_off.catch_up()
+            self.assertEqual(b_off.feed_calls[-1]["include_doc_cards"], False)
+            self.assertEqual(pulled_feed_ids, [])
+            self.assertEqual(comment_checked_tokens, [])
+            self.assertEqual(body_read_urls, [])
+
+        # Enabled mode: catch_up invokes pull_doc_feeds + incremental scanner automatically.
+        b_on = _ScanBackend()
+        with tempfile.TemporaryDirectory() as tmp_on:
+            s_on = Store(os.path.join(tmp_on, "on.db"))
+            c_on = Connector(b_on, s_on, _FakeHub())
+            self.addCleanup(c_on.close)
+            c_on._signed_in = True
+            c_on._account_id = ME
+            c_on.doc_mention_monitor_enabled = True
+            c_on.doc_mention_owner_open_id = "ou_owner_scan"
+            c_on.catch_up()
+            self.assertEqual(pulled_feed_ids, ["df_missed_1"])
+            self.assertEqual(comment_checked_tokens, ["doxcnBodyScan1"])
+            self.assertEqual(body_read_urls, ["https://example.feishu.cn/docx/doxcnBodyScan1"])
+            things = {t["thread"]: t for t in c_on.inbox_collect({})["things"]}
+            self.assertIn("doc:doxcnPull1:cmt_p1", things)
+            self.assertIn("doc:doxcnBodyScan1:cmt_scan_1", things)
+            self.assertIn("doc:doxcnBodyScan1:blk_scan_1", things)
+
+    def test_p1_03_reconnect_feed_uses_owner_open_id_blocks_self_openid_and_paginates_doc_only_pages(self):
+        backend = RealBackend(os.path.join(os.path.dirname(__file__), ".."), "", "test")
+        backend._client = mock.Mock()
+        backend._auth = mock.Mock(user_id="9001")
+        backend._lark = mock.Mock(AuthExpired=type("AuthExpired", (Exception,), {}))
+
+        # Page 1 has ONLY a DOC=3 card (no chat items!) with nextCursor=200; must paginate to Page 2.
+        backend._client.api.side_effect = [
+            {
+                "cards": [{"id": "df_p1", "type": 3, "feedType": 1, "status": 1}],
+                "chats": {},
+                "docFeeds": {"df_p1": {"id": "df_p1", "token": "doxcnOpenId1", "title": "OpenID Doc", "type": 8}},
+                "docMessages": {
+                    # Mentioned via configured open_id with isAtMe=False -> MUST capture!
+                    "dm_openid": {
+                        "id": "dm_openid", "type": 2, "docFeedId": "df_p1", "fromId": "7002",
+                        "isAtMe": False, "content": "Ping by open_id",
+                        "extra": json.dumps({"mention_user_ids": ["ou_me"], "comment_id": "cmt_oid", "reply_id": "rep_oid"}),
+                    },
+                    # Self-authored via configured open_id with isAtMe=True -> MUST reject!
+                    "dm_self_openid": {
+                        "id": "dm_self_openid", "type": 2, "docFeedId": "df_p1", "fromId": "ou_me",
+                        "isAtMe": True, "content": "Self note",
+                        "extra": json.dumps({"comment_id": "cmt_self", "reply_id": "rep_self"}),
+                    },
+                },
+                "nextCursor": 200,
+            },
+            {
+                "cards": [{"id": "c_page2", "type": 1, "feedType": 1, "status": 1}],
+                "chats": {"c_page2": {"id": "c_page2", "name": "Page 2 Chat", "type": 1, "lastMessagePosition": 1}},
+                "nextCursor": 0,
+            },
+        ]
+        res = backend.feed_cards(limit=200, include_done=False, include_box=False, owner_ids=("9001", "ou_me"))
+        self.assertEqual([c["id"] for c in res["chats"]], ["c_page2"])
+        self.assertEqual([e["dedup_key"] for e in res["doc_mentions"]], ["doxcnOpenId1:cmt_oid:rep_oid"])
+        self.assertEqual(res["doc_feed_ids"], ["df_p1"])
+
+    def test_p1_04_api_error_code_and_incomplete_pagination_preserve_watermark_and_cli_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = os.path.join(tmp, "wm.json")
+            state = doc_mentions.FileMentionState(state_path)
+            state.set_watermark(1000.0)
+            state.save()
+            scanner = doc_mentions.DocMentionScanner(state, owner_ids=("ou_me",), overlap_seconds=300)
+            doc_meta = {"token": "doxcnErr1", "title": "Err Doc", "url": "https://example.feishu.cn/docx/doxcnErr1"}
+
+            # Returned error JSON (`code: 123`) must NOT advance watermark.
+            r_err = scanner.scan(
+                docs=[doc_meta],
+                list_comments=lambda _: {"code": 123, "msg": "temporary failure"},
+                now=2000.0,
+            )
+            self.assertTrue(r_err["errors"])
+            self.assertEqual(state.watermark(), 1000.0)
+
+            # Incomplete pagination (`has_more: True`) must NOT advance watermark, while still capturing returned items.
+            r_trunc = scanner.scan(
+                docs=[doc_meta],
+                list_comments=lambda _: {
+                    "code": 0,
+                    "data": {
+                        "has_more": True,
+                        "items": [{
+                            "comment_id": "cmt_1200",
+                            "user_id": "ou_bob",
+                            "create_time": 1200,
+                            "reply_list": {
+                                "replies": [{
+                                    "reply_id": "rep_1200",
+                                    "user_id": "ou_bob",
+                                    "create_time": 1200,
+                                    "content": {"elements": [{"type": "person", "person": {"user_id": "ou_me"}}]},
+                                }]
+                            },
+                        }],
+                    },
+                },
+                now=2050.0,
+            )
+            self.assertTrue(r_trunc["errors"])
+            self.assertEqual(state.watermark(), 1000.0)
+            self.assertEqual([e["dedup_key"] for e in r_trunc["new_events"]], ["doxcnErr1:cmt_1200:rep_1200"])
+
+            # Standalone CLI must return non-zero exit code when scan encounters returned API error.
+            input_path = os.path.join(tmp, "err_input.json")
+            with open(input_path, "w", encoding="utf-8") as f:
+                json.dump({"docs": [doc_meta], "comments_by_token": {"doxcnErr1": {"code": 123, "msg": "upstream down"}}}, f)
+            out_buf, err_buf = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+                rc = doc_mentions.main(["--state-file", state_path, "--owner-id", "ou_me", "--input-json", input_path, "--now", "2100"])
+            self.assertNotEqual(rc, 0)
+            self.assertIn("doc_mentions scan errors", err_buf.getvalue())
+
+    def test_p1_05_more_than_50_doc_mentions_drain_completely_and_bad_timestamp_is_safe(self):
+        now = time.time()
+        self.c.doc_mention_monitor_enabled = True
+        self.c._account_id = ME
+        for i in range(1, 66):
+            self.c.on_doc_mention({
+                "dedup_key": f"doxcnBulk:cmt_{i:03d}:rep_{i:03d}",
+                "doc_token": "doxcnBulk",
+                "doc_type": "docx",
+                "doc_title": "Bulk Doc",
+                "doc_url": "https://example.feishu.cn/docx/doxcnBulk",
+                "source": "doc_comment",
+                "comment_id": f"cmt_{i:03d}",
+                "reply_id": f"rep_{i:03d}",
+                "sender_id": "u_b",
+                "sender_name": "Bob",
+                "text": f"Mention #{i}",
+                "at": now - 1000 + i,
+            })
+        # Also insert a malformed out-of-range timestamp row to verify _rfc3339 never crashes inbox_collect.
+        self.c.on_doc_mention({
+            "dedup_key": "doxcnBadTs:cmt_bad:rep_bad",
+            "doc_token": "doxcnBadTs",
+            "doc_title": "Bad TS Doc",
+            "comment_id": "cmt_bad",
+            "reply_id": "rep_bad",
+            "sender_id": "u_b",
+            "text": "Malformed ts",
+            "at": 1e20,
+        })
+
+        self.c._dirty.clear()
+        round1 = {t["thread"] for t in self.c.inbox_collect({})["things"] if t["thread"].startswith("doc:")}
+        self.assertEqual(len(round1), 50)
+        self.assertTrue(self.c._dirty.is_set(), "backlog > 50 must trigger another inbox collect round")
+
+        self.c._dirty.clear()
+        round2 = {t["thread"] for t in self.c.inbox_collect({})["things"] if t["thread"].startswith("doc:")}
+        all_seen = round1 | round2
+        self.assertEqual(len(all_seen), 66)
+        self.assertIn("doc:doxcnBulk:cmt_001", all_seen)
+        self.assertIn("doc:doxcnBulk:cmt_065", all_seen)
+        self.assertIn("doc:doxcnBadTs:cmt_bad", all_seen)
+
+    def test_p1_07_inbox_settle_isolates_doc_threads_from_chat_state_and_phantom_chats(self):
+        now = time.time()
+        self.c.doc_mention_monitor_enabled = True
+        self.c._account_id = ME
+        self.c.on_doc_mention({
+            "dedup_key": "doxcnSettle:cmt_1:rep_1",
+            "doc_token": "doxcnSettle",
+            "doc_title": "Settle Doc",
+            "comment_id": "cmt_1",
+            "reply_id": "rep_1",
+            "sender_id": "u_b",
+            "text": "Open mention",
+            "at": now,
+        })
+        requested_chat_ids = []
+
+        def _spy_chat_read_states(ids):
+            requested_chat_ids.extend(ids)
+            return {cid: {"id": cid, "unreadable": cid == "doc"} for cid in ids}
+
+        self.backend.chat_read_states = _spy_chat_read_states
+        res = self.c.inbox_settle({"threads": ["doc:doxcnSettle:cmt_1", "c_dm"]})
+        self.assertNotIn("doc", requested_chat_ids)
+        self.assertEqual(requested_chat_ids, ["c_dm"])
+        self.assertNotIn("doc:doxcnSettle:cmt_1", res["settled"])
+        self.assertIsNone(self.store.chat("doc"))
+
+        # Explicit doc thread settlement marks it read cleanly.
+        self.store.settle_doc_thread(ME, "doc:doxcnSettle:cmt_1")
+        res2 = self.c.inbox_settle({"threads": ["doc:doxcnSettle:cmt_1"]})
+        self.assertEqual(res2["settled"], {"doc:doxcnSettle:cmt_1": "read"})
+
+        # Doc threads are read-only for inbox_reply and thread_page.
+        from larkx_persona.wire import RpcError
+        with self.assertRaises(RpcError):
+            self.c.inbox_reply({"thread": "doc:doxcnSettle:cmt_1", "text": "hi"})
+        with self.assertRaises(RpcError):
+            self.c.thread_page({"thread": "doc:doxcnSettle:cmt_1"})
+
 
 if __name__ == "__main__":
     unittest.main()

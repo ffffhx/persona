@@ -696,6 +696,14 @@ func TestDocumentCommentPersonMentionAndNonMentionIsolation(t *testing.T) {
 	if thing1.Tier != connectorwire.TierAction || !strings.Contains(thing1.Preview, "（@了我）") || !strings.Contains(thing1.Preview, "please confirm this section") {
 		t.Fatalf("unexpected person mention thing = %+v", thing1)
 	}
+	// Verify canonical doc + comment tags for cross-source deduplication with larkx.
+	tagMap := map[string]string{}
+	for _, tag := range thing1.Tags {
+		tagMap[tag.Key] = tag.Value
+	}
+	if tagMap["doc"] != "doc_collab" || tagMap["comment"] != "cmt_root_person" {
+		t.Fatalf("canonical doc/comment tags missing: %+v", thing1.Tags)
+	}
 	// Repeat consumption is deduplicated.
 	if again, _ := c.consumeComment(doc, rootComment, nil, "ou_me", cursor, i18n.ZhHans, c.docs.gen); again {
 		t.Fatal("duplicate root comment person mention was collected twice")
@@ -739,5 +747,16 @@ func TestDocumentCommentPersonMentionAndNonMentionIsolation(t *testing.T) {
 	}
 	if _, exists := c.docs.things["doc:"+doc.URL+":"+plainComment.ID]; exists {
 		t.Fatal("ordinary non-mention comment leaked into inbox things")
+	}
+
+	// Case 4: Another user's ID that merely contains owner's ID as a substring must NOT match.
+	substringIDComment := adapter.Comment{
+		ID:         "cmt_substr_id",
+		UserID:     "ou_peer_a",
+		CreateTime: json.RawMessage(`"2030-01-02T10:25:00Z"`),
+		Content:    json.RawMessage(`{"elements":[{"type":"person","person":{"user_id":"ou_me_extra"}},{"type":"text_run","text_run":{"text":" for someone else"}}]}`),
+	}
+	if movedSub, _ := c.consumeComment(doc, substringIDComment, nil, "ou_me", cursor, i18n.ZhHans, c.docs.gen); movedSub {
+		t.Fatal("substring user_id match falsely triggered a mention alert")
 	}
 }

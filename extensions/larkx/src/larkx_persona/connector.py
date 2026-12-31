@@ -81,6 +81,11 @@ CATCH_UP_MESSAGES = 50
 FEED_SYNC_LIMIT = 500
 # Gaps closed per connection, direct chats first; what is left over is closed on the next one.
 FEED_GAP_CHATS = 100
+# Bounded incremental cloud-doc mention scan cadence & caps (active only when doc_mention_monitor_enabled is True).
+DOC_SCAN_INTERVAL_SECONDS = 300
+DOC_SCAN_DOCS_MOST = 15
+DOC_SCAN_FEEDS_MOST = 50
+DOC_INBOX_BATCH_MOST = 50
 HISTORY_PAGE_DEFAULT = 50
 HISTORY_PAGE_MOST = 200
 HISTORY_CHATS_CACHE_SECONDS = 60
@@ -427,6 +432,10 @@ class Connector:
         self.doc_mention_monitor_enabled = False
         self.doc_mention_owner_open_id = ""
         self.doc_mention_overlap_seconds = doc_mentions.DEFAULT_OVERLAP_SECONDS
+        self.doc_scan_interval_seconds = DOC_SCAN_INTERVAL_SECONDS
+        self._last_doc_scan = 0.0
+        self._recent_doc_feed_ids = []
+        self._doc_scan_lock = threading.Lock()
         self.suffix = _reply_suffix(suffix, AGENT_SUFFIX)
         self.guest_suffix = _reply_suffix(guest_suffix, self.suffix)
         # A fresh message from the signed-in user with a real AT element for that same account is also a request.
@@ -615,7 +624,11 @@ class Connector:
             self._member_counts = {}
             self._open_chat_ids = {}
             self._external_cache = {}
+            self._recent_doc_feed_ids = []
+            self._last_doc_scan = 0.0
             self._account_gen += 1
+            generation = self._account_gen
+            account_id = self._account_id
             self._reaction_failure = None
         if self.messaging and not self.store.get_meta("messaging_owner"):
             self.store.set_meta("messaging_owner", self._account_id)
@@ -624,10 +637,12 @@ class Connector:
         self._linked.clear()
         self._dirty.set()
         if not self._closed:
-            threading.Thread(target=self._listen, args=(self._stop,), name="larkx-listen", daemon=True).start()
+            threading.Thread(
+                target=self._listen, args=(self._stop, generation, account_id), name="larkx-listen", daemon=True,
+            ).start()
         self._linked.wait(LINK_WAIT_SECONDS)
 
-    def _listen(self, stop):
+    def _listen(self, stop, generation=None, account_id=None):
         thread = threading.current_thread()
         with self._worker_lock:
             if self._closed:
@@ -643,48 +658,88 @@ class Connector:
                 )
             except (TypeError, ValueError):
                 supports_doc_feed = False
-            if supports_doc_feed:
-                listen_fn(self._on_live, self._on_link, stop, on_doc_feed=self._on_doc_feed)
+            if supports_doc_feed and self.doc_mention_monitor_enabled:
+                listen_fn(
+                    self._on_live,
+                    self._on_link,
+                    stop,
+                    on_doc_feed=lambda payload, g=generation, a=account_id: self._on_doc_feed(
+                        payload, generation=g, account_id=a
+                    ),
+                )
             else:
                 listen_fn(self._on_live, self._on_link, stop)
         finally:
             with self._worker_lock:
                 self._workers.discard(threading.current_thread())
 
+    def _active_doc_session(self, generation=None, account_id=None):
+        """Return (account_id, generation, owner_ids) when signed in and matching the expected session, else None."""
+        with self._lock:
+            if not self._signed_in or not self._account_id:
+                return None
+            if generation is not None and generation != self._account_gen:
+                return None
+            if account_id is not None and str(account_id) != str(self._account_id):
+                return None
+            acct = str(self._account_id)
+            gen = self._account_gen
+        owners = doc_mentions.normalize_owner_ids((acct, self.doc_mention_owner_open_id))
+        return acct, gen, owners
+
     def _doc_mention_owner_ids(self):
         with self._lock:
             account_id = self._account_id
         return doc_mentions.normalize_owner_ids((account_id, self.doc_mention_owner_open_id))
 
-    def on_doc_mention(self, event):
-        """Record one deduplicated cloud document @mention event when doc mention monitoring is enabled."""
+    def on_doc_mention(self, event, *, generation=None, account_id=None):
+        """Record one account-isolated deduplicated cloud document @mention event when monitoring is enabled."""
         if not self.doc_mention_monitor_enabled or not isinstance(event, dict):
             return False
-        if not self.store.add_doc_mention(event, time.time()):
+        session = self._active_doc_session(generation=generation, account_id=account_id)
+        if session is None:
+            return False
+        acct, _, owners = session
+        sender_id = str(event.get("sender_id") or "").strip()
+        if sender_id and sender_id in owners:
+            return False
+        if not self.store.add_doc_mention(acct, event, time.time()):
             return False
         with self._lock:
-            self._last_event = time.time()
+            if self._signed_in and self._account_id == acct:
+                self._last_event = time.time()
         self._dirty.set()
         return True
 
-    def _on_doc_feed(self, payload):
-        """Handle live DOC=3 / PushDocFeedRequest payloads in a separate read-only path."""
+    def _on_doc_feed(self, payload, *, generation=None, account_id=None):
+        """Handle live DOC=3 / PushDocFeedRequest payloads in a separate account-isolated read-only path."""
         if not self.doc_mention_monitor_enabled:
             return
+        session = self._active_doc_session(generation=generation, account_id=account_id)
+        if session is None:
+            return
+        acct, gen, owners = session
         try:
-            events = doc_mentions.extract_doc_feed_mentions(payload, owner_ids=self._doc_mention_owner_ids())
+            feed_ids = doc_mentions.extract_doc_feed_ids(payload)
+            if feed_ids:
+                with self._lock:
+                    if self._account_gen == gen and self._account_id == acct:
+                        merged = list(dict.fromkeys(feed_ids + self._recent_doc_feed_ids))[:DOC_SCAN_FEEDS_MOST]
+                        self._recent_doc_feed_ids = merged
+            events = doc_mentions.extract_doc_feed_mentions(payload, owner_ids=owners)
         except Exception as e:
             self._log("parsing doc feed push failed: %s" % type(e).__name__)
             return
         for event in events:
-            self.on_doc_mention(event)
+            self.on_doc_mention(event, generation=gen, account_id=acct)
 
     def scan_doc_mentions(self, *, docs=None, list_docs=None, list_comments=None, read_body=None,
-                          feed_payloads=None, feed_events=None, include_solved=False, now=None):
+                          feed_payloads=None, feed_events=None, include_solved=False, now=None,
+                          generation=None, account_id=None):
         """Run one bounded zero-token incremental scan for Feishu cloud document @mentions.
 
-        Uses the persistent SQLite dedup store and configured overlap window; notifies the hub only when
-        new unseen mentions are discovered.
+        Scoped strictly to the active signed-in account's SQLite dedup namespace and watermark;
+        notifies the hub only when new unseen mentions are discovered.
         """
         if not self.doc_mention_monitor_enabled:
             return {
@@ -696,10 +751,22 @@ class Connector:
                 "watermark": 0.0,
                 "errors": [],
             }
-        state = doc_mentions.StoreMentionState(self.store)
+        session = self._active_doc_session(generation=generation, account_id=account_id)
+        if session is None:
+            return {
+                "changed": False,
+                "new_events": [],
+                "skipped_duplicates": 0,
+                "checked_docs": 0,
+                "scan_since": 0.0,
+                "watermark": 0.0,
+                "errors": ["session_inactive"],
+            }
+        acct, gen, owners = session
+        state = doc_mentions.StoreMentionState(self.store, acct)
         scanner = doc_mentions.DocMentionScanner(
             state,
-            self._doc_mention_owner_ids(),
+            owners,
             overlap_seconds=self.doc_mention_overlap_seconds,
             retention_days=self.retention_days,
         )
@@ -715,9 +782,105 @@ class Connector:
         )
         if result["changed"]:
             with self._lock:
-                self._last_event = time.time()
+                if self._signed_in and self._account_gen == gen and self._account_id == acct:
+                    self._last_event = time.time()
             self._dirty.set()
         return result
+
+    def _run_scheduled_doc_scan(self, *, generation=None, account_id=None, doc_feed_ids=None, now=None):
+        """Production incremental doc-mention recovery hook invoked on connect and periodically from _announce."""
+        if not self.doc_mention_monitor_enabled or self._closed:
+            return None
+        if not self._doc_scan_lock.acquire(blocking=False):
+            return None
+        try:
+            session = self._active_doc_session(generation=generation, account_id=account_id)
+            if session is None:
+                return None
+            acct, gen, owners = session
+            ts_now = float(time.time() if now is None else now)
+            with self._lock:
+                tracked_feeds = list(dict.fromkeys(list(doc_feed_ids or ()) + list(self._recent_doc_feed_ids)))[:DOC_SCAN_FEEDS_MOST]
+
+            feed_events = []
+            pull_feeds_fn = getattr(self.backend, "pull_doc_feeds", None)
+            pull_errors = []
+            if tracked_feeds and callable(pull_feeds_fn):
+                try:
+                    pulled = pull_feeds_fn(tracked_feeds, owner_ids=owners) or []
+                    feed_events.extend(ev for ev in pulled if isinstance(ev, dict))
+                except Exception as e:
+                    pull_errors.append("pull_doc_feeds:%s" % type(e).__name__)
+                    self._log("pulling doc feeds failed: %s" % type(e).__name__)
+
+            search_docs_fn = getattr(self.backend, "search_docs", None)
+            list_comments_fn = getattr(self.backend, "list_doc_comments", None)
+            read_doc_fn = getattr(self.backend, "read_document", None)
+
+            def _list_docs(scan_since):
+                if not callable(search_docs_fn):
+                    return []
+                res = search_docs_fn("", limit=DOC_SCAN_DOCS_MOST) or {}
+                if isinstance(res, dict):
+                    doc_mentions.validate_api_payload(res, "search_docs")
+                    hits = res.get("hits") or []
+                elif isinstance(res, list):
+                    hits = res
+                else:
+                    hits = []
+                out = []
+                for h in hits:
+                    if not isinstance(h, dict):
+                        continue
+                    upd = float(h.get("update_at") or h.get("last_open_at") or 0.0)
+                    if scan_since > 0 and upd > 0 and upd < scan_since:
+                        continue
+                    out.append(h)
+                return out
+
+            def _read_body(doc_meta):
+                if not callable(read_doc_fn):
+                    return None
+                url = str(doc_meta.get("url") or "").strip()
+                if not url:
+                    return None
+                from . import docs as docs_mod
+                try:
+                    return read_doc_fn(url)
+                except docs_mod.DocError as e:
+                    if e.code in ("DOCUMENT_FORMAT_UNSUPPORTED", "DOCUMENT_INVALID_URL", "DOCUMENT_FORBIDDEN", "DOCUMENT_NOT_FOUND"):
+                        return None
+                    raise
+
+            # If pull_doc_feeds failed, keep watermark from advancing past the failed window.
+            if pull_errors:
+                state = doc_mentions.StoreMentionState(self.store, acct)
+                for ev in feed_events:
+                    self.on_doc_mention(ev, generation=gen, account_id=acct)
+                self._last_doc_scan = ts_now
+                return {
+                    "changed": False,
+                    "new_events": [],
+                    "skipped_duplicates": 0,
+                    "checked_docs": 0,
+                    "scan_since": 0.0,
+                    "watermark": state.watermark(),
+                    "errors": pull_errors,
+                }
+
+            result = self.scan_doc_mentions(
+                list_docs=_list_docs if callable(search_docs_fn) else None,
+                list_comments=list_comments_fn if callable(list_comments_fn) else None,
+                read_body=_read_body if callable(read_doc_fn) else None,
+                feed_events=feed_events,
+                now=ts_now,
+                generation=gen,
+                account_id=acct,
+            )
+            self._last_doc_scan = ts_now
+            return result
+        finally:
+            self._doc_scan_lock.release()
 
     def close(self):
         """Stop receiving and wait for history writes before closing the store; safe to call more than once."""
@@ -854,8 +1017,18 @@ class Connector:
         feed_fn = getattr(self.backend, "feed_cards", None)
         if not feed_fn or not self._signed_in:
             return
+        session = self._active_doc_session()
+        feed_kwargs = {"limit": FEED_SYNC_LIMIT, "include_done": False, "include_box": True}
         try:
-            result = feed_fn(limit=FEED_SYNC_LIMIT, include_done=False, include_box=True) or {}
+            sig = inspect.signature(feed_fn)
+            if "owner_ids" in sig.parameters and session is not None:
+                feed_kwargs["owner_ids"] = session[2]
+            if "include_doc_cards" in sig.parameters:
+                feed_kwargs["include_doc_cards"] = bool(self.doc_mention_monitor_enabled)
+        except (TypeError, ValueError):
+            pass
+        try:
+            result = feed_fn(**feed_kwargs) or {}
         except Exception as e:
             self._log("syncing feed failed: %s" % type(e).__name__)
             return
@@ -898,11 +1071,19 @@ class Connector:
                 return
             if isinstance(m, dict) and m.get("id") and m.get("chat") and m["chat"] not in gaps:
                 self.on_message(m)
-        if self.doc_mention_monitor_enabled:
+        if self.doc_mention_monitor_enabled and session is not None:
+            acct, gen, _ = session
+            feed_doc_ids = [str(fid) for fid in (result.get("doc_feed_ids") or ()) if fid]
+            if feed_doc_ids:
+                with self._lock:
+                    if self._account_gen == gen and self._account_id == acct:
+                        self._recent_doc_feed_ids = list(dict.fromkeys(feed_doc_ids + self._recent_doc_feed_ids))[:DOC_SCAN_FEEDS_MOST]
             for ev in result.get("doc_mentions") or []:
                 if self._catch_stop.is_set():
                     return
-                self.on_doc_mention(ev)
+                self.on_doc_mention(ev, generation=gen, account_id=acct)
+            if not self._catch_stop.is_set():
+                self._run_scheduled_doc_scan(generation=gen, account_id=acct, doc_feed_ids=feed_doc_ids)
         if chats:
             self._dirty.set()
 
@@ -2665,6 +2846,14 @@ class Connector:
                 return 0.0
             return max(0.0, (self._last_prune + PRUNE_SECONDS) - now)
 
+    def _next_doc_scan_wait(self):
+        if not self.doc_mention_monitor_enabled or not self._signed_in:
+            return None
+        interval = max(1.0, float(self.doc_scan_interval_seconds or DOC_SCAN_INTERVAL_SECONDS))
+        if self._last_doc_scan <= 0:
+            return interval
+        return max(0.0, (self._last_doc_scan + interval) - time.time())
+
     def _announce(self):
         """Tells the hub something moved, at most every CHANGED_SECONDS, and prunes expired local messages."""
         thread = threading.current_thread()
@@ -2677,7 +2866,11 @@ class Connector:
                 self._started_at = time.time()
         try:
             while not self._closed:
-                notified = self._dirty.wait(self._next_prune_wait())
+                wait = self._next_prune_wait()
+                doc_wait = self._next_doc_scan_wait()
+                if doc_wait is not None:
+                    wait = min(wait, doc_wait)
+                notified = self._dirty.wait(wait)
                 if self._closed:
                     return
                 if notified:
@@ -2692,6 +2885,10 @@ class Connector:
                     if self._close_event.wait(CHANGED_SECONDS):
                         return
                 self._prune()
+                if self.doc_mention_monitor_enabled and self._signed_in:
+                    due = self._next_doc_scan_wait()
+                    if due is not None and due <= 0:
+                        self._run_scheduled_doc_scan()
         finally:
             with self._worker_lock:
                 self._workers.discard(thread)
@@ -3713,8 +3910,16 @@ class Connector:
             things.extend(answered.values())
         self._attach_reactions(asking, now)
         if self.doc_mention_monitor_enabled:
-            for ev in self.store.doc_mentions_since(since, limit=50):
-                things.append(doc_mentions.format_doc_mention_inbox_thing(ev, rules=self.rules))
+            session = self._active_doc_session()
+            if session is not None:
+                acct = session[0]
+                doc_events, has_more = self.store.doc_mentions_for_inbox(
+                    acct, since, limit=DOC_INBOX_BATCH_MOST, now=now,
+                )
+                for ev in doc_events:
+                    things.append(doc_mentions.format_doc_mention_inbox_thing(ev, rules=self.rules))
+                if has_more:
+                    self._dirty.set()
         return {"things": things}
 
     def _answered_elsewhere(self, chat, since):
@@ -4013,6 +4218,8 @@ class Connector:
 
     def inbox_reply(self, p):
         thread, text = _required(p, "thread"), _required(p, "text")
+        if thread.startswith("doc:"):
+            raise RpcError("云文档提及为只读通知，无法直接回复。", CANNOT_SEND)
         mentions = _mentions(p, text)
         if p.get("client_id"):
             key = p["client_id"]
@@ -4034,12 +4241,17 @@ class Connector:
             return {"settled": {}}
         try:
             parsed = []
+            doc_threads = []
             chat_ids = []
             seen_threads = set()
             for raw in threads:
                 if not isinstance(raw, str) or not raw.strip() or raw in seen_threads:
                     continue
                 seen_threads.add(raw)
+                # Keep cloud-doc threads completely separate from chat settlement so "doc" is never queried as a chat id.
+                if raw.startswith("doc:"):
+                    doc_threads.append(raw)
+                    continue
                 chat, _, root = raw.partition(":")
                 parsed.append((raw, chat, root))
                 if chat:
@@ -4060,6 +4272,13 @@ class Connector:
                     self._log("reading chat states for settle failed: %s" % type(e).__name__)
 
             settled = {}
+            if doc_threads:
+                session = self._active_doc_session()
+                if session is not None:
+                    acct = session[0]
+                    for doc_thread in doc_threads:
+                        if self.store.doc_thread_settled(acct, doc_thread):
+                            settled[doc_thread] = "read"
             chat_rows = {}
             shown = {}  # chat id -> the threads inbox.collect shows for it, read once
             since = time.time() - INBOX_DAYS * 86400
@@ -4164,6 +4383,8 @@ class Connector:
 
     def thread_page(self, p):
         thread = _required(p, "thread")
+        if thread.startswith("doc:"):
+            raise RpcError("没有这个会话")
         limit = min(int(p.get("limit") or 20), THREAD_MOST)
         before = int(p.get("before") or 0)
         chat_id, _, root = thread.partition(":")
@@ -4753,6 +4974,8 @@ class Connector:
                 self._member_counts = {}
                 self._open_chat_ids = {}
                 self._external_cache = {}
+                self._recent_doc_feed_ids = []
+                self._last_doc_scan = 0.0
                 self._history_chats_synced_at = 0.0
                 self._account_gen += 1
                 self._reaction_failure = None

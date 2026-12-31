@@ -1859,9 +1859,10 @@ class RealBackend:
             out.append(self._decode_raw_message(v, chat, thread_chat, pos_fallback=int(pos_key)))
         return out
 
-    def feed_cards(self, *, limit=500, include_done=True, include_box=True):
+    def feed_cards(self, *, limit=500, include_done=True, include_box=True, owner_ids=None, include_doc_cards=True):
         """List conversations from Feishu's feed (INBOX, optional DONE and BOX) with read/unread/mute/collapsed flags."""
-        from .feed import parse_feed_cards_response, parse_feed_doc_cards
+        from .doc_mentions import normalize_owner_ids
+        from .feed import parse_feed_cards_response, parse_feed_doc_cards, parse_feed_doc_ids
         page_size = 100
         feed_types = (1, 2) if include_done else (1,)
         chats_by_id = {}
@@ -1869,9 +1870,11 @@ class RealBackend:
         decoded_messages = []
         doc_mentions_by_key = {}
         doc_mention_order = []
+        doc_feed_ids = []
+        doc_feed_seen = set()
         box_card_id = ""
         me = str((self._auth and self._auth.user_id) or "")
-        owner_ids = (me,) if me else ()
+        effective_owners = normalize_owner_ids(((me,) if me else ()) + tuple(owner_ids or ()))
 
         def absorb(items, raw_messages, resp):
             for item in items:
@@ -1891,14 +1894,22 @@ class RealBackend:
                     decoded_messages.append(self._decode_raw_message(raw_msg, cid, bool(info.get("topic"))))
                 except Exception:
                     pass
-            try:
-                for ev in parse_feed_doc_cards(resp, owner_ids=owner_ids):
-                    dkey = ev.get("dedup_key")
-                    if dkey and dkey not in doc_mentions_by_key:
-                        doc_mention_order.append(dkey)
-                        doc_mentions_by_key[dkey] = ev
-            except Exception:
-                pass
+            page_doc_ids = []
+            if include_doc_cards:
+                try:
+                    page_doc_ids = parse_feed_doc_ids(resp)
+                    for fid in page_doc_ids:
+                        if fid not in doc_feed_seen:
+                            doc_feed_seen.add(fid)
+                            doc_feed_ids.append(fid)
+                    for ev in parse_feed_doc_cards(resp, owner_ids=effective_owners):
+                        dkey = ev.get("dedup_key")
+                        if dkey and dkey not in doc_mentions_by_key:
+                            doc_mention_order.append(dkey)
+                            doc_mentions_by_key[dkey] = ev
+                except Exception:
+                    pass
+            return page_doc_ids
 
         for ftype in feed_types:
             remaining = max(1, int(limit or 500))
@@ -1919,10 +1930,10 @@ class RealBackend:
                     resp, default_feed_type=ftype, collapsed=False)
                 if found_box and not box_card_id:
                     box_card_id = found_box
-                absorb(items, raw_msgs, resp)
+                page_doc_ids = absorb(items, raw_msgs, resp)
                 remaining -= count
                 page += 1
-                if not next_cursor or next_cursor == cursor or not items:
+                if not next_cursor or next_cursor == cursor or (not items and not page_doc_ids):
                     break
                 cursor = next_cursor
 
@@ -1944,10 +1955,10 @@ class RealBackend:
                 resp = self._api_call("feed.PullFeedCardsRequest", params) or {}
                 items, _, next_cursor, raw_msgs = parse_feed_cards_response(
                     resp, default_feed_type=1, collapsed=True)
-                absorb(items, raw_msgs, resp)
+                page_doc_ids = absorb(items, raw_msgs, resp)
                 remaining -= count
                 page += 1
-                if not next_cursor or next_cursor == cursor or not items:
+                if not next_cursor or next_cursor == cursor or (not items and not page_doc_ids):
                     break
                 cursor = next_cursor
 
@@ -1955,21 +1966,23 @@ class RealBackend:
             "chats": [chats_by_id[cid] for cid in order],
             "messages": decoded_messages,
             "doc_mentions": [doc_mentions_by_key[k] for k in doc_mention_order],
+            "doc_feed_ids": doc_feed_ids,
         }
 
     def pull_doc_feeds(self, doc_feed_ids, *, owner_ids=()):
         """Read-only lookup of DOC feed cards and docMessages via docs.PullDocFeedsByIdsRequest (cmd 14005)."""
-        from .doc_mentions import extract_doc_feed_mentions
+        from .doc_mentions import extract_doc_feed_mentions, normalize_owner_ids, validate_api_payload
         ids = [str(fid).strip() for fid in dict.fromkeys(doc_feed_ids or ()) if fid and str(fid).strip()]
         if not ids:
             return []
         me = str((self._auth and self._auth.user_id) or "")
-        effective_owners = tuple(owner_ids) + ((me,) if me else ())
+        effective_owners = normalize_owner_ids(((me,) if me else ()) + tuple(owner_ids or ()))
         out = []
         seen = set()
         for offset in range(0, len(ids), 50):
             chunk = ids[offset:offset + 50]
             resp = self._api_call("docs.PullDocFeedsByIdsRequest", {"docFeedIds": chunk}) or {}
+            validate_api_payload(resp, "pull_doc_feeds")
             for ev in extract_doc_feed_mentions(resp, owner_ids=effective_owners):
                 dkey = ev.get("dedup_key")
                 if dkey and dkey not in seen:

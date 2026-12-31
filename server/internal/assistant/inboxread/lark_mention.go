@@ -17,6 +17,32 @@ const (
 
 var LarkContextMessageLine = lazyre.New(`(?m)^\[\d{4}-\d\d-\d\dT[^\]\n]+\] `)
 
+// MatchLarkDocComment returns a canonical cross-source deduplication key for a Feishu/Lark cloud document
+// comment mention shared between larkcli (kind "doc") and larkx (kind "mention") using their normalized
+// doc token and comment ID tags.
+func MatchLarkDocComment(source, kind, last string, tags [][3]string) (string, bool) {
+	if (source != "larkcli" && source != "larkx") || (kind != "doc" && kind != "mention") || last == "" {
+		return "", false
+	}
+	docToken, commentID := "", ""
+	for _, tag := range tags {
+		switch tag[0] {
+		case "doc":
+			if v := strings.TrimSpace(tag[2]); v != "" {
+				docToken = v
+			}
+		case "comment":
+			if v := strings.TrimSpace(tag[2]); v != "" {
+				commentID = v
+			}
+		}
+	}
+	if docToken == "" || commentID == "" {
+		return "", false
+	}
+	return "doc\x00" + docToken + "\x00" + commentID, true
+}
+
 // MatchLarkMention returns a stable key only when both sources carry enough evidence that preview is the same current mention.
 // Each tag is {key, name, value}. It performs no search and reads no additional messages.
 func MatchLarkMention(source, kind, title, sender, last, preview, context string, updated time.Time, tags [][3]string) (string, bool) {

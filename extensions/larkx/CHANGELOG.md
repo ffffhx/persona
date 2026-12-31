@@ -2,9 +2,9 @@
 
 ## 0.14.0 - 2026-12-31
 
-- Add opt-in Feishu/Lark cloud document `@mention` monitoring (`doc_mention_monitor_enabled`, default `false`) covering both read-only `DOC` (`type=3`) feed card / `PushDocFeedRequest` (`cmd=14004`) parsing and an incremental zero-token scanner (`doc_mentions.py`) for structured document comment/reply (`person.user_id`) and docx body/table `@mentions`.
-- Keep document mention ingestion isolated from ordinary chat sync, read cursors, and mute filtering: persist deduplicated `(doc_token, comment_id, reply_id)` records in a dedicated `doc_mentions` SQLite table (or atomic JSON file for standalone CLI runs) with configurable overlap-window lookback (`doc_mention_overlap_seconds`, default `300`) and optional `doc_mention_owner_open_id` matching.
-- Gracefully ignore non-mention document activity (`SHARE`, `SOLVE`, reactions, withdrawals, self-authored comments, plain-text `@name` without structured IDs) and malformed `DOC` cards without crashing or alerting.
+- Add opt-in Feishu/Lark cloud document `@mention` monitoring (`doc_mention_monitor_enabled`, default `false`) covering both read-only `DOC` (`type=3`) feed card / `PushDocFeedRequest` (`cmd=14004`) parsing and an incremental zero-token scanner (`doc_mentions.py`) wired into reconnect recovery and periodic sync for structured document comment/reply (`person.user_id`) and docx body/table `@mentions`.
+- Keep document mention ingestion isolated from ordinary chat sync, read cursors, `inbox_settle`, and mute filtering: persist account-scoped deduplicated `(account_id, doc_token, comment_id, reply_id)` records in a dedicated `doc_mentions` SQLite table (with idempotent migration and starvation-free oldest-first inbox draining) or atomic JSON file for standalone CLI runs, with configurable overlap-window lookback (`doc_mention_overlap_seconds`, default `300`), strict API error/pagination watermark guards, and normalized `doc_mention_owner_open_id` matching across live push, reconnect feed, and scanner paths.
+- Gracefully ignore non-mention document activity (`SHARE`, `SOLVE`, reactions, withdrawals, self-authored comments, plain-text `@name` without structured IDs) and malformed `DOC` cards without crashing or alerting, and deduplicate overlapping `larkx`/`larkcli` document comment items by canonical `(doc_token, comment_id)`.
 
 ## 0.13.3 - 2026-12-29
 

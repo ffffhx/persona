@@ -33,10 +33,11 @@ CREATE TABLE IF NOT EXISTS command_threads (
 CREATE TABLE IF NOT EXISTS reactions (
   id TEXT PRIMARY KEY, mine TEXT NOT NULL DEFAULT '[]', checked_at REAL NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS doc_mentions (
-  dedup_key TEXT PRIMARY KEY, doc_token TEXT NOT NULL DEFAULT '', comment_id TEXT NOT NULL DEFAULT '',
-  reply_id TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', at REAL NOT NULL DEFAULT 0,
-  seen_at REAL NOT NULL DEFAULT 0, settled INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL DEFAULT '{}');
-CREATE INDEX IF NOT EXISTS doc_mentions_at ON doc_mentions (settled, at);
+  account_id TEXT NOT NULL DEFAULT '', dedup_key TEXT NOT NULL, thread TEXT NOT NULL DEFAULT '',
+  doc_token TEXT NOT NULL DEFAULT '', comment_id TEXT NOT NULL DEFAULT '', reply_id TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT '', at REAL NOT NULL DEFAULT 0, seen_at REAL NOT NULL DEFAULT 0,
+  delivered_at REAL NOT NULL DEFAULT 0, settled INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL DEFAULT '{}',
+  PRIMARY KEY (account_id, dedup_key));
 """
 
 
@@ -163,6 +164,29 @@ class Store:
                 self._db.execute("ALTER TABLE chats ADD COLUMN %s %s" % (col, ddl))
         # 0.1 named a direct chat it saw only through the user's own messages 私聊 ("direct chat") for good.
         self._db.execute("UPDATE chats SET name = '' WHERE kind = 'dm' AND name = '私聊'")
+        # Migrate pre-account-scoped doc_mentions tables idempotently so old unowned rows never leak across accounts.
+        dm_cols = {r["name"] for r in self._db.execute("PRAGMA table_info(doc_mentions)")}
+        if dm_cols and not {"account_id", "thread", "delivered_at"}.issubset(dm_cols):
+            self._db.executescript("""
+                ALTER TABLE doc_mentions RENAME TO doc_mentions_legacy;
+                CREATE TABLE doc_mentions (
+                  account_id TEXT NOT NULL DEFAULT '', dedup_key TEXT NOT NULL, thread TEXT NOT NULL DEFAULT '',
+                  doc_token TEXT NOT NULL DEFAULT '', comment_id TEXT NOT NULL DEFAULT '', reply_id TEXT NOT NULL DEFAULT '',
+                  source TEXT NOT NULL DEFAULT '', at REAL NOT NULL DEFAULT 0, seen_at REAL NOT NULL DEFAULT 0,
+                  delivered_at REAL NOT NULL DEFAULT 0, settled INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL DEFAULT '{}',
+                  PRIMARY KEY (account_id, dedup_key));
+                INSERT OR IGNORE INTO doc_mentions
+                  (account_id, dedup_key, thread, doc_token, comment_id, reply_id, source, at, seen_at, delivered_at, settled, payload)
+                SELECT '', dedup_key, '', doc_token, comment_id, reply_id, source, at, seen_at, 0, settled, payload
+                FROM doc_mentions_legacy;
+                DROP TABLE doc_mentions_legacy;
+            """)
+        self._db.execute(
+            "CREATE INDEX IF NOT EXISTS doc_mentions_account_at ON doc_mentions (account_id, settled, delivered_at, at)"
+        )
+        self._db.execute(
+            "CREATE INDEX IF NOT EXISTS doc_mentions_account_thread ON doc_mentions (account_id, thread)"
+        )
         self._db.commit()
 
     def close(self):
@@ -591,18 +615,23 @@ class Store:
         else:
             self._do("UPDATE sends SET owner = NULL WHERE key = ? AND owner = ? AND result IS NULL", key, owner)
 
-    def add_doc_mention(self, event, seen_at):
-        """Persist one deduplicated cloud document mention event; returns True only when newly inserted."""
-        if not isinstance(event, dict):
+    def add_doc_mention(self, account_id, event, seen_at):
+        """Persist one account-scoped deduplicated cloud document mention event; returns True only when new."""
+        acct = str(account_id or "").strip()
+        if not acct or not isinstance(event, dict):
             return False
         key = str(event.get("dedup_key") or "").strip()
         if not key:
             return False
+        from .doc_mentions import doc_mention_thread
+        thread = doc_mention_thread(event)
         return self._do(
             "INSERT OR IGNORE INTO doc_mentions"
-            " (dedup_key, doc_token, comment_id, reply_id, source, at, seen_at, settled, payload)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)",
+            " (account_id, dedup_key, thread, doc_token, comment_id, reply_id, source, at, seen_at, delivered_at, settled, payload)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)",
+            acct,
             key,
+            thread,
             str(event.get("doc_token") or ""),
             str(event.get("comment_id") or ""),
             str(event.get("reply_id") or ""),
@@ -612,14 +641,82 @@ class Store:
             json.dumps(event, ensure_ascii=False),
         ) > 0
 
-    def has_doc_mention(self, dedup_key):
-        return self._one("SELECT 1 FROM doc_mentions WHERE dedup_key = ?", str(dedup_key or "")) is not None
+    def has_doc_mention(self, account_id, dedup_key):
+        acct = str(account_id or "").strip()
+        if not acct:
+            return False
+        return self._one(
+            "SELECT 1 FROM doc_mentions WHERE account_id = ? AND dedup_key = ?",
+            acct, str(dedup_key or ""),
+        ) is not None
 
-    def doc_mentions_since(self, since, limit=50, *, include_settled=False):
-        """Return stored doc mention events newer than since, oldest first."""
-        where = "(at = 0 OR at >= ?)" if include_settled else "settled = 0 AND (at = 0 OR at >= ?)"
+    def doc_mentions_for_inbox(self, account_id, since, limit=50, *, now=None):
+        """Return (events, has_more_undelivered) for account_id within since, draining undelivered rows oldest-first
+        so >limit mentions never starve, while keeping active delivered rows refreshed once the backlog is drained."""
+        acct = str(account_id or "").strip()
+        if not acct or limit <= 0:
+            return [], False
+        since_ts = float(since or 0.0)
+        mark_ts = float(now if now is not None else 0.0)
+        with self._lock:
+            undelivered = [
+                dict(r) for r in self._db.execute(
+                    "SELECT dedup_key, thread, at, seen_at, payload, settled FROM doc_mentions"
+                    " WHERE account_id = ? AND settled = 0 AND delivered_at = 0 AND (at = 0 OR at >= ?)"
+                    " ORDER BY at ASC, seen_at ASC, dedup_key ASC LIMIT ?",
+                    (acct, since_ts, int(limit) + 1),
+                ).fetchall()
+            ]
+            has_more_undelivered = len(undelivered) > int(limit)
+            chosen_undelivered = undelivered[:int(limit)]
+            if chosen_undelivered and mark_ts > 0:
+                self._db.executemany(
+                    "UPDATE doc_mentions SET delivered_at = ? WHERE account_id = ? AND dedup_key = ? AND delivered_at = 0",
+                    [(mark_ts, acct, r["dedup_key"]) for r in chosen_undelivered],
+                )
+                self._db.commit()
+            remaining_slots = int(limit) - len(chosen_undelivered)
+            delivered = []
+            if remaining_slots > 0:
+                delivered = [
+                    dict(r) for r in self._db.execute(
+                        "SELECT dedup_key, thread, at, seen_at, payload, settled FROM doc_mentions"
+                        " WHERE account_id = ? AND settled = 0 AND delivered_at > 0 AND (at = 0 OR at >= ?)"
+                        " ORDER BY at DESC, seen_at DESC, dedup_key DESC LIMIT ?",
+                        (acct, since_ts, remaining_slots),
+                    ).fetchall()
+                ]
+        # Collapse same-thread rows within one batch to the newest move so same-second replies do not collide.
+        by_thread = {}
+        order = []
+        for row in chosen_undelivered + list(reversed(delivered)):
+            try:
+                ev = json.loads(row["payload"] or "{}")
+            except ValueError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            ev["settled"] = bool(row["settled"])
+            th = row["thread"] or ev.get("dedup_key") or ""
+            prev = by_thread.get(th)
+            if prev is None:
+                order.append(th)
+                by_thread[th] = (float(row["at"] or 0.0), float(row["seen_at"] or 0.0), row["dedup_key"], ev)
+            else:
+                cur_rank = (float(row["at"] or 0.0), float(row["seen_at"] or 0.0), row["dedup_key"])
+                if cur_rank >= prev[:3]:
+                    by_thread[th] = (cur_rank[0], cur_rank[1], cur_rank[2], ev)
+        return [by_thread[th][3] for th in order], has_more_undelivered
+
+    def doc_mentions_since(self, account_id, since, limit=50, *, include_settled=False):
+        """Return stored doc mention events for account_id newer than since, oldest first."""
+        acct = str(account_id or "").strip()
+        if not acct:
+            return []
+        where = "account_id = ? AND (at = 0 OR at >= ?)" if include_settled else "account_id = ? AND settled = 0 AND (at = 0 OR at >= ?)"
         rows = self._all(
             "SELECT payload, settled FROM doc_mentions WHERE %s ORDER BY at DESC, seen_at DESC LIMIT ?" % where,
+            acct,
             float(since or 0.0),
             int(limit),
         )
@@ -634,10 +731,37 @@ class Store:
                 out.append(ev)
         return out
 
-    def settle_doc_mention(self, dedup_key):
-        self._do("UPDATE doc_mentions SET settled = 1 WHERE dedup_key = ?", str(dedup_key or ""))
+    def doc_thread_settled(self, account_id, thread):
+        """True only when account_id has stored rows for thread and all of them are marked settled."""
+        acct = str(account_id or "").strip()
+        th = str(thread or "").strip()
+        if not acct or not th:
+            return False
+        row = self._one(
+            "SELECT COUNT(*) AS total, SUM(CASE WHEN settled = 0 THEN 1 ELSE 0 END) AS open_count"
+            " FROM doc_mentions WHERE account_id = ? AND thread = ?",
+            acct, th,
+        )
+        return bool(row and int(row.get("total") or 0) > 0 and int(row.get("open_count") or 0) == 0)
 
-    def prune_doc_mentions(self, before_at):
+    def settle_doc_mention(self, account_id, dedup_key):
+        acct = str(account_id or "").strip()
+        if not acct:
+            return
+        self._do("UPDATE doc_mentions SET settled = 1 WHERE account_id = ? AND dedup_key = ?", acct, str(dedup_key or ""))
+
+    def settle_doc_thread(self, account_id, thread):
+        acct = str(account_id or "").strip()
+        if not acct:
+            return
+        self._do("UPDATE doc_mentions SET settled = 1 WHERE account_id = ? AND thread = ?", acct, str(thread or ""))
+
+    def prune_doc_mentions(self, before_at, *, account_id=None):
+        if account_id:
+            return self._do(
+                "DELETE FROM doc_mentions WHERE account_id = ? AND seen_at > 0 AND seen_at < ?",
+                str(account_id).strip(), float(before_at or 0.0),
+            )
         return self._do("DELETE FROM doc_mentions WHERE seen_at > 0 AND seen_at < ?", float(before_at or 0.0))
 
 
