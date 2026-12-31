@@ -626,3 +626,205 @@ func TestConsumeCommentPreservesAuthorSelfReplyWhenContentPresent(t *testing.T) 
 		}
 	})
 }
+
+func TestPollDocumentsRunsWhenLarkGatewayIsPrimary(t *testing.T) {
+	c := docTestConnector(t, "comments_reply")
+	// Simulate the Lark gateway active as the primary IM chat source.
+	c.SetInboxSource("", func(context.Context) bool { return true })
+	link := "https://example.feishu.cn/docx/doc_example"
+	if err := c.SetOptions(json.RawMessage(`{"documents":["` + link + `"]}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	moved, err := c.Poll(context.Background())
+	if err != nil || !moved {
+		t.Fatalf("Poll while gateway primary = moved=%v err=%v (want moved=true, err=nil)", moved, err)
+	}
+	things, err := c.Collect(context.Background())
+	if err != nil || len(things) != 1 {
+		t.Fatalf("Collect while gateway primary = %+v, err=%v (want 1 doc item, 0 chat items)", things, err)
+	}
+	if things[0].Kind != "doc" || !strings.Contains(things[0].Preview, "please review") {
+		t.Fatalf("unexpected doc thing = %+v", things[0])
+	}
+	c.inboxMu.Lock()
+	collectingChat := c.inboxCollecting
+	c.inboxMu.Unlock()
+	if collectingChat {
+		t.Fatal("chat collection should stay disabled while the Lark gateway is primary")
+	}
+
+	// Second Poll without new comments deduplicates cleanly.
+	moved, err = c.Poll(context.Background())
+	if err != nil || moved {
+		t.Fatalf("repeat Poll while gateway primary = moved=%v err=%v (want moved=false)", moved, err)
+	}
+
+	// Direct pollDocuments also continues working while the gateway is primary.
+	t.Setenv("LARKCLI_FAKE_PHASE", "reply")
+	if !c.pollDocuments(context.Background()) {
+		t.Fatal("pollDocuments did not collect new reply while gateway was primary")
+	}
+	things, err = c.Collect(context.Background())
+	if err != nil || len(things) != 1 || !strings.Contains(things[0].Preview, "missing step") {
+		t.Fatalf("updated doc reply thing = %+v, err=%v", things, err)
+	}
+}
+
+func TestDocumentCommentPersonMentionAndNonMentionIsolation(t *testing.T) {
+	c := &Connector{docs: newDocumentInbox(), now: func() time.Time { return time.Date(2030, 1, 2, 12, 0, 0, 0, time.UTC) }}
+	doc := &watchedDocument{
+		URL:       "https://example.feishu.cn/docx/doxcnSample01",
+		Canonical: "https://example.feishu.cn/docx/doxcnSample01",
+		Token:     "doxcnSample01",
+		Title:     "Quarterly Launch Plan",
+		Type:      "docx",
+		Seen:      map[string]string{},
+		Things:    map[string]connectorwire.InboxThing{},
+	}
+	c.docs.docs[doc.URL] = doc
+
+	// Case 1: Colleague root comment mentioning me via Drive Comment v1 `person.user_id`.
+	rootComment := adapter.Comment{
+		ID:         "cmt_root_person",
+		UserID:     "ou_peer_a",
+		CreateTime: json.RawMessage(`"2030-01-02T10:00:00Z"`),
+		UpdateTime: json.RawMessage(`"2030-01-02T10:00:00Z"`),
+		Quote:      "Release checklist",
+		Content:    json.RawMessage(`{"elements":[{"type":"person","person":{"user_id":"ou_me"}},{"type":"text_run","text_run":{"text":" please review this section"}}]}`),
+	}
+	moved, cursor := c.consumeComment(doc, rootComment, nil, "ou_me", "", i18n.ZhHans, c.docs.gen)
+	if !moved {
+		t.Fatal("structured person.user_id root comment mention was not collected")
+	}
+	thing1 := c.docs.things["doc:"+doc.URL+":"+rootComment.ID]
+	if thing1.Tier != connectorwire.TierAction || !strings.Contains(thing1.Preview, "（@了我）") || !strings.Contains(thing1.Preview, "please review this section") {
+		t.Fatalf("unexpected root person mention thing = %+v", thing1)
+	}
+	if again, _ := c.consumeComment(doc, rootComment, nil, "ou_me", cursor, i18n.ZhHans, c.docs.gen); again {
+		t.Fatal("duplicate root comment person mention was collected twice")
+	}
+
+	// Case 2: Colleague reply in a thread mentioning me via structured `person.user_id`.
+	threadComment := adapter.Comment{
+		ID:         "cmt_reply_person",
+		UserID:     "ou_peer_a",
+		CreateTime: json.RawMessage(`"2030-01-02T10:10:00Z"`),
+		UpdateTime: json.RawMessage(`"2030-01-02T10:15:00Z"`),
+		Quote:      "Follow-up action",
+		Content:    json.RawMessage(`{"elements":[{"type":"text_run","text_run":{"text":"Initial draft note"}}]}`),
+	}
+	threadReplies := []adapter.Reply{
+		{
+			ID:         "rep_peer_b",
+			UserID:     "ou_peer_b",
+			CreateTime: json.RawMessage(`"2030-01-02T10:15:00Z"`),
+			Content:    json.RawMessage(`{"elements":[{"type":"person","person":{"user_id":"ou_me"}},{"type":"text_run","text_run":{"text":" can you double check this?"}}]}`),
+		},
+	}
+	moved, _ = c.consumeComment(doc, threadComment, threadReplies, "ou_me", cursor, i18n.ZhHans, c.docs.gen)
+	if !moved {
+		t.Fatal("structured person.user_id reply mention was not collected")
+	}
+	thing2 := c.docs.things["doc:"+doc.URL+":"+threadComment.ID]
+	if thing2.Tier != connectorwire.TierAction || !strings.Contains(thing2.Preview, "（@了我）") || !strings.Contains(thing2.Preview, "can you double check this?") {
+		t.Fatalf("unexpected reply person mention thing = %+v", thing2)
+	}
+
+	// Case 3: Ordinary comment without structured user_id (even plain text "@Alice") must not alert.
+	plainComment := adapter.Comment{
+		ID:         "cmt_plain_noise",
+		UserID:     "ou_peer_a",
+		CreateTime: json.RawMessage(`"2030-01-02T10:20:00Z"`),
+		Content:    json.RawMessage(`{"elements":[{"type":"text_run","text_run":{"text":"Plain text @Alice without mention tag"}}]}`),
+	}
+	if movedNoise, _ := c.consumeComment(doc, plainComment, nil, "ou_me", cursor, i18n.ZhHans, c.docs.gen); movedNoise {
+		t.Fatal("ordinary non-mention comment triggered an alert")
+	}
+	if _, exists := c.docs.things["doc:"+doc.URL+":"+plainComment.ID]; exists {
+		t.Fatal("ordinary non-mention comment leaked into inbox things")
+	}
+
+	// Case 4: Another user's ID that merely contains the owner's ID as a substring must NOT match.
+	substringIDComment := adapter.Comment{
+		ID:         "cmt_substr_id",
+		UserID:     "ou_peer_a",
+		CreateTime: json.RawMessage(`"2030-01-02T10:25:00Z"`),
+		Content:    json.RawMessage(`{"elements":[{"type":"person","person":{"user_id":"ou_me_extra"}},{"type":"text_run","text_run":{"text":" for someone else"}}]}`),
+	}
+	if movedSub, _ := c.consumeComment(doc, substringIDComment, nil, "ou_me", cursor, i18n.ZhHans, c.docs.gen); movedSub {
+		t.Fatal("substring user_id match falsely triggered a mention alert")
+	}
+}
+
+func TestDocumentCommentsClearedOnLogoutAndAccountSwitch(t *testing.T) {
+	c := docTestConnector(t, "comments_reply")
+	c.SetInboxSource("", func(context.Context) bool { return true })
+	link := "https://example.feishu.cn/docx/doc_example"
+	if err := c.SetOptions(json.RawMessage(`{"documents":["` + link + `"]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if !c.pollDocuments(context.Background()) {
+		t.Fatal("initial doc comment poll did not move")
+	}
+	things, _ := c.Collect(context.Background())
+	if len(things) != 1 {
+		t.Fatalf("initial things = %+v, want 1", things)
+	}
+
+	// Scope-only change for the same OpenID preserves cached things and seen state.
+	c.docs.mu.Lock()
+	loginBefore := c.docs.login
+	openIDBefore, _, _ := strings.Cut(loginBefore, "\x00")
+	c.docs.missingScopes = []string{"drive:comment:readonly"}
+	c.docs.mu.Unlock()
+	c.docs.setLogin(openIDBefore + "\x00scope_a scope_b")
+	things, _ = c.Collect(context.Background())
+	if len(things) != 1 {
+		t.Fatalf("same-account scope change cleared things: %+v", things)
+	}
+	if len(c.docs.scopesMissing()) != 0 {
+		t.Fatalf("same-account scope change kept missingScopes: %+v", c.docs.scopesMissing())
+	}
+
+	// Switching to a different OpenID clears prior account's things, seen state, cursor, and auto docs.
+	c.docs.mu.Lock()
+	c.docs.docs["https://example.feishu.cn/docx/auto_owned_a"] = &watchedDocument{URL: "https://example.feishu.cn/docx/auto_owned_a", Auto: true}
+	c.docs.mu.Unlock()
+	c.docs.setLogin("ou_different_account\x00scope_a")
+	things, _ = c.Collect(context.Background())
+	if len(things) != 0 {
+		t.Fatalf("account switch leaked previous account's doc things: %+v", things)
+	}
+	c.docs.mu.Lock()
+	_, autoStillPresent := c.docs.docs["https://example.feishu.cn/docx/auto_owned_a"]
+	watchedDoc := c.docs.docs[link]
+	seenCount := len(watchedDoc.Seen)
+	cursorAfter := watchedDoc.Cursor
+	c.docs.mu.Unlock()
+	if autoStillPresent || seenCount != 0 || cursorAfter != "" {
+		t.Fatalf("account switch left stale doc state: auto=%v seen=%d cursor=%q", autoStillPresent, seenCount, cursorAfter)
+	}
+
+	// Re-collect as the fake signed-in user, then sign out -> Collect must return empty.
+	if !c.pollDocuments(context.Background()) {
+		t.Fatal("re-poll after account switch did not collect doc comment")
+	}
+	things, _ = c.Collect(context.Background())
+	if len(things) != 1 {
+		t.Fatalf("expected 1 thing before logout, got %+v", things)
+	}
+	t.Setenv("LARKCLI_FAKE_SCENARIO", "not_logged_in")
+	bin, err := filepath.Abs(filepath.Join("..", "..", "larkcli", "testdata", "fake-lark-cli.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.runner = adapter.New(adapter.Config{Bin: bin, Profile: "example", Timeout: time.Second, Now: c.now})
+	if c.pollDocuments(context.Background()) {
+		t.Fatal("logged-out poll unexpectedly reported moved=true")
+	}
+	things, _ = c.Collect(context.Background())
+	if len(things) != 0 {
+		t.Fatalf("logged-out Collect leaked stale doc things: %+v", things)
+	}
+}

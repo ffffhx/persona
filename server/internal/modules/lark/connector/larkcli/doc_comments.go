@@ -306,16 +306,39 @@ func (d *documentInbox) markReadable(gen uint64, link string) {
 	delete(d.warnings, link)
 }
 
-// setLogin records the current lark-cli login. When it differs from the one the marks were made under, every
-// unreadable document is probed again and a missing-scope state is dropped until lark-cli reports it again.
+// setLogin records the current lark-cli login. When the OpenID switches to another account, cached
+// document things, seen ledgers, cursors, and auto-discovered owned docs are cleared so one account's
+// document comments never leak into another. When only granted scopes change for the same account,
+// unreadable documents are probed again and missing-scope state is dropped.
 func (d *documentInbox) setLogin(login string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.login == login {
 		return
 	}
+	prevOpenID, _, _ := strings.Cut(d.login, "\x00")
+	nextOpenID, _, _ := strings.Cut(login, "\x00")
 	d.login = login
 	d.missingScopes = nil
+	if prevOpenID != "" && prevOpenID != nextOpenID {
+		d.gen++
+		d.things = map[string]connectorwire.InboxThing{}
+		d.owned, d.ownedAt = nil, time.Time{}
+		d.warnings = map[string]string{}
+		for link, doc := range d.docs {
+			if doc.Auto {
+				delete(d.docs, link)
+				continue
+			}
+			doc.Things = map[string]connectorwire.InboxThing{}
+			doc.Seen = map[string]string{}
+			doc.Cursor = ""
+			doc.Owner = ""
+			doc.Unreadable = false
+			doc.RetryAt = time.Time{}
+		}
+		return
+	}
 	for _, doc := range d.docs {
 		doc.RetryAt = time.Time{}
 	}
@@ -357,11 +380,9 @@ func (d *documentInbox) setRateLimit(until time.Time) {
 	d.mu.Unlock()
 }
 
+// pollDocuments runs one document comment round independently of the IM chat
+// primary source so Lark gateway users still receive document comment alerts.
 func (c *Connector) pollDocuments(ctx context.Context) bool {
-	if !c.inboxShouldCollect(ctx) {
-		c.clearDocumentThings()
-		return false
-	}
 	return c.pollDocumentsRound(ctx)
 }
 
@@ -370,9 +391,16 @@ func (c *Connector) clearDocumentThings() {
 		return
 	}
 	c.docs.mu.Lock()
+	had := len(c.docs.things) > 0
 	c.docs.things = map[string]connectorwire.InboxThing{}
 	for _, doc := range c.docs.docs {
+		if len(doc.Things) > 0 {
+			had = true
+		}
 		doc.Things = map[string]connectorwire.InboxThing{}
+	}
+	if had {
+		c.docs.gen++
 	}
 	c.docs.mu.Unlock()
 }
@@ -385,7 +413,14 @@ func (c *Connector) pollDocumentsRound(ctx context.Context) bool {
 		return false
 	}
 	auth, err := c.runner.AuthStatus(ctx)
-	if err != nil || !auth.LoggedIn || auth.OpenID == "" {
+	if err != nil {
+		if kind := adapter.KindOf(err); kind == adapter.KindNotLoggedIn || kind == adapter.KindExpired {
+			c.clearDocumentThings()
+		}
+		return false
+	}
+	if !auth.LoggedIn || auth.OpenID == "" {
+		c.clearDocumentThings()
 		return false
 	}
 	granted := append([]string(nil), auth.GrantedScopes...)
@@ -1012,6 +1047,7 @@ func valueMentions(v any, id string) bool {
 				if fmt.Sprint(value) == id {
 					return true
 				}
+				continue
 			}
 			if valueMentions(value, id) {
 				return true
@@ -1061,7 +1097,7 @@ func documentRawText(raw json.RawMessage, me string, lang i18n.Lang) string {
 						continue
 					}
 				}
-				if lower == "mention_user" {
+				if lower == "mention_user" || lower == "person" {
 					label := i18n.T(lang, "hub-connectors.doc_mention_placeholder")
 					if valueMentions(value, me) {
 						label += "（@了我）" // i18n-ignore: the established stored source marker, read by tiers.md
