@@ -357,24 +357,10 @@ func (d *documentInbox) setRateLimit(until time.Time) {
 	d.mu.Unlock()
 }
 
+// pollDocuments runs one document comment round independently of the IM chat
+// primary source so LarkX gateway users still receive document comment alerts.
 func (c *Connector) pollDocuments(ctx context.Context) bool {
-	if !c.inboxShouldCollect(ctx) {
-		c.clearDocumentThings()
-		return false
-	}
 	return c.pollDocumentsRound(ctx)
-}
-
-func (c *Connector) clearDocumentThings() {
-	if c == nil || c.docs == nil {
-		return
-	}
-	c.docs.mu.Lock()
-	c.docs.things = map[string]connectorwire.InboxThing{}
-	for _, doc := range c.docs.docs {
-		doc.Things = map[string]connectorwire.InboxThing{}
-	}
-	c.docs.mu.Unlock()
 }
 
 func (c *Connector) pollDocumentsRound(ctx context.Context) bool {
@@ -1061,7 +1047,7 @@ func documentRawText(raw json.RawMessage, me string, lang i18n.Lang) string {
 						continue
 					}
 				}
-				if lower == "mention_user" {
+				if lower == "mention_user" || lower == "person" {
 					label := i18n.T(lang, "hub-connectors.doc_mention_placeholder")
 					if valueMentions(value, me) {
 						label += "（@了我）" // i18n-ignore: the established stored source marker, read by tiers.md

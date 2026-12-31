@@ -196,6 +196,18 @@
           "description": "默认关闭（sender_id 为 * 时不可开启）：拦截机器人或应用发送人（sender_type 为 bot/agent 或群成员标记为 bot）以及机器人 1:1 会话，避免自动化循环。开启后，仅此精确发送者规则中指定的机器人发送人在满足生效范围、前缀与 @我 要求时可触发完整 Agent；AI 回复末尾、撤回与系统消息等防循环护栏仍严格生效。"
         }
       }
+    },
+    "doc_mention_monitor_enabled": {
+      "title": "监听飞书云文档 @我 通知",
+      "description": "默认关闭。开启后，单独解析飞书云文档 DOC（type=3）通知卡片与实时文档动态，按结构化 @提及与 (doc_token, comment_id, reply_id) 去重进入收件箱，不影响普通聊天会话同步与游标状态。"
+    },
+    "doc_mention_owner_open_id": {
+      "title": "云文档提及匹配的本人 Open ID",
+      "description": "可选。填写本人的飞书 open_id（如 ou_...），用于在云文档评论接口与正文结构化提及中与登录账号数字 ID 一并精确匹配；留空时仅使用登录账号数字 ID 与服务端 isAtMe 标记。"
+    },
+    "doc_mention_overlap_seconds": {
+      "title": "云文档提及增量扫描重叠窗口（秒）",
+      "description": "增量补查云文档评论与正文 @提及 时，相对上次水位向前重叠回看的秒数，0 到 3600 秒，默认 300 秒；配合持久化去重防止边界漏扫且不重复告警。"
     }
   }
 }

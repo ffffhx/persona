@@ -130,20 +130,22 @@ func (c *Connector) SetPollInterval(interval time.Duration) {
 }
 
 // Poll performs one bounded Inbox round for both chat messages and watched
-// document comments. It is exported for focused connector tests and for
-// embedders that already own a scheduler.
+// document comments. Chat collection defers to the Lark gateway when it is
+// primary, while document comment polling stays active independently so
+// gateway-mode users still receive document @mentions and watched comments.
 func (c *Connector) Poll(ctx context.Context) (bool, error) {
 	if c == nil || c.runner == nil {
 		return false, &adapter.Error{Kind: adapter.KindNotInstalled}
 	}
+	var chatMoved bool
+	var chatErr error
 	if !c.inboxShouldCollect(ctx) {
 		c.inboxMu.Lock()
 		c.inboxCollecting = false
 		c.inboxMu.Unlock()
-		c.clearDocumentThings()
-		return false, nil
+	} else {
+		chatMoved, chatErr = c.pollChat(ctx)
 	}
-	chatMoved, chatErr := c.pollChat(ctx)
 	docMoved := c.pollDocumentsRound(ctx)
 	if chatErr != nil {
 		return chatMoved || docMoved, chatErr
@@ -151,8 +153,8 @@ func (c *Connector) Poll(ctx context.Context) (bool, error) {
 	return chatMoved || docMoved, nil
 }
 
-// pollChat performs the bounded chat Inbox round. Source selection is handled
-// by Poll so the document poller and chat poller share one primary-source rule.
+// pollChat performs the bounded chat Inbox round when lark-cli is the active
+// IM chat source; document comment polling runs independently in Poll.
 func (c *Connector) pollChat(ctx context.Context) (bool, error) {
 	auth, err := c.inboxAuth(ctx)
 	if err != nil {

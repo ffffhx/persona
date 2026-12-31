@@ -10,6 +10,7 @@ _SESSION_CHARS = string.ascii_lowercase + string.digits
 _CURSOR_PREFIX = "us1."
 _CHAT_CARD_TYPES = {0, 1, 6, 8, 10, 12, 13, 14}
 _BOT_CARD_TYPES = {6, 8, 12, 13, 14}
+_DOC_CARD_TYPE = 3
 _BOX_CARD_TYPE = 5
 _ENTITY_MESSAGE = 5
 _ENTITY_DOC = 7
@@ -259,6 +260,15 @@ def parse_feed_cards_response(resp, *, default_feed_type=1, collapsed=False):
 
     next_cursor = _int(resp.get("nextCursor"))
     return items, box_card_id, next_cursor, raw_messages
+
+
+def parse_feed_doc_cards(resp, *, owner_ids=()):
+    """Extract read-only cloud document @mention events from DOC (type=3) feed cards and docMessages.
+
+    Kept separate from chat feed parsing so chat sync, read cursors, and mute states remain untouched.
+    """
+    from .doc_mentions import extract_doc_feed_mentions
+    return extract_doc_feed_mentions(resp, owner_ids=owner_ids)
 
 
 def parse_chat_read_state(chat_id, info, card=None, *, unauthorized=False):

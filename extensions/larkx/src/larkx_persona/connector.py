@@ -3,6 +3,7 @@ LarkAgentX, so the whole of it runs against a fixture backend in the tests."""
 import base64
 import errno
 import hashlib
+import inspect
 import json
 import os
 import queue
@@ -14,7 +15,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import calendar_card, feed, outbound, transport
+from . import calendar_card, doc_mentions, feed, outbound, transport
 from .agent_trusted import (
     AGENT_TRUSTED_SCOPE_DM, AGENT_TRUSTED_SCOPE_GROUP, AGENT_TRUSTED_WILDCARD_SENDER, BOT_SENDER_TYPES,
     classify_trusted_chat_kind, format_trusted_requester_context,
@@ -423,6 +424,9 @@ class Connector:
         self.inbox_exclude_direct_chats = False
         self.auto_react_enabled = False
         self.auto_react_emoji = "OK"
+        self.doc_mention_monitor_enabled = False
+        self.doc_mention_owner_open_id = ""
+        self.doc_mention_overlap_seconds = doc_mentions.DEFAULT_OVERLAP_SECONDS
         self.suffix = _reply_suffix(suffix, AGENT_SUFFIX)
         self.guest_suffix = _reply_suffix(guest_suffix, self.suffix)
         # A fresh message from the signed-in user with a real AT element for that same account is also a request.
@@ -630,10 +634,90 @@ class Connector:
                 return
             self._workers.add(thread)
         try:
-            self.backend.listen(self._on_live, self._on_link, stop)
+            listen_fn = self.backend.listen
+            supports_doc_feed = False
+            try:
+                sig = inspect.signature(listen_fn)
+                supports_doc_feed = "on_doc_feed" in sig.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                )
+            except (TypeError, ValueError):
+                supports_doc_feed = False
+            if supports_doc_feed:
+                listen_fn(self._on_live, self._on_link, stop, on_doc_feed=self._on_doc_feed)
+            else:
+                listen_fn(self._on_live, self._on_link, stop)
         finally:
             with self._worker_lock:
                 self._workers.discard(threading.current_thread())
+
+    def _doc_mention_owner_ids(self):
+        with self._lock:
+            account_id = self._account_id
+        return doc_mentions.normalize_owner_ids((account_id, self.doc_mention_owner_open_id))
+
+    def on_doc_mention(self, event):
+        """Record one deduplicated cloud document @mention event when doc mention monitoring is enabled."""
+        if not self.doc_mention_monitor_enabled or not isinstance(event, dict):
+            return False
+        if not self.store.add_doc_mention(event, time.time()):
+            return False
+        with self._lock:
+            self._last_event = time.time()
+        self._dirty.set()
+        return True
+
+    def _on_doc_feed(self, payload):
+        """Handle live DOC=3 / PushDocFeedRequest payloads in a separate read-only path."""
+        if not self.doc_mention_monitor_enabled:
+            return
+        try:
+            events = doc_mentions.extract_doc_feed_mentions(payload, owner_ids=self._doc_mention_owner_ids())
+        except Exception as e:
+            self._log("parsing doc feed push failed: %s" % type(e).__name__)
+            return
+        for event in events:
+            self.on_doc_mention(event)
+
+    def scan_doc_mentions(self, *, docs=None, list_docs=None, list_comments=None, read_body=None,
+                          feed_payloads=None, feed_events=None, include_solved=False, now=None):
+        """Run one bounded zero-token incremental scan for Feishu cloud document @mentions.
+
+        Uses the persistent SQLite dedup store and configured overlap window; notifies the hub only when
+        new unseen mentions are discovered.
+        """
+        if not self.doc_mention_monitor_enabled:
+            return {
+                "changed": False,
+                "new_events": [],
+                "skipped_duplicates": 0,
+                "checked_docs": 0,
+                "scan_since": 0.0,
+                "watermark": 0.0,
+                "errors": [],
+            }
+        state = doc_mentions.StoreMentionState(self.store)
+        scanner = doc_mentions.DocMentionScanner(
+            state,
+            self._doc_mention_owner_ids(),
+            overlap_seconds=self.doc_mention_overlap_seconds,
+            retention_days=self.retention_days,
+        )
+        result = scanner.scan(
+            docs=docs,
+            list_docs=list_docs,
+            list_comments=list_comments,
+            read_body=read_body,
+            feed_payloads=feed_payloads,
+            feed_events=feed_events,
+            include_solved=include_solved,
+            now=now,
+        )
+        if result["changed"]:
+            with self._lock:
+                self._last_event = time.time()
+            self._dirty.set()
+        return result
 
     def close(self):
         """Stop receiving and wait for history writes before closing the store; safe to call more than once."""
@@ -814,6 +898,11 @@ class Connector:
                 return
             if isinstance(m, dict) and m.get("id") and m.get("chat") and m["chat"] not in gaps:
                 self.on_message(m)
+        if self.doc_mention_monitor_enabled:
+            for ev in result.get("doc_mentions") or []:
+                if self._catch_stop.is_set():
+                    return
+                self.on_doc_mention(ev)
         if chats:
             self._dirty.set()
 
@@ -3623,6 +3712,9 @@ class Connector:
             # The question's original topic has nothing else in the window: it is reported all the same.
             things.extend(answered.values())
         self._attach_reactions(asking, now)
+        if self.doc_mention_monitor_enabled:
+            for ev in self.store.doc_mentions_since(since, limit=50):
+                things.append(doc_mentions.format_doc_mention_inbox_thing(ev, rules=self.rules))
         return {"things": things}
 
     def _answered_elsewhere(self, chat, since):

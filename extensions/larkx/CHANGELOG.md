@@ -1,5 +1,11 @@
 # larkx changelog
 
+## 0.14.0 - 2026-12-31
+
+- Add opt-in Feishu/Lark cloud document `@mention` monitoring (`doc_mention_monitor_enabled`, default `false`) covering both read-only `DOC` (`type=3`) feed card / `PushDocFeedRequest` (`cmd=14004`) parsing and an incremental zero-token scanner (`doc_mentions.py`) for structured document comment/reply (`person.user_id`) and docx body/table `@mentions`.
+- Keep document mention ingestion isolated from ordinary chat sync, read cursors, and mute filtering: persist deduplicated `(doc_token, comment_id, reply_id)` records in a dedicated `doc_mentions` SQLite table (or atomic JSON file for standalone CLI runs) with configurable overlap-window lookback (`doc_mention_overlap_seconds`, default `300`) and optional `doc_mention_owner_open_id` matching.
+- Gracefully ignore non-mention document activity (`SHARE`, `SOLVE`, reactions, withdrawals, self-authored comments, plain-text `@name` without structured IDs) and malformed `DOC` cards without crashing or alerting.
+
 ## 0.13.3 - 2026-12-29
 
 - Treat the `"0"` root sentinel as no root when routing live topic-group messages, so topic-group roots still query `is_thread_chat` and keep their topic scope; clean `rootId`, `parentId` and `threadId` sentinels in decoded messages.

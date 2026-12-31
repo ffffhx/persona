@@ -1116,6 +1116,8 @@ class AgentTopicTest(unittest.TestCase):
                 "inbox_exclude_direct_chats",
                 "auto_react_enabled",
                 "auto_react_emoji",
+                "doc_mention_monitor_enabled",
+                "doc_mention_owner_open_id",
                 "agent_reply_suffix",
                 "agent_mention",
                 "agent_trusted_rules",
@@ -1160,9 +1162,13 @@ class AgentTopicTest(unittest.TestCase):
                 "command_hook_context",
                 "command_hook_quote",
                 "message_retention_days",
+                "doc_mention_overlap_seconds",
             ],
         )
         self.assertEqual(props["message_retention_days"]["default"], 30)
+        self.assertIs(props["doc_mention_monitor_enabled"]["default"], False)
+        self.assertEqual(props["doc_mention_owner_open_id"]["default"], "")
+        self.assertEqual(props["doc_mention_overlap_seconds"]["default"], 300)
         self.assertEqual(props["region"]["default"], "feishu")
         self.assertEqual(props["triage_rules"]["default"], "")
         self.assertEqual(props["agent_prefix"]["default"], AGENT_PREFIX)

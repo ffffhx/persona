@@ -626,3 +626,118 @@ func TestConsumeCommentPreservesAuthorSelfReplyWhenContentPresent(t *testing.T) 
 		}
 	})
 }
+
+func TestPollDocumentsRunsWhenLarkGatewayIsPrimary(t *testing.T) {
+	c := docTestConnector(t, "comments_reply")
+	// Simulate LarkX gateway active as primary IM chat source.
+	c.SetInboxSource("", func(context.Context) bool { return true })
+	link := "https://example.feishu.cn/docx/doc_example"
+	if err := c.SetOptions(json.RawMessage(`{"documents":["` + link + `"]}`)); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := c.Poll(context.Background())
+	if err != nil {
+		t.Fatalf("Poll error = %v", err)
+	}
+	if !moved {
+		t.Fatal("Poll did not collect watched document comments while Lark gateway was primary")
+	}
+	things, err := c.Collect(context.Background())
+	if err != nil {
+		t.Fatalf("Collect error = %v", err)
+	}
+	if len(things) != 1 {
+		t.Fatalf("Collect while gateway primary = %+v, want only the 1 doc comment item", things)
+	}
+	if things[0].Kind != "doc" || !strings.HasPrefix(things[0].Thread, "doc:") {
+		t.Fatalf("got non-doc item while gateway primary: %+v", things[0])
+	}
+	if things[0].Tier != connectorwire.TierAction {
+		t.Fatalf("doc @mention tier = %q, want %q", things[0].Tier, connectorwire.TierAction)
+	}
+	// Repeat poll stays deduplicated and does not emit duplicate updates.
+	moved2, err := c.Poll(context.Background())
+	if err != nil || moved2 {
+		t.Fatalf("repeat Poll = moved=%v err=%v, want false, nil", moved2, err)
+	}
+}
+
+func TestDocumentCommentPersonMentionAndNonMentionIsolation(t *testing.T) {
+	c := &Connector{docs: newDocumentInbox(), now: func() time.Time { return time.Date(2030, 1, 2, 12, 0, 0, 0, time.UTC) }}
+	doc := &watchedDocument{
+		URL:       "https://example.feishu.cn/docx/doc_collab",
+		Canonical: "https://example.feishu.cn/docx/doc_collab",
+		Type:      "docx",
+		Title:     "Shared Review Doc",
+		Token:     "doc_collab",
+		Seen:      map[string]string{},
+		Things:    map[string]connectorwire.InboxThing{},
+	}
+	c.docs.docs[doc.URL] = doc
+
+	// Case 1: Colleague root comment using Drive Comment API's structured `person.user_id` mention.
+	rootComment := adapter.Comment{
+		ID:         "cmt_root_person",
+		UserID:     "ou_peer_a",
+		CreateTime: json.RawMessage(`"2030-01-02T10:00:00Z"`),
+		UpdateTime: json.RawMessage(`"2030-01-02T10:00:00Z"`),
+		Quote:      "Design review section",
+		Content:    json.RawMessage(`{"elements":[{"type":"person","person":{"user_id":"ou_me"}},{"type":"text_run","text_run":{"text":" please confirm this section"}}]}`),
+	}
+	moved, cursor := c.consumeComment(doc, rootComment, nil, "ou_me", "", i18n.ZhHans, c.docs.gen)
+	if !moved {
+		t.Fatal("structured person.user_id root comment mention was not collected")
+	}
+	thread1 := "doc:" + doc.URL + ":" + rootComment.ID
+	thing1, ok := c.docs.things[thread1]
+	if !ok {
+		t.Fatalf("missing thing for %s", thread1)
+	}
+	if thing1.Tier != connectorwire.TierAction || !strings.Contains(thing1.Preview, "（@了我）") || !strings.Contains(thing1.Preview, "please confirm this section") {
+		t.Fatalf("unexpected person mention thing = %+v", thing1)
+	}
+	// Repeat consumption is deduplicated.
+	if again, _ := c.consumeComment(doc, rootComment, nil, "ou_me", cursor, i18n.ZhHans, c.docs.gen); again {
+		t.Fatal("duplicate root comment person mention was collected twice")
+	}
+
+	// Case 2: Colleague reply in a thread mentioning me via structured `person.user_id`.
+	threadComment := adapter.Comment{
+		ID:         "cmt_reply_person",
+		UserID:     "ou_peer_a",
+		CreateTime: json.RawMessage(`"2030-01-02T10:10:00Z"`),
+		UpdateTime: json.RawMessage(`"2030-01-02T10:15:00Z"`),
+		Quote:      "Follow-up action",
+		Content:    json.RawMessage(`{"elements":[{"type":"text_run","text_run":{"text":"Initial draft note"}}]}`),
+	}
+	threadReplies := []adapter.Reply{
+		{
+			ID:         "rep_peer_b",
+			UserID:     "ou_peer_b",
+			CreateTime: json.RawMessage(`"2030-01-02T10:15:00Z"`),
+			Content:    json.RawMessage(`{"elements":[{"type":"person","person":{"user_id":"ou_me"}},{"type":"text_run","text_run":{"text":" can you double check this?"}}]}`),
+		},
+	}
+	moved, _ = c.consumeComment(doc, threadComment, threadReplies, "ou_me", cursor, i18n.ZhHans, c.docs.gen)
+	if !moved {
+		t.Fatal("structured person.user_id reply mention was not collected")
+	}
+	thing2 := c.docs.things["doc:"+doc.URL+":"+threadComment.ID]
+	if thing2.Tier != connectorwire.TierAction || !strings.Contains(thing2.Preview, "（@了我）") || !strings.Contains(thing2.Preview, "can you double check this?") {
+		t.Fatalf("unexpected reply person mention thing = %+v", thing2)
+	}
+
+	// Case 3: Ordinary comment without structured user_id (even plain text "@Alice") must not alert.
+	plainComment := adapter.Comment{
+		ID:         "cmt_plain_noise",
+		UserID:     "ou_peer_a",
+		CreateTime: json.RawMessage(`"2030-01-02T10:20:00Z"`),
+		Content:    json.RawMessage(`{"elements":[{"type":"text_run","text_run":{"text":"Plain text @Alice without mention tag"}}]}`),
+	}
+	if movedNoise, _ := c.consumeComment(doc, plainComment, nil, "ou_me", cursor, i18n.ZhHans, c.docs.gen); movedNoise {
+		t.Fatal("ordinary non-mention comment triggered an alert")
+	}
+	if _, exists := c.docs.things["doc:"+doc.URL+":"+plainComment.ID]; exists {
+		t.Fatal("ordinary non-mention comment leaked into inbox things")
+	}
+}

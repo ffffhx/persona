@@ -830,6 +830,111 @@ def _proto_value(value, name, default=None):
     return getattr(value, name, default)
 
 
+def _richtext_dict(value):
+    """Convert a wire RichText protobuf (or dict) into the plain dict shape doc_mentions parses."""
+    if isinstance(value, dict):
+        return value
+    if value is None:
+        return {}
+    out = {}
+    if hasattr(value, "elementIds"):
+        out["elementIds"] = list(getattr(value, "elementIds") or [])
+    elements = getattr(value, "elements", None)
+    if elements is not None and hasattr(elements, "dictionary"):
+        raw_dict = getattr(elements, "dictionary", None)
+        if hasattr(raw_dict, "items"):
+            converted = {}
+            for k, elem in raw_dict.items():
+                if isinstance(elem, dict):
+                    converted[str(k)] = elem
+                elif elem is not None:
+                    converted[str(k)] = {
+                        "tag": getattr(elem, "tag", 0),
+                        "property": getattr(elem, "property", b""),
+                    }
+            out["elements"] = {"dictionary": converted}
+    return out
+
+
+def _i18n_info_dict(value):
+    """Convert a wire DocMessage.I18nInfo protobuf (or dict) into a plain dict."""
+    if isinstance(value, dict):
+        return value
+    if value is None:
+        return {}
+    out = {}
+    titles = getattr(value, "i18nTitles", None)
+    if hasattr(titles, "items"):
+        out["i18nTitles"] = {str(k): str(v) for k, v in titles.items()}
+    richtexts = getattr(value, "i18nRichtexts", None)
+    if hasattr(richtexts, "items"):
+        out["i18nRichtexts"] = {str(k): _richtext_dict(v) for k, v in richtexts.items()}
+    for name in ("textTmplParamsV2", "textTmplParamsV3"):
+        pmap = getattr(value, name, None)
+        if not hasattr(pmap, "items"):
+            continue
+        converted = {}
+        for k, entry in pmap.items():
+            if isinstance(entry, dict):
+                converted[str(k)] = entry
+            elif entry is not None:
+                raw_list = getattr(entry, "tmplParamElementList", None)
+                if raw_list is not None:
+                    converted[str(k)] = {
+                        "tmplParamElementList": [
+                            {"type": getattr(el, "type", 0), "content": getattr(el, "content", "")}
+                            for el in raw_list
+                        ]
+                    }
+                else:
+                    converted[str(k)] = {
+                        "type": getattr(entry, "type", 0),
+                        "content": getattr(entry, "content", ""),
+                    }
+        if converted:
+            out[name] = converted
+    return out
+
+
+def _doc_feed_dict(value):
+    """Convert a wire lark.entities.DocFeed protobuf (or dict) into a plain dict."""
+    if isinstance(value, dict):
+        return value
+    if value is None:
+        return {}
+    out = {}
+    for name in ("id", "title", "type", "url", "createTime", "updateTime", "ownerId", "lastMessageId",
+                 "newMessageCount", "isCrossTenant", "isRemind", "token", "strType", "isNotRemind"):
+        if hasattr(value, name):
+            out[name] = getattr(value, name)
+    for name in ("docMessageIds", "unreadMessageIds"):
+        if hasattr(value, name):
+            out[name] = list(getattr(value, name) or [])
+    return out
+
+
+def _doc_message_dict(value):
+    """Convert a wire lark.entities.DocMessage protobuf (or dict) into a plain dict."""
+    if isinstance(value, dict):
+        return value
+    if value is None:
+        return {}
+    out = {}
+    for name in ("id", "type", "createTime", "updateTime", "content", "docFeedId", "fromId",
+                 "isI18nMessage", "extra", "isAtMe", "commentVisibility"):
+        if hasattr(value, name):
+            out[name] = getattr(value, name)
+    if hasattr(value, "richText"):
+        rt = _richtext_dict(getattr(value, "richText", None))
+        if rt:
+            out["richText"] = rt
+    if hasattr(value, "i18nInfo"):
+        i18n = _i18n_info_dict(getattr(value, "i18nInfo", None))
+        if i18n:
+            out["i18nInfo"] = i18n
+    return out
+
+
 def _message_dict(value):
     """A wire Message (or an API dictionary) as the camelCase dictionary _decode_raw_message reads."""
     if isinstance(value, dict):
@@ -1068,12 +1173,16 @@ class RealBackend:
         self._qr = None
         self._save = None
 
-    def listen(self, on_message, on_link, stop):
+    def listen(self, on_message, on_link, stop, *, on_doc_feed=None):
         """Holds the long connection until stop, reconnecting with a growing wait."""
         wait = 1
 
         async def received(message):
             await asyncio.to_thread(on_message, message)
+
+        async def received_doc_feed(payload):
+            if on_doc_feed is not None:
+                await asyncio.to_thread(on_doc_feed, payload)
 
         while not stop.is_set():
             client, began = self._client, time.time()
@@ -1081,7 +1190,7 @@ class RealBackend:
                 return
             try:
                 on_link("up")
-                self._run(client, received, stop)
+                self._run(client, received, stop, on_doc_feed=received_doc_feed if on_doc_feed is not None else None)
             except self._lark.AuthExpired:
                 on_link("expired")
                 return
@@ -1093,9 +1202,9 @@ class RealBackend:
             stop.wait(wait)
             wait = min(wait * 2, BACKOFF_MOST)
 
-    def _run(self, client, received, stop):
+    def _run(self, client, received, stop, *, on_doc_feed=None):
         async def until_stopped():
-            task = asyncio.ensure_future(self._receive_ws(client, received, stop))
+            task = asyncio.ensure_future(self._receive_ws(client, received, stop, on_doc_feed=on_doc_feed))
             try:
                 while not task.done():
                     if stop.is_set():
@@ -1118,7 +1227,7 @@ class RealBackend:
 
         asyncio.run(until_stopped())
 
-    async def _receive_ws(self, client, received, stop):
+    async def _receive_ws(self, client, received, stop, *, on_doc_feed=None):
         import websockets
         from larkx.proto import lark_all_pb2 as L
         from larkx.proto import proto_pb2 as P
@@ -1126,7 +1235,7 @@ class RealBackend:
         url = client.build_ws_url()
         async with websockets.connect(url) as ws:
             heartbeat = asyncio.create_task(client.heartbeat_loop(ws))
-            receive = asyncio.create_task(self._receive_frames(ws, client, received, P, L, stop))
+            receive = asyncio.create_task(self._receive_frames(ws, client, received, P, L, stop, on_doc_feed=on_doc_feed))
             try:
                 done, _ = await asyncio.wait({receive, heartbeat}, return_when=asyncio.FIRST_COMPLETED)
                 error = None
@@ -1152,11 +1261,11 @@ class RealBackend:
                     except Exception:
                         pass
 
-    async def _receive_frames(self, ws, client, received, P, L, stop):
+    async def _receive_frames(self, ws, client, received, P, L, stop, *, on_doc_feed=None):
         async for raw in ws:
             if stop.is_set():
                 return
-            await self._handle_ws_raw(raw, ws, client, received, P, L)
+            await self._handle_ws_raw(raw, ws, client, received, P, L, on_doc_feed=on_doc_feed)
 
     def _auth_expired(self, error):
         cls = getattr(self._lark, "AuthExpired", None)
@@ -1183,7 +1292,7 @@ class RealBackend:
             counts = self._ws_warning_counts
             counts[key] = counts.get(key, 0) + 1
 
-    async def _handle_ws_raw(self, raw, ws, client, received, P, L):
+    async def _handle_ws_raw(self, raw, ws, client, received, P, L, *, on_doc_feed=None):
         try:
             frame = P.Frame()
             frame.ParseFromString(raw)
@@ -1230,13 +1339,15 @@ class RealBackend:
             if cmd == 6:
                 await self._handle_push_messages(payload, client, received, L)
             elif cmd == 6000:
-                await self._handle_push_sid(payload, client, received, L)
+                await self._handle_push_sid(payload, client, received, L, on_doc_feed=on_doc_feed)
             elif cmd == 134:
                 await self._handle_batch_copy(payload, client, received, L)
+            elif cmd == 14004 and on_doc_feed is not None:
+                await self._handle_push_doc_feed(payload, on_doc_feed, L)
         except Exception as error:
             if self._auth_expired(error):
                 raise
-            stage = {6: "push_messages", 6000: "push_sid", 134: "batch_copy"}[cmd]
+            stage = {6: "push_messages", 6000: "push_sid", 134: "batch_copy", 14004: "push_doc_feed"}[cmd]
             self._warn_ws(stage, error)
 
     async def _emit_live(self, norm, received):
@@ -1268,7 +1379,32 @@ class RealBackend:
                     raise
                 self._warn_ws("message", error)
 
-    async def _handle_push_sid(self, payload, client, received, L):
+    async def _handle_push_doc_feed(self, payload, on_doc_feed, L):
+        """Decode docs.PushDocFeedRequest (cmd 14004) into a read-only doc feed dict without affecting chat traffic."""
+        docs_mod = getattr(L, "docs", None)
+        req_cls = getattr(docs_mod, "PushDocFeedRequest", None)
+        if req_cls is None:
+            return
+        request = req_cls()
+        request.ParseFromString(payload)
+        raw_messages = getattr(request, "docMessages", None)
+        doc_messages = {}
+        if hasattr(raw_messages, "items"):
+            for k, msg in list(raw_messages.items()):
+                doc_messages[str(k)] = _doc_message_dict(msg)
+        doc_feed_payload = {
+            "status": getattr(request, "status", 0),
+            "docFeed": _doc_feed_dict(getattr(request, "docFeed", None)),
+            "docMessages": doc_messages,
+        }
+        try:
+            await on_doc_feed(doc_feed_payload)
+        except Exception as error:
+            if self._auth_expired(error):
+                raise
+            self._warn_ws("doc_feed_dispatch", error)
+
+    async def _handle_push_sid(self, payload, client, received, L, *, on_doc_feed=None):
         inner = L.improto.Packet()
         inner.ParseFromString(payload)
         sids = _unique_ids([getattr(inner, "sid", "")] + list(getattr(inner, "compactedSids", []) or []))
@@ -1293,10 +1429,12 @@ class RealBackend:
                 ordered.append(packet)
         for packet in ordered:
             try:
-                if int(_proto_value(packet, "cmd", 0) or 0) != 6:
-                    continue
+                pkt_cmd = int(_proto_value(packet, "cmd", 0) or 0)
                 body = _proto_value(packet, "payload", b"") or b""
-                await self._handle_push_messages(body, client, received, L)
+                if pkt_cmd == 6:
+                    await self._handle_push_messages(body, client, received, L)
+                elif pkt_cmd == 14004 and on_doc_feed is not None:
+                    await self._handle_push_doc_feed(body, on_doc_feed, L)
             except Exception as error:
                 if self._auth_expired(error):
                     raise
@@ -1723,15 +1861,19 @@ class RealBackend:
 
     def feed_cards(self, *, limit=500, include_done=True, include_box=True):
         """List conversations from Feishu's feed (INBOX, optional DONE and BOX) with read/unread/mute/collapsed flags."""
-        from .feed import parse_feed_cards_response
+        from .feed import parse_feed_cards_response, parse_feed_doc_cards
         page_size = 100
         feed_types = (1, 2) if include_done else (1,)
         chats_by_id = {}
         order = []
         decoded_messages = []
+        doc_mentions_by_key = {}
+        doc_mention_order = []
         box_card_id = ""
+        me = str((self._auth and self._auth.user_id) or "")
+        owner_ids = (me,) if me else ()
 
-        def absorb(items, raw_messages):
+        def absorb(items, raw_messages, resp):
             for item in items:
                 cid = item["id"]
                 if cid not in chats_by_id:
@@ -1749,6 +1891,14 @@ class RealBackend:
                     decoded_messages.append(self._decode_raw_message(raw_msg, cid, bool(info.get("topic"))))
                 except Exception:
                     pass
+            try:
+                for ev in parse_feed_doc_cards(resp, owner_ids=owner_ids):
+                    dkey = ev.get("dedup_key")
+                    if dkey and dkey not in doc_mentions_by_key:
+                        doc_mention_order.append(dkey)
+                        doc_mentions_by_key[dkey] = ev
+            except Exception:
+                pass
 
         for ftype in feed_types:
             remaining = max(1, int(limit or 500))
@@ -1769,7 +1919,7 @@ class RealBackend:
                     resp, default_feed_type=ftype, collapsed=False)
                 if found_box and not box_card_id:
                     box_card_id = found_box
-                absorb(items, raw_msgs)
+                absorb(items, raw_msgs, resp)
                 remaining -= count
                 page += 1
                 if not next_cursor or next_cursor == cursor or not items:
@@ -1794,14 +1944,38 @@ class RealBackend:
                 resp = self._api_call("feed.PullFeedCardsRequest", params) or {}
                 items, _, next_cursor, raw_msgs = parse_feed_cards_response(
                     resp, default_feed_type=1, collapsed=True)
-                absorb(items, raw_msgs)
+                absorb(items, raw_msgs, resp)
                 remaining -= count
                 page += 1
                 if not next_cursor or next_cursor == cursor or not items:
                     break
                 cursor = next_cursor
 
-        return {"chats": [chats_by_id[cid] for cid in order], "messages": decoded_messages}
+        return {
+            "chats": [chats_by_id[cid] for cid in order],
+            "messages": decoded_messages,
+            "doc_mentions": [doc_mentions_by_key[k] for k in doc_mention_order],
+        }
+
+    def pull_doc_feeds(self, doc_feed_ids, *, owner_ids=()):
+        """Read-only lookup of DOC feed cards and docMessages via docs.PullDocFeedsByIdsRequest (cmd 14005)."""
+        from .doc_mentions import extract_doc_feed_mentions
+        ids = [str(fid).strip() for fid in dict.fromkeys(doc_feed_ids or ()) if fid and str(fid).strip()]
+        if not ids:
+            return []
+        me = str((self._auth and self._auth.user_id) or "")
+        effective_owners = tuple(owner_ids) + ((me,) if me else ())
+        out = []
+        seen = set()
+        for offset in range(0, len(ids), 50):
+            chunk = ids[offset:offset + 50]
+            resp = self._api_call("docs.PullDocFeedsByIdsRequest", {"docFeedIds": chunk}) or {}
+            for ev in extract_doc_feed_mentions(resp, owner_ids=effective_owners):
+                dkey = ev.get("dedup_key")
+                if dkey and dkey not in seen:
+                    seen.add(dkey)
+                    out.append(ev)
+        return out
 
     def chat_read_states(self, chat_ids):
         """Batch read-position, unread, mute, collapsed, done, and unreadable state for chat_ids."""

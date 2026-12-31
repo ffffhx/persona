@@ -9,6 +9,7 @@ from .command_routes import normalize_command_threads
 from .connector import (AGENT_SUFFIX, AGENT_SUFFIX_LEAST, AGENT_SUFFIX_MOST, ID, Connector,
                         normalize_agent_prefix, normalize_auto_react_emoji, normalize_exclude_chats,
                         normalize_guest_ids, normalize_quoted_reply_target, normalize_retention_days)
+from .doc_mentions import normalize_overlap_seconds
 from .guest_rules import GuestRules
 from .hooks import Hooks
 from .routes import load_route_config, route_file_signature, routes_path
@@ -100,6 +101,10 @@ class Plugin:
             self.connector.inbox_exclude_direct_chats = config.get("inbox_exclude_direct_chats", False) is True
             self.connector.auto_react_enabled = config.get("auto_react_enabled", False) is True
             self.connector.auto_react_emoji = normalize_auto_react_emoji(config.get("auto_react_emoji"))
+            self.connector.doc_mention_monitor_enabled = config.get("doc_mention_monitor_enabled", False) is True
+            owner_open_id = config.get("doc_mention_owner_open_id")
+            self.connector.doc_mention_owner_open_id = owner_open_id.strip()[:128] if isinstance(owner_open_id, str) else ""
+            self.connector.doc_mention_overlap_seconds = normalize_overlap_seconds(config.get("doc_mention_overlap_seconds"))
             self.connector.mention = config.get("agent_mention", True) is not False
             self.connector.guest_rules = GuestRules(config)
             self.connector.guest_dm_plain = config.get("guest_dm_plain") is True

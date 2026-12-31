@@ -36,6 +36,8 @@ class ManifestTest(unittest.TestCase):
             "inbox_exclude_direct_chats": "inbox",
             "auto_react_enabled": "inbox",
             "auto_react_emoji": "inbox",
+            "doc_mention_monitor_enabled": "inbox",
+            "doc_mention_owner_open_id": "inbox",
             "agent_reply_suffix": "channel",
             "agent_mention": "channel",
             "agent_trusted_rules": "channel",
@@ -80,6 +82,7 @@ class ManifestTest(unittest.TestCase):
             "command_hook_context": "advanced",
             "command_hook_quote": "advanced",
             "message_retention_days": "advanced",
+            "doc_mention_overlap_seconds": "advanced",
         }
         self.assertEqual(actual, expected)
 
@@ -237,3 +240,19 @@ class ManifestTest(unittest.TestCase):
                 self.assertTrue(labels["description"])
                 self.assertEqual(set(labels["properties"]), set(props))
                 self.assertTrue(all(item["title"] for item in labels["properties"].values()))
+
+    def test_doc_mention_monitor_settings_are_opt_in_and_localized(self):
+        properties = self.manifest["configuration"]["properties"]
+        self.assertIs(properties["doc_mention_monitor_enabled"]["default"], False)
+        self.assertEqual(properties["doc_mention_owner_open_id"]["default"], "")
+        self.assertEqual(properties["doc_mention_owner_open_id"]["maxLength"], 128)
+        overlap = properties["doc_mention_overlap_seconds"]
+        self.assertEqual((overlap["type"], overlap["minimum"], overlap["maximum"], overlap["default"]),
+                         ("integer", 0, 3600, 300))
+        for key in ("doc_mention_monitor_enabled", "doc_mention_owner_open_id", "doc_mention_overlap_seconds"):
+            for language in ("en", "zh-Hans", "ja"):
+                with self.subTest(key=key, language=language):
+                    path = Path(__file__).resolve().parents[1] / "l10n" / (language + ".json")
+                    labels = json.loads(path.read_text(encoding="utf-8"))["configuration"][key]
+                    self.assertTrue(labels["title"])
+                    self.assertTrue(labels["description"])

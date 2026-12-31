@@ -196,6 +196,18 @@
           "description": "Off by default (forbidden when sender_id is *): blocks bot/agent senders (sender_type bot/agent or group members marked as bot) and 1:1 bot chats to prevent automated loops. Turn on for an exact sender rule to allow that specific bot sender to trigger the full assistant when scope, chat_id, prefixes, and mention rules match; reply-suffix, recall, and system-message anti-loop guards remain enforced."
         }
       }
+    },
+    "doc_mention_monitor_enabled": {
+      "title": "Monitor Feishu cloud doc @mentions",
+      "description": "Off by default. When on, parses Feishu cloud document DOC (type=3) feed cards and live document feed pushes through an isolated read-only path, deduplicating by (doc_token, comment_id, reply_id) into the inbox without affecting chat sync or read cursors."
+    },
+    "doc_mention_owner_open_id": {
+      "title": "Owner Open ID for doc mentions",
+      "description": "Optional Feishu open_id (such as ou_...) matched alongside the signed-in numeric account ID for structured document comment and body mentions. When empty, only the numeric account ID and server isAtMe flag are used."
+    },
+    "doc_mention_overlap_seconds": {
+      "title": "Doc mention scan overlap window (seconds)",
+      "description": "Seconds to look back before the last scan watermark during incremental document mention scans (0 to 3600, default 300). Persistent deduplication prevents duplicate alerts across overlapping windows."
     }
   }
 }

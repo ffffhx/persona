@@ -32,6 +32,11 @@ CREATE TABLE IF NOT EXISTS command_threads (
   PRIMARY KEY (command_group, chat));
 CREATE TABLE IF NOT EXISTS reactions (
   id TEXT PRIMARY KEY, mine TEXT NOT NULL DEFAULT '[]', checked_at REAL NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS doc_mentions (
+  dedup_key TEXT PRIMARY KEY, doc_token TEXT NOT NULL DEFAULT '', comment_id TEXT NOT NULL DEFAULT '',
+  reply_id TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', at REAL NOT NULL DEFAULT 0,
+  seen_at REAL NOT NULL DEFAULT 0, settled INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL DEFAULT '{}');
+CREATE INDEX IF NOT EXISTS doc_mentions_at ON doc_mentions (settled, at);
 """
 
 
@@ -466,6 +471,7 @@ class Store:
             self._db.execute("DELETE FROM guest_requests WHERE id NOT IN (SELECT id FROM messages)")
             self._db.execute("DELETE FROM trusted_requests WHERE id NOT IN (SELECT id FROM messages)")
             self._db.execute("DELETE FROM meta WHERE key GLOB 'route:*' AND substr(key, 7) NOT IN (SELECT id FROM messages)")
+            self._db.execute("DELETE FROM doc_mentions WHERE seen_at > 0 AND seen_at < ?", (before_at,))
             self._db.commit()
             if gone > 0:
                 self._db.execute("VACUUM")
@@ -584,6 +590,55 @@ class Store:
                      " AND key NOT LIKE 'channel:%' AND key NOT LIKE 'command-ack:%'", key)
         else:
             self._do("UPDATE sends SET owner = NULL WHERE key = ? AND owner = ? AND result IS NULL", key, owner)
+
+    def add_doc_mention(self, event, seen_at):
+        """Persist one deduplicated cloud document mention event; returns True only when newly inserted."""
+        if not isinstance(event, dict):
+            return False
+        key = str(event.get("dedup_key") or "").strip()
+        if not key:
+            return False
+        return self._do(
+            "INSERT OR IGNORE INTO doc_mentions"
+            " (dedup_key, doc_token, comment_id, reply_id, source, at, seen_at, settled, payload)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)",
+            key,
+            str(event.get("doc_token") or ""),
+            str(event.get("comment_id") or ""),
+            str(event.get("reply_id") or ""),
+            str(event.get("source") or ""),
+            float(event.get("at") or 0.0),
+            float(seen_at or 0.0),
+            json.dumps(event, ensure_ascii=False),
+        ) > 0
+
+    def has_doc_mention(self, dedup_key):
+        return self._one("SELECT 1 FROM doc_mentions WHERE dedup_key = ?", str(dedup_key or "")) is not None
+
+    def doc_mentions_since(self, since, limit=50, *, include_settled=False):
+        """Return stored doc mention events newer than since, oldest first."""
+        where = "(at = 0 OR at >= ?)" if include_settled else "settled = 0 AND (at = 0 OR at >= ?)"
+        rows = self._all(
+            "SELECT payload, settled FROM doc_mentions WHERE %s ORDER BY at DESC, seen_at DESC LIMIT ?" % where,
+            float(since or 0.0),
+            int(limit),
+        )
+        out = []
+        for r in reversed(rows):
+            try:
+                ev = json.loads(r["payload"] or "{}")
+            except ValueError:
+                continue
+            if isinstance(ev, dict):
+                ev["settled"] = bool(r["settled"])
+                out.append(ev)
+        return out
+
+    def settle_doc_mention(self, dedup_key):
+        self._do("UPDATE doc_mentions SET settled = 1 WHERE dedup_key = ?", str(dedup_key or ""))
+
+    def prune_doc_mentions(self, before_at):
+        return self._do("DELETE FROM doc_mentions WHERE seen_at > 0 AND seen_at < ?", float(before_at or 0.0))
 
 
 def _message(row):
