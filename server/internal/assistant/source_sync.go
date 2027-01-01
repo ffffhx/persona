@@ -37,7 +37,11 @@ func (s *Service) readSourceSyncFacts(ctx context.Context, now time.Time, lang i
 	var lines []string
 	web, webLoaded := "", false
 	for _, incident := range incidents {
-		if !incident.Health.AlertableAt(now) || brief && incident.Health.State != connectorwire.SyncReconnect && !incident.SustainedFor(now, time.Hour) {
+		p1After := incident.P1After
+		if p1After <= 0 {
+			p1After = time.Hour
+		}
+		if !incident.Health.AlertableAt(now) || brief && incident.Health.State != connectorwire.SyncReconnect && !incident.SustainedFor(now, p1After) {
 			continue
 		}
 		if !webLoaded {

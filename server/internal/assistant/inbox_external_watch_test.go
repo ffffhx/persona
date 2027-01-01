@@ -724,3 +724,259 @@ func TestLarkXRecoveredMentionEventTriggersWatchAndDeduplicates(t *testing.T) {
 		t.Fatalf("poll 3 failed to deduplicate mention event 101: changed=%d moves=%+v", len(changed3), poll3Moves)
 	}
 }
+
+// Regression test for Wave 2 Fix 1:
+// 1. Editing an already-open ordinary message to add @me updates the open item and fires watch_source(mentions=["me"]) once.
+// 2. Unrelated edits (ordinary typo fix or follow-up typo fix after @me) do NOT spuriously trigger mentions=["me"].
+// 3. Editing an already-filed non-mention message to add @me re-opens cleanly once without looping on repeat polls.
+// 4. A brand-new item born from an edit-added @me emits exactly one watch event (no double-firing).
+func TestLarkXEditAddedMentionTriggersWatchOnceAndIgnoresUnrelatedEdits(t *testing.T) {
+	decodeThing := func(raw string) connector.InboxThing {
+		var thing connector.InboxThing
+		if err := json.Unmarshal([]byte(raw), &thing); err != nil {
+			t.Fatalf("unmarshal connector InboxThing: %v", err)
+		}
+		return thing
+	}
+
+	filter := &w.ExternalPreFilter{Mentions: []string{"me"}}
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// Case A: Already-open ordinary message at last="101" -> unrelated typo edit -> edit adding @me -> follow-up typo edit.
+	hOpen := newInboxHub(t)
+	hOpen.Service.inbox.externalCapture = true
+
+	initial := decodeThing(fmt.Sprintf(`{
+		"thread": "oc_w2_open",
+		"kind": "group",
+		"title": "Eng Group",
+		"sender": "Alice",
+		"preview": "draft update",
+		"context": "Alice: draft update",
+		"last_text": "draft update",
+		"at": %q,
+		"last": "101",
+		"tags": [{"key": "chat", "value": "oc_w2_open", "name": "Eng Group"}]
+	}`, now.Format(time.RFC3339)))
+	itemID := connectorInboxItemID("larkx", initial.Thread, initial.Last)
+
+	hOpen.Service.inbox.Hold()
+	hOpen.Service.inbox.applyConnector("larkx", "LarkX", []connector.InboxThing{initial}, now)
+	it := hOpen.Service.inbox.look().Items()[itemID]
+	moves1 := slices.Clone(it.CapturedMoves())
+	it.RouteChecked(nil)
+	hOpen.Service.inbox.Release()
+	for _, ev := range moves1 {
+		if taskapp.ExternalFilterMatches(filter, ev) {
+			t.Fatalf("initial ordinary message unexpectedly matched mentions=[me]: %+v", ev)
+		}
+	}
+
+	// Unrelated edit (typo fix, still no @me) must update preview/context without firing mentions=[me].
+	unrelatedEdit := decodeThing(fmt.Sprintf(`{
+		"thread": "oc_w2_open",
+		"kind": "group",
+		"title": "Eng Group",
+		"sender": "Alice",
+		"preview": "draft update fixed",
+		"context": "Alice: draft update fixed",
+		"last_text": "draft update fixed",
+		"at": %q,
+		"last": "101",
+		"tags": [{"key": "chat", "value": "oc_w2_open", "name": "Eng Group"}]
+	}`, now.Format(time.RFC3339)))
+	hOpen.Service.inbox.Hold()
+	hOpen.Service.inbox.applyConnector("larkx", "LarkX", []connector.InboxThing{unrelatedEdit}, now.Add(time.Second))
+	movesUnrelated := slices.Clone(hOpen.Service.inbox.look().Items()[itemID].CapturedMoves())
+	previewUnrelated := hOpen.Service.inbox.look().Items()[itemID].Preview
+	hOpen.Service.inbox.Release()
+	if previewUnrelated != "draft update fixed" {
+		t.Fatalf("unrelated edit did not refresh preview: got %q", previewUnrelated)
+	}
+	if len(movesUnrelated) != 0 {
+		t.Fatalf("unrelated edit must not fire external watch moves: %+v", movesUnrelated)
+	}
+
+	// Edit adds @me to the already-open message (last still "101", mention_events carries "101:mention").
+	addedMention := decodeThing(fmt.Sprintf(`{
+		"thread": "oc_w2_open",
+		"kind": "mention",
+		"title": "Eng Group",
+		"sender": "Alice",
+		"preview": "@Alex please review",
+		"context": "Alice: @Alex please review",
+		"last_text": "@Alex please review",
+		"mentioned": true,
+		"at": %q,
+		"last": "101",
+		"mention_events": [{
+			"id": "101:mention",
+			"sender": "Alice",
+			"sender_id": "u_a",
+			"text": "@Alex please review",
+			"at": %q
+		}],
+		"tags": [{"key": "chat", "value": "oc_w2_open", "name": "Eng Group"}]
+	}`, now.Format(time.RFC3339), now.Format(time.RFC3339)))
+	hOpen.Service.inbox.Hold()
+	changedEdit := hOpen.Service.inbox.applyConnector("larkx", "LarkX", []connector.InboxThing{addedMention}, now.Add(2*time.Second))
+	openItem := hOpen.Service.inbox.look().Items()[itemID]
+	movesEdit := slices.Clone(openItem.CapturedMoves())
+	kindAfter := openItem.Kind
+	previewAfter := openItem.Preview
+	openItem.RouteChecked(nil)
+	hOpen.Service.inbox.Release()
+	if len(changedEdit) == 0 || kindAfter != "mention" || previewAfter != "@Alex please review" {
+		t.Fatalf("edit-added @me did not update open item: changed=%d kind=%q preview=%q", len(changedEdit), kindAfter, previewAfter)
+	}
+	var matched int
+	for _, ev := range movesEdit {
+		if ev.Cursor == "101:mention" && taskapp.ExternalFilterMatches(filter, ev) {
+			matched++
+		}
+	}
+	if matched != 1 {
+		t.Fatalf("expected exactly 1 watch match for edit-added @me 101:mention, got %d (moves=%+v)", matched, movesEdit)
+	}
+
+	// Follow-up typo edit while still @me must deduplicate "101:mention" and fire 0 watch moves.
+	followTypo := decodeThing(fmt.Sprintf(`{
+		"thread": "oc_w2_open",
+		"kind": "mention",
+		"title": "Eng Group",
+		"sender": "Alice",
+		"preview": "@Alex please review ASAP",
+		"context": "Alice: @Alex please review ASAP",
+		"last_text": "@Alex please review ASAP",
+		"mentioned": true,
+		"at": %q,
+		"last": "101",
+		"mention_events": [{
+			"id": "101:mention",
+			"sender": "Alice",
+			"sender_id": "u_a",
+			"text": "@Alex please review ASAP",
+			"at": %q
+		}],
+		"tags": [{"key": "chat", "value": "oc_w2_open", "name": "Eng Group"}]
+	}`, now.Format(time.RFC3339), now.Format(time.RFC3339)))
+	hOpen.Service.inbox.Hold()
+	hOpen.Service.inbox.applyConnector("larkx", "LarkX", []connector.InboxThing{followTypo}, now.Add(3*time.Second))
+	movesFollow := slices.Clone(hOpen.Service.inbox.look().Items()[itemID].CapturedMoves())
+	hOpen.Service.inbox.Release()
+	if len(movesFollow) != 0 {
+		t.Fatalf("follow-up edit after @me re-fired watch spuriously: %+v", movesFollow)
+	}
+
+	// Case B: Already-filed ordinary item edited to add @me opens cleanly once and never loops.
+	hDone := newInboxHub(t)
+	hDone.Service.inbox.externalCapture = true
+	doneOrig := decodeThing(fmt.Sprintf(`{
+		"thread": "oc_w2_done",
+		"kind": "group",
+		"title": "Ops Group",
+		"sender": "Bob",
+		"preview": "ordinary notice",
+		"context": "Bob: ordinary notice",
+		"last_text": "ordinary notice",
+		"at": %q,
+		"last": "201",
+		"tags": [{"key": "chat", "value": "oc_w2_done", "name": "Ops Group"}]
+	}`, now.Format(time.RFC3339)))
+	doneOrigID := connectorInboxItemID("larkx", doneOrig.Thread, doneOrig.Last)
+	hDone.Service.inbox.Hold()
+	hDone.Service.inbox.applyConnector("larkx", "LarkX", []connector.InboxThing{doneOrig}, now)
+	hDone.Service.inbox.File(hDone.Service.inbox.look().Items()[doneOrigID], now.Add(time.Second), "read")
+	hDone.Service.inbox.Release()
+
+	doneEdited := decodeThing(fmt.Sprintf(`{
+		"thread": "oc_w2_done",
+		"kind": "mention",
+		"title": "Ops Group",
+		"sender": "Bob",
+		"preview": "@Alex handle this",
+		"context": "Bob: @Alex handle this",
+		"last_text": "@Alex handle this",
+		"mentioned": true,
+		"at": %q,
+		"last": "201",
+		"mention_events": [{
+			"id": "201:mention",
+			"sender": "Bob",
+			"sender_id": "u_b",
+			"text": "@Alex handle this",
+			"at": %q
+		}],
+		"tags": [{"key": "chat", "value": "oc_w2_done", "name": "Ops Group"}]
+	}`, now.Format(time.RFC3339), now.Format(time.RFC3339)))
+	reopenID := connectorInboxItemID("larkx", doneEdited.Thread, "201:mention")
+	hDone.Service.inbox.Hold()
+	hDone.Service.inbox.applyConnector("larkx", "LarkX", []connector.InboxThing{doneEdited}, now.Add(2*time.Second))
+	reopened := hDone.Service.inbox.look().Items()[reopenID]
+	var doneMoves []w.ExternalInboxEvent
+	if reopened != nil {
+		doneMoves = slices.Clone(reopened.CapturedMoves())
+		reopened.RouteChecked(nil)
+		hDone.Service.inbox.File(reopened, now.Add(3*time.Second), "read")
+	}
+	hDone.Service.inbox.Release()
+	if reopened == nil {
+		t.Fatalf("expected edit-added @me on previously filed ordinary item to open new item %s", reopenID)
+	}
+	if count := func() int {
+		n := 0
+		for _, ev := range doneMoves {
+			if taskapp.ExternalFilterMatches(filter, ev) {
+				n++
+			}
+		}
+		return n
+	}(); count != 1 {
+		t.Fatalf("expected exactly 1 watch match on reopened edit-added @me, got %d (moves=%+v)", count, doneMoves)
+	}
+	// Repeat poll after reopened item was filed must not re-create or re-trigger.
+	hDone.Service.inbox.Hold()
+	changedRepeat := hDone.Service.inbox.applyConnector("larkx", "LarkX", []connector.InboxThing{doneEdited}, now.Add(4*time.Second))
+	hDone.Service.inbox.Release()
+	if len(changedRepeat) != 0 {
+		t.Fatalf("repeat poll after reopened item was filed must be a no-op, got %d changes", len(changedRepeat))
+	}
+
+	// Case C: Brand-new muted-group item created directly from edit-added @me emits exactly 1 watch event (no duplicate).
+	hBrandNew := newInboxHub(t)
+	hBrandNew.Service.inbox.externalCapture = true
+	mutedEdit := decodeThing(fmt.Sprintf(`{
+		"thread": "oc_w2_muted",
+		"kind": "mention",
+		"title": "Muted Group",
+		"sender": "Cara",
+		"preview": "@Alex urgent",
+		"context": "Cara: @Alex urgent",
+		"last_text": "@Alex urgent",
+		"mentioned": true,
+		"at": %q,
+		"last": "301",
+		"mention_events": [{
+			"id": "301:mention",
+			"sender": "Cara",
+			"sender_id": "u_c",
+			"text": "@Alex urgent",
+			"at": %q
+		}],
+		"tags": [{"key": "chat", "value": "oc_w2_muted", "name": "Muted Group"}]
+	}`, now.Format(time.RFC3339), now.Format(time.RFC3339)))
+	mutedID := connectorInboxItemID("larkx", mutedEdit.Thread, mutedEdit.Last)
+	hBrandNew.Service.inbox.Hold()
+	hBrandNew.Service.inbox.applyConnector("larkx", "LarkX", []connector.InboxThing{mutedEdit}, now)
+	mutedMoves := slices.Clone(hBrandNew.Service.inbox.look().Items()[mutedID].CapturedMoves())
+	hBrandNew.Service.inbox.Release()
+	var mutedMatches int
+	for _, ev := range mutedMoves {
+		if taskapp.ExternalFilterMatches(filter, ev) {
+			mutedMatches++
+		}
+	}
+	if mutedMatches != 1 {
+		t.Fatalf("brand-new muted-group edit-added @me must emit exactly 1 watch match, got %d (moves=%+v)", mutedMatches, mutedMoves)
+	}
+}

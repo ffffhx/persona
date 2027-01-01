@@ -23,7 +23,8 @@ from .agent_trusted import (
 from .guest_rules import GuestRules
 from .hooks import delivery_id
 from .real import (
-    HistoryUnreadableError, RateLimitedError, SendPreparationError, SendRejectedError, UploadError,
+    HistoryUnreadableError, RATE_LIMIT_GRACE_SECONDS, RATE_LIMIT_SUSTAINED_HITS, RateLimitedError,
+    SendPreparationError, SendRejectedError, UploadError, WS_DISCONNECT_GRACE_SECONDS, WS_STALL_SECONDS,
     _post_blocks, parse_markdown_rich_text,
 )
 from .render import HookConfigChanged
@@ -473,6 +474,20 @@ class Connector:
         self._expired = False
         self._link_up = False
         self._linked = threading.Event()
+        self._now = time.time
+        self._ws_disconnect_grace_seconds = WS_DISCONNECT_GRACE_SECONDS
+        self._ws_stall_seconds = WS_STALL_SECONDS
+        self._rate_limit_grace_seconds = RATE_LIMIT_GRACE_SECONDS
+        self._link_down_since = 0.0
+        self._link_up_since = 0.0
+        self._link_last_attempt_at = 0.0
+        self._link_last_success_at = 0.0
+        self._link_failures = 0
+        self._rate_limited_since = 0.0
+        self._rate_limit_until = 0.0
+        self._rate_limit_last_at = 0.0
+        self._rate_limit_hits = 0
+        self._expired_since = 0.0
         # The user's chat with themself, by account: where pushes go. Emptied at every sign-in and sign-out, so the first
         # push of each sign-in checks the chat again (_own_chat).
         self._own_chats = {}
@@ -576,7 +591,11 @@ class Connector:
                 break
             except self.backend.Expired:
                 if not self._restore_cancel.is_set():
-                    self._expired = True
+                    with self._lock:
+                        self._expired = True
+                        if self._expired_since <= 0:
+                            self._expired_since = self._now()
+                        self._link_last_attempt_at = self._now()
                 break
             except Exception as e:
                 if self._restore_cancel.is_set():
@@ -606,6 +625,14 @@ class Connector:
             self._account = account["name"]
             self._signed_in = True
             self._expired = False
+            self._expired_since = 0.0
+            self._link_down_since = 0.0
+            self._link_up_since = 0.0
+            self._link_failures = 0
+            self._rate_limited_since = 0.0
+            self._rate_limit_until = 0.0
+            self._rate_limit_last_at = 0.0
+            self._rate_limit_hits = 0
             self._own_chats = {}
             self._members_cache = {}
             self._member_counts = {}
@@ -734,11 +761,27 @@ class Connector:
 
     def _on_link(self, state):
         """The long connection went up, went down, or the session is over."""
+        now = self._now()
         with self._lock:
+            self._link_last_attempt_at = now
             self._link_up = state == "up"
-            if state == "expired":
+            if state == "up":
+                self._link_up_since = now
+                self._link_down_since = 0.0
+                self._link_failures = 0
+                self._link_last_success_at = now
+            elif state == "down":
+                self._link_up_since = 0.0
+                if self._link_down_since <= 0:
+                    self._link_down_since = now
+                self._link_failures += 1
+            elif state == "expired":
+                self._link_up_since = 0.0
                 self._signed_in = False
                 self._expired = True
+                if self._expired_since <= 0:
+                    self._expired_since = now
+                self._link_failures = max(1, self._link_failures + 1)
                 self._reaction_failure = None
         self._linked.set()
         if state == "up":
@@ -750,6 +793,166 @@ class Connector:
                         self._workers.add(self._catch_thread)
                         self._catch_thread.start()
                     self._catch_queue.put(True)
+
+    def record_rate_limit(self, retry_after_ms=5000):
+        """Record an upstream 429 / rate-limit signal without logging or retaining sensitive details."""
+        now = self._now()
+        delay = max(1.0, float(retry_after_ms or 5000) / 1000.0)
+        window = max(300.0, 2.0 * self._rate_limit_grace_seconds)
+        with self._lock:
+            if self._rate_limited_since <= 0 or (
+                now >= self._rate_limit_until and (now - self._rate_limit_last_at) >= window
+            ):
+                self._rate_limited_since = now
+                self._rate_limit_hits = 0
+            self._rate_limit_hits += 1
+            self._rate_limit_last_at = now
+            self._rate_limit_until = max(self._rate_limit_until, now + delay)
+            self._link_last_attempt_at = now
+
+    def clear_rate_limit(self):
+        """Clear active rate-limit tracking after a healthy upstream call."""
+        now = self._now()
+        with self._lock:
+            self._rate_limited_since = 0.0
+            self._rate_limit_until = 0.0
+            self._rate_limit_last_at = 0.0
+            self._rate_limit_hits = 0
+            self._link_last_success_at = max(self._link_last_success_at, now)
+            self._link_last_attempt_at = max(self._link_last_attempt_at, now)
+
+    def _connection_health_locked(self):
+        """Compute structured, non-sensitive IM connection health under self._lock."""
+        now = self._now()
+        backend_fn = getattr(self.backend, "connection_health", None)
+        bh = backend_fn() if callable(backend_fn) else None
+        if not isinstance(bh, dict):
+            bh = None
+        last_attempt = max(self._link_last_attempt_at, float((bh or {}).get("last_attempt_at") or 0))
+        last_success = max(self._link_last_success_at, self._last_event, float((bh or {}).get("last_success_at") or 0))
+        if self._expired or (bh and bh.get("state") == "auth_expired"):
+            since = self._expired_since or float((bh or {}).get("failure_since") or 0) or now
+            failures = max(1, self._link_failures, int((bh or {}).get("failures") or 0))
+            return {
+                "state": "auth_expired",
+                "code": "login_refused",
+                "sustained": True,
+                "failure_since": since,
+                "failures": failures,
+                "last_attempt_at": last_attempt or since,
+                "last_success_at": last_success,
+            }
+        # Merge rate-limit observations from connector and backend.
+        rl_since = self._rate_limited_since
+        rl_hits = self._rate_limit_hits
+        rl_window = max(300.0, 2.0 * self._rate_limit_grace_seconds)
+        rl_active = rl_since > 0 and (
+            now < self._rate_limit_until or (now - self._rate_limit_last_at) < rl_window
+        )
+        rl_sustained = rl_active and (
+            (now - rl_since) >= self._rate_limit_grace_seconds
+            or (rl_hits >= RATE_LIMIT_SUSTAINED_HITS
+                and (max(now, self._rate_limit_until) - rl_since) >= self._rate_limit_grace_seconds)
+        )
+        if bh and bh.get("state") == "rate_limited":
+            b_since = float(bh.get("failure_since") or 0) or now
+            rl_since = min(rl_since, b_since) if rl_active and rl_since > 0 else b_since
+            rl_hits = max(rl_hits, int(bh.get("failures") or 1))
+            rl_active = True
+            rl_sustained = rl_sustained or bool(bh.get("sustained"))
+        if rl_active:
+            return {
+                "state": "rate_limited",
+                "code": "rate_limited",
+                "sustained": bool(rl_sustained),
+                "failure_since": rl_since,
+                "failures": max(1, rl_hits),
+                "last_attempt_at": last_attempt or now,
+                "last_success_at": last_success,
+            }
+        if bh and bh.get("state") == "stalled":
+            return {
+                "state": "stalled",
+                "code": "timeout",
+                "sustained": True,
+                "failure_since": float(bh.get("failure_since") or 0) or now,
+                "failures": max(1, int(bh.get("failures") or 1)),
+                "last_attempt_at": last_attempt or now,
+                "last_success_at": last_success,
+            }
+        if bh and bh.get("state") == "disconnected":
+            return {
+                "state": "disconnected",
+                "code": "failed",
+                "sustained": bool(bh.get("sustained")),
+                "failure_since": float(bh.get("failure_since") or 0) or now,
+                "failures": max(1, int(bh.get("failures") or 1)),
+                "last_attempt_at": last_attempt or now,
+                "last_success_at": last_success,
+            }
+        if not self._link_up:
+            since = self._link_down_since or now
+            sustained = (now - since) >= self._ws_disconnect_grace_seconds
+            return {
+                "state": "disconnected",
+                "code": "failed",
+                "sustained": bool(sustained),
+                "failure_since": since,
+                "failures": max(1, self._link_failures),
+                "last_attempt_at": last_attempt or now,
+                "last_success_at": last_success,
+            }
+        if bh is None and self._ws_stall_seconds > 0 and self._link_up_since > 0:
+            last_activity = max(self._link_up_since, self._last_event)
+            if (now - last_activity) >= self._ws_stall_seconds:
+                return {
+                    "state": "stalled",
+                    "code": "timeout",
+                    "sustained": True,
+                    "failure_since": last_activity,
+                    "failures": 1,
+                    "last_attempt_at": last_attempt or now,
+                    "last_success_at": last_success,
+                }
+        return {
+            "state": "healthy",
+            "code": "",
+            "sustained": False,
+            "failure_since": 0.0,
+            "failures": 0,
+            "last_attempt_at": last_attempt or now,
+            "last_success_at": last_success or now,
+        }
+
+    def _sync_health_locked(self):
+        """Render non-sensitive ConnectorStatus.sync_health entry matching connector.schema.json."""
+        h = self._connection_health_locked()
+        st = h["state"]
+        if st == "auth_expired":
+            sync_state = "reconnect"
+        elif st in ("disconnected", "stalled", "rate_limited"):
+            sync_state = "partial_failure"
+        else:
+            sync_state = "healthy"
+        entry = {
+            "channel": "im",
+            "stage": "inbox_account",
+            "state": sync_state,
+        }
+        if h["code"]:
+            entry["code"] = h["code"]
+        if h["last_attempt_at"] > 0:
+            entry["last_attempt_at"] = rfc3339(h["last_attempt_at"])
+        if h["last_success_at"] > 0:
+            entry["last_success_at"] = rfc3339(h["last_success_at"])
+        if sync_state != "healthy":
+            if h["failure_since"] > 0:
+                entry["failure_since"] = rfc3339(h["failure_since"])
+            if h["failures"] > 0:
+                entry["failures"] = int(h["failures"])
+            if h["sustained"]:
+                entry["sustained"] = True
+        return h, [entry]
 
     def _catch_worker(self):
         while True:
@@ -790,6 +993,12 @@ class Connector:
                 if cid in attempted and int(info.get("last_position") or 0) <= attempted[cid]:
                     continue
                 self._fetch_gap(cid, info)
+            except RateLimitedError as e:
+                self.record_rate_limit(e.retry_after_ms)
+                self._log("catching up failed: %s" % type(e).__name__)
+            except self.backend.Expired:
+                self._on_link("expired")
+                return
             except Exception as e:
                 self._log("catching up failed: %s" % type(e).__name__)
 
@@ -848,6 +1057,14 @@ class Connector:
             return {}
         try:
             result = feed_fn(limit=FEED_SYNC_LIMIT, include_done=False, include_box=True) or {}
+            self.clear_rate_limit()
+        except RateLimitedError as e:
+            self.record_rate_limit(e.retry_after_ms)
+            self._log("syncing feed failed: %s" % type(e).__name__)
+            return {}
+        except self.backend.Expired:
+            self._on_link("expired")
+            return {}
         except Exception as e:
             self._log("syncing feed failed: %s" % type(e).__name__)
             return {}
@@ -932,6 +1149,16 @@ class Connector:
             try:
                 if not self._pull_sync_range(cid, first, last_pos):
                     open_gaps.add(cid)
+                else:
+                    self.clear_rate_limit()
+            except RateLimitedError as e:
+                self.record_rate_limit(e.retry_after_ms)
+                self.store.add_sync_gap(cid, max(first, last_pos - CATCH_UP_MESSAGES + 1, 1), last_pos)
+                open_gaps.add(cid)
+                self._log("fetching a gap failed: %s" % type(e).__name__)
+            except self.backend.Expired:
+                self._on_link("expired")
+                return attempted
             except Exception as e:
                 self.store.add_sync_gap(cid, max(first, last_pos - CATCH_UP_MESSAGES + 1, 1), last_pos)
                 open_gaps.add(cid)
@@ -983,12 +1210,27 @@ class Connector:
             self._log("fetching unpushed messages failed: %s" % type(e).__name__)
 
     def on_message(self, m, *, preview=False, from_history_sync=False):
-        """One message, live or fetched. True when it is new."""
+        """One message, live or fetched. True when it is new (or promoted from history_only).
+        Updates to already-stored messages (edits, recalls, deletes) are persisted in place and notify the hub
+        while still returning False so live command/agent handlers never re-run."""
         mine = bool(self._account_id) and m.get("sender") == self._account_id
+        if (not m.get("recalled") and not m.get("deleted") and not m.get("at_me")
+                and self._account_id and not mine):
+            if any(str(item.get("id") or "") == self._account_id
+                   for item in (m.get("mentions") or []) if isinstance(item, dict)):
+                m = dict(m, at_me=True)
         name = "" if m.get("type") == "SYSTEM" else self._sender_name(m, mine)
         kind_unknown = bool(m.get("chat_kind_unknown")) or not str(m.get("chat_kind") or "").strip()
         self.store.touch_chat(m["chat"], m.get("chat_kind") or "group", m.get("at") or 0, unknown=kind_unknown)
-        if not self.store.add_message(m, name, mine, preview=preview, from_history_sync=from_history_sync):
+        res = self.store.upsert_message(m, name, mine, preview=preview, from_history_sync=from_history_sync)
+        if res["added_at_me"] and not mine and m.get("type") != "SYSTEM":
+            if not self._is_excluded(m["chat"], m.get("chat_kind") or "", kind_unknown=kind_unknown):
+                self.store.mark_chat_mention_edited(m["chat"])
+        if not res["inserted"]:
+            if res["updated"]:
+                with self._lock:
+                    self._last_event = time.time()
+                self._dirty.set()
             return False
         self._name_chat(m, name, mine)
         with self._lock:
@@ -2772,10 +3014,18 @@ class Connector:
                 return {"state": "error", "error": "连不上飞书，正在重试。"}
             if not self._signed_in:
                 error = "飞书登录失效了" if self._expired else SIGNED_OUT_ERROR
-                return {"state": "not_signed_in", "error": error, "guide": SIGN_IN_GUIDE}
-            out = {"state": "ok", "account": self._account, "via": "LarkAgentX 长连接"}
-            if not self._link_up:
+                out = {"state": "not_signed_in", "error": error, "guide": SIGN_IN_GUIDE}
+                if self._expired:
+                    _, out["sync_health"] = self._sync_health_locked()
+                return out
+            health, sync_health = self._sync_health_locked()
+            out = {"state": "ok", "account": self._account, "via": "LarkAgentX 长连接", "sync_health": sync_health}
+            if health["state"] == "disconnected":
                 out["guide"] = ["长连接断了，正在重连。"]
+            elif health["state"] == "stalled":
+                out["guide"] = ["长连接长时间无响应，正在重连。"]
+            elif health["state"] == "rate_limited":
+                out["guide"] = ["飞书接口触发限流，正在退避重试。"]
             if self.hooks is not None and self.hooks.problems:
                 out.setdefault("guide", []).extend(self.hooks.problems)
             if self._last_sync:
@@ -3892,6 +4142,8 @@ class Connector:
                         self._log("reading your reactions recovered: status=%s category=%s suppressed=%d" % suppressed)
                 except Exception as e:
                     status, category = _reaction_error_kind(e, getattr(self.backend, "Expired", None))
+                    if status == 429 or isinstance(e, RateLimitedError):
+                        self.record_rate_limit(getattr(e, "retry_after_ms", 5000))
                     status_label = status or "unknown"
                     prev_summary = None
                     log_line = None
@@ -4122,21 +4374,25 @@ class Connector:
             thing["last_text"] = last["text"][:LAST_TEXT_MOST]
         if last.get("at_me"):
             thing["mentioned"] = True
-        earlier_mentions = [m for m in unanswered_mentions if m["id"] != last["id"]]
-        if earlier_mentions:
-            mention_events = []
-            for m in earlier_mentions:
-                mid = str(m["position"] if m["position"] > 0 else m["id"])
-                ev = {"id": mid}
-                if m.get("sender_name"):
-                    ev["sender"] = m["sender_name"]
-                if m.get("sender"):
-                    ev["sender_id"] = m["sender"]
-                if m.get("text"):
-                    ev["text"] = m["text"][:LAST_TEXT_MOST]
-                if m.get("at"):
-                    ev["at"] = rfc3339(m["at"])
-                mention_events.append(ev)
+        mention_events = []
+        for m in unanswered_mentions:
+            mid = str(m["position"] if m["position"] > 0 else m["id"])
+            is_last = m["id"] == last["id"]
+            edit_added = bool(m.get("mention_added_at"))
+            if is_last and not edit_added:
+                continue
+            ev_id = ("%s:mention" % mid) if edit_added else mid
+            ev = {"id": ev_id}
+            if m.get("sender_name"):
+                ev["sender"] = m["sender_name"]
+            if m.get("sender"):
+                ev["sender_id"] = m["sender"]
+            if m.get("text"):
+                ev["text"] = m["text"][:LAST_TEXT_MOST]
+            if m.get("at"):
+                ev["at"] = rfc3339(m["at"])
+            mention_events.append(ev)
+        if mention_events:
             thing["mention_events"] = mention_events
         if last["sender"]:
             thing["tags"].append({"key": "sender", "value": last["sender"], "name": last["sender_name"]})
@@ -4262,6 +4518,9 @@ class Connector:
                             recent = self._mention_my_quote_leaves_open(row, root, recent) or recent
                 if recent and recent[-1]["mine"]:
                     settled[thread] = "replied"
+                    continue
+                if not recent and self.store.has_recalled_in_scope(chat, root, since):
+                    settled[thread] = "recalled"
                     continue
                 read_pos = int((st or {}).get("read_position") or row.get("read_position") or 0)
                 done_flag = bool((st or {}).get("done") if st and "done" in st else row.get("done"))
@@ -4455,7 +4714,7 @@ class Connector:
                 batches[m["chat"]] = []
                 order.append(m["chat"])
             seq = m["seq"]
-            if m["type"] != "SYSTEM" and m["at"] and (m["text"] or m["media"]):
+            if m["type"] != "SYSTEM" and not m.get("recalled") and not m.get("deleted") and m["at"] and (m["text"] or m["media"]):
                 batches[m["chat"]].append(m)
         active = [c for c in order if batches[c] and not self._is_excluded(c)]
         self._refresh_mutes(active)

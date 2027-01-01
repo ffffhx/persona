@@ -1,9 +1,11 @@
 package extmgr
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -11,6 +13,20 @@ import (
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/larksyncwire"
 )
+
+const (
+	connectorSyncHealthKey = "source_sync_health.v1.connectors"
+	connectorOutageGrace   = 2 * time.Minute
+)
+
+type connectorSyncRecord struct {
+	OutageSince time.Time                                          `json:"outage_since,omitzero"`
+	Stages      map[connectorwire.SyncStage]connectorwire.SyncHealth `json:"stages,omitempty"`
+}
+
+type connectorSyncState struct {
+	Connectors map[string]connectorSyncRecord `json:"connectors,omitempty"`
+}
 
 // SourceSyncIncidents reads durable health without calling provider APIs or
 // using account names, subscription labels, or provider error messages.
@@ -40,11 +56,140 @@ func (h *Manager) SourceSyncIncidents(ctx context.Context) ([]connectorwire.Sync
 			out = append(out, incidents...)
 		}
 	}
+	if h.connectors != nil {
+		var connState connectorSyncState
+		var connReadErr error
+		if h.store != nil {
+			_, connReadErr = h.store.Setting(ctx, connectorSyncHealthKey, &connState)
+		}
+		if connReadErr != nil {
+			readErr = errors.Join(readErr, connReadErr)
+		} else {
+			out = append(out, h.connectorSyncIncidents(ctx, &connState, h.sourceHealthTime(), false)...)
+		}
+	}
 	incidents, err := h.sources().Incidents(ctx, h.sourceHealthTime)
 	if err != nil {
 		readErr = errors.Join(readErr, err)
 	}
 	return append(out, incidents...), readErr
+}
+
+func (h *Manager) statusHealthConnectors() []connector.Connector {
+	if h.connectors == nil {
+		return nil
+	}
+	var out []connector.Connector
+	for _, c := range h.connectors.All() {
+		id := c.ID()
+		if id == "mail" {
+			continue
+		}
+		if _, local := c.(localSourceSync); local {
+			continue
+		}
+		if !h.connectors.Enabled(id) || h.inboxVisibilityBlocksSource(id) {
+			continue
+		}
+		if !c.Manifest().Has(connector.CapStatus) {
+			continue
+		}
+		inbox := h.connectors.Feeds(id, connector.FeedInbox)
+		archive := h.sourceArchiveEnabled(id)
+		if !inbox && !archive {
+			continue
+		}
+		out = append(out, c)
+	}
+	slices.SortFunc(out, func(a, b connector.Connector) int {
+		return cmp.Compare(a.ID(), b.ID())
+	})
+	return out
+}
+
+func (h *Manager) connectorSyncIncidents(ctx context.Context, state *connectorSyncState, now time.Time, mutate bool) []connectorwire.SyncIncident {
+	conns := h.statusHealthConnectors()
+	if len(conns) == 0 {
+		return nil
+	}
+	var out []connectorwire.SyncIncident
+	for _, c := range conns {
+		id := c.ID()
+		status := connector.StatusOf(ctx, c)
+		if len(status.SyncHealth) == 0 {
+			continue
+		}
+		inbox := h.connectors.Feeds(id, connector.FeedInbox)
+		var prevRec connectorSyncRecord
+		if state != nil && state.Connectors != nil {
+			prevRec = state.Connectors[id]
+		}
+		var beforeIncidents []connectorwire.SyncIncident
+		for _, prevHealth := range prevRec.Stages {
+			beforeIncidents = append(beforeIncidents, connectorwire.SyncIncident{
+				Source:      id,
+				Health:      prevHealth,
+				OutageSince: prevRec.OutageSince,
+			})
+		}
+		nextStages := make(map[connectorwire.SyncStage]connectorwire.SyncHealth, len(prevRec.Stages)+len(status.SyncHealth))
+		for stage, rec := range prevRec.Stages {
+			nextStages[stage] = rec
+		}
+		var afterIncidents []connectorwire.SyncIncident
+		for _, rawHealth := range status.SyncHealth {
+			sanitized, ok := rawHealth.ForKnowledge()
+			if !ok || sanitized.Stage == "" || sanitized.State == connectorwire.SyncDisabled {
+				continue
+			}
+			prev := prevRec.Stages[sanitized.Stage]
+			if sanitized.LastP0At.IsZero() {
+				sanitized.LastP0At = prev.LastP0At
+			}
+			if sanitized.LastP1At.IsZero() {
+				sanitized.LastP1At = prev.LastP1At
+			}
+			if sanitized.State == connectorwire.SyncPartial && !sanitized.Sustained && !sanitized.FailureSince.IsZero() && now.Sub(sanitized.FailureSince) >= connectorOutageGrace {
+				sanitized.Sustained = true
+			}
+			if sanitized.State == connectorwire.SyncHealthy {
+				sanitized.Code = ""
+				sanitized.FailureSince = time.Time{}
+				sanitized.Failures = 0
+				sanitized.Sustained = false
+			}
+			nextStages[sanitized.Stage] = sanitized
+			inc := connectorwire.SyncIncident{
+				Source:       id,
+				Health:       sanitized,
+				BlocksInbox:  inbox,
+				P1After:      connectorOutageGrace,
+				SingleNotice: true,
+			}
+			if inbox && sanitized.ActiveFailure() {
+				inc.InboxSince = sanitized.FailureSince
+			}
+			afterIncidents = append(afterIncidents, inc)
+		}
+		if len(afterIncidents) == 0 {
+			continue
+		}
+		outageSince := connectorwire.SyncOutageStart(beforeIncidents, afterIncidents, now)
+		for i := range afterIncidents {
+			afterIncidents[i].OutageSince = outageSince
+		}
+		if mutate && state != nil {
+			if state.Connectors == nil {
+				state.Connectors = make(map[string]connectorSyncRecord)
+			}
+			state.Connectors[id] = connectorSyncRecord{
+				OutageSince: outageSince,
+				Stages:      nextStages,
+			}
+		}
+		out = append(out, afterIncidents...)
+	}
+	return out
 }
 
 type localSourceSync interface {
@@ -123,6 +268,35 @@ func (h *Manager) QueueSourceSyncNotices(ctx context.Context, at time.Time, buil
 			if err := local.QueueSourceSyncNotices(ctx, at, build); err != nil {
 				return err
 			}
+		}
+	}
+	if len(h.statusHealthConnectors()) > 0 {
+		if err := store.UpdateSettingWithPushes(ctx, connectorSyncHealthKey, at, func(raw json.RawMessage) (json.RawMessage, []assistantwire.Notification, error) {
+			var state connectorSyncState
+			if len(raw) > 0 {
+				if err := json.Unmarshal(raw, &state); err != nil {
+					return nil, nil, err
+				}
+			}
+			beforeJSON, _ := json.Marshal(state)
+			incidents := h.connectorSyncIncidents(ctx, &state, at, true)
+			issued := connectorwire.SyncNotices(incidents, at, true)
+			for _, incident := range incidents {
+				if rec, ok := state.Connectors[incident.Source]; ok && rec.Stages != nil {
+					rec.Stages[incident.Health.Stage] = incident.Health
+					state.Connectors[incident.Source] = rec
+				}
+			}
+			next, err := json.Marshal(state)
+			if err != nil {
+				return nil, nil, err
+			}
+			if len(issued) == 0 && string(next) == string(beforeJSON) {
+				return nil, nil, nil
+			}
+			return next, renderSourceSyncNotices(issued, build), nil
+		}); err != nil {
+			return err
 		}
 	}
 	return h.sources().QueueNotices(ctx, at, build)

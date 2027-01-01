@@ -48,6 +48,34 @@ func (b *inboxBook) captureExternalInbox(it *InboxItem, sourceEvent []string) {
 	}
 }
 
+func editAddedMentionEventID(t connector.InboxThing) string {
+	want := strings.TrimSpace(t.Last) + ":mention"
+	if want == ":mention" {
+		return ""
+	}
+	for _, me := range t.MentionEvents {
+		if id := strings.TrimSpace(me.ID); id == want {
+			return id
+		}
+	}
+	return ""
+}
+
+func (b *inboxBook) markConnectorMentionEventSeen(it *InboxItem, id string) {
+	id = strings.TrimSpace(id)
+	if it == nil || id == "" {
+		return
+	}
+	if b.seenMentionEvents == nil {
+		b.seenMentionEvents = map[string]struct{}{}
+	}
+	thread := ""
+	if it.Connector != nil {
+		thread = it.Connector.Thread
+	}
+	b.seenMentionEvents[it.Source+"\n"+thread+"\n"+id] = struct{}{}
+}
+
 func (b *inboxBook) captureConnectorMentionEvents(it *InboxItem, events []connector.InboxMentionEvent) bool {
 	if !b.externalCapture || it == nil || len(it.ExternalPath) == 0 || !it.Open() || it.Read || it.Kind == "bot_handoff" || len(events) == 0 {
 		return false

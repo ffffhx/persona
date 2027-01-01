@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import threading
+import time
 
 MIGRATION_GAP_WINDOW = 50
 GAP_MISS_LIMIT = 3
@@ -78,12 +79,12 @@ _TOPIC_MESSAGES_SQL = """
 SELECT * FROM (
     SELECT * FROM messages
     WHERE chat = ? AND root = ? AND root NOT IN ('', '0')
-      AND (? = 1 OR history_only = 0)
+      AND (? = 1 OR (history_only = 0 AND recalled = 0 AND deleted = 0))
       AND (? = 0 OR position < ?)
     UNION ALL
     SELECT * FROM messages
     WHERE chat = ? AND id = ? AND root != ?
-      AND (? = 1 OR history_only = 0)
+      AND (? = 1 OR (history_only = 0 AND recalled = 0 AND deleted = 0))
       AND (? = 0 OR position < ?)
 )
 ORDER BY at DESC, CASE WHEN id = ? THEN 0 ELSE 1 END DESC, seq DESC
@@ -236,6 +237,12 @@ class Store:
             self._db.execute("ALTER TABLE messages ADD COLUMN recalled INTEGER NOT NULL DEFAULT 0")
         if "deleted" not in columns:
             self._db.execute("ALTER TABLE messages ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
+        if "edited" not in columns:
+            self._db.execute("ALTER TABLE messages ADD COLUMN edited INTEGER NOT NULL DEFAULT 0")
+        if "edited_at" not in columns:
+            self._db.execute("ALTER TABLE messages ADD COLUMN edited_at REAL NOT NULL DEFAULT 0")
+        if "mention_added_at" not in columns:
+            self._db.execute("ALTER TABLE messages ADD COLUMN mention_added_at REAL NOT NULL DEFAULT 0")
         # Older chats have no verified mute or feed state. Keep their existing inbox behavior until a refresh succeeds.
         columns = {r["name"] for r in self._db.execute("PRAGMA table_info(chats)")}
         if "mute" not in columns:
@@ -313,22 +320,46 @@ class Store:
 
     def add_message(self, m, sender_name, mine, *, history_only=False, preview=False, from_history_sync=False):
         """Keeps a message once; True when it is new (or promoted once from history_only to live/synced). If an
-        existing message is later seen as recalled or deleted, persists that state while still returning False.
+        existing message is later edited or recalled/deleted, persists that state in place (preserving monotonic seq)
+        while still returning False.
 
         For positive non-history positions, maintains the chat's contiguous sync_position watermark and durable
         sync_gaps so an out-of-order feed preview or live push can never advance the watermark over missing messages."""
+        return self.upsert_message(
+            m, sender_name, mine,
+            history_only=history_only, preview=preview, from_history_sync=from_history_sync,
+        )["inserted"]
+
+    def upsert_message(self, m, sender_name, mine, *, history_only=False, preview=False, from_history_sync=False):
+        """Insert or update a message while preserving monotonic seq for already-live rows.
+
+        Returns a dict:
+          - inserted: True when newly inserted or promoted once from history_only=1 to history_only=0
+          - updated: True when an existing row's content, mention metadata, edit marker, or recall/delete state changed
+          - recalled: True when an existing row newly transitioned to recalled or deleted
+          - added_at_me: True when an edit transitioned an existing non-recalled row from at_me=0 to at_me=1
+        """
         recalled = 1 if m.get("recalled") else 0
         deleted = 1 if m.get("deleted") else 0
+        gone = bool(recalled or deleted)
         pos = int(m.get("position") or 0)
         chat = m["chat"]
+        text = m.get("text") or ""
+        markdown = m.get("markdown") or ""
+        at_me = 0 if gone else (1 if m.get("at_me") else 0)
+        at_all = 0 if gone else (1 if m.get("at_all") else 0)
+        media_json = json.dumps(m.get("media") or [], ensure_ascii=False)
+        mentions_json = "[]" if gone else json.dumps(m.get("mentions") or [], ensure_ascii=False)
+        edited = 1 if m.get("edited") else 0
+        edited_at = float(m.get("edited_at") or m.get("updated_at") or 0)
         params = (
             m["id"], chat, pos, m.get("sender") or "", sender_name, 1 if mine else 0,
-            m.get("type") or "", m.get("text") or "", m.get("at") or 0, m.get("root") or "", m.get("parent") or "",
-            1 if m.get("at_me") else 0, 1 if m.get("at_all") else 0, m.get("sender_type") or "",
-            recalled, deleted, json.dumps(m.get("media") or [], ensure_ascii=False),
-            json.dumps(m.get("mentions") or [], ensure_ascii=False), m.get("markdown") or "",
-            1 if m.get("in_topic") else 0, int(history_only),
+            m.get("type") or "", text, m.get("at") or 0, m.get("root") or "", m.get("parent") or "",
+            at_me, at_all, m.get("sender_type") or "",
+            recalled, deleted, media_json, mentions_json, markdown,
+            1 if m.get("in_topic") else 0, int(history_only), edited, edited_at, 0.0,
         )
+        outcome = {"inserted": False, "updated": False, "recalled": False, "added_at_me": False}
         with self._lock:
             prev_max = 0
             if not history_only and pos > 0:
@@ -339,40 +370,130 @@ class Store:
                 prev_max = int((row["p"] if row else 0) or 0)
             cur = self._db.execute(
                 "INSERT OR IGNORE INTO messages (id, chat, position, sender, sender_name, mine, type, text, at, root, parent,"
-                " at_me, at_all, sender_type, recalled, deleted, media, mentions, markdown, in_topic, history_only)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " at_me, at_all, sender_type, recalled, deleted, media, mentions, markdown, in_topic, history_only,"
+                " edited, edited_at, mention_added_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 params,
             )
             inserted = cur.rowcount > 0
-            if not inserted and not history_only:
+            if inserted:
+                outcome["inserted"] = True
+            else:
                 existing = self._db.execute(
-                    "SELECT history_only, recalled, deleted FROM messages WHERE id = ?",
+                    "SELECT history_only, text, markdown, mentions, media, at_me, at_all, recalled, deleted,"
+                    " edited, edited_at, mention_added_at FROM messages WHERE id = ?",
                     (m["id"],),
                 ).fetchone()
-                if existing is not None and int(existing["history_only"] or 0) == 1:
-                    # Promote an independently confirmed live/synced message out of history-only cache exactly once,
-                    # assigning a fresh monotonic seq so archive cursor reads (seq > cursor) never miss it.
-                    merged_recalled = max(recalled, int(existing["recalled"] or 0))
-                    merged_deleted = max(deleted, int(existing["deleted"] or 0))
-                    promoted_params = params[:14] + (merged_recalled, merged_deleted) + params[16:]
-                    self._db.execute("DELETE FROM messages WHERE id = ? AND history_only = 1", (m["id"],))
-                    self._db.execute(
-                        "INSERT INTO messages (id, chat, position, sender, sender_name, mine, type, text, at, root, parent,"
-                        " at_me, at_all, sender_type, recalled, deleted, media, mentions, markdown, in_topic, history_only)"
-                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        promoted_params,
-                    )
-                    inserted = True
-            if not inserted and (recalled or deleted):
-                self._db.execute(
-                    "UPDATE messages SET recalled = MAX(recalled, ?), deleted = MAX(deleted, ?) WHERE id = ?",
-                    (recalled, deleted, m["id"]),
-                )
+                if existing is not None:
+                    ex_history = int(existing["history_only"] or 0)
+                    ex_recalled = int(existing["recalled"] or 0)
+                    ex_deleted = int(existing["deleted"] or 0)
+                    ex_gone = bool(ex_recalled or ex_deleted)
+                    ex_at_me = int(existing["at_me"] or 0)
+                    ex_at_all = int(existing["at_all"] or 0)
+                    ex_edited = int(existing["edited"] or 0)
+                    ex_edited_at = float(existing["edited_at"] or 0)
+                    ex_mention_added_at = float(existing["mention_added_at"] or 0)
+                    ex_text = existing["text"] or ""
+                    ex_markdown = existing["markdown"] or ""
+                    ex_mentions = existing["mentions"] or "[]"
+                    ex_media = existing["media"] or "[]"
+
+                    if not history_only and ex_history == 1:
+                        # Promote an independently confirmed live/synced message out of history-only cache exactly once,
+                        # assigning a fresh monotonic seq so archive cursor reads (seq > cursor) never miss it.
+                        merged_recalled = max(recalled, ex_recalled)
+                        merged_deleted = max(deleted, ex_deleted)
+                        merged_gone = bool(merged_recalled or merged_deleted)
+                        final_at_me = 0 if merged_gone else at_me
+                        final_at_all = 0 if merged_gone else at_all
+                        final_mentions = "[]" if merged_gone else mentions_json
+                        content_changed = (
+                            not merged_gone
+                            and (text != ex_text or markdown != ex_markdown or final_mentions != ex_mentions
+                                 or final_at_me != ex_at_me or final_at_all != ex_at_all)
+                        )
+                        final_edited = max(edited, ex_edited, 1 if content_changed else 0)
+                        final_edited_at = max(edited_at, ex_edited_at)
+                        if final_edited and final_edited_at <= 0:
+                            final_edited_at = time.time()
+                        promoted_params = (
+                            params[:11]
+                            + (final_at_me, final_at_all, params[13], merged_recalled, merged_deleted,
+                               media_json, final_mentions, markdown, params[19], 0,
+                               final_edited, final_edited_at, 0.0)
+                        )
+                        self._db.execute("DELETE FROM messages WHERE id = ? AND history_only = 1", (m["id"],))
+                        self._db.execute(
+                            "INSERT INTO messages (id, chat, position, sender, sender_name, mine, type, text, at, root, parent,"
+                            " at_me, at_all, sender_type, recalled, deleted, media, mentions, markdown, in_topic, history_only,"
+                            " edited, edited_at, mention_added_at)"
+                            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            promoted_params,
+                        )
+                        outcome["inserted"] = True
+                        if not merged_gone and ex_at_me == 0 and final_at_me == 1 and content_changed:
+                            outcome["added_at_me"] = True
+                    elif gone:
+                        # Recall / delete is terminal: persist state and strip mention/reply eligibility in place.
+                        newly_recalled = (recalled > ex_recalled) or (deleted > ex_deleted)
+                        needs_strip = ex_at_me != 0 or ex_at_all != 0 or ex_mentions != "[]" or ex_mention_added_at != 0
+                        if newly_recalled or needs_strip:
+                            self._db.execute(
+                                "UPDATE messages SET recalled = MAX(recalled, ?), deleted = MAX(deleted, ?),"
+                                " at_me = 0, at_all = 0, mentions = '[]', mention_added_at = 0 WHERE id = ?",
+                                (recalled, deleted, m["id"]),
+                            )
+                            outcome["updated"] = True
+                            outcome["recalled"] = newly_recalled or needs_strip
+                    elif not ex_gone:
+                        # Existing non-recalled message: apply genuine edits in place while preserving seq.
+                        stale_edit = edited_at > 0 and ex_edited_at > 0 and edited_at < ex_edited_at
+                        if not stale_edit:
+                            new_text = ex_text if (preview and not text) else text
+                            same_text = new_text == ex_text
+                            new_markdown = ex_markdown if (preview and not markdown and same_text) else markdown
+                            new_mentions = ex_mentions if (preview and mentions_json == "[]" and same_text) else mentions_json
+                            new_media = ex_media if (preview and not m.get("media")) else media_json
+                            new_at_me = ex_at_me if (preview and not edited and ex_at_me == 1 and same_text) else at_me
+                            new_at_all = ex_at_all if (preview and not edited and ex_at_all == 1 and same_text) else at_all
+                            changed = (
+                                new_text != ex_text
+                                or new_markdown != ex_markdown
+                                or new_mentions != ex_mentions
+                                or new_media != ex_media
+                                or new_at_me != ex_at_me
+                                or new_at_all != ex_at_all
+                                or (edited and not ex_edited)
+                                or (edited_at > ex_edited_at)
+                            )
+                            if changed:
+                                added_at_me = (ex_at_me == 0 and new_at_me == 1)
+                                final_edited = 1
+                                final_edited_at = max(edited_at, ex_edited_at)
+                                if final_edited_at <= 0:
+                                    final_edited_at = time.time()
+                                if added_at_me:
+                                    final_mention_added_at = final_edited_at
+                                elif new_at_me == 0:
+                                    final_mention_added_at = 0.0
+                                else:
+                                    final_mention_added_at = ex_mention_added_at
+                                self._db.execute(
+                                    "UPDATE messages SET text = ?, markdown = ?, mentions = ?, media = ?,"
+                                    " at_me = ?, at_all = ?, edited = ?, edited_at = ?, mention_added_at = ?"
+                                    " WHERE id = ?",
+                                    (new_text, new_markdown, new_mentions, new_media,
+                                     new_at_me, new_at_all, final_edited, final_edited_at, final_mention_added_at,
+                                     m["id"]),
+                                )
+                                outcome["updated"] = True
+                                outcome["added_at_me"] = added_at_me
             if not history_only and pos > 0:
                 self._db.execute("DELETE FROM sync_gap_misses WHERE chat = ? AND position = ?", (chat, pos))
                 self._record_sync_locked(chat, pos, prev_max, preview=preview, from_history_sync=from_history_sync)
             self._db.commit()
-            return inserted
+            return outcome
 
     def _add_sync_gap_locked(self, chat, start_pos, end_pos):
         start_pos, end_pos = int(start_pos), int(end_pos)
@@ -621,13 +742,26 @@ class Store:
             return still_missing
 
     def mark_recalled(self, msg_id):
-        self._do("UPDATE messages SET recalled = 1 WHERE id = ?", str(msg_id))
+        self._do(
+            "UPDATE messages SET recalled = 1, at_me = 0, at_all = 0, mentions = '[]', mention_added_at = 0 WHERE id = ?",
+            str(msg_id),
+        )
 
     def mark_deleted(self, msg_id):
-        self._do("UPDATE messages SET deleted = 1 WHERE id = ?", str(msg_id))
+        self._do(
+            "UPDATE messages SET deleted = 1, at_me = 0, at_all = 0, mentions = '[]', mention_added_at = 0 WHERE id = ?",
+            str(msg_id),
+        )
 
     def update_message_text(self, msg_id, text):
-        self._do("UPDATE messages SET text = ? WHERE id = ?", str(text), str(msg_id))
+        self._do(
+            "UPDATE messages SET text = ?, edited = 1, edited_at = ? WHERE id = ?",
+            str(text), time.time(), str(msg_id),
+        )
+
+    def mark_chat_mention_edited(self, chat):
+        """Ensure a chat whose message was edited to add @me is not silently suppressed as already read/done."""
+        self._do("UPDATE chats SET done = 0, unread = MAX(unread, 1) WHERE id = ?", str(chat))
 
     def repair_card(self, m, previous):
         self._do("UPDATE messages SET text=? WHERE chat=? AND id=? AND position=? AND type='CARD' AND text=?",
@@ -761,12 +895,13 @@ class Store:
 
     def recent_messages(self, chat, limit, *, include_history=True):
         """Up to limit messages of chat by time, oldest first, topic replies included.
-        Pass include_history=False for inbox/snapshot projections so cached history-only rows never leak."""
+        Pass include_history=False for inbox/snapshot projections so cached history-only and recalled rows never leak."""
         if include_history:
             rows = self._all("SELECT * FROM messages WHERE chat = ? ORDER BY at DESC, seq DESC LIMIT ?", chat, int(limit))
         else:
             rows = self._all(
-                "SELECT * FROM messages WHERE history_only = 0 AND chat = ? ORDER BY at DESC, seq DESC LIMIT ?",
+                "SELECT * FROM messages WHERE history_only = 0 AND recalled = 0 AND deleted = 0 AND chat = ?"
+                " ORDER BY at DESC, seq DESC LIMIT ?",
                 chat, int(limit),
             )
         return _order_same_timestamp_causally([_message(r) for r in reversed(rows)])
@@ -774,16 +909,17 @@ class Store:
     def own_messages(self, chat, since):
         """The user's own messages of chat since the given time, oldest first, for cross-topic reply evidence."""
         rows = self._all(
-            "SELECT * FROM messages WHERE history_only = 0 AND chat = ? AND mine = 1 AND type != 'SYSTEM'"
-            " AND at >= ? ORDER BY at, seq", chat, float(since))
+            "SELECT * FROM messages WHERE history_only = 0 AND recalled = 0 AND deleted = 0 AND chat = ? AND mine = 1"
+            " AND type != 'SYSTEM' AND at >= ? ORDER BY at, seq", chat, float(since))
         return [_message(r) for r in rows]
 
     def original_topic_newest_incoming(self, chat, topic):
         """The newest incoming message of chat written under root topic ("" for the main timeline), by the message's
         own root: one that later got replies of its own still counts where it was written."""
         return _message(self._one(
-            "SELECT * FROM messages WHERE history_only = 0 AND chat = ? AND mine = 0 AND type != 'SYSTEM'"
-            " AND (CASE WHEN root IN ('', '0') THEN '' ELSE root END) = ? ORDER BY at DESC, seq DESC LIMIT 1",
+            "SELECT * FROM messages WHERE history_only = 0 AND recalled = 0 AND deleted = 0 AND chat = ? AND mine = 0"
+            " AND type != 'SYSTEM' AND (CASE WHEN root IN ('', '0') THEN '' ELSE root END) = ?"
+            " ORDER BY at DESC, seq DESC LIMIT 1",
             chat, topic))
 
     def incoming_between(self, chat, topic, first, second, asker=""):
@@ -791,7 +927,7 @@ class Store:
         own messages there (asker: a sender id) go on with their question and are not counted."""
         return self._one(
             "SELECT 1 FROM messages WHERE chat = ? AND root = ? AND mine = 0 AND type != 'SYSTEM'"
-            " AND (? = '' OR sender != ?)"
+            " AND recalled = 0 AND deleted = 0 AND (? = '' OR sender != ?)"
             " AND (at > ? OR (at = ? AND seq > ?)) AND (at < ? OR (at = ? AND seq < ?)) LIMIT 1",
             chat, topic, asker or "", asker or "",
             first["at"], first["at"], first["seq"], second["at"], second["at"], second["seq"]) is not None
@@ -803,10 +939,12 @@ class Store:
         names the mention itself; one that names another message answers that message, not the mention. An answer
         written elsewhere is not looked at here."""
         rows = self._all(
-            "SELECT * FROM messages AS m WHERE m.history_only = 0 AND m.chat = ? AND m.mine = 0 AND m.at_me = 1"
+            "SELECT * FROM messages AS m WHERE m.history_only = 0 AND m.recalled = 0 AND m.deleted = 0"
+            " AND m.chat = ? AND m.mine = 0 AND m.at_me = 1"
             " AND m.type != 'SYSTEM' AND (CASE WHEN m.root IN ('', '0') THEN '' ELSE m.root END) = ? AND m.at >= ?"
             " AND (m.at < ? OR (m.at = ? AND m.seq < ?))"
             " AND NOT EXISTS (SELECT 1 FROM messages AS o WHERE o.chat = m.chat AND o.mine = 1 AND o.type != 'SYSTEM'"
+            " AND o.recalled = 0 AND o.deleted = 0"
             " AND (CASE WHEN o.root IN ('', '0') THEN '' ELSE o.root END) = ?"
             " AND (o.parent IN ('', '0') OR o.parent = m.id)"
             " AND (o.at > m.at OR (o.at = m.at AND o.seq > m.seq))) ORDER BY m.at, m.seq",
@@ -816,14 +954,15 @@ class Store:
     def first_reply_naming(self, chat, message):
         """The user's first message after message that names it as both its parent and the root of its topic."""
         return _message(self._one(
-            "SELECT * FROM messages WHERE chat = ? AND mine = 1 AND type != 'SYSTEM' AND root = ? AND parent = ?"
+            "SELECT * FROM messages WHERE chat = ? AND mine = 1 AND type != 'SYSTEM'"
+            " AND recalled = 0 AND deleted = 0 AND root = ? AND parent = ?"
             " AND (at > ? OR (at = ? AND seq > ?)) ORDER BY at, seq LIMIT 1",
             chat, message["id"], message["id"], message["at"], message["at"], message["seq"]))
 
     def topic_after(self, chat, topic, after, limit):
         """Up to limit messages written under root topic ("" for the main timeline) after message after, oldest first."""
         rows = self._all(
-            "SELECT * FROM messages WHERE chat = ? AND type != 'SYSTEM'"
+            "SELECT * FROM messages WHERE chat = ? AND type != 'SYSTEM' AND recalled = 0 AND deleted = 0"
             " AND (CASE WHEN root IN ('', '0') THEN '' ELSE root END) = ?"
             " AND (at > ? OR (at = ? AND seq > ?)) ORDER BY at, seq LIMIT ?",
             chat, topic, after["at"], after["at"], after["seq"], int(limit))
@@ -839,10 +978,13 @@ class Store:
                 SELECT m.seq, m.id, m.position, m.at,
                     CASE WHEN m.root NOT IN ('', '0') THEN m.root
                          WHEN EXISTS (SELECT 1 FROM messages AS reply
-                                      WHERE reply.history_only = 0 AND reply.chat = m.chat AND reply.root = m.id
+                                      WHERE reply.history_only = 0 AND reply.recalled = 0 AND reply.deleted = 0
+                                        AND reply.chat = m.chat AND reply.root = m.id
                                         AND reply.root NOT IN ('', '0') AND reply.type != 'SYSTEM') THEN m.id
                          ELSE '' END AS topic
-                FROM messages AS m WHERE m.history_only = 0 AND m.chat = ? AND m.at >= ? AND m.type != 'SYSTEM'
+                FROM messages AS m
+                WHERE m.history_only = 0 AND m.recalled = 0 AND m.deleted = 0
+                  AND m.chat = ? AND m.at >= ? AND m.type != 'SYSTEM'
             ), ranked AS (
                 SELECT seq, topic, ROW_NUMBER() OVER (
                     PARTITION BY topic ORDER BY at DESC, CASE WHEN topic != '' AND id = topic THEN 0 ELSE 1 END DESC, seq DESC
@@ -879,11 +1021,13 @@ class Store:
         if clean_root:
             row = self._one(
                 "SELECT m.* FROM messages AS m"
-                " WHERE m.history_only = 0 AND m.chat = ? AND m.mine = 0 AND m.type != 'SYSTEM'"
+                " WHERE m.history_only = 0 AND m.recalled = 0 AND m.deleted = 0"
+                "   AND m.chat = ? AND m.mine = 0 AND m.type != 'SYSTEM'"
                 "   AND m.at >= ? AND m.root = ? AND m.parent NOT IN ('', '0')"
                 "   AND EXISTS (SELECT 1 FROM messages AS p WHERE p.chat = m.chat AND p.id = m.parent"
-                "               AND p.mine = 1 AND p.type != 'SYSTEM')"
-                "   AND NOT EXISTS (SELECT 1 FROM messages AS o WHERE o.history_only = 0 AND o.chat = m.chat"
+                "               AND p.mine = 1 AND p.type != 'SYSTEM' AND p.recalled = 0 AND p.deleted = 0)"
+                "   AND NOT EXISTS (SELECT 1 FROM messages AS o WHERE o.history_only = 0 AND o.recalled = 0"
+                "                   AND o.deleted = 0 AND o.chat = m.chat"
                 "                   AND o.mine = 1 AND o.type != 'SYSTEM' AND o.root = ?"
                 "                   AND (o.at > m.at OR (o.at = m.at AND o.seq > m.seq)))"
                 " ORDER BY m.at DESC, m.seq DESC LIMIT 1",
@@ -892,15 +1036,19 @@ class Store:
         else:
             row = self._one(
                 "SELECT m.* FROM messages AS m"
-                " WHERE m.history_only = 0 AND m.chat = ? AND m.mine = 0 AND m.type != 'SYSTEM'"
+                " WHERE m.history_only = 0 AND m.recalled = 0 AND m.deleted = 0"
+                "   AND m.chat = ? AND m.mine = 0 AND m.type != 'SYSTEM'"
                 "   AND m.at >= ? AND m.root IN ('', '0') AND m.parent NOT IN ('', '0')"
-                "   AND NOT EXISTS (SELECT 1 FROM messages AS r WHERE r.history_only = 0 AND r.chat = m.chat"
+                "   AND NOT EXISTS (SELECT 1 FROM messages AS r WHERE r.history_only = 0 AND r.recalled = 0"
+                "                   AND r.deleted = 0 AND r.chat = m.chat"
                 "                   AND r.root = m.id AND r.root NOT IN ('', '0') AND r.type != 'SYSTEM')"
                 "   AND EXISTS (SELECT 1 FROM messages AS p WHERE p.chat = m.chat AND p.id = m.parent"
-                "               AND p.mine = 1 AND p.type != 'SYSTEM')"
-                "   AND NOT EXISTS (SELECT 1 FROM messages AS o WHERE o.history_only = 0 AND o.chat = m.chat"
+                "               AND p.mine = 1 AND p.type != 'SYSTEM' AND p.recalled = 0 AND p.deleted = 0)"
+                "   AND NOT EXISTS (SELECT 1 FROM messages AS o WHERE o.history_only = 0 AND o.recalled = 0"
+                "                   AND o.deleted = 0 AND o.chat = m.chat"
                 "                   AND o.mine = 1 AND o.type != 'SYSTEM' AND o.root IN ('', '0')"
                 "                   AND NOT EXISTS (SELECT 1 FROM messages AS r2 WHERE r2.history_only = 0"
+                "                                   AND r2.recalled = 0 AND r2.deleted = 0"
                 "                                   AND r2.chat = o.chat AND r2.root = o.id"
                 "                                   AND r2.root NOT IN ('', '0') AND r2.type != 'SYSTEM')"
                 "                   AND (o.at > m.at OR (o.at = m.at AND o.seq > m.seq)))"
@@ -918,10 +1066,12 @@ class Store:
         if clean_root:
             rows = self._all(
                 "SELECT m.* FROM messages AS m"
-                " WHERE m.history_only = 0 AND m.chat = ? AND m.mine = 0 AND m.at_me = 1"
+                " WHERE m.history_only = 0 AND m.recalled = 0 AND m.deleted = 0"
+                "   AND m.chat = ? AND m.mine = 0 AND m.at_me = 1"
                 "   AND m.type != 'SYSTEM' AND m.at >= ?"
                 "   AND (m.root = ? OR m.id = ?)"
-                "   AND NOT EXISTS (SELECT 1 FROM messages AS o WHERE o.history_only = 0 AND o.chat = m.chat"
+                "   AND NOT EXISTS (SELECT 1 FROM messages AS o WHERE o.history_only = 0 AND o.recalled = 0"
+                "                   AND o.deleted = 0 AND o.chat = m.chat"
                 "                   AND o.mine = 1 AND o.type != 'SYSTEM' AND o.root = ?"
                 "                   AND (o.at > m.at OR (o.at = m.at AND o.seq > m.seq)))"
                 " ORDER BY m.at ASC, CASE WHEN m.id = ? THEN 0 ELSE 1 END ASC, m.seq ASC",
@@ -930,13 +1080,17 @@ class Store:
         else:
             rows = self._all(
                 "SELECT m.* FROM messages AS m"
-                " WHERE m.history_only = 0 AND m.chat = ? AND m.mine = 0 AND m.at_me = 1"
+                " WHERE m.history_only = 0 AND m.recalled = 0 AND m.deleted = 0"
+                "   AND m.chat = ? AND m.mine = 0 AND m.at_me = 1"
                 "   AND m.type != 'SYSTEM' AND m.at >= ? AND m.root IN ('', '0')"
-                "   AND NOT EXISTS (SELECT 1 FROM messages AS r WHERE r.history_only = 0 AND r.chat = m.chat"
+                "   AND NOT EXISTS (SELECT 1 FROM messages AS r WHERE r.history_only = 0 AND r.recalled = 0"
+                "                   AND r.deleted = 0 AND r.chat = m.chat"
                 "                   AND r.root = m.id AND r.root NOT IN ('', '0') AND r.type != 'SYSTEM')"
-                "   AND NOT EXISTS (SELECT 1 FROM messages AS o WHERE o.history_only = 0 AND o.chat = m.chat"
+                "   AND NOT EXISTS (SELECT 1 FROM messages AS o WHERE o.history_only = 0 AND o.recalled = 0"
+                "                   AND o.deleted = 0 AND o.chat = m.chat"
                 "                   AND o.mine = 1 AND o.type != 'SYSTEM' AND o.root IN ('', '0')"
                 "                   AND NOT EXISTS (SELECT 1 FROM messages AS r2 WHERE r2.history_only = 0"
+                "                                   AND r2.recalled = 0 AND r2.deleted = 0"
                 "                                   AND r2.chat = o.chat AND r2.root = o.id"
                 "                                   AND r2.root NOT IN ('', '0') AND r2.type != 'SYSTEM')"
                 "                   AND (o.parent IN ('', '0') OR o.parent = m.id)"
@@ -954,10 +1108,12 @@ class Store:
         if clean_root:
             rows = self._all(
                 "SELECT * FROM ("
-                "  SELECT * FROM messages WHERE history_only = 0 AND chat = ? AND root = ? AND root NOT IN ('', '0')"
+                "  SELECT * FROM messages WHERE history_only = 0 AND recalled = 0 AND deleted = 0"
+                "    AND chat = ? AND root = ? AND root NOT IN ('', '0')"
                 "    AND type != 'SYSTEM' AND (at < ? OR (at = ? AND seq <= ?))"
                 "  UNION ALL"
-                "  SELECT * FROM messages WHERE history_only = 0 AND chat = ? AND id = ? AND root != ?"
+                "  SELECT * FROM messages WHERE history_only = 0 AND recalled = 0 AND deleted = 0"
+                "    AND chat = ? AND id = ? AND root != ?"
                 "    AND type != 'SYSTEM' AND (at < ? OR (at = ? AND seq <= ?))"
                 ") ORDER BY at DESC, CASE WHEN id = ? THEN 0 ELSE 1 END DESC, seq DESC LIMIT ?",
                 chat, clean_root, target["at"], target["at"], target["seq"],
@@ -967,8 +1123,10 @@ class Store:
         else:
             rows = self._all(
                 "SELECT m.* FROM messages AS m"
-                " WHERE m.history_only = 0 AND m.chat = ? AND m.type != 'SYSTEM' AND m.root IN ('', '0')"
-                "   AND NOT EXISTS (SELECT 1 FROM messages AS r WHERE r.history_only = 0 AND r.chat = m.chat"
+                " WHERE m.history_only = 0 AND m.recalled = 0 AND m.deleted = 0"
+                "   AND m.chat = ? AND m.type != 'SYSTEM' AND m.root IN ('', '0')"
+                "   AND NOT EXISTS (SELECT 1 FROM messages AS r WHERE r.history_only = 0 AND r.recalled = 0"
+                "                   AND r.deleted = 0 AND r.chat = m.chat"
                 "                   AND r.root = m.id AND r.root NOT IN ('', '0') AND r.type != 'SYSTEM')"
                 "   AND (m.at < ? OR (m.at = ? AND m.seq <= ?))"
                 " ORDER BY m.at DESC, m.seq DESC LIMIT ?",
@@ -983,11 +1141,29 @@ class Store:
             return False
         return self._one(
             "SELECT 1 FROM messages WHERE chat = ? AND root = ? AND root NOT IN ('', '0')"
-            " AND mine = 1 AND type != 'SYSTEM'"
+            " AND mine = 1 AND type != 'SYSTEM' AND recalled = 0 AND deleted = 0"
             " UNION ALL "
             "SELECT 1 FROM messages WHERE chat = ? AND id = ? AND mine = 1 AND type != 'SYSTEM'"
+            " AND recalled = 0 AND deleted = 0"
             " LIMIT 1",
             chat, root, chat, root,
+        ) is not None
+
+    def has_recalled_in_scope(self, chat, root, since=0.0):
+        """Whether (chat, root) contains any live/synced recalled or deleted non-SYSTEM message since `since`."""
+        clean_root = str(root or "").strip()
+        if clean_root == "0":
+            clean_root = ""
+        if clean_root:
+            return self._one(
+                "SELECT 1 FROM messages WHERE history_only = 0 AND chat = ? AND type != 'SYSTEM'"
+                " AND (recalled = 1 OR deleted = 1) AND at >= ? AND (root = ? OR id = ?) LIMIT 1",
+                chat, float(since), clean_root, clean_root,
+            ) is not None
+        return self._one(
+            "SELECT 1 FROM messages WHERE history_only = 0 AND chat = ? AND type != 'SYSTEM'"
+            " AND (recalled = 1 OR deleted = 1) AND at >= ? AND root IN ('', '0') LIMIT 1",
+            chat, float(since),
         ) is not None
 
     def oldest_position(self, chat):
@@ -1153,5 +1329,8 @@ def _message(row):
     row["at_all"] = bool(row.get("at_all"))
     row["recalled"] = bool(row.get("recalled"))
     row["deleted"] = bool(row.get("deleted"))
+    row["edited"] = bool(row.get("edited"))
+    row["edited_at"] = float(row.get("edited_at") or 0)
+    row["mention_added_at"] = float(row.get("mention_added_at") or 0)
     row["in_topic"] = bool(row.get("in_topic"))
     return row

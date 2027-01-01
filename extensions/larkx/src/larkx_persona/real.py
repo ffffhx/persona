@@ -43,6 +43,12 @@ PYPI_INDEX = "https://pypi.org/simple"
 # A connection that lasted this long was fine: the next failure starts the backoff over.
 STEADY_SECONDS = 60
 BACKOFF_MOST = 60
+# Connection health thresholds (non-sensitive observability; brief flaps below grace stay non-sustained).
+WS_DISCONNECT_GRACE_SECONDS = 120
+WS_STALL_SECONDS = 900
+WS_RECOVERY_STEADY_SECONDS = 15
+RATE_LIMIT_GRACE_SECONDS = 120
+RATE_LIMIT_SUSTAINED_HITS = 3
 # How long a sender's external/colleague classification from the directory lookup is reused.
 EXTERNAL_TTL_SECONDS = 3600
 
@@ -600,15 +606,24 @@ def normalize(msg, extract_key):
         sender_type = "bot"
     else:
         sender_type = ""
+    recalled = bool(msg.get("is_removed") or msg.get("recalled"))
+    deleted = bool(msg.get("is_deleted") or msg.get("deleted") or msg.get("is_no_trace_removed"))
+    edited_at = float(msg.get("update_time") or msg.get("edit_time") or msg.get("edited_at") or 0)
+    if edited_at > 1e12:
+        edited_at /= 1000
+    edited = bool(msg.get("is_edited") or msg.get("edited") or (edited_at > 0 and at > 0 and edited_at > at))
     out = {
         "id": msg_id, "chat": str(msg.get("chat_id") or ""),
         "chat_kind": "dm" if chat_type == 1 else "group",
         "position": position, "sender": str(msg.get("from_id") or ""), "sender_type": sender_type,
         "type": name, "text": text, "at": at or time.time(), "root": root,
         "parent": parent, "topic_id": topic_id, "in_topic": in_topic,
-        "at_me": bool(msg.get("at_me")), "at_all": at_all,
-        "recalled": bool(msg.get("is_removed") or msg.get("recalled")),
-        "deleted": bool(msg.get("is_deleted") or msg.get("deleted") or msg.get("is_no_trace_removed")),
+        "at_me": bool(msg.get("at_me")),
+        "at_all": at_all,
+        "recalled": recalled,
+        "deleted": deleted,
+        "edited": edited,
+        "edited_at": edited_at,
         "media": media, "mentions": mentions, "markdown": markdown or "",
     }
     if chat_type not in (1, 2, 3):
@@ -856,7 +871,8 @@ def _message_dict(value):
     out = {}
     for name in ("id", "type", "fromId", "fromType", "createTime", "createTimeMs", "content", "rootId",
                  "parentId", "chatId", "channelId", "cid", "position", "threadId", "isRemoved",
-                 "isNoTraceRemoved", "isDeleted", "chatType"):
+                 "isNoTraceRemoved", "isDeleted", "chatType",
+                 "updateTime", "updateTimeMs", "editTime", "isEdited", "updateVersion"):
         if hasattr(value, name):
             out[name] = getattr(value, name)
     for name in ("atOutChatterIds", "atUserIdList"):
@@ -932,9 +948,190 @@ class RealBackend:
         self._clock = time.monotonic
         self._ws_warning_start = None
         self._ws_warning_counts = {}
+        self._ws_stall_seconds = WS_STALL_SECONDS
+        self._ws_disconnect_grace_seconds = WS_DISCONNECT_GRACE_SECONDS
+        self._rate_limit_grace_seconds = RATE_LIMIT_GRACE_SECONDS
+        self._reset_health()
         # Sender external classification: user id -> (fetched_at, True external / False colleague); unknown is not kept.
         self._external_cache = {}
         self._own_tenant = ""
+
+    def _now(self):
+        return time.time()
+
+    def _reset_health(self):
+        self._ws_connected = False
+        self._ws_connected_since = 0.0
+        self._ws_disconnected_since = 0.0
+        self._ws_stall_since = 0.0
+        self._ws_last_frame_at = 0.0
+        self._ws_last_attempt_at = 0.0
+        self._ws_last_success_at = 0.0
+        self._ws_consecutive_failures = 0
+        self._rate_limited_since = 0.0
+        self._rate_limit_until = 0.0
+        self._rate_limit_last_at = 0.0
+        self._rate_limit_hits = 0
+        self._auth_expired_at = 0.0
+
+    def _note_ws_connected(self):
+        now = self._now()
+        self._ws_connected = True
+        self._ws_connected_since = now
+        self._ws_last_attempt_at = now
+        if self._ws_last_success_at <= 0:
+            self._ws_last_success_at = now
+
+    def _note_ws_frame(self):
+        now = self._now()
+        self._ws_last_frame_at = now
+        self._ws_last_attempt_at = now
+        self._ws_last_success_at = now
+        self._ws_disconnected_since = 0.0
+        self._ws_stall_since = 0.0
+        self._ws_consecutive_failures = 0
+
+    def _note_ws_disconnected(self, *, duration=0.0, clean_stop=False):
+        now = self._now()
+        self._ws_connected = False
+        self._ws_connected_since = 0.0
+        self._ws_last_attempt_at = now
+        if clean_stop:
+            return
+        if duration >= WS_RECOVERY_STEADY_SECONDS and self._ws_stall_since <= 0:
+            self._ws_last_success_at = max(self._ws_last_success_at, now)
+            self._ws_disconnected_since = now
+            self._ws_consecutive_failures = 1
+        else:
+            if self._ws_disconnected_since <= 0:
+                self._ws_disconnected_since = now
+            self._ws_consecutive_failures += 1
+
+    def _is_ws_stalled(self):
+        if not self._ws_connected or self._ws_stall_seconds <= 0:
+            return False
+        last_activity = max(self._ws_connected_since, self._ws_last_frame_at)
+        if last_activity <= 0:
+            return False
+        return (self._now() - last_activity) >= self._ws_stall_seconds
+
+    def _note_ws_stall(self):
+        now = self._now()
+        last_activity = max(self._ws_connected_since, self._ws_last_frame_at)
+        if self._ws_stall_since <= 0:
+            self._ws_stall_since = last_activity if last_activity > 0 else now
+        self._ws_last_attempt_at = now
+        self._ws_consecutive_failures += 1
+
+    def _record_rate_limit(self, retry_after_ms=5000):
+        now = self._now()
+        delay = max(1.0, float(retry_after_ms or 5000) / 1000.0)
+        window = max(300.0, 2.0 * self._rate_limit_grace_seconds)
+        if self._rate_limited_since <= 0 or (
+            now >= self._rate_limit_until and (now - self._rate_limit_last_at) >= window
+        ):
+            self._rate_limited_since = now
+            self._rate_limit_hits = 0
+        self._rate_limit_hits += 1
+        self._rate_limit_last_at = now
+        self._rate_limit_until = max(self._rate_limit_until, now + delay)
+        self._ws_last_attempt_at = now
+
+    def _clear_rate_limit(self):
+        now = self._now()
+        self._rate_limited_since = 0.0
+        self._rate_limit_until = 0.0
+        self._rate_limit_last_at = 0.0
+        self._rate_limit_hits = 0
+        self._ws_last_success_at = max(self._ws_last_success_at, now)
+        self._ws_last_attempt_at = max(self._ws_last_attempt_at, now)
+
+    def _note_auth_expired(self):
+        now = self._now()
+        self._ws_connected = False
+        self._ws_connected_since = 0.0
+        if self._auth_expired_at <= 0:
+            self._auth_expired_at = now
+        self._ws_last_attempt_at = now
+        self._ws_consecutive_failures = max(1, self._ws_consecutive_failures + 1)
+
+    def connection_health(self):
+        """Non-sensitive connection health snapshot (enum codes, counts, timestamps only)."""
+        now = self._now()
+        base = {
+            "connected": bool(self._ws_connected),
+            "last_attempt_at": self._ws_last_attempt_at,
+            "last_success_at": self._ws_last_success_at,
+            "last_frame_at": self._ws_last_frame_at,
+            "rate_limit_until": self._rate_limit_until,
+        }
+        if self._auth_expired_at > 0:
+            base.update({
+                "state": "auth_expired",
+                "code": "login_refused",
+                "sustained": True,
+                "failure_since": self._auth_expired_at,
+                "failures": max(1, self._ws_consecutive_failures),
+            })
+            return base
+        if self._rate_limited_since > 0:
+            window = max(300.0, 2.0 * self._rate_limit_grace_seconds)
+            active_rl = now < self._rate_limit_until or (now - self._rate_limit_last_at) < window
+            if active_rl:
+                span = max(now, self._rate_limit_until) - self._rate_limited_since
+                sustained_rl = (
+                    (now - self._rate_limited_since) >= self._rate_limit_grace_seconds
+                    or (self._rate_limit_hits >= RATE_LIMIT_SUSTAINED_HITS and span >= self._rate_limit_grace_seconds)
+                )
+                base.update({
+                    "state": "rate_limited",
+                    "code": "rate_limited",
+                    "sustained": bool(sustained_rl),
+                    "failure_since": self._rate_limited_since,
+                    "failures": self._rate_limit_hits,
+                })
+                return base
+        last_activity = max(self._ws_connected_since, self._ws_last_frame_at)
+        live_stall = (
+            self._ws_connected
+            and self._ws_stall_seconds > 0
+            and last_activity > 0
+            and (now - last_activity) >= self._ws_stall_seconds
+        )
+        if self._ws_stall_since > 0 or live_stall:
+            stall_since = self._ws_stall_since if self._ws_stall_since > 0 else last_activity
+            base.update({
+                "state": "stalled",
+                "code": "timeout",
+                "sustained": True,
+                "failure_since": stall_since,
+                "failures": max(1, self._ws_consecutive_failures),
+            })
+            return base
+        if self._ws_connected:
+            # A connected socket that has stayed open past the recovery window clears any prior flap.
+            if self._ws_disconnected_since > 0 and (now - self._ws_connected_since) >= WS_RECOVERY_STEADY_SECONDS:
+                self._ws_disconnected_since = 0.0
+                self._ws_consecutive_failures = 0
+                self._ws_last_success_at = max(self._ws_last_success_at, now)
+        if not self._ws_connected and self._ws_disconnected_since > 0:
+            sustained_dc = (now - self._ws_disconnected_since) >= self._ws_disconnect_grace_seconds
+            base.update({
+                "state": "disconnected",
+                "code": "failed",
+                "sustained": bool(sustained_dc),
+                "failure_since": self._ws_disconnected_since,
+                "failures": max(1, self._ws_consecutive_failures),
+            })
+            return base
+        base.update({
+            "state": "healthy",
+            "code": "",
+            "sustained": False,
+            "failure_since": 0.0,
+            "failures": 0,
+        })
+        return base
 
     def hook_locale(self):
         """Return (region, locale) for command hook payloads without network calls."""
@@ -1037,6 +1234,7 @@ class RealBackend:
     def restore(self, saved):
         self._external_cache = {}
         self._own_tenant = ""
+        self._reset_health()
         self._auth = self._hub_auth(saved)
         try:
             return self._open()
@@ -1044,6 +1242,7 @@ class RealBackend:
             # LarkAgentX says expired for a probe that never reached the server too.
             if "网络异常" in str(e):
                 raise ConnectionError("飞书连不上") from e
+            self._note_auth_expired()
             raise Expired() from e
 
     def login_start(self):
@@ -1068,10 +1267,12 @@ class RealBackend:
         # about the previous account's tenant and its senders does not carry over.
         self._external_cache = {}
         self._own_tenant = ""
+        self._reset_health()
         self._auth = self._hub_auth(None)
         try:
             self._qr.finish(self._auth)
         except self._lark.AuthExpired as e:
+            self._note_auth_expired()
             raise Expired() from e
         self._qr = None
         account = self._open()
@@ -1080,6 +1281,7 @@ class RealBackend:
     def logout(self):
         self._external_cache = {}
         self._own_tenant = ""
+        self._reset_health()
         self._client = None
         self._auth = None
         self._qr = None
@@ -1100,10 +1302,17 @@ class RealBackend:
                 on_link("up")
                 self._run(client, received, stop)
             except self._lark.AuthExpired:
+                self._note_auth_expired()
                 on_link("expired")
                 return
-            except Exception:
-                pass
+            except RateLimitedError as e:
+                self._record_rate_limit(e.retry_after_ms)
+            except Exception as e:
+                resp = getattr(e, "response", None)
+                status = getattr(resp, "status_code", None) or getattr(e, "status_code", None)
+                if status == 429 or "429" in str(e) or "rate limit" in str(e).lower():
+                    self._record_rate_limit(5000)
+            self._note_ws_disconnected(duration=max(0.0, time.time() - began), clean_stop=stop.is_set())
             on_link("down")
             if time.time() - began > STEADY_SECONDS:
                 wait = 1
@@ -1113,9 +1322,14 @@ class RealBackend:
     def _run(self, client, received, stop):
         async def until_stopped():
             task = asyncio.ensure_future(self._receive_ws(client, received, stop))
+            stalled = False
             try:
                 while not task.done():
                     if stop.is_set():
+                        break
+                    if self._is_ws_stalled():
+                        stalled = True
+                        self._note_ws_stall()
                         break
                     await asyncio.sleep(0.2)
                 if not task.done():
@@ -1123,7 +1337,7 @@ class RealBackend:
                 try:
                     await task
                 except asyncio.CancelledError:
-                    if not stop.is_set() and not task.cancelled():
+                    if not stop.is_set() and not stalled and not task.cancelled():
                         raise
             finally:
                 if not task.done():
@@ -1132,6 +1346,8 @@ class RealBackend:
                         await task
                     except asyncio.CancelledError:
                         pass
+            if stalled:
+                raise TimeoutError("ws silent stall")
 
         asyncio.run(until_stopped())
 
@@ -1142,6 +1358,7 @@ class RealBackend:
 
         url = client.build_ws_url()
         async with websockets.connect(url) as ws:
+            self._note_ws_connected()
             heartbeat = asyncio.create_task(client.heartbeat_loop(ws))
             receive = asyncio.create_task(self._receive_frames(ws, client, received, P, L, stop))
             try:
@@ -1158,6 +1375,8 @@ class RealBackend:
                 if heartbeat in done:
                     raise ConnectionError("ws heartbeat stopped")
             finally:
+                self._ws_connected = False
+                self._ws_connected_since = 0.0
                 for task in (receive, heartbeat):
                     if not task.done():
                         task.cancel()
@@ -1173,6 +1392,7 @@ class RealBackend:
         async for raw in ws:
             if stop.is_set():
                 return
+            self._note_ws_frame()
             await self._handle_ws_raw(raw, ws, client, received, P, L)
 
     def _auth_expired(self, error):
@@ -1657,9 +1877,12 @@ class RealBackend:
 
     def _api_call(self, req_name, payload):
         try:
-            return self._client.api(req_name, payload)
+            resp = self._client.api(req_name, payload)
+            self._clear_rate_limit()
+            return resp
         except Exception as e:
             if self._lark and isinstance(e, self._lark.AuthExpired):
+                self._note_auth_expired()
                 raise Expired("session expired") from e
             resp = getattr(e, "response", None)
             status = getattr(resp, "status_code", None)
@@ -1669,6 +1892,7 @@ class RealBackend:
                 ra = headers.get("Retry-After") or headers.get("retry-after")
                 if ra and str(ra).strip().isdecimal():
                     retry_ms = max(1000, int(str(ra).strip()) * 1000)
+                self._record_rate_limit(retry_ms)
                 raise RateLimitedError("upstream rate limited", retry_ms) from e
             raise
 
@@ -1693,6 +1917,8 @@ class RealBackend:
             at_me_flag = at_me_flag or bool(at_me)
         at_all = any(x.lower() in ("all", "ou_all") for x in at_ids)
         created = v.get("createTimeMs") or v.get("createTime")
+        updated = v.get("updateTimeMs") or v.get("updateTime") or v.get("editTime")
+        is_edited = bool(v.get("isEdited")) or int(v.get("updateVersion") or 0) > 0
         norm = normalize({
             "msg_id": v.get("id"), "msg_type": message_type,
             "msg_type_name": decoders.MSG_TYPE_NAMES.get(message_type, str(message_type)),
@@ -1701,6 +1927,7 @@ class RealBackend:
             "chat_type": chat_type, "scope": scope, "anchor": anchor,
             "at_me": at_me_flag, "at_all": at_all, "is_removed": bool(v.get("isRemoved")),
             "is_deleted": bool(v.get("isDeleted") or v.get("isNoTraceRemoved")),
+            "is_edited": is_edited, "update_time": updated,
             "root_id": root_id, "parent_id": _clean_id(v.get("parentId")),
             "position": v.get("position") or pos_fallback,
             "create_time": created, "content": summary, "content_data": data,

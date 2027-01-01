@@ -2,8 +2,10 @@ package extmgr
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -198,5 +200,294 @@ func TestSourceSyncMailOverlappingStagesAcrossRestarts(t *testing.T) {
 	observe(connectorwire.SyncInboxAccount, 15*time.Hour, connectorwire.SyncReadFailed)
 	if got := connectorwire.SyncNotices(h.mailIncidents(state()), at.Add(16*time.Hour), true); len(got) != 1 {
 		t.Fatalf("next outage after full recovery: %v", got)
+	}
+}
+
+type memPushStore struct {
+	*memStore
+	pushMu sync.Mutex
+	pushes []assistantwire.Notification
+}
+
+func (s *memPushStore) UpdateSettingWithPushes(_ context.Context, key string, _ time.Time, edit func(json.RawMessage) (json.RawMessage, []assistantwire.Notification, error)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.settings == nil {
+		s.settings = map[string]json.RawMessage{}
+	}
+	raw := s.settings[key]
+	next, items, err := edit(raw)
+	if err != nil {
+		return err
+	}
+	if next != nil {
+		s.settings[key] = next
+	}
+	if len(items) > 0 {
+		s.pushMu.Lock()
+		s.pushes = append(s.pushes, items...)
+		s.pushMu.Unlock()
+	}
+	return nil
+}
+
+func (s *memPushStore) takePushes() []assistantwire.Notification {
+	s.pushMu.Lock()
+	defer s.pushMu.Unlock()
+	out := append([]assistantwire.Notification(nil), s.pushes...)
+	s.pushes = nil
+	return out
+}
+
+type statusHealthTestConnector struct {
+	id     string
+	mu     sync.Mutex
+	status connector.Status
+}
+
+func (c *statusHealthTestConnector) ID() string   { return c.id }
+func (c *statusHealthTestConnector) Name() string { return "LarkX" }
+func (c *statusHealthTestConnector) Manifest() connector.Manifest {
+	return connector.Manifest{
+		Capabilities: []connector.Capability{connector.CapStatus, connector.CapInbox},
+		Proxy:        true,
+	}
+}
+func (c *statusHealthTestConnector) Status(context.Context) connector.Status {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.status
+}
+func (*statusHealthTestConnector) Collect(context.Context) ([]connector.InboxThing, error) {
+	return nil, nil
+}
+func (*statusHealthTestConnector) Reply(context.Context, connector.InboxReply) error {
+	return nil
+}
+func (c *statusHealthTestConnector) setStatus(st connector.Status) {
+	c.mu.Lock()
+	c.status = st
+	c.mu.Unlock()
+}
+
+func TestSourceSyncConnectorHealthOutagesAndDeduplicatedAlerting(t *testing.T) {
+	ctx := t.Context()
+	st := &memPushStore{memStore: newMemStore()}
+	now := time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
+
+	reg := connector.NewRegistry(nil)
+	larkx := &statusHealthTestConnector{id: "larkx"}
+	if err := reg.Add(larkx); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.SetFeed("larkx", connector.FeedInbox, true); err != nil {
+		t.Fatal(err)
+	}
+	h := &Manager{
+		connectors:    reg,
+		store:         st,
+		started:       make(chan struct{}),
+		sourceSyncNow: func() time.Time { return now },
+	}
+	close(h.started)
+
+	queue := func() []assistantwire.Notification {
+		t.Helper()
+		if err := h.QueueSourceSyncNotices(ctx, now, func(n connectorwire.SyncNotice) assistantwire.Notification {
+			return assistantwire.Notification{
+				ID:         n.ID(),
+				Kind:       assistantwire.NotifyPush,
+				Level:      string(n.Level),
+				RelatedKey: n.RelatedKey(),
+				Body:       "source sync alert",
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return st.takePushes()
+	}
+
+	// 1. Brief transient WS disconnect (< 2m grace window) must NOT alert.
+	dcStart := now
+	larkx.setStatus(connector.Status{
+		State: connector.StateOK,
+		SyncHealth: []connectorwire.SyncHealth{{
+			Channel:       "im",
+			Stage:         connectorwire.SyncInboxAccount,
+			State:         connectorwire.SyncPartial,
+			Code:          connectorwire.SyncReadFailed,
+			FailureSince:  dcStart,
+			Failures:      1,
+			Sustained:     false,
+			LastAttemptAt: now,
+		}},
+	})
+	now = dcStart.Add(30 * time.Second)
+	if got := queue(); len(got) != 0 {
+		t.Fatalf("brief transient WS disconnect should not alert, got %+v", got)
+	}
+
+	// 2. Prolonged WS disconnect (>= 2m) emits exactly ONE deduplicated P1 alert.
+	now = dcStart.Add(2 * time.Minute)
+	larkx.setStatus(connector.Status{
+		State: connector.StateOK,
+		SyncHealth: []connectorwire.SyncHealth{{
+			Channel:       "im",
+			Stage:         connectorwire.SyncInboxAccount,
+			State:         connectorwire.SyncPartial,
+			Code:          connectorwire.SyncReadFailed,
+			FailureSince:  dcStart,
+			Failures:      4,
+			Sustained:     true,
+			LastAttemptAt: now,
+		}},
+	})
+	got := queue()
+	if len(got) != 1 || got[0].Level != string(connectorwire.SyncNoticeImportant) {
+		t.Fatalf("prolonged WS disconnect = %+v, want 1 P1 alert", got)
+	}
+	firstAlertID := got[0].ID
+
+	// Repeated sweeps and transitioning into silent stall / rate-limit during the SAME uninterrupted episode emit 0 extra alerts.
+	now = dcStart.Add(5 * time.Minute)
+	if dup := queue(); len(dup) != 0 {
+		t.Fatalf("same disconnect episode re-alerted: %+v", dup)
+	}
+	now = dcStart.Add(10 * time.Minute)
+	larkx.setStatus(connector.Status{
+		State: connector.StateOK,
+		SyncHealth: []connectorwire.SyncHealth{{
+			Channel:       "im",
+			Stage:         connectorwire.SyncInboxAccount,
+			State:         connectorwire.SyncPartial,
+			Code:          connectorwire.SyncReadTimeout,
+			FailureSince:  now.Add(-3 * time.Minute),
+			Failures:      5,
+			Sustained:     true,
+			LastAttemptAt: now,
+		}},
+	})
+	if dup := queue(); len(dup) != 0 {
+		t.Fatalf("transitioning disconnect -> stall within same episode emitted duplicate alert: %+v", dup)
+	}
+	// Active outbox reconciliation keeps the original alert ID while outage is ongoing.
+	incidents, err := h.SourceSyncIncidents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := connectorwire.SyncNotices(incidents, now, false)
+	if len(active) != 1 || active[0].ID() != firstAlertID {
+		t.Fatalf("active notices during ongoing outage = %+v, want [%s]", active, firstAlertID)
+	}
+
+	// 3. Recovery resets outage state cleanly and cancels active outbox notice.
+	now = dcStart.Add(15 * time.Minute)
+	larkx.setStatus(connector.Status{
+		State: connector.StateOK,
+		SyncHealth: []connectorwire.SyncHealth{{
+			Channel:       "im",
+			Stage:         connectorwire.SyncInboxAccount,
+			State:         connectorwire.SyncHealthy,
+			LastAttemptAt: now,
+			LastSuccessAt: now,
+		}},
+	})
+	if got := queue(); len(got) != 0 {
+		t.Fatalf("healthy recovery should not emit alert: %+v", got)
+	}
+	incidents, err = h.SourceSyncIncidents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if valid := connectorwire.SyncNotices(incidents, now, false); len(valid) != 0 {
+		t.Fatalf("recovered connector still has active notices: %+v", valid)
+	}
+
+	// 4. Rapid flap within cooldown is suppressed; after cooldown elapses, a silent stall alerts cleanly.
+	now = dcStart.Add(30 * time.Minute)
+	larkx.setStatus(connector.Status{
+		State: connector.StateOK,
+		SyncHealth: []connectorwire.SyncHealth{{
+			Channel:       "im",
+			Stage:         connectorwire.SyncInboxAccount,
+			State:         connectorwire.SyncPartial,
+			Code:          connectorwire.SyncReadTimeout,
+			FailureSince:  now.Add(-4 * time.Minute),
+			Failures:      1,
+			Sustained:     true,
+			LastAttemptAt: now,
+		}},
+	})
+	if flap := queue(); len(flap) != 0 {
+		t.Fatalf("outage within cooldown must be suppressed, got %+v", flap)
+	}
+	// Recover cleanly, advance past 12h cooldown, then hit sustained rate-limit 429 -> emits 1 P1 alert.
+	now = dcStart.Add(35 * time.Minute)
+	larkx.setStatus(connector.Status{
+		State: connector.StateOK,
+		SyncHealth: []connectorwire.SyncHealth{{
+			Channel:       "im",
+			Stage:         connectorwire.SyncInboxAccount,
+			State:         connectorwire.SyncHealthy,
+			LastAttemptAt: now,
+			LastSuccessAt: now,
+		}},
+	})
+	queue()
+
+	now = dcStart.Add(13 * time.Hour)
+	rlStart := now.Add(-3 * time.Minute)
+	larkx.setStatus(connector.Status{
+		State: connector.StateOK,
+		SyncHealth: []connectorwire.SyncHealth{{
+			Channel:       "im",
+			Stage:         connectorwire.SyncInboxAccount,
+			State:         connectorwire.SyncPartial,
+			Code:          connectorwire.SyncReadRateLimited,
+			FailureSince:  rlStart,
+			Failures:      4,
+			Sustained:     true,
+			LastAttemptAt: now,
+		}},
+	})
+	if rlAlerts := queue(); len(rlAlerts) != 1 || rlAlerts[0].Level != string(connectorwire.SyncNoticeImportant) {
+		t.Fatalf("sustained rate-limit after recovery + cooldown = %+v, want 1 P1 alert", rlAlerts)
+	}
+
+	// 5. Recover cleanly, advance past cooldown, then auth expiry emits ONE immediate P0 alert (no extra P1 later).
+	now = dcStart.Add(13*time.Hour + 5*time.Minute)
+	larkx.setStatus(connector.Status{
+		State: connector.StateOK,
+		SyncHealth: []connectorwire.SyncHealth{{
+			Channel:       "im",
+			Stage:         connectorwire.SyncInboxAccount,
+			State:         connectorwire.SyncHealthy,
+			LastAttemptAt: now,
+			LastSuccessAt: now,
+		}},
+	})
+	queue()
+
+	now = dcStart.Add(26 * time.Hour)
+	larkx.setStatus(connector.Status{
+		State: connector.StateNotSignedIn,
+		SyncHealth: []connectorwire.SyncHealth{{
+			Channel:       "im",
+			Stage:         connectorwire.SyncInboxAccount,
+			State:         connectorwire.SyncReconnect,
+			Code:          connectorwire.SyncReadLoginRefused,
+			FailureSince:  now,
+			Failures:      1,
+			Sustained:     true,
+			LastAttemptAt: now,
+		}},
+	})
+	if authAlerts := queue(); len(authAlerts) != 1 || authAlerts[0].Level != string(connectorwire.SyncNoticeUrgent) {
+		t.Fatalf("auth expiry = %+v, want 1 immediate P0 alert", authAlerts)
+	}
+	// 2 hours later in the same auth-expired episode: must still emit 0 extra alerts (SingleNotice).
+	now = dcStart.Add(28 * time.Hour)
+	if authDup := queue(); len(authDup) != 0 {
+		t.Fatalf("same auth-expired episode must not emit extra P1/P0 alerts: %+v", authDup)
 	}
 }
