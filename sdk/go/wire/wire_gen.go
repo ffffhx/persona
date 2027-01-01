@@ -7535,6 +7535,10 @@ type ConnectorInboxThing struct {
 	// its own message cursor or id so watches do not miss recovered or buried mentions while ordinary follow-ups stay
 	// unmarked. Optional: an older hub ignores it.
 	MentionEvents []ConnectorInboxMentionEvent `json:"mention_events,omitempty"`
+	// Message cursors or ids in this thread that were recalled or deleted after the surviving last cursor, allowing the
+	// hub to replace stale recalled inbox content without rewinding on ordinary older notifications. Optional: an older
+	// hub ignores it.
+	RecalledCursors []string `json:"recalled_cursors,omitempty"`
 	// The thread as text, for triage, drafting and the AI twin.
 	Context         string                   `json:"context,omitempty"`
 	ContentCoverage ConnectorContentCoverage `json:"content_coverage,omitempty"`

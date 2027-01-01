@@ -204,6 +204,29 @@ def _feed_has_personal_mention(card, info):
     return False
 
 
+def _feed_personal_at_positions(card, info):
+    """Positive message positions referenced by personal atInfo/atInfos entries, if any."""
+    positions = set()
+    for src in (card, info):
+        if not isinstance(src, dict):
+            continue
+        entries = []
+        at_infos = src.get("atInfos")
+        if isinstance(at_infos, list):
+            entries.extend(at_infos)
+        at_info = src.get("atInfo")
+        if isinstance(at_info, dict):
+            entries.append(at_info)
+        for item in entries:
+            if not _is_personal_at_entry(item):
+                continue
+            for key in ("messagePosition", "position", "msgPosition"):
+                pos = _int(item.get(key))
+                if pos > 0:
+                    positions.add(pos)
+    return sorted(positions)
+
+
 def parse_feed_card(card, chat_info, *, default_feed_type=1, collapsed_override=False):
     """Normalize one FeedCard + Chat entry, or return None for non-chat / hidden cards."""
     if not isinstance(card, dict):
@@ -252,6 +275,9 @@ def parse_feed_card(card, chat_info, *, default_feed_type=1, collapsed_override=
         "is_dissolved": bool(info.get("isDissolved")),
         "has_at_me": _feed_has_personal_mention(card, info),
     }
+    at_positions = _feed_personal_at_positions(card, info)
+    if at_positions:
+        out["at_positions"] = at_positions
     if kind_unknown:
         out["kind_unknown"] = True
     return out

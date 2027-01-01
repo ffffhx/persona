@@ -491,3 +491,87 @@ func TestSourceSyncConnectorHealthOutagesAndDeduplicatedAlerting(t *testing.T) {
 		t.Fatalf("same auth-expired episode must not emit extra P1/P0 alerts: %+v", authDup)
 	}
 }
+
+// Regression test for Wave 2 W2-R1-09: a transient non-sustained 429 must never be promoted solely on
+// elapsed time or consume the 12-hour alert cooldown; also verifies JSON wire decoding from Python ConnectorStatus.
+func TestSourceSyncConnectorTransient429DoesNotConsumeCooldown(t *testing.T) {
+	ctx := t.Context()
+	st := &memPushStore{memStore: newMemStore()}
+	start := time.Date(2027, 1, 2, 10, 0, 0, 0, time.UTC)
+	now := start
+
+	reg := connector.NewRegistry(nil)
+	larkx := &statusHealthTestConnector{id: "larkx"}
+	if err := reg.Add(larkx); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.SetFeed("larkx", connector.FeedInbox, true); err != nil {
+		t.Fatal(err)
+	}
+	h := &Manager{
+		connectors:    reg,
+		store:         st,
+		started:       make(chan struct{}),
+		sourceSyncNow: func() time.Time { return now },
+	}
+	close(h.started)
+
+	setRawJSON := func(raw string) {
+		t.Helper()
+		var parsed connector.Status
+		if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+			t.Fatalf("unmarshal connector status JSON: %v", err)
+		}
+		larkx.setStatus(parsed)
+	}
+	queue := func() []assistantwire.Notification {
+		t.Helper()
+		if err := h.QueueSourceSyncNotices(ctx, now, func(n connectorwire.SyncNotice) assistantwire.Notification {
+			return assistantwire.Notification{ID: n.ID(), Kind: assistantwire.NotifyPush, Level: string(n.Level)}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return st.takePushes()
+	}
+
+	// Single non-sustained 429 decoded directly from wire JSON format emitted by Python Connector.status().
+	setRawJSON(`{
+		"state": "ok",
+		"sync_health": [{
+			"channel": "im",
+			"stage": "inbox_account",
+			"state": "partial_failure",
+			"code": "rate_limited",
+			"failure_since": "2027-01-02T10:00:00Z",
+			"failures": 1,
+			"last_attempt_at": "2027-01-02T10:00:00Z"
+		}]
+	}`)
+	now = start.Add(3 * time.Minute)
+	if got := queue(); len(got) != 0 {
+		t.Fatalf("transient non-sustained 429 must not alert or burn cooldown on elapsed time, got %+v", got)
+	}
+
+	// Recover, then encounter a real prolonged WS disconnect 10 minutes later: must alert normally (cooldown intact).
+	now = start.Add(4 * time.Minute)
+	setRawJSON(`{"state": "ok", "sync_health": [{"channel": "im", "stage": "inbox_account", "state": "healthy", "last_attempt_at": "2027-01-02T10:04:00Z", "last_success_at": "2027-01-02T10:04:00Z"}]}`)
+	queue()
+
+	now = start.Add(16 * time.Minute)
+	setRawJSON(`{
+		"state": "ok",
+		"sync_health": [{
+			"channel": "im",
+			"stage": "inbox_account",
+			"state": "partial_failure",
+			"code": "failed",
+			"failure_since": "2027-01-02T10:13:00Z",
+			"failures": 4,
+			"sustained": true,
+			"last_attempt_at": "2027-01-02T10:16:00Z"
+		}]
+	}`)
+	if got := queue(); len(got) != 1 || got[0].Level != string(connectorwire.SyncNoticeImportant) {
+		t.Fatalf("subsequent real prolonged disconnect was suppressed or missed: %+v", got)
+	}
+}

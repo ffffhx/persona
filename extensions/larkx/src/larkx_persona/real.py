@@ -68,6 +68,22 @@ class RateLimitedError(Exception):
         self.retry_after_ms = max(0, int(retry_after_ms or 0))
 
 
+def _extract_rate_limit_ms(error):
+    """Return positive retry-after ms if error indicates HTTP 429 / upstream throttling, else 0."""
+    if isinstance(error, RateLimitedError):
+        return max(1000, int(error.retry_after_ms or 5000))
+    resp = getattr(error, "response", None)
+    status = getattr(resp, "status_code", None) or getattr(error, "status_code", None)
+    if status == 429 or "429" in str(error) or "rate limit" in str(error).lower():
+        retry_ms = 5000
+        headers = getattr(resp, "headers", None) or {}
+        ra = headers.get("Retry-After") or headers.get("retry-after")
+        if ra and str(ra).strip().isdecimal():
+            retry_ms = max(1000, int(str(ra).strip()) * 1000)
+        return retry_ms
+    return 0
+
+
 def _fields(raw):
     """The length-delimited fields of a protobuf message, the last of each by number, as bytes. Enough to read the
     rich text's few string properties without generated classes; anything malformed ends the read, and a property
@@ -1075,13 +1091,12 @@ class RealBackend:
             })
             return base
         if self._rate_limited_since > 0:
-            window = max(300.0, 2.0 * self._rate_limit_grace_seconds)
-            active_rl = now < self._rate_limit_until or (now - self._rate_limit_last_at) < window
-            if active_rl:
-                span = max(now, self._rate_limit_until) - self._rate_limited_since
+            active_retry_window = now < self._rate_limit_until
+            recent_repeat = self._rate_limit_hits >= 2 and (now - self._rate_limit_last_at) < max(300.0, 2.0 * self._rate_limit_grace_seconds)
+            if active_retry_window or recent_repeat:
                 sustained_rl = (
-                    (now - self._rate_limited_since) >= self._rate_limit_grace_seconds
-                    or (self._rate_limit_hits >= RATE_LIMIT_SUSTAINED_HITS and span >= self._rate_limit_grace_seconds)
+                    (active_retry_window and (self._rate_limit_until - self._rate_limited_since) >= self._rate_limit_grace_seconds)
+                    or (self._rate_limit_hits >= 2 and (self._rate_limit_last_at - self._rate_limited_since) >= self._rate_limit_grace_seconds)
                 )
                 base.update({
                     "state": "rate_limited",
@@ -1091,6 +1106,11 @@ class RealBackend:
                     "failures": self._rate_limit_hits,
                 })
                 return base
+            # A single transient 429 whose retry window already elapsed expires cleanly without alerting.
+            self._rate_limited_since = 0.0
+            self._rate_limit_until = 0.0
+            self._rate_limit_last_at = 0.0
+            self._rate_limit_hits = 0
         last_activity = max(self._ws_connected_since, self._ws_last_frame_at)
         live_stall = (
             self._ws_connected
@@ -1308,10 +1328,9 @@ class RealBackend:
             except RateLimitedError as e:
                 self._record_rate_limit(e.retry_after_ms)
             except Exception as e:
-                resp = getattr(e, "response", None)
-                status = getattr(resp, "status_code", None) or getattr(e, "status_code", None)
-                if status == 429 or "429" in str(e) or "rate limit" in str(e).lower():
-                    self._record_rate_limit(5000)
+                retry_ms = _extract_rate_limit_ms(e)
+                if retry_ms > 0:
+                    self._record_rate_limit(retry_ms)
             self._note_ws_disconnected(duration=max(0.0, time.time() - began), clean_stop=stop.is_set())
             on_link("down")
             if time.time() - began > STEADY_SECONDS:
@@ -1515,9 +1534,14 @@ class RealBackend:
             response = await asyncio.to_thread(client.api, "improto.PullPacketsBySidsRequest", {"sids": sids})
         except Exception as error:
             if self._auth_expired(error):
+                self._note_auth_expired()
                 raise
+            retry_ms = _extract_rate_limit_ms(error)
+            if retry_ms > 0:
+                self._record_rate_limit(retry_ms)
             self._warn_ws("push_sid_pull", error)
             return
+        self._clear_rate_limit()
         packets = _packets_by_sid(response)
         ordered, seen = [], set()
         for sid in sids:
@@ -1565,9 +1589,15 @@ class RealBackend:
                     client.api, "messages.PullMessagesByIdsRequest", {"messageIds": missing})
             except Exception as error:
                 if self._auth_expired(error):
+                    self._note_auth_expired()
                     raise
+                retry_ms = _extract_rate_limit_ms(error)
+                if retry_ms > 0:
+                    self._record_rate_limit(retry_ms)
                 self._warn_ws("batch_copy_pull", error)
                 response = None
+            else:
+                self._clear_rate_limit()
             pulled = _pulled_messages(response)
         raw_items = ([last] if last is not None else []) + pulled
         decoded, seen_ids = [], set()
@@ -1884,14 +1914,8 @@ class RealBackend:
             if self._lark and isinstance(e, self._lark.AuthExpired):
                 self._note_auth_expired()
                 raise Expired("session expired") from e
-            resp = getattr(e, "response", None)
-            status = getattr(resp, "status_code", None)
-            if status == 429 or "429" in str(e) or "rate limit" in str(e).lower():
-                retry_ms = 5000
-                headers = getattr(resp, "headers", None) or {}
-                ra = headers.get("Retry-After") or headers.get("retry-after")
-                if ra and str(ra).strip().isdecimal():
-                    retry_ms = max(1000, int(str(ra).strip()) * 1000)
+            retry_ms = _extract_rate_limit_ms(e)
+            if retry_ms > 0:
                 self._record_rate_limit(retry_ms)
                 raise RateLimitedError("upstream rate limited", retry_ms) from e
             raise

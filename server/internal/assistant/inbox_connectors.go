@@ -233,9 +233,39 @@ func (b *inboxBook) applyConnector(id, name string, things []connector.InboxThin
 			continue
 		}
 		if open != nil {
-			// A thing older than the item's newest move is an earlier move read again (a connector restarted, or
-			// several notifications of one thread): not a new move, and it never winds the item back.
-			if !open.HoldsLast(t.Last) && (t.At.IsZero() || !t.At.Before(open.UpdatedAt)) {
+			// If the open item's current cursor was explicitly recalled/deleted after the surviving move t,
+			// replace stale recalled display/cursor state in place without treating the older surviving message
+			// as new activity or incrementing Count.
+			if !scoped && len(t.RecalledCursors) > 0 && slices.ContainsFunc(t.RecalledCursors, open.HoldsLast) &&
+				t.Kind != "" && (t.Preview != "" || t.Context != "") {
+				b.RoundWrite(open)
+				open.Last = t.Last
+				open.LastAlias = ""
+				if !t.At.IsZero() {
+					open.UpdatedAt = t.At
+				}
+				open.Kind = t.Kind
+				if t.Title != "" {
+					open.Title = t.Title
+				}
+				if t.Sender != "" {
+					open.Sender = t.Sender
+				}
+				open.Preview, open.Context = t.Preview, t.Context
+				open.Connector = inboxview.ConnectorRecord(t, open.Connector)
+				b.ReplaceContextKeepingMergedMembers(open, open.Context)
+				if !open.KeepExternalDecision() {
+					if t.Tier != "" {
+						setRuleTier(open, t)
+						b.NoteTierLocked(open)
+					} else if open.Kind != "mention" && open.Tier != "" {
+						open.Tier, open.Reason, open.TriagedAt = "", "", ""
+					}
+				}
+				if !containsItem(changed, open) {
+					changed = append(changed, open)
+				}
+			} else if !open.HoldsLast(t.Last) && (t.At.IsZero() || !t.At.Before(open.UpdatedAt)) {
 				prev := seenOf(open)
 				b.RoundWrite(open)
 				open.Count += inboxview.MoveCount(t)
@@ -246,9 +276,11 @@ func (b *inboxBook) applyConnector(id, name string, things []connector.InboxThin
 				index.Note(open)
 				// Capture against this move's read state. The read pass below applies its receipt.
 				open.Read = t.Read
-				b.noteReceived(open, prev, nil)
-				if t.Mentioned {
-					b.markConnectorMentionEventSeen(open, strings.TrimSpace(t.Last)+":mention")
+				if editLastID := editAddedMentionEventIDForLast(t); editLastID != "" {
+					b.noteReceived(open, prev, nil, editLastID)
+					b.markConnectorMentionEventSeen(open, editLastID)
+				} else {
+					b.noteReceived(open, prev, nil)
 				}
 				if t.Tier != "" {
 					b.NoteTierLocked(open)
@@ -334,17 +366,21 @@ func (b *inboxBook) applyConnector(id, name string, things []connector.InboxThin
 			continue
 		}
 		// Nothing open: only a move not yet seen, unread, recent, starts an item.
-		// Exception: an already-filed non-mention move edited to add @me carries a distinct ":mention" event ID.
-		editMentionReopenID := ""
-		if done != nil && done.HoldsLast(t.Last) && done.Kind != "mention" && t.Kind == "mention" {
-			editMentionReopenID = editAddedMentionEventID(t)
+		// Exception: an already-filed thread whose latest OR earlier message was edited to add @me carries a
+		// distinct ":mention" event ID; reopen cleanly once keyed by that unseen event ID.
+		reopenEvent, hasReopenEvent := connector.InboxMentionEvent{}, false
+		if done != nil && t.Kind == "mention" {
+			reopenEvent, hasReopenEvent = b.unseenEditAddedMentionEvent(id, t, done)
 		}
-		if t.Read || now.Sub(t.At) > inboxWindow || (done != nil && editMentionReopenID == "" && (done.HoldsLast(t.Last) || !t.At.After(done.UpdatedAt))) {
+		if t.Read || now.Sub(t.At) > inboxWindow || (done != nil && !hasReopenEvent && (done.HoldsLast(t.Last) || !t.At.After(done.UpdatedAt))) {
 			continue
 		}
+		editLastID := editAddedMentionEventIDForLast(t)
 		itemKeyLast := t.Last
-		if editMentionReopenID != "" {
-			itemKeyLast = editMentionReopenID
+		if hasReopenEvent {
+			itemKeyLast = strings.TrimSpace(reopenEvent.ID)
+		} else if editLastID != "" {
+			itemKeyLast = editLastID
 		}
 		itemID := connectorInboxItemID(id, t.Thread, itemKeyLast)
 		if b.Has(itemID) {
@@ -360,14 +396,26 @@ func (b *inboxBook) applyConnector(id, name string, things []connector.InboxThin
 		}
 		b.setConnectorExternalPath(it, t)
 		initOwnerResponse(it, t.OwnerResponse) // judged once triage makes it Needs you
-		if editMentionReopenID != "" {
-			b.noteReceived(it, inboxSeen{}, nil, editMentionReopenID)
-			b.markConnectorMentionEventSeen(it, editMentionReopenID)
-		} else {
+		switch {
+		case hasReopenEvent && strings.TrimSpace(reopenEvent.ID) != editLastID:
+			// An earlier message (behind t.Last) was edited to add @me on a filed thread:
+			// record the received chain without emitting t.Last as a duplicate watch event,
+			// then capture the exact canonical edit-added mention event below.
+			it.DropNewestText()
+			prevCapture := b.externalCapture
+			b.externalCapture = false
 			b.noteReceived(it, inboxSeen{}, nil)
-			if t.Mentioned {
-				b.markConnectorMentionEventSeen(it, strings.TrimSpace(t.Last)+":mention")
-			}
+			b.externalCapture = prevCapture
+		case hasReopenEvent:
+			b.noteReceived(it, inboxSeen{}, nil, strings.TrimSpace(reopenEvent.ID))
+			b.markConnectorMentionEventSeen(it, strings.TrimSpace(reopenEvent.ID))
+		case editLastID != "":
+			// Use the canonical "<last>:mention" event ID on first admission so assistant restart replay
+			// hashes to the exact same durable external-event key and never double-fires.
+			b.noteReceived(it, inboxSeen{}, nil, editLastID)
+			b.markConnectorMentionEventSeen(it, editLastID)
+		default:
+			b.noteReceived(it, inboxSeen{}, nil)
 		}
 		if len(t.MentionEvents) > 0 {
 			b.captureConnectorMentionEvents(it, t.MentionEvents)

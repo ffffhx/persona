@@ -69,7 +69,14 @@ ON CONFLICT (id) DO UPDATE SET
   unread = CASE WHEN ? THEN excluded.unread ELSE chats.unread END,
   read_position = MAX(chats.read_position, excluded.read_position),
   last_position = MAX(chats.last_position, excluded.last_position),
-  estimate = MAX(chats.estimate, excluded.estimate)
+  estimate = MAX(chats.estimate, excluded.estimate),
+  mention_edit_ack_at = CASE
+    WHEN chats.mention_edit_at > chats.mention_edit_ack_at AND (
+      excluded.read_position > chats.mention_edit_read_pos
+      OR (? AND excluded.done = 1 AND excluded.last_at > chats.mention_edit_at)
+    ) THEN MAX(chats.mention_edit_ack_at, ?)
+    ELSE chats.mention_edit_ack_at
+  END
 """
 
 # Split the OR predicate into indexed arms so SQLite uses messages_topic (chat, root)
@@ -200,6 +207,7 @@ def _feed_chat_params(item, checked_at):
         cid, name, kind, 1 if kind_unknown else 0, last_at, mute, float(checked_at) if mute != "unknown" else 0.0,
         bot, topic, collapsed, done, unread, read_pos, last_pos, estimate,
         1 if has_collapsed else 0, 1 if has_done else 0, 1 if has_unread else 0,
+        1 if has_done else 0, float(checked_at),
     )
 
 
@@ -243,6 +251,12 @@ class Store:
             self._db.execute("ALTER TABLE messages ADD COLUMN edited_at REAL NOT NULL DEFAULT 0")
         if "mention_added_at" not in columns:
             self._db.execute("ALTER TABLE messages ADD COLUMN mention_added_at REAL NOT NULL DEFAULT 0")
+        # Legacy databases may hold recalled/deleted rows with stale mention metadata; scrub them once on open.
+        self._db.execute(
+            "UPDATE messages SET at_me = 0, at_all = 0, mentions = '[]', mention_added_at = 0"
+            " WHERE (recalled = 1 OR deleted = 1)"
+            " AND (at_me != 0 OR at_all != 0 OR mentions != '[]' OR mention_added_at != 0)"
+        )
         # Older chats have no verified mute or feed state. Keep their existing inbox behavior until a refresh succeeds.
         columns = {r["name"] for r in self._db.execute("PRAGMA table_info(chats)")}
         if "mute" not in columns:
@@ -259,6 +273,9 @@ class Store:
             ("last_position", "INTEGER NOT NULL DEFAULT 0"),
             ("estimate", "INTEGER NOT NULL DEFAULT 0"),
             ("kind_unknown", "INTEGER NOT NULL DEFAULT 0"),
+            ("mention_edit_at", "REAL NOT NULL DEFAULT 0"),
+            ("mention_edit_read_pos", "INTEGER NOT NULL DEFAULT 0"),
+            ("mention_edit_ack_at", "REAL NOT NULL DEFAULT 0"),
         ):
             if col not in columns:
                 self._db.execute("ALTER TABLE chats ADD COLUMN %s %s" % (col, ddl))
@@ -448,7 +465,12 @@ class Store:
                             outcome["recalled"] = newly_recalled or needs_strip
                     elif not ex_gone:
                         # Existing non-recalled message: apply genuine edits in place while preserving seq.
-                        stale_edit = edited_at > 0 and ex_edited_at > 0 and edited_at < ex_edited_at
+                        # Never let an unversioned preview or older edit overwrite a confirmed newer revision.
+                        stale_edit = (
+                            (edited_at > 0 and ex_edited_at > 0 and edited_at < ex_edited_at)
+                            or (preview and (ex_edited == 1 or ex_edited_at > 0) and not edited and edited_at <= 0)
+                            or (not edited and edited_at <= 0 and ex_edited_at > 0 and ex_at_me == 1 and at_me == 0)
+                        )
                         if not stale_edit:
                             new_text = ex_text if (preview and not text) else text
                             same_text = new_text == ex_text
@@ -489,6 +511,8 @@ class Store:
                                 )
                                 outcome["updated"] = True
                                 outcome["added_at_me"] = added_at_me
+                                if added_at_me:
+                                    outcome["mention_added_at"] = final_mention_added_at
             if not history_only and pos > 0:
                 self._db.execute("DELETE FROM sync_gap_misses WHERE chat = ? AND position = ?", (chat, pos))
                 self._record_sync_locked(chat, pos, prev_max, preview=preview, from_history_sync=from_history_sync)
@@ -759,9 +783,28 @@ class Store:
             str(text), time.time(), str(msg_id),
         )
 
-    def mark_chat_mention_edited(self, chat):
-        """Ensure a chat whose message was edited to add @me is not silently suppressed as already read/done."""
-        self._do("UPDATE chats SET done = 0, unread = MAX(unread, 1) WHERE id = ?", str(chat))
+    def mark_chat_mention_edited(self, chat, *, edited_at=0.0, position=0):
+        """Persist outstanding edit-mention acknowledgement state separately from positional read receipts
+        so an existing read_position at or above the edited message cannot cancel the newly added @me."""
+        at = float(edited_at or time.time())
+        pos = max(0, int(position or 0))
+        self._do(
+            "UPDATE chats SET done = 0, unread = MAX(unread, 1),"
+            " mention_edit_at = MAX(mention_edit_at, ?),"
+            " mention_edit_read_pos = CASE"
+            "   WHEN mention_edit_at <= mention_edit_ack_at THEN MAX(read_position, ?)"
+            "   ELSE MAX(mention_edit_read_pos, ?) END"
+            " WHERE id = ?",
+            at, pos, pos, str(chat),
+        )
+
+    def ack_chat_mention_edit(self, chat, ack_at=0.0):
+        """Record post-edit acknowledgement for chat (e.g. explicit mark-read or owner reply after edit)."""
+        at = float(ack_at or time.time())
+        self._do(
+            "UPDATE chats SET mention_edit_ack_at = MAX(mention_edit_ack_at, ?) WHERE id = ?",
+            at, str(chat),
+        )
 
     def repair_card(self, m, previous):
         self._do("UPDATE messages SET text=? WHERE chat=? AND id=? AND position=? AND type='CARD' AND text=?",
@@ -816,13 +859,15 @@ class Store:
             "UPDATE chats SET unread = unread + 1, done = 0, last_position = MAX(last_position, ?)"
             " WHERE id = ?", pos, chat)
 
-    def mark_chat_read(self, chat, position):
+    def mark_chat_read(self, chat, position, *, ack_at=0.0):
         pos = max(0, int(position or 0))
+        at = float(ack_at or time.time())
         self._do(
             "UPDATE chats SET read_position = MAX(read_position, ?),"
             " last_position = MAX(last_position, ?),"
-            " unread = CASE WHEN ? >= last_position THEN 0 ELSE unread END"
-            " WHERE id = ?", pos, pos, pos, chat)
+            " unread = CASE WHEN ? >= last_position THEN 0 ELSE unread END,"
+            " mention_edit_ack_at = MAX(mention_edit_ack_at, ?)"
+            " WHERE id = ?", pos, pos, pos, at, chat)
 
     def chat(self, chat):
         return self._one("SELECT * FROM chats WHERE id = ?", chat)
@@ -941,13 +986,15 @@ class Store:
         rows = self._all(
             "SELECT * FROM messages AS m WHERE m.history_only = 0 AND m.recalled = 0 AND m.deleted = 0"
             " AND m.chat = ? AND m.mine = 0 AND m.at_me = 1"
-            " AND m.type != 'SYSTEM' AND (CASE WHEN m.root IN ('', '0') THEN '' ELSE m.root END) = ? AND m.at >= ?"
+            " AND m.type != 'SYSTEM' AND (CASE WHEN m.root IN ('', '0') THEN '' ELSE m.root END) = ?"
+            " AND MAX(m.at, m.mention_added_at) >= ?"
             " AND (m.at < ? OR (m.at = ? AND m.seq < ?))"
             " AND NOT EXISTS (SELECT 1 FROM messages AS o WHERE o.chat = m.chat AND o.mine = 1 AND o.type != 'SYSTEM'"
             " AND o.recalled = 0 AND o.deleted = 0"
             " AND (CASE WHEN o.root IN ('', '0') THEN '' ELSE o.root END) = ?"
             " AND (o.parent IN ('', '0') OR o.parent = m.id)"
-            " AND (o.at > m.at OR (o.at = m.at AND o.seq > m.seq))) ORDER BY m.at, m.seq",
+            " AND (o.at > MAX(m.at, m.mention_added_at)"
+            "      OR (m.mention_added_at <= m.at AND o.at = m.at AND o.seq > m.seq))) ORDER BY m.at, m.seq",
             chat, topic, float(since), question["at"], question["at"], question["seq"], topic)
         return [_message(r) for r in rows]
 
@@ -1059,7 +1106,8 @@ class Store:
 
     def unanswered_mentions(self, chat, root, since):
         """All unanswered live/synced incoming at_me messages in (chat, root) since `since`, oldest first,
-        independent of the presentation context window."""
+        independent of the presentation context window. Uses effective mention time MAX(at, mention_added_at)
+        so an owner reply written before an edit added @me never settles the newly added mention."""
         clean_root = str(root or "").strip()
         if clean_root == "0":
             clean_root = ""
@@ -1068,13 +1116,14 @@ class Store:
                 "SELECT m.* FROM messages AS m"
                 " WHERE m.history_only = 0 AND m.recalled = 0 AND m.deleted = 0"
                 "   AND m.chat = ? AND m.mine = 0 AND m.at_me = 1"
-                "   AND m.type != 'SYSTEM' AND m.at >= ?"
+                "   AND m.type != 'SYSTEM' AND MAX(m.at, m.mention_added_at) >= ?"
                 "   AND (m.root = ? OR m.id = ?)"
                 "   AND NOT EXISTS (SELECT 1 FROM messages AS o WHERE o.history_only = 0 AND o.recalled = 0"
                 "                   AND o.deleted = 0 AND o.chat = m.chat"
                 "                   AND o.mine = 1 AND o.type != 'SYSTEM' AND o.root = ?"
-                "                   AND (o.at > m.at OR (o.at = m.at AND o.seq > m.seq)))"
-                " ORDER BY m.at ASC, CASE WHEN m.id = ? THEN 0 ELSE 1 END ASC, m.seq ASC",
+                "                   AND (o.at > MAX(m.at, m.mention_added_at)"
+                "                        OR (m.mention_added_at <= m.at AND o.at = m.at AND o.seq > m.seq)))"
+                " ORDER BY MAX(m.at, m.mention_added_at) ASC, CASE WHEN m.id = ? THEN 0 ELSE 1 END ASC, m.seq ASC",
                 chat, float(since), clean_root, clean_root, clean_root, clean_root,
             )
         else:
@@ -1082,7 +1131,7 @@ class Store:
                 "SELECT m.* FROM messages AS m"
                 " WHERE m.history_only = 0 AND m.recalled = 0 AND m.deleted = 0"
                 "   AND m.chat = ? AND m.mine = 0 AND m.at_me = 1"
-                "   AND m.type != 'SYSTEM' AND m.at >= ? AND m.root IN ('', '0')"
+                "   AND m.type != 'SYSTEM' AND MAX(m.at, m.mention_added_at) >= ? AND m.root IN ('', '0')"
                 "   AND NOT EXISTS (SELECT 1 FROM messages AS r WHERE r.history_only = 0 AND r.recalled = 0"
                 "                   AND r.deleted = 0 AND r.chat = m.chat"
                 "                   AND r.root = m.id AND r.root NOT IN ('', '0') AND r.type != 'SYSTEM')"
@@ -1094,11 +1143,61 @@ class Store:
                 "                                   AND r2.chat = o.chat AND r2.root = o.id"
                 "                                   AND r2.root NOT IN ('', '0') AND r2.type != 'SYSTEM')"
                 "                   AND (o.parent IN ('', '0') OR o.parent = m.id)"
-                "                   AND (o.at > m.at OR (o.at = m.at AND o.seq > m.seq)))"
-                " ORDER BY m.at ASC, m.seq ASC",
+                "                   AND (o.at > MAX(m.at, m.mention_added_at)"
+                "                        OR (m.mention_added_at <= m.at AND o.at = m.at AND o.seq > m.seq)))"
+                " ORDER BY MAX(m.at, m.mention_added_at) ASC, m.seq ASC",
                 chat, float(since),
             )
         return _order_same_timestamp_causally([_message(r) for r in rows])
+
+    def has_unanswered_mention(self, chat, since):
+        """Whether chat currently has any live/synced non-recalled unanswered at_me message since `since`."""
+        return self._one(
+            "SELECT 1 FROM messages AS m"
+            " WHERE m.history_only = 0 AND m.recalled = 0 AND m.deleted = 0"
+            "   AND m.chat = ? AND m.mine = 0 AND m.at_me = 1 AND m.type != 'SYSTEM'"
+            "   AND MAX(m.at, m.mention_added_at) >= ?"
+            "   AND NOT EXISTS (SELECT 1 FROM messages AS o WHERE o.history_only = 0 AND o.recalled = 0"
+            "                   AND o.deleted = 0 AND o.chat = m.chat AND o.mine = 1 AND o.type != 'SYSTEM'"
+            "                   AND (CASE WHEN o.root IN ('', '0') THEN '' ELSE o.root END) ="
+            "                       (CASE WHEN m.root IN ('', '0') THEN '' ELSE m.root END)"
+            "                   AND (o.at > MAX(m.at, m.mention_added_at)"
+            "                        OR (m.mention_added_at <= m.at AND o.at = m.at AND o.seq > m.seq)))"
+            " LIMIT 1",
+            chat, float(since),
+        ) is not None
+
+    def recalled_cursors_after(self, chat, root, after_at, after_seq, since=0.0, limit=50):
+        """Cursor strings of live/synced recalled or deleted non-SYSTEM messages in (chat, root)
+        that occurred after (after_at, after_seq), so the hub can settle/replace an open item whose
+        current cursor was recalled without rewinding on ordinary older notifications."""
+        clean_root = str(root or "").strip()
+        if clean_root == "0":
+            clean_root = ""
+        if clean_root:
+            rows = self._all(
+                "SELECT id, position FROM messages WHERE history_only = 0 AND chat = ? AND type != 'SYSTEM'"
+                " AND (recalled = 1 OR deleted = 1) AND at >= ? AND (root = ? OR id = ?)"
+                " AND (at > ? OR (at = ? AND seq > ?)) ORDER BY at DESC, seq DESC LIMIT ?",
+                chat, float(since), clean_root, clean_root,
+                float(after_at), float(after_at), int(after_seq), int(limit),
+            )
+        else:
+            rows = self._all(
+                "SELECT id, position FROM messages WHERE history_only = 0 AND chat = ? AND type != 'SYSTEM'"
+                " AND (recalled = 1 OR deleted = 1) AND at >= ? AND root IN ('', '0')"
+                " AND (at > ? OR (at = ? AND seq > ?)) ORDER BY at DESC, seq DESC LIMIT ?",
+                chat, float(since),
+                float(after_at), float(after_at), int(after_seq), int(limit),
+            )
+        out, seen = [], set()
+        for r in rows:
+            pos = int(r.get("position") or 0)
+            cur = str(pos if pos > 0 else r["id"])
+            if cur and cur not in seen:
+                seen.add(cur)
+                out.append(cur)
+        return out
 
     def scope_messages_upto(self, chat, root, target, limit):
         """Up to limit live/synced non-SYSTEM messages in (chat, root) up to and including target, oldest first."""

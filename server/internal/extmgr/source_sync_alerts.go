@@ -149,7 +149,9 @@ func (h *Manager) connectorSyncIncidents(ctx context.Context, state *connectorSy
 			if sanitized.LastP1At.IsZero() {
 				sanitized.LastP1At = prev.LastP1At
 			}
-			if sanitized.State == connectorwire.SyncPartial && !sanitized.Sustained && !sanitized.FailureSince.IsZero() && now.Sub(sanitized.FailureSince) >= connectorOutageGrace {
+			if sanitized.State == connectorwire.SyncPartial && !sanitized.Sustained &&
+				sanitized.Code != connectorwire.SyncReadRateLimited &&
+				!sanitized.FailureSince.IsZero() && now.Sub(sanitized.FailureSince) >= connectorOutageGrace {
 				sanitized.Sustained = true
 			}
 			if sanitized.State == connectorwire.SyncHealthy {

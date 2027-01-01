@@ -7651,6 +7651,12 @@ export interface ConnectorInboxThing {
    * unmarked. Optional: an older hub ignores it.
    */
   mention_events?: ConnectorInboxMentionEvent[];
+  /**
+   * Message cursors or ids in this thread that were recalled or deleted after the surviving last cursor, allowing the
+   * hub to replace stale recalled inbox content without rewinding on ordinary older notifications. Optional: an older
+   * hub ignores it.
+   */
+  recalled_cursors?: string[];
   /** The thread as text, for triage, drafting and the AI twin. */
   context?: string;
   content_coverage?: ConnectorContentCoverage;

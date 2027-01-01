@@ -48,7 +48,7 @@ func (b *inboxBook) captureExternalInbox(it *InboxItem, sourceEvent []string) {
 	}
 }
 
-func editAddedMentionEventID(t connector.InboxThing) string {
+func editAddedMentionEventIDForLast(t connector.InboxThing) string {
 	want := strings.TrimSpace(t.Last) + ":mention"
 	if want == ":mention" {
 		return ""
@@ -59,6 +59,32 @@ func editAddedMentionEventID(t connector.InboxThing) string {
 		}
 	}
 	return ""
+}
+
+func (b *inboxBook) unseenEditAddedMentionEvent(source string, t connector.InboxThing, done *InboxItem) (connector.InboxMentionEvent, bool) {
+	var chosen connector.InboxMentionEvent
+	found := false
+	lastMentionID := strings.TrimSpace(t.Last) + ":mention"
+	for _, me := range t.MentionEvents {
+		evID := strings.TrimSpace(me.ID)
+		if !strings.HasSuffix(evID, ":mention") || evID == ":mention" {
+			continue
+		}
+		if done != nil && done.Kind == "mention" && done.HoldsLast(t.Last) && evID == lastMentionID {
+			continue
+		}
+		if b.Has(connectorInboxItemID(source, t.Thread, evID)) {
+			continue
+		}
+		if b.seenMentionEvents != nil {
+			if _, seen := b.seenMentionEvents[source+"\n"+t.Thread+"\n"+evID]; seen {
+				continue
+			}
+		}
+		chosen = me
+		found = true
+	}
+	return chosen, found
 }
 
 func (b *inboxBook) markConnectorMentionEventSeen(it *InboxItem, id string) {

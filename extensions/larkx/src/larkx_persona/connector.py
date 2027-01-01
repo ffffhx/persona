@@ -845,15 +845,23 @@ class Connector:
         # Merge rate-limit observations from connector and backend.
         rl_since = self._rate_limited_since
         rl_hits = self._rate_limit_hits
-        rl_window = max(300.0, 2.0 * self._rate_limit_grace_seconds)
-        rl_active = rl_since > 0 and (
-            now < self._rate_limit_until or (now - self._rate_limit_last_at) < rl_window
+        rl_retry_active = rl_since > 0 and now < self._rate_limit_until
+        rl_recent_repeat = (
+            rl_since > 0
+            and rl_hits >= 2
+            and (now - self._rate_limit_last_at) < max(300.0, 2.0 * self._rate_limit_grace_seconds)
         )
-        rl_sustained = rl_active and (
-            (now - rl_since) >= self._rate_limit_grace_seconds
-            or (rl_hits >= RATE_LIMIT_SUSTAINED_HITS
-                and (max(now, self._rate_limit_until) - rl_since) >= self._rate_limit_grace_seconds)
+        rl_active = rl_retry_active or rl_recent_repeat
+        rl_sustained = (
+            (rl_retry_active and (self._rate_limit_until - rl_since) >= self._rate_limit_grace_seconds)
+            or (rl_recent_repeat and (self._rate_limit_last_at - rl_since) >= self._rate_limit_grace_seconds)
         )
+        if rl_since > 0 and not rl_active:
+            # Expire a single isolated 429 whose retry window already passed without ever falsely alerting.
+            self._rate_limited_since = 0.0
+            self._rate_limit_until = 0.0
+            self._rate_limit_last_at = 0.0
+            self._rate_limit_hits = 0
         if bh and bh.get("state") == "rate_limited":
             b_since = float(bh.get("failure_since") or 0) or now
             rl_since = min(rl_since, b_since) if rl_active and rl_since > 0 else b_since
@@ -1163,6 +1171,45 @@ class Connector:
                 self.store.add_sync_gap(cid, max(first, last_pos - CATCH_UP_MESSAGES + 1, 1), last_pos)
                 open_gaps.add(cid)
                 self._log("fetching a gap failed: %s" % type(e).__name__)
+        # Reconcile edit-added mentions indicated by the feed (has_at_me / at_positions) even when
+        # last_position did not advance past sync_position (e.g. an older stored message was edited offline).
+        mention_cutoff = now - INBOX_DAYS * 86400
+        for cid, item in by_id.items():
+            if self._catch_stop.is_set():
+                return attempted
+            if item.get("done") or self._is_excluded(cid, item.get("kind") or ""):
+                continue
+            has_at_me = bool(item.get("has_at_me")) or cid in preview_at_me
+            if not has_at_me:
+                continue
+            last_pos = max(int(item.get("last_position") or 0), preview_max_pos.get(cid, 0))
+            if last_pos <= 0:
+                continue
+            explicit_pos = [int(p) for p in (item.get("at_positions") or ()) if int(p) > 0]
+            if not explicit_pos and self.store.has_unanswered_mention(cid, mention_cutoff):
+                continue
+            if explicit_pos:
+                refresh_positions = sorted(set(explicit_pos))[-CATCH_UP_MESSAGES:]
+            else:
+                lo = max(1, last_pos - CONTEXT_LINES + 1)
+                refresh_positions = list(range(lo, last_pos + 1))
+            try:
+                for m in self.backend.history(cid, refresh_positions):
+                    if self._catch_stop.is_set():
+                        return attempted
+                    if not isinstance(m, dict) or m.get("chat") != cid or not m.get("id"):
+                        continue
+                    self.on_message(m, from_history_sync=True)
+                self.clear_rate_limit()
+            except RateLimitedError as e:
+                self.record_rate_limit(e.retry_after_ms)
+                self._log("reconciling edited mentions failed: %s" % type(e).__name__)
+            except self.backend.Expired:
+                self._on_link("expired")
+                return attempted
+            except Exception as e:
+                self._log("reconciling edited mentions failed: %s" % type(e).__name__)
+
         # Positive-position feed previews are written only when no positive gap remains open for that chat, and never
         # advance sync_position. Negative-position topic replies cannot be fetched by positive-position history() and
         # do not affect sync_position, so they are always ingested directly.
@@ -1225,7 +1272,13 @@ class Connector:
         res = self.store.upsert_message(m, name, mine, preview=preview, from_history_sync=from_history_sync)
         if res["added_at_me"] and not mine and m.get("type") != "SYSTEM":
             if not self._is_excluded(m["chat"], m.get("chat_kind") or "", kind_unknown=kind_unknown):
-                self.store.mark_chat_mention_edited(m["chat"])
+                self.store.mark_chat_mention_edited(
+                    m["chat"],
+                    edited_at=res.get("mention_added_at") or m.get("edited_at") or time.time(),
+                    position=int(m.get("position") or 0),
+                )
+        if mine and m.get("type") != "SYSTEM" and not m.get("recalled") and not m.get("deleted"):
+            self.store.ack_chat_mention_edit(m["chat"], float(m.get("at") or time.time()))
         if not res["inserted"]:
             if res["updated"]:
                 with self._lock:
@@ -3316,6 +3369,8 @@ class Connector:
         cursor = str(args.get("cursor") or "").strip()
         if not query and not chat and not sender and not at_me:
             raise RpcError("请至少提供 query、chat、sender 或 at_me 之一。", "invalid_params")
+        if chat and self._is_excluded(chat):
+            return json.dumps({"source": "local", "hits": [], "more": False}, ensure_ascii=False)
 
         search_fn = getattr(self.backend, "search_messages", None)
         if self._signed_in and search_fn and not cursor.startswith("local:"):
@@ -3325,9 +3380,13 @@ class Connector:
                                 cursor=cursor, limit=limit, all_history=all_history) or {}
                 hits = []
                 for h in res.get("hits") or []:
+                    cid = h.get("chat") or ""
+                    chat_row = self.store.chat(cid) or {} if cid else {}
+                    if cid and self._is_excluded(cid, h.get("chat_kind") or chat_row.get("kind") or ""):
+                        continue
                     item = {
                         "id": h.get("id") or "",
-                        "chat": h.get("chat") or "",
+                        "chat": cid,
                         "position": h.get("position") or 0,
                         "sender": h.get("sender") or "",
                         "text": h.get("text") or "",
@@ -3354,21 +3413,36 @@ class Connector:
                 offset = max(0, int(cursor[6:]))
             except ValueError:
                 offset = 0
-        rows = self.store.search_messages(query, chat=chat, sender=sender, at_me=at_me,
-                                          limit=limit + 1, offset=offset)
-        more = len(rows) > limit
-        rows = rows[:limit]
         hits = []
-        for m in rows:
-            chat_row = self.store.chat(m["chat"]) or {}
-            hits.append({
-                "id": m["id"], "chat": m["chat"], "chat_name": _title(chat_row),
-                "position": m["position"], "sender": m["sender"], "sender_name": m["sender_name"],
-                "text": m["text"], "at": rfc3339(m["at"]),
-            })
+        more = False
+        scan_offset = offset
+        page_size = max(limit + 1, 20)
+        next_offset = offset
+        while len(hits) <= limit:
+            batch = self.store.search_messages(query, chat=chat, sender=sender, at_me=at_me,
+                                               limit=page_size, offset=scan_offset)
+            if not batch:
+                break
+            for idx, m in enumerate(batch):
+                chat_row = self.store.chat(m["chat"]) or {}
+                if self._is_excluded(m["chat"], chat_row.get("kind") or ""):
+                    continue
+                if len(hits) == limit:
+                    more = True
+                    next_offset = scan_offset + idx
+                    break
+                hits.append({
+                    "id": m["id"], "chat": m["chat"], "chat_name": _title(chat_row),
+                    "position": m["position"], "sender": m["sender"], "sender_name": m["sender_name"],
+                    "text": m["text"], "at": rfc3339(m["at"]),
+                })
+                next_offset = scan_offset + idx + 1
+            if more or len(batch) < page_size:
+                break
+            scan_offset += len(batch)
         out = {"source": "local", "hits": hits, "more": more}
         if more:
-            out["next"] = "local:%d" % (offset + limit)
+            out["next"] = "local:%d" % next_offset
         return json.dumps(out, ensure_ascii=False)
 
     def _tool_search_docs(self, args):
@@ -4128,6 +4202,7 @@ class Connector:
             else:
                 try:
                     read = lookup(stale) or {}
+                    self.clear_rate_limit()
                     for i in stale:
                         types = [str(t) for t in read.get(i) or [] if t]
                         self.store.set_owner_reactions(i, types, now)
@@ -4227,7 +4302,7 @@ class Connector:
             target = recent_by_id.get(parent)
             if target is None:
                 target = self._same_chat_message(chat_id, parent)
-            if target is not None and target.get("mine") and target.get("type") != "SYSTEM":
+            if target is not None and target.get("mine") and target.get("type") != "SYSTEM" and not target.get("recalled") and not target.get("deleted"):
                 return m
         # If the owner already replied inside recent, any earlier direct reply before that reply was answered.
         if any(m.get("mine") for m in recent):
@@ -4237,28 +4312,41 @@ class Connector:
 
     def _unanswered_mentions_for_scope(self, chat_id, root, recent, unanswered, since=0.0):
         """Return all unanswered verified at_me messages in (chat_id, root), oldest first, including mentions
-        buried behind later ordinary messages or pushed beyond CONTEXT_LINES."""
-        if not recent or recent[-1].get("mine"):
+        buried behind later ordinary messages, pushed beyond CONTEXT_LINES, or added by an edit after an earlier
+        owner message."""
+        if not recent:
             return []
         by_id = {}
         ordered = []
-        # If an owner message exists in recent, only mentions after the latest owner message are unanswered.
-        if any(m.get("mine") for m in recent):
-            for m in reversed(unanswered):
-                if m.get("at_me") and m["id"] not in by_id and not self._answered_under_itself(chat_id, m):
-                    by_id[m["id"]] = m
-                    ordered.append(m)
-            return ordered
         cutoff = float(since) if since else (time.time() - INBOX_DAYS * 86400)
         for m in self.store.unanswered_mentions(chat_id, root, cutoff):
             if m["id"] not in by_id and not self._answered_under_itself(chat_id, m):
                 by_id[m["id"]] = m
                 ordered.append(m)
-        for m in reversed(unanswered):
-            if m.get("at_me") and m["id"] not in by_id and not self._answered_under_itself(chat_id, m):
-                by_id[m["id"]] = m
-                ordered.append(m)
+        if not recent[-1].get("mine"):
+            for m in reversed(unanswered):
+                if m.get("at_me") and m["id"] not in by_id and not self._answered_under_itself(chat_id, m):
+                    by_id[m["id"]] = m
+                    ordered.append(m)
         return ordered
+
+    @staticmethod
+    def _has_unacked_edit_mention(chat_row, unanswered_mentions, st=None):
+        """Whether any unanswered edit-added @me lacks post-edit read acknowledgement."""
+        edit_times = [float(m.get("mention_added_at") or 0) for m in (unanswered_mentions or ()) if m.get("at_me")]
+        max_edit_at = max(edit_times) if edit_times else 0.0
+        if max_edit_at <= 0:
+            return False
+        ack_at = float((chat_row or {}).get("mention_edit_ack_at") or 0)
+        if ack_at >= max_edit_at:
+            return False
+        baseline_read = int((chat_row or {}).get("mention_edit_read_pos") or 0)
+        read_pos = int((st or {}).get("read_position") or (chat_row or {}).get("read_position") or 0)
+        if baseline_read > 0 and read_pos > baseline_read:
+            return False
+        if isinstance(st, dict) and st.get("done") and float(st.get("last_at") or 0) > max_edit_at:
+            return False
+        return True
 
     def _direct_engagement(self, chat_id, root, recent, unanswered, since=0.0):
         """Return (direct_reply, participated_topic) for unanswered group messages.
@@ -4304,6 +4392,15 @@ class Connector:
             mentioned = any(m["at_me"] for m in unanswered) or bool(unanswered_mentions)
         kind = "bot" if is_bot else ("dm" if dm else ("mention" if mentioned else "group"))
         if last["mine"]:
+            edit_waiting = (
+                [m for m in self._unanswered_mentions_for_scope(chat["id"], root, recent, [], since=since)
+                 if float(m.get("mention_added_at") or 0) > float(last.get("at") or 0)]
+                if not dm and not is_bot else []
+            )
+            if edit_waiting:
+                target = edit_waiting[-1]
+                anchored = self.store.scope_messages_upto(chat["id"], root, target, CONTEXT_LINES)
+                return self._thing(chat, root, anchored or [target], since=since)
             waiting = self._mention_my_quote_leaves_open(chat, root, recent)
             if waiting is not None:
                 # The thread is still about that mention: it is reported as it stood when the mention came in, so
@@ -4324,7 +4421,8 @@ class Connector:
             return self._ruled({"thread": thread, "kind": kind, "done": "replied", "why": "你后来回复了",
                                 "owner_response": reply}, "fyi")
         read_pos = int(chat.get("read_position") or 0)
-        if not root and last["position"] > 0 and int(chat.get("unread") or 0) == 0:
+        unacked_edit = self._has_unacked_edit_mention(chat, unanswered_mentions)
+        if not root and not unacked_edit and last["position"] > 0 and int(chat.get("unread") or 0) == 0:
             if chat.get("done") or (read_pos > 0 and read_pos >= last["position"]):
                 return self._ruled({"thread": thread, "kind": kind, "done": "read", "why": "飞书里已读"}, "fyi")
         opted_in = chat["id"] in self.inbox_triage_chats
@@ -4360,14 +4458,21 @@ class Connector:
             context = ("较早的消息：\n" + older + "\n\n" if older else "") + "最新消息：\n" + _inbox_line(last)
         else:
             context = "\n".join(_line(m) for m in recent)
+        effective_at = max(
+            [float(last["at"] or 0)]
+            + [float(m.get("mention_added_at") or 0) for m in unanswered_mentions if m.get("at_me")]
+        )
         thing = {
             "thread": thread, "kind": kind, "title": title, "sender": last["sender_name"],
             "label": {"dm": "私聊", "mention": "群里 @ 了你", "group": "群消息", "bot": "机器人消息"}[kind],
             "preview": last["text"][:200], "context": context,
-            "at": rfc3339(last["at"]), "last": last_id,
+            "at": rfc3339(effective_at), "last": last_id,
             "can_reply": True, "reply_to": reply_to,
             "tags": [{"key": "chat", "value": chat["id"], "name": title}],
         }
+        recalled_after = self.store.recalled_cursors_after(chat["id"], root, last["at"], last["seq"], since)
+        if recalled_after:
+            thing["recalled_cursors"] = recalled_after
         # last_text holds only the newest message: matching watch keywords against context (the last few messages)
         # would make a keyword posted once match every later reply. It is left out when that message has no text.
         if last["text"]:
@@ -4516,15 +4621,29 @@ class Connector:
                         recent = scope
                         if recent[-1]["mine"]:
                             recent = self._mention_my_quote_leaves_open(row, root, recent) or recent
+                kind = (st or {}).get("kind") or row.get("kind") or ""
+                is_bot = bool(row.get("bot") or kind == "bot")
                 if recent and recent[-1]["mine"]:
-                    settled[thread] = "replied"
-                    continue
+                    edit_waiting = (
+                        [m for m in self._unanswered_mentions_for_scope(chat, root, recent, [], since=since)
+                         if float(m.get("mention_added_at") or 0) > float(recent[-1].get("at") or 0)]
+                        if kind != "dm" and not is_bot else []
+                    )
+                    if not edit_waiting:
+                        settled[thread] = "replied"
+                        continue
                 if not recent and self.store.has_recalled_in_scope(chat, root, since):
                     settled[thread] = "recalled"
                     continue
+                unanswered = _unanswered(recent)
+                unanswered_mentions = (
+                    self._unanswered_mentions_for_scope(chat, root, recent, unanswered, since=since)
+                    if kind != "dm" and not is_bot else []
+                )
+                unacked_edit = self._has_unacked_edit_mention(row, unanswered_mentions, st)
                 read_pos = int((st or {}).get("read_position") or row.get("read_position") or 0)
                 done_flag = bool((st or {}).get("done") if st and "done" in st else row.get("done"))
-                if not root:
+                if not root and not unacked_edit:
                     unread_val = (st or {}).get("unread") if st and "unread" in st else row.get("unread")
                     last_pos = int((st or {}).get("last_position") or row.get("last_position") or self.store.newest_position(chat) or 0)
                     if done_flag:
@@ -4533,13 +4652,8 @@ class Connector:
                     if unread_val == 0 and read_pos > 0 and last_pos > 0 and read_pos >= last_pos:
                         settled[thread] = "read"
                         continue
-                kind = (st or {}).get("kind") or row.get("kind") or ""
                 mute = (st or {}).get("mute") if st and st.get("mute") in ("muted", "normal") else row.get("mute")
-                unanswered = _unanswered(recent)
-                mentioned = any(m.get("at_me") for m in unanswered) or (
-                    bool(self._unanswered_mentions_for_scope(chat, root, recent, unanswered, since=since))
-                    if kind != "dm" else False
-                )
+                mentioned = any(m.get("at_me") for m in unanswered) or bool(unanswered_mentions)
                 direct_reply, participated_topic = (
                     self._direct_engagement(chat, root, recent, unanswered, since=since)
                     if kind != "dm" else (None, False)
@@ -4927,7 +5041,7 @@ class Connector:
             for r in sorted(cached, key=lambda x: (x.get("position") or 0, x.get("at") or 0, x["id"])):
                 if r["id"] in seen_ids or r.get("type") == "SYSTEM" or not r.get("at"):
                     continue
-                if r.get("recalled") and not r.get("text") and not r.get("media"):
+                if r.get("recalled") or r.get("deleted"):
                     continue
                 if not r.get("text") and not r.get("media"):
                     continue

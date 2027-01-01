@@ -942,7 +942,8 @@ func TestLarkXEditAddedMentionTriggersWatchOnceAndIgnoresUnrelatedEdits(t *testi
 		t.Fatalf("repeat poll after reopened item was filed must be a no-op, got %d changes", len(changedRepeat))
 	}
 
-	// Case C: Brand-new muted-group item created directly from edit-added @me emits exactly 1 watch event (no duplicate).
+	// Case C (W2-R1-06): Brand-new muted-group item created directly from edit-added @me emits exactly 1 watch event
+	// with canonical durable event key "301:mention", so assistant restart replay hashes identically and never double-fires.
 	hBrandNew := newInboxHub(t)
 	hBrandNew.Service.inbox.externalCapture = true
 	mutedEdit := decodeThing(fmt.Sprintf(`{
@@ -965,18 +966,201 @@ func TestLarkXEditAddedMentionTriggersWatchOnceAndIgnoresUnrelatedEdits(t *testi
 		}],
 		"tags": [{"key": "chat", "value": "oc_w2_muted", "name": "Muted Group"}]
 	}`, now.Format(time.RFC3339), now.Format(time.RFC3339)))
-	mutedID := connectorInboxItemID("larkx", mutedEdit.Thread, mutedEdit.Last)
+	mutedID := connectorInboxItemID("larkx", mutedEdit.Thread, "301:mention")
 	hBrandNew.Service.inbox.Hold()
 	hBrandNew.Service.inbox.applyConnector("larkx", "LarkX", []connector.InboxThing{mutedEdit}, now)
-	mutedMoves := slices.Clone(hBrandNew.Service.inbox.look().Items()[mutedID].CapturedMoves())
+	itMuted := hBrandNew.Service.inbox.look().Items()[mutedID]
+	if itMuted == nil {
+		t.Fatalf("expected brand-new edit-added @me item keyed at %s", mutedID)
+	}
+	mutedMoves := slices.Clone(itMuted.CapturedMoves())
+	itMuted.RouteChecked(nil)
 	hBrandNew.Service.inbox.Release()
-	var mutedMatches int
+	var mutedMatches []w.ExternalInboxEvent
 	for _, ev := range mutedMoves {
 		if taskapp.ExternalFilterMatches(filter, ev) {
-			mutedMatches++
+			mutedMatches = append(mutedMatches, ev)
 		}
 	}
-	if mutedMatches != 1 {
-		t.Fatalf("brand-new muted-group edit-added @me must emit exactly 1 watch match, got %d (moves=%+v)", mutedMatches, mutedMoves)
+	if len(mutedMatches) != 1 || mutedMatches[0].EventID != "301:mention" {
+		t.Fatalf("brand-new muted-group edit-added @me must emit 1 canonical 301:mention match, got %+v", mutedMatches)
+	}
+	// Simulate assistant restart (empty in-memory seenMentionEvents) while item stays open: any re-captured event
+	// must hash to the exact same durable Key as first admission so Postgres deduplicates it.
+	hBrandNew.Service.inbox.Hold()
+	hBrandNew.Service.inbox.seenMentionEvents = nil
+	hBrandNew.Service.inbox.applyConnector("larkx", "LarkX", []connector.InboxThing{mutedEdit}, now.Add(time.Second))
+	replayMoves := slices.Clone(hBrandNew.Service.inbox.look().Items()[mutedID].CapturedMoves())
+	hBrandNew.Service.inbox.look().Items()[mutedID].RouteChecked(nil)
+	hBrandNew.Service.inbox.File(hBrandNew.Service.inbox.look().Items()[mutedID], now.Add(2*time.Second), "read")
+	hBrandNew.Service.inbox.seenMentionEvents = nil
+	changedAfterRestartFile := hBrandNew.Service.inbox.applyConnector("larkx", "LarkX", []connector.InboxThing{mutedEdit}, now.Add(3*time.Second))
+	hBrandNew.Service.inbox.Release()
+	for _, ev := range replayMoves {
+		if ev.Key != mutedMatches[0].Key {
+			t.Fatalf("restart replay produced different durable Key %q != %q (would double-fire watch)", ev.Key, mutedMatches[0].Key)
+		}
+	}
+	if len(changedAfterRestartFile) != 0 {
+		t.Fatalf("filed 301:mention item reopened after restart: changed=%d", len(changedAfterRestartFile))
+	}
+
+	// Case D (W2-R1-03): Editing an EARLIER message (100 behind 101) reopens a filed thread cleanly once.
+	hEarlier := newInboxHub(t)
+	hEarlier.Service.inbox.externalCapture = true
+	filed101 := decodeThing(fmt.Sprintf(`{
+		"thread": "oc_w2_earlier",
+		"kind": "group",
+		"title": "Earlier Edit Group",
+		"sender": "Dan",
+		"preview": "ordinary 101",
+		"context": "Alice: ordinary 100\nDan: ordinary 101",
+		"last_text": "ordinary 101",
+		"at": %q,
+		"last": "101",
+		"tags": [{"key": "chat", "value": "oc_w2_earlier", "name": "Earlier Edit Group"}]
+	}`, now.Format(time.RFC3339)))
+	filed101ID := connectorInboxItemID("larkx", filed101.Thread, filed101.Last)
+	hEarlier.Service.inbox.Hold()
+	hEarlier.Service.inbox.applyConnector("larkx", "LarkX", []connector.InboxThing{filed101}, now)
+	hEarlier.Service.inbox.File(hEarlier.Service.inbox.look().Items()[filed101ID], now.Add(time.Second), "read")
+	hEarlier.Service.inbox.Release()
+
+	earlierEdited := decodeThing(fmt.Sprintf(`{
+		"thread": "oc_w2_earlier",
+		"kind": "mention",
+		"title": "Earlier Edit Group",
+		"sender": "Dan",
+		"preview": "ordinary 101",
+		"context": "Alice: @Alex edited 100\nDan: ordinary 101",
+		"last_text": "ordinary 101",
+		"at": %q,
+		"last": "101",
+		"mention_events": [{
+			"id": "100:mention",
+			"sender": "Alice",
+			"sender_id": "u_a",
+			"text": "@Alex edited 100",
+			"at": %q
+		}],
+		"tags": [{"key": "chat", "value": "oc_w2_earlier", "name": "Earlier Edit Group"}]
+	}`, now.Add(2*time.Second).Format(time.RFC3339), now.Add(-10*time.Second).Format(time.RFC3339)))
+	reopen100ID := connectorInboxItemID("larkx", earlierEdited.Thread, "100:mention")
+	hEarlier.Service.inbox.Hold()
+	hEarlier.Service.inbox.applyConnector("larkx", "LarkX", []connector.InboxThing{earlierEdited}, now.Add(2*time.Second))
+	reopened100 := hEarlier.Service.inbox.look().Items()[reopen100ID]
+	var earlierMoves []w.ExternalInboxEvent
+	if reopened100 != nil {
+		earlierMoves = slices.Clone(reopened100.CapturedMoves())
+		reopened100.RouteChecked(nil)
+		hEarlier.Service.inbox.File(reopened100, now.Add(3*time.Second), "read")
+	}
+	hEarlier.Service.inbox.seenMentionEvents = nil
+	changedAfterEarlierFile := hEarlier.Service.inbox.applyConnector("larkx", "LarkX", []connector.InboxThing{earlierEdited}, now.Add(4*time.Second))
+	hEarlier.Service.inbox.Release()
+	if reopened100 == nil {
+		t.Fatalf("editing earlier message 100 behind 101 failed to reopen filed thread (want item %s)", reopen100ID)
+	}
+	var earlierMatchCount int
+	for _, ev := range earlierMoves {
+		if ev.Cursor == "100:mention" && taskapp.ExternalFilterMatches(filter, ev) {
+			earlierMatchCount++
+		}
+	}
+	if earlierMatchCount != 1 {
+		t.Fatalf("expected exactly 1 watch match for earlier edit-added mention 100:mention, got %d (moves=%+v)", earlierMatchCount, earlierMoves)
+	}
+	if len(changedAfterEarlierFile) != 0 {
+		t.Fatalf("reopened earlier-edit item looped after filing + restart: changed=%d", len(changedAfterEarlierFile))
+	}
+}
+
+// Regression test for Wave 2 W2-R1-02: recalling the current open cursor (101) replaces stale recalled
+// content with surviving message 100 without treating 100 as new activity or incrementing Count,
+// while ordinary older notifications without recalled_cursors still do not rewind open items.
+func TestLarkXRecallingLatestCursorReplacesStaleOpenItemWithoutNewActivity(t *testing.T) {
+	decodeThing := func(raw string) connector.InboxThing {
+		var thing connector.InboxThing
+		if err := json.Unmarshal([]byte(raw), &thing); err != nil {
+			t.Fatalf("unmarshal connector InboxThing: %v", err)
+		}
+		return thing
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	h := newInboxHub(t)
+	h.Service.inbox.externalCapture = true
+
+	open101 := decodeThing(fmt.Sprintf(`{
+		"thread": "oc_w2_rec_latest",
+		"kind": "mention",
+		"title": "Normal Group",
+		"sender": "Alice",
+		"preview": "@Alex confidential 101",
+		"context": "Bob: earlier 100\nAlice: @Alex confidential 101",
+		"last_text": "@Alex confidential 101",
+		"mentioned": true,
+		"at": %q,
+		"last": "101",
+		"tags": [{"key": "chat", "value": "oc_w2_rec_latest", "name": "Normal Group"}]
+	}`, now.Format(time.RFC3339)))
+	itemID := connectorInboxItemID("larkx", open101.Thread, open101.Last)
+
+	h.Service.inbox.Hold()
+	h.Service.inbox.applyConnector("larkx", "LarkX", []connector.InboxThing{open101}, now)
+	it := h.Service.inbox.look().Items()[itemID]
+	it.RouteChecked(nil)
+	origCount := it.Count
+	h.Service.inbox.Release()
+
+	// An older notification WITHOUT recalled_cursors must NOT rewind the open item.
+	staleOlder := decodeThing(fmt.Sprintf(`{
+		"thread": "oc_w2_rec_latest",
+		"kind": "group",
+		"title": "Normal Group",
+		"sender": "Bob",
+		"preview": "earlier 100",
+		"context": "Bob: earlier 100",
+		"last_text": "earlier 100",
+		"at": %q,
+		"last": "100",
+		"tags": [{"key": "chat", "value": "oc_w2_rec_latest", "name": "Normal Group"}]
+	}`, now.Add(-10*time.Second).Format(time.RFC3339)))
+	h.Service.inbox.Hold()
+	h.Service.inbox.applyConnector("larkx", "LarkX", []connector.InboxThing{staleOlder}, now.Add(time.Second))
+	stillLast := h.Service.inbox.look().Items()[itemID].Last
+	h.Service.inbox.Release()
+	if stillLast != "101" {
+		t.Fatalf("older notification without recalled_cursors rewound item to %q", stillLast)
+	}
+
+	// Explicit recall of cursor 101 replaces stale recalled content with surviving 100 cleanly.
+	afterRecall := decodeThing(fmt.Sprintf(`{
+		"thread": "oc_w2_rec_latest",
+		"kind": "group",
+		"title": "Normal Group",
+		"sender": "Bob",
+		"preview": "earlier 100",
+		"context": "Bob: earlier 100",
+		"last_text": "earlier 100",
+		"at": %q,
+		"last": "100",
+		"recalled_cursors": ["101"],
+		"tags": [{"key": "chat", "value": "oc_w2_rec_latest", "name": "Normal Group"}]
+	}`, now.Add(-10*time.Second).Format(time.RFC3339)))
+	h.Service.inbox.Hold()
+	changed := h.Service.inbox.applyConnector("larkx", "LarkX", []connector.InboxThing{afterRecall}, now.Add(2*time.Second))
+	updated := h.Service.inbox.look().Items()[itemID]
+	moves := slices.Clone(updated.CapturedMoves())
+	gotLast, gotKind, gotPreview, gotCount := updated.Last, updated.Kind, updated.Preview, updated.Count
+	h.Service.inbox.Release()
+	if len(changed) == 0 || gotLast != "100" || gotKind != "group" || gotPreview != "earlier 100" {
+		t.Fatalf("recalled cursor 101 was not replaced cleanly: changed=%d last=%q kind=%q preview=%q", len(changed), gotLast, gotKind, gotPreview)
+	}
+	if gotCount != origCount {
+		t.Fatalf("replacing recalled cursor incremented Count from %d to %d", origCount, gotCount)
+	}
+	if len(moves) != 0 {
+		t.Fatalf("surviving earlier message 100 must not fire new watch activity: %+v", moves)
 	}
 }

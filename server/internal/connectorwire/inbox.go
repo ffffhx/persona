@@ -101,8 +101,9 @@ type InboxThing struct {
 	// their keywords and @ mentions in it, so a word past Preview's short line still matches; without it they use
 	// Preview. Preview stays what the Inbox row shows. Optional: an older hub ignores it.
 	LastText      string              `json:"last_text,omitempty"`
-	Mentioned     bool                `json:"mentioned,omitempty"`
-	MentionEvents []InboxMentionEvent `json:"mention_events,omitempty"`
+	Mentioned       bool                `json:"mentioned,omitempty"`
+	MentionEvents   []InboxMentionEvent `json:"mention_events,omitempty"`
+	RecalledCursors []string            `json:"recalled_cursors,omitempty"`
 	// Context is the thread as text, for triage, drafting and the AI twin.
 	Context string `json:"context,omitempty"` // the thread as text, for triage, drafting and the AI twin
 	// ContentCoverage classifies the worst extracted visibility across the item's new activity batch

@@ -251,6 +251,207 @@ class Wave2EditAndRecallTest(unittest.TestCase):
         self.assertEqual(active, [])
         self.assertEqual(self.c.inbox_settle({"threads": ["g_rep"]})["settled"].get("g_rep"), "replied")
 
+    def test_archive_history_excludes_recalled_and_deleted_and_legacy_db_scrub(self):
+        """W2-R1-01 & W2-R1-14: archive_history must skip recalled/deleted rows while preserving positions,
+        and opening a legacy DB scrubs stale mention metadata on already-recalled/deleted rows."""
+        now = time.time()
+        self.backend.chats["g_hist_rec"] = {"name": "Confidential", "last_position": 3, "mute": "normal"}
+        self.c.on_message(message("m1", "g_hist_rec", 1, kind="group", text="TOP_SECRET_RECALLED", at=now - 30))
+        self.c.on_message(message("m2", "g_hist_rec", 2, kind="group", text="TOP_SECRET_DELETED", at=now - 20))
+        self.c.on_message(message("m3", "g_hist_rec", 3, kind="group", text="public note", at=now - 10))
+        self.store.mark_recalled("m1")
+        self.store.mark_deleted("m2")
+
+        res = self.c.archive_history({"chat": "g_hist_rec", "before": "4", "limit": 10})
+        exported_ids = [m["id"] for m in res["messages"]]
+        exported_text = " ".join(m.get("text") or "" for m in res["messages"])
+        self.assertEqual(exported_ids, ["m3"])
+        self.assertNotIn("TOP_SECRET_RECALLED", exported_text)
+        self.assertNotIn("TOP_SECRET_DELETED", exported_text)
+        self.assertTrue(res.get("local_only"), "recalled/deleted positions must still count as covered locally")
+        res_newest = self.c.archive_history({"chat": "g_hist_rec", "limit": 10})
+        self.assertEqual([m["id"] for m in res_newest["messages"]], ["m3"])
+
+        # W2-R1-14: simulate a legacy DB with stale at_me=1 on a recalled row and reopen Store.
+        legacy_path = os.path.join(self.dir.name, "legacy_recalled.db")
+        s1 = Store(legacy_path)
+        s1.add_message(message("leg1", "g1", 1, kind="group", text="@Alex old", at=now - 10, at_me=True), "Alice", False)
+        s1._do("UPDATE messages SET recalled = 1, at_me = 1, mentions = '[{\"id\":\"me\"}]' WHERE id = 'leg1'")
+        s1.close()
+        s2 = Store(legacy_path)
+        self.addCleanup(s2.close)
+        scrubbed = s2.message("leg1")
+        self.assertTrue(scrubbed["recalled"])
+        self.assertFalse(scrubbed["at_me"])
+        self.assertEqual(scrubbed["mentions"], [])
+
+    def test_recalling_latest_message_emits_recalled_cursors_on_surviving_message(self):
+        """W2-R1-02 (Python half): recalling msg 101 behind ordinary msg 100 reports recalled_cursors=['101']."""
+        now = time.time()
+        self.backend.chats["g_norm"] = {"name": "Normal Group", "last_position": 101, "mute": "normal"}
+        self.c.on_message(message("m100", "g_norm", 100, kind="group", text="ordinary earlier", at=now - 20))
+        self.c.on_message(message("m101", "g_norm", 101, kind="group", text="@Alex urgent", at=now - 10, at_me=True))
+        rec = message("m101", "g_norm", 101, kind="group", text="@Alex urgent", at=now - 10, at_me=True)
+        rec["recalled"] = True
+        self.c.on_message(rec)
+
+        things = [t for t in self.c.inbox_collect({})["things"] if t["thread"] == "g_norm"]
+        self.assertEqual(len(things), 1)
+        self.assertEqual(things[0]["last"], "100")
+        self.assertEqual(things[0]["kind"], "group")
+        self.assertEqual(things[0].get("recalled_cursors"), ["101"])
+
+    def test_edit_adding_at_me_after_earlier_owner_reply_is_not_settled_until_post_edit_reply(self):
+        """W2-R1-04: an owner message posted before an edit added @me must not settle the new mention."""
+        now = time.time()
+        self.backend.chats["g_ord"] = {"name": "Order Group", "last_position": 2, "mute": "muted"}
+        # 10:00 ordinary message, 10:01 owner message, 10:02 Alice edits 10:00 message to add @me.
+        self.c.on_message(message("m1", "g_ord", 1, kind="group", sender="u_a", text="status", at=now - 120))
+        orig_seq = self.store.message("m1")["seq"]
+        orig_at = self.store.message("m1")["at"]
+        self.c.on_message(message("m2", "g_ord", 2, kind="group", sender=ME, text="ack earlier", at=now - 60))
+
+        edited = message("m1", "g_ord", 1, kind="group", sender="u_a", text="@Alex need your input", at=now - 120, at_me=True)
+        edited["edited"] = True
+        edited["edited_at"] = now - 10
+        self.c.on_message(edited)
+
+        row = self.store.message("m1")
+        self.assertEqual(row["seq"], orig_seq)
+        self.assertEqual(row["at"], orig_at)
+        self.assertGreater(row["mention_added_at"], now - 60)
+
+        things = [t for t in self.c.inbox_collect({})["things"] if t["thread"] == "g_ord"]
+        self.assertEqual(len(things), 1)
+        self.assertEqual(things[0]["kind"], "mention")
+        self.assertNotIn("done", things[0])
+        self.assertTrue(things[0].get("mentioned"))
+        self.assertEqual([e["id"] for e in things[0].get("mention_events") or []], ["1:mention"])
+        self.assertEqual(self.c.inbox_settle({"threads": ["g_ord"]})["settled"], {})
+
+        # Once the owner replies AFTER the edit (10:03), both collect and settle close it cleanly.
+        self.c.on_message(message("m3", "g_ord", 3, kind="group", sender=ME, text="on it now", at=now))
+        things_after = [t for t in self.c.inbox_collect({})["things"] if t["thread"] == "g_ord"]
+        self.assertEqual(len(things_after), 1)
+        self.assertEqual(things_after[0].get("done"), "replied")
+        self.assertEqual(self.c.inbox_settle({"threads": ["g_ord"]})["settled"].get("g_ord"), "replied")
+
+    def test_edit_adding_at_me_survives_immediate_remote_read_state_settle_until_post_edit_ack(self):
+        """W2-R1-05: an existing read_position at the edited message must not cancel the new @me on settle."""
+        now = time.time()
+        self.backend.chats["g_read"] = {"name": "Read Group", "last_position": 10, "mute": "muted"}
+        self.c.on_message(message("m10", "g_read", 10, kind="group", text="old", at=now - 60))
+        self.store.mark_chat_read("g_read", 10)
+
+        edited = message("m10", "g_read", 10, kind="group", text="@Alex please look", at=now - 60, at_me=True)
+        edited["edited"] = True
+        edited["edited_at"] = now + 5
+        self.c.on_message(edited)
+
+        things = [t for t in self.c.inbox_collect({})["things"] if t["thread"] == "g_read"]
+        self.assertEqual(len(things), 1)
+        self.assertEqual(things[0]["kind"], "mention")
+        self.assertNotIn("done", things[0])
+
+        # Immediate settle refreshes remote read state still reporting read_position=10, last_position=10, unread=0.
+        remote_state = {
+            "g_read": {
+                "id": "g_read", "kind": "group", "mute": "muted",
+                "read_position": 10, "last_position": 10, "unread": 0, "done": False, "last_at": now - 60,
+            }
+        }
+        self.backend.chat_read_states = lambda ids: dict(remote_state)
+        self.assertEqual(self.c.inbox_settle({"threads": ["g_read"]})["settled"], {})
+        # A subsequent collect after remote read_state refresh must STILL keep the mention open.
+        things2 = [t for t in self.c.inbox_collect({})["things"] if t["thread"] == "g_read"]
+        self.assertEqual(len(things2), 1)
+        self.assertNotIn("done", things2[0])
+
+        # Once read_position advances past the pre-edit receipt (post-edit acknowledgement), settle closes it.
+        remote_state["g_read"]["read_position"] = 11
+        remote_state["g_read"]["last_position"] = 11
+        self.assertEqual(self.c.inbox_settle({"threads": ["g_read"]})["settled"].get("g_read"), "read")
+
+    def test_reconnect_reconciles_edited_at_me_without_position_gap_and_protects_against_stale_preview(self):
+        """W2-R1-07: reconnect must pull has_at_me chats even when last_position==sync_position, and an
+        unversioned stale feed preview must never overwrite a confirmed newer edited mention."""
+        now = time.time()
+        self.backend.chats["g_recon"] = {"name": "Reconnect Group", "last_position": 101, "mute": "muted"}
+        self.c.on_message(message("m100", "g_recon", 100, kind="group", text="ordinary 100", at=now - 40))
+        self.c.on_message(message("m101", "g_recon", 101, kind="group", text="ordinary 101", at=now - 30))
+        self.assertEqual(self.store.sync_position("g_recon"), 101)
+        self.assertEqual(self.store.sync_gaps("g_recon"), [])
+
+        # Offline, m100 is edited to add @me; feed reports last_position=101 (no gap!) and has_at_me=True.
+        edited_100 = message("m100", "g_recon", 100, kind="group", text="@Alex edited offline", at=now - 40, at_me=True)
+        edited_100["edited"] = True
+        edited_100["edited_at"] = now - 5
+        pulled_calls = []
+
+        def fake_history(chat, positions):
+            pulled_calls.append((chat, list(positions)))
+            return [edited_100]
+
+        self.backend.history = fake_history
+        self.backend.feed_cards = lambda **kw: {
+            "chats": [{
+                "id": "g_recon", "name": "Reconnect Group", "kind": "group", "mute": "muted",
+                "last_position": 101, "read_position": 99, "unread": 2, "has_at_me": True, "last_at": now - 5,
+            }],
+            # Include a stale unversioned preview for m100 with original text & at_me=False to test protection!
+            "messages": [message("m100", "g_recon", 100, kind="group", text="ordinary 100", at=now - 40, at_me=False)],
+        }
+        self.c._sync_feed_on_connect()
+        self.assertTrue(pulled_calls, "reconnect must pull recent window when feed indicates has_at_me with no local mention")
+        row = self.store.message("m100")
+        self.assertTrue(row["at_me"], "unversioned stale preview must not overwrite confirmed edited @me")
+        self.assertEqual(row["text"], "@Alex edited offline")
+        self.assertGreater(row["mention_added_at"], 0)
+
+    def test_excluded_chat_edited_at_me_is_hidden_from_local_and_remote_mention_search(self):
+        """W2-R1-10: excluded chats must not leak via local or remote larkx_search_messages(at_me=True)."""
+        now = time.time()
+        self.c.inbox_exclude_chats = frozenset({"g_secret"})
+        self.backend.chats["g_secret"] = {"name": "Secret", "last_position": 1, "mute": "normal"}
+        self.backend.chats["g_public"] = {"name": "Public", "last_position": 1, "mute": "normal"}
+        self.c.on_message(message("ms1", "g_secret", 1, kind="group", text="draft", at=now - 20))
+        self.c.on_message(message("ms1", "g_secret", 1, kind="group", text="@Alex secret ping", at=now - 20, at_me=True))
+        self.c.on_message(message("mp1", "g_public", 1, kind="group", text="@Alex public ping", at=now - 10, at_me=True))
+
+        local_res = json.loads(self.c.tools_call({
+            "name": "larkx_search_messages",
+            "args": {"at_me": True, "cursor": "local:0"},
+        })["text"])
+        self.assertEqual([h["chat"] for h in local_res["hits"]], ["g_public"])
+
+        self.backend.search_messages = lambda *a, **kw: {
+            "hits": [
+                {"id": "ms1", "chat": "g_secret", "position": 1, "sender": "u_a", "text": "@Alex secret ping", "at": now - 20},
+                {"id": "mp1", "chat": "g_public", "position": 1, "sender": "u_a", "text": "@Alex public ping", "at": now - 10},
+            ],
+            "more": False,
+        }
+        remote_res = json.loads(self.c.tools_call({
+            "name": "larkx_search_messages",
+            "args": {"at_me": True},
+        })["text"])
+        self.assertEqual([h["chat"] for h in remote_res["hits"]], ["g_public"])
+
+        direct_excl = json.loads(self.c.tools_call({
+            "name": "larkx_search_messages",
+            "args": {"chat": "g_secret", "at_me": True},
+        })["text"])
+        self.assertEqual(direct_excl["hits"], [])
+
+    def test_recalled_owner_parent_does_not_qualify_child_reply_in_muted_group(self):
+        """W2-R1-11: a child reply whose owner parent message was recalled must not qualify as reply_to_me."""
+        now = time.time()
+        self.backend.chats["g_par"] = {"name": "Muted Parent", "last_position": 2, "mute": "muted"}
+        self.c.on_message(message("mp", "g_par", 1, kind="group", sender=ME, text="my msg", at=now - 30))
+        self.c.on_message(message("mc", "g_par", 2, kind="group", sender="u_a", parent="mp", text="reply", at=now - 20))
+        self.store.mark_recalled("mp")
+        self.assertEqual([t for t in self.c.inbox_collect({})["things"] if t["thread"] == "g_par"], [])
+
 
 class _HangingWS:
     """Async WS that connects cleanly and yields no frames while advancing a virtual clock on stall checks."""
@@ -424,6 +625,95 @@ class Wave2ConnectionHealthTest(unittest.TestCase):
         backend._api_call("messages.PullMessagesByPositionsRequest", {})
         self.assertEqual(backend.connection_health()["state"], "healthy")
         self.assertEqual(c.status({})["sync_health"][0]["state"], "healthy")
+
+    def test_ws_push_sid_and_batch_copy_429_surface_rate_limit_health_and_clear_on_success(self):
+        """W2-R1-08: repeated 429s during WS PullPacketsBySidsRequest / PullMessagesByIdsRequest must surface
+        sustained rate_limited health and clear once a pull succeeds."""
+        modules, P, L = _fake_modules()
+        backend = _backend()
+        backend._now = self.clock.time
+
+        class _RateLimit429(Exception):
+            def __init__(self):
+                super().__init__("HTTP 429 rate limit")
+                self.response = types.SimpleNamespace(status_code=429, headers={"Retry-After": "30"})
+
+        fail_mode = {"fail": True}
+
+        class _PullClient:
+            def api(self, req_name, payload):
+                if fail_mode["fail"]:
+                    raise _RateLimit429()
+                return {"packets": {}, "messages": {}}
+
+        client = _PullClient()
+        sid_payload = b"\x0a\x06s_rl_1"  # field 1 string "s_rl_1"
+        batch_payload = b"\x08\x63"      # field 1 varint message id 99
+
+        async def run_both():
+            await backend._handle_push_sid(sid_payload, client, lambda m: asyncio.sleep(0), L)
+            h1 = backend.connection_health()
+            self.assertEqual(h1["state"], "rate_limited")
+            self.assertFalse(h1["sustained"])
+
+            self.clock.advance(getattr(real, "RATE_LIMIT_GRACE_SECONDS", 120) + 5)
+            await backend._handle_batch_copy(batch_payload, client, lambda m: asyncio.sleep(0), L)
+            h2 = backend.connection_health()
+            self.assertEqual(h2["state"], "rate_limited")
+            self.assertEqual(h2["code"], "rate_limited")
+            self.assertTrue(h2["sustained"])
+
+            fail_mode["fail"] = False
+            await backend._handle_push_sid(sid_payload, client, lambda m: asyncio.sleep(0), L)
+            h3 = backend.connection_health()
+            self.assertEqual(h3["state"], "healthy")
+
+        with mock.patch.dict(sys.modules, modules), contextlib.redirect_stderr(io.StringIO()):
+            asyncio.run(run_both())
+
+    def test_single_recovered_reaction_429_clears_and_never_becomes_sustained(self):
+        """W2-R1-09 (Python half): one HTTP 429 on reaction lookup that recovers on retry (or never repeats)
+        must clear to healthy and never flip sustained=True solely from elapsed time."""
+        c, be = self._new_connector()
+        c.on_message(message("m1", "c1", 1, kind="dm", text="ping", at=self.clock.now - 10))
+
+        class _Reaction429(Exception):
+            def __init__(self):
+                super().__init__("429")
+                self.response = types.SimpleNamespace(status_code=429, headers={"Retry-After": "5"})
+
+        fail = {"on": True}
+
+        def lookup(ids):
+            if fail["on"]:
+                raise _Reaction429()
+            return {i: [] for i in ids}
+
+        be.owner_reactions = lookup
+        with mock.patch("larkx_persona.connector.time.time", side_effect=self.clock.time):
+            c.inbox_collect({})
+            sh1 = c.status({})["sync_health"][0]
+            self.assertEqual(sh1["state"], "partial_failure")
+            self.assertEqual(sh1["code"], "rate_limited")
+            self.assertFalse(sh1.get("sustained", False))
+
+            # Retry succeeds at T+30s -> clears rate_limit cleanly.
+            fail["on"] = False
+            self.clock.advance(35)
+            c.inbox_collect({})
+            self.assertEqual(c.status({})["sync_health"][0]["state"], "healthy")
+
+            # Advance past 120s -> must stay healthy (no delayed false alert).
+            self.clock.advance(120)
+            self.assertEqual(c.status({})["sync_health"][0]["state"], "healthy")
+
+        # Also verify a single un-retried 429 with 5s Retry-After expires cleanly instead of flipping sustained at T+130s.
+        c.record_rate_limit(5000)
+        self.assertFalse(c.status({})["sync_health"][0].get("sustained", False))
+        self.clock.advance(130)
+        sh_expired = c.status({})["sync_health"][0]
+        self.assertEqual(sh_expired["state"], "healthy")
+        self.assertFalse(sh_expired.get("sustained", False))
 
     def test_auth_expiry_reports_reconnect_sync_health_without_leaking_secrets(self):
         c, _ = self._new_connector()
