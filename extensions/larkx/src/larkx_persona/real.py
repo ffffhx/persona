@@ -1051,6 +1051,8 @@ class RealBackend:
         self._ws_stall_seconds = WS_STALL_SECONDS
         self._ws_disconnect_grace_seconds = WS_DISCONNECT_GRACE_SECONDS
         self._rate_limit_grace_seconds = RATE_LIMIT_GRACE_SECONDS
+        self._health_lock = threading.Lock()
+        self._session_gen = 0
         self._rate_limits = _RateLimitTracker()
         self._reset_health()
         # Sender external classification: user id -> (fetched_at, True external / False colleague); unknown is not kept.
@@ -1061,162 +1063,200 @@ class RealBackend:
         return time.time()
 
     def _reset_health(self):
-        self._ws_connected = False
-        self._ws_connected_since = 0.0
-        self._ws_disconnected_since = 0.0
-        self._ws_stall_since = 0.0
-        self._ws_last_frame_at = 0.0
-        self._ws_last_attempt_at = 0.0
-        self._ws_last_success_at = 0.0
-        self._ws_consecutive_failures = 0
-        self._rate_limits.reset()
-        self._auth_expired_at = 0.0
+        with self._health_lock:
+            self._ws_connected = False
+            self._ws_connected_since = 0.0
+            self._ws_disconnected_since = 0.0
+            self._ws_stall_since = 0.0
+            self._ws_last_frame_at = 0.0
+            self._ws_last_attempt_at = 0.0
+            self._ws_last_success_at = 0.0
+            self._ws_consecutive_failures = 0
+            self._rate_limits.reset()
+            self._auth_expired_at = 0.0
 
-    def _note_ws_connected(self):
+    def _note_ws_connected(self, *, gen=None):
         now = self._now()
-        self._ws_connected = True
-        self._ws_connected_since = now
-        self._ws_last_attempt_at = now
-        if self._ws_last_success_at <= 0:
+        with self._health_lock:
+            if gen is not None and gen != self._session_gen:
+                return
+            self._ws_connected = True
+            self._ws_connected_since = now
+            self._ws_last_attempt_at = now
+            if self._ws_last_success_at <= 0:
+                self._ws_last_success_at = now
+
+    def _note_ws_frame(self, *, gen=None):
+        now = self._now()
+        with self._health_lock:
+            if gen is not None and gen != self._session_gen:
+                return
+            self._ws_last_frame_at = now
+            self._ws_last_attempt_at = now
             self._ws_last_success_at = now
+            self._ws_disconnected_since = 0.0
+            self._ws_stall_since = 0.0
+            self._ws_consecutive_failures = 0
+            self._rate_limits.clear(scope="ws:listen")
 
-    def _note_ws_frame(self):
+    def _note_ws_disconnected(self, *, duration=0.0, clean_stop=False, gen=None):
         now = self._now()
-        self._ws_last_frame_at = now
-        self._ws_last_attempt_at = now
-        self._ws_last_success_at = now
-        self._ws_disconnected_since = 0.0
-        self._ws_stall_since = 0.0
-        self._ws_consecutive_failures = 0
-        self._rate_limits.clear(scope="ws:listen")
-
-    def _note_ws_disconnected(self, *, duration=0.0, clean_stop=False):
-        now = self._now()
-        self._ws_connected = False
-        self._ws_connected_since = 0.0
-        self._ws_last_attempt_at = now
-        if clean_stop:
-            return
-        if duration >= WS_RECOVERY_STEADY_SECONDS and self._ws_stall_since <= 0:
-            self._ws_last_success_at = max(self._ws_last_success_at, now)
-            self._ws_disconnected_since = now
-            self._ws_consecutive_failures = 1
-        else:
-            if self._ws_disconnected_since <= 0:
+        with self._health_lock:
+            if gen is not None and gen != self._session_gen:
+                return
+            self._ws_connected = False
+            self._ws_connected_since = 0.0
+            self._ws_last_attempt_at = now
+            if clean_stop:
+                return
+            if duration >= WS_RECOVERY_STEADY_SECONDS and self._ws_stall_since <= 0:
+                self._ws_last_success_at = max(self._ws_last_success_at, now)
                 self._ws_disconnected_since = now
-            self._ws_consecutive_failures += 1
+                self._ws_consecutive_failures = 1
+            else:
+                if self._ws_disconnected_since <= 0:
+                    self._ws_disconnected_since = now
+                self._ws_consecutive_failures += 1
 
     def _is_ws_stalled(self):
-        if not self._ws_connected or self._ws_stall_seconds <= 0:
-            return False
-        last_activity = max(self._ws_connected_since, self._ws_last_frame_at)
+        with self._health_lock:
+            if not self._ws_connected or self._ws_stall_seconds <= 0:
+                return False
+            last_activity = max(self._ws_connected_since, self._ws_last_frame_at)
+            stall_seconds = self._ws_stall_seconds
         if last_activity <= 0:
             return False
-        return (self._now() - last_activity) >= self._ws_stall_seconds
+        return (self._now() - last_activity) >= stall_seconds
 
-    def _note_ws_stall(self):
+    def _note_ws_stall(self, *, gen=None):
         now = self._now()
-        last_activity = max(self._ws_connected_since, self._ws_last_frame_at)
-        if self._ws_stall_since <= 0:
-            self._ws_stall_since = last_activity if last_activity > 0 else now
-        self._ws_last_attempt_at = now
-        self._ws_consecutive_failures += 1
+        with self._health_lock:
+            if gen is not None and gen != self._session_gen:
+                return
+            last_activity = max(self._ws_connected_since, self._ws_last_frame_at)
+            if self._ws_stall_since <= 0:
+                self._ws_stall_since = last_activity if last_activity > 0 else now
+            self._ws_last_attempt_at = now
+            self._ws_consecutive_failures += 1
 
-    def _record_rate_limit(self, retry_after_ms=5000, *, scope="default"):
+    def _record_rate_limit(self, retry_after_ms=5000, *, scope="default", gen=None):
         now = self._now()
-        self._rate_limits.record(
-            now,
-            retry_after_ms,
-            scope=scope,
-            grace_seconds=self._rate_limit_grace_seconds,
-        )
-        self._ws_last_attempt_at = now
+        with self._health_lock:
+            if gen is not None and gen != self._session_gen:
+                return
+            self._rate_limits.record(
+                now,
+                retry_after_ms,
+                scope=scope,
+                grace_seconds=self._rate_limit_grace_seconds,
+            )
+            self._ws_last_attempt_at = now
 
-    def _clear_rate_limit(self, *, scope="default"):
+    def _clear_rate_limit(self, *, scope="default", gen=None):
         now = self._now()
-        self._rate_limits.clear(scope=scope)
-        self._ws_last_success_at = max(self._ws_last_success_at, now)
-        self._ws_last_attempt_at = max(self._ws_last_attempt_at, now)
+        with self._health_lock:
+            if gen is not None and gen != self._session_gen:
+                return
+            self._rate_limits.clear(scope=scope)
+            self._ws_last_success_at = max(self._ws_last_success_at, now)
+            self._ws_last_attempt_at = max(self._ws_last_attempt_at, now)
 
-    def _note_auth_expired(self):
+    def _note_auth_expired(self, *, gen=None):
         now = self._now()
-        self._ws_connected = False
-        self._ws_connected_since = 0.0
-        if self._auth_expired_at <= 0:
-            self._auth_expired_at = now
-        self._ws_last_attempt_at = now
-        self._ws_consecutive_failures = max(1, self._ws_consecutive_failures + 1)
+        with self._health_lock:
+            if gen is not None and gen != self._session_gen:
+                return
+            self._ws_connected = False
+            self._ws_connected_since = 0.0
+            if self._auth_expired_at <= 0:
+                self._auth_expired_at = now
+            self._ws_last_attempt_at = now
+            self._ws_consecutive_failures = max(1, self._ws_consecutive_failures + 1)
 
     def connection_health(self):
         """Non-sensitive connection health snapshot (enum codes, counts, timestamps only)."""
         now = self._now()
-        rl = self._rate_limits.evaluate(now, grace_seconds=self._rate_limit_grace_seconds)
-        base = {
-            "connected": bool(self._ws_connected),
-            "last_attempt_at": self._ws_last_attempt_at,
-            "last_success_at": self._ws_last_success_at,
-            "last_frame_at": self._ws_last_frame_at,
-            "rate_limit_until": rl["rate_limit_until"],
-        }
-        if self._auth_expired_at > 0:
+        with self._health_lock:
+            rl = self._rate_limits.evaluate(now, grace_seconds=self._rate_limit_grace_seconds)
+            if self._ws_connected:
+                # A connected socket that has stayed open past the recovery window clears any prior flap.
+                if self._ws_disconnected_since > 0 and (now - self._ws_connected_since) >= WS_RECOVERY_STEADY_SECONDS:
+                    self._ws_disconnected_since = 0.0
+                    self._ws_consecutive_failures = 0
+                    self._ws_last_success_at = max(self._ws_last_success_at, now)
+            base = {
+                "connected": bool(self._ws_connected),
+                "last_attempt_at": self._ws_last_attempt_at,
+                "last_success_at": self._ws_last_success_at,
+                "last_frame_at": self._ws_last_frame_at,
+                "rate_limit_until": rl["rate_limit_until"],
+            }
+            if self._auth_expired_at > 0:
+                base.update({
+                    "state": "auth_expired",
+                    "code": "login_refused",
+                    "sustained": True,
+                    "failure_since": self._auth_expired_at,
+                    "failures": max(1, self._ws_consecutive_failures),
+                })
+                return base
+
+            # Evaluate concurrent failure conditions independently so a non-sustained rate limit
+            # can never mask a sustained WebSocket stall or prolonged disconnect (LXH-R1-01).
+            last_activity = max(self._ws_connected_since, self._ws_last_frame_at)
+            live_stall = (
+                self._ws_connected
+                and self._ws_stall_seconds > 0
+                and last_activity > 0
+                and (now - last_activity) >= self._ws_stall_seconds
+            )
+            stalled_cond = None
+            if self._ws_stall_since > 0 or live_stall:
+                stall_since = self._ws_stall_since if self._ws_stall_since > 0 else last_activity
+                stalled_cond = {
+                    "state": "stalled",
+                    "code": "timeout",
+                    "sustained": True,
+                    "failure_since": stall_since,
+                    "failures": max(1, self._ws_consecutive_failures),
+                }
+            disconnected_cond = None
+            if not self._ws_connected and self._ws_disconnected_since > 0:
+                sustained_dc = (now - self._ws_disconnected_since) >= self._ws_disconnect_grace_seconds
+                disconnected_cond = {
+                    "state": "disconnected",
+                    "code": "failed",
+                    "sustained": bool(sustained_dc),
+                    "failure_since": self._ws_disconnected_since,
+                    "failures": max(1, self._ws_consecutive_failures),
+                }
+            rate_limited_cond = None
+            if rl["active"]:
+                rate_limited_cond = {
+                    "state": "rate_limited",
+                    "code": "rate_limited",
+                    "sustained": bool(rl["sustained"]),
+                    "failure_since": rl["failure_since"],
+                    "failures": rl["failures"],
+                }
+
+            # Strict priority: sustained outages (stalled > disconnected > rate_limited) beat non-sustained ones.
+            for candidate in (stalled_cond, disconnected_cond, rate_limited_cond):
+                if candidate is not None and candidate["sustained"]:
+                    base.update(candidate)
+                    return base
+            for candidate in (disconnected_cond, rate_limited_cond):
+                if candidate is not None:
+                    base.update(candidate)
+                    return base
             base.update({
-                "state": "auth_expired",
-                "code": "login_refused",
-                "sustained": True,
-                "failure_since": self._auth_expired_at,
-                "failures": max(1, self._ws_consecutive_failures),
+                "state": "healthy",
+                "code": "",
+                "sustained": False,
+                "failure_since": 0.0,
+                "failures": 0,
             })
             return base
-        if rl["active"]:
-            base.update({
-                "state": "rate_limited",
-                "code": "rate_limited",
-                "sustained": bool(rl["sustained"]),
-                "failure_since": rl["failure_since"],
-                "failures": rl["failures"],
-            })
-            return base
-        last_activity = max(self._ws_connected_since, self._ws_last_frame_at)
-        live_stall = (
-            self._ws_connected
-            and self._ws_stall_seconds > 0
-            and last_activity > 0
-            and (now - last_activity) >= self._ws_stall_seconds
-        )
-        if self._ws_stall_since > 0 or live_stall:
-            stall_since = self._ws_stall_since if self._ws_stall_since > 0 else last_activity
-            base.update({
-                "state": "stalled",
-                "code": "timeout",
-                "sustained": True,
-                "failure_since": stall_since,
-                "failures": max(1, self._ws_consecutive_failures),
-            })
-            return base
-        if self._ws_connected:
-            # A connected socket that has stayed open past the recovery window clears any prior flap.
-            if self._ws_disconnected_since > 0 and (now - self._ws_connected_since) >= WS_RECOVERY_STEADY_SECONDS:
-                self._ws_disconnected_since = 0.0
-                self._ws_consecutive_failures = 0
-                self._ws_last_success_at = max(self._ws_last_success_at, now)
-        if not self._ws_connected and self._ws_disconnected_since > 0:
-            sustained_dc = (now - self._ws_disconnected_since) >= self._ws_disconnect_grace_seconds
-            base.update({
-                "state": "disconnected",
-                "code": "failed",
-                "sustained": bool(sustained_dc),
-                "failure_since": self._ws_disconnected_since,
-                "failures": max(1, self._ws_consecutive_failures),
-            })
-            return base
-        base.update({
-            "state": "healthy",
-            "code": "",
-            "sustained": False,
-            "failure_since": 0.0,
-            "failures": 0,
-        })
-        return base
 
     def hook_locale(self):
         """Return (region, locale) for command hook payloads without network calls."""
@@ -1312,6 +1352,8 @@ class RealBackend:
 
     def _open(self):
         """The client for self._auth, and who it is."""
+        with self._health_lock:
+            self._session_gen += 1
         self._client = self._lark.LarkClient(self._auth)
         self._reset_health()
         user = str(self._auth.user_id)
@@ -1321,13 +1363,15 @@ class RealBackend:
         self._external_cache = {}
         self._own_tenant = ""
         self._auth = self._hub_auth(saved)
+        with self._health_lock:
+            expected_gen = self._session_gen + 1
         try:
             return self._open()
         except self._lark.AuthExpired as e:
             # LarkAgentX says expired for a probe that never reached the server too.
             if "网络异常" in str(e):
                 raise ConnectionError("飞书连不上") from e
-            self._note_auth_expired()
+            self._note_auth_expired(gen=expected_gen)
             raise Expired() from e
 
     def login_start(self):
@@ -1368,6 +1412,8 @@ class RealBackend:
         self._auth = None
         self._qr = None
         self._save = None
+        with self._health_lock:
+            self._session_gen += 1
         self._reset_health()
 
     def listen(self, on_message, on_link, stop):
@@ -1378,32 +1424,43 @@ class RealBackend:
             await asyncio.to_thread(on_message, message)
 
         while not stop.is_set():
-            client, began = self._client, time.time()
+            with self._health_lock:
+                gen = self._session_gen
+                client = self._client
+            began = self._now()
             if client is None:
                 return
             try:
                 on_link("up")
-                self._run(client, received, stop)
+                self._run(client, received, stop, gen=gen)
             except self._lark.AuthExpired:
-                self._note_auth_expired()
-                on_link("expired")
+                self._note_auth_expired(gen=gen)
+                with self._health_lock:
+                    stale = gen != self._session_gen
+                if not stale:
+                    on_link("expired")
                 return
             except RateLimitedError as e:
-                self._record_rate_limit(e.retry_after_ms, scope="ws:listen")
+                self._record_rate_limit(e.retry_after_ms, scope="ws:listen", gen=gen)
             except Exception as e:
                 retry_ms = _extract_rate_limit_ms(e)
                 if retry_ms > 0:
-                    self._record_rate_limit(retry_ms, scope="ws:listen")
-            self._note_ws_disconnected(duration=max(0.0, time.time() - began), clean_stop=stop.is_set())
+                    self._record_rate_limit(retry_ms, scope="ws:listen", gen=gen)
+            duration = max(0.0, self._now() - began)
+            self._note_ws_disconnected(duration=duration, clean_stop=stop.is_set(), gen=gen)
+            with self._health_lock:
+                stale = gen != self._session_gen
+            if stale:
+                return
             on_link("down")
-            if time.time() - began > STEADY_SECONDS:
+            if duration > STEADY_SECONDS:
                 wait = 1
             stop.wait(wait)
             wait = min(wait * 2, BACKOFF_MOST)
 
-    def _run(self, client, received, stop):
+    def _run(self, client, received, stop, *, gen=None):
         async def until_stopped():
-            task = asyncio.ensure_future(self._receive_ws(client, received, stop))
+            task = asyncio.ensure_future(self._receive_ws(client, received, stop, gen=gen))
             stalled = False
             try:
                 while not task.done():
@@ -1411,7 +1468,7 @@ class RealBackend:
                         break
                     if self._is_ws_stalled():
                         stalled = True
-                        self._note_ws_stall()
+                        self._note_ws_stall(gen=gen)
                         break
                     await asyncio.sleep(0.2)
                 if not task.done():
@@ -1433,16 +1490,16 @@ class RealBackend:
 
         asyncio.run(until_stopped())
 
-    async def _receive_ws(self, client, received, stop):
+    async def _receive_ws(self, client, received, stop, *, gen=None):
         import websockets
         from larkx.proto import lark_all_pb2 as L
         from larkx.proto import proto_pb2 as P
 
         url = client.build_ws_url()
         async with websockets.connect(url) as ws:
-            self._note_ws_connected()
+            self._note_ws_connected(gen=gen)
             heartbeat = asyncio.create_task(client.heartbeat_loop(ws))
-            receive = asyncio.create_task(self._receive_frames(ws, client, received, P, L, stop))
+            receive = asyncio.create_task(self._receive_frames(ws, client, received, P, L, stop, gen=gen))
             try:
                 done, _ = await asyncio.wait({receive, heartbeat}, return_when=asyncio.FIRST_COMPLETED)
                 error = None
@@ -1457,8 +1514,10 @@ class RealBackend:
                 if heartbeat in done:
                     raise ConnectionError("ws heartbeat stopped")
             finally:
-                self._ws_connected = False
-                self._ws_connected_since = 0.0
+                with self._health_lock:
+                    if gen is None or gen == self._session_gen:
+                        self._ws_connected = False
+                        self._ws_connected_since = 0.0
                 for task in (receive, heartbeat):
                     if not task.done():
                         task.cancel()
@@ -1470,12 +1529,12 @@ class RealBackend:
                     except Exception:
                         pass
 
-    async def _receive_frames(self, ws, client, received, P, L, stop):
+    async def _receive_frames(self, ws, client, received, P, L, stop, *, gen=None):
         async for raw in ws:
             if stop.is_set():
                 return
-            self._note_ws_frame()
-            await self._handle_ws_raw(raw, ws, client, received, P, L)
+            self._note_ws_frame(gen=gen)
+            await self._handle_ws_raw(raw, ws, client, received, P, L, gen=gen)
 
     def _auth_expired(self, error):
         cls = getattr(self._lark, "AuthExpired", None)
@@ -1502,7 +1561,7 @@ class RealBackend:
             counts = self._ws_warning_counts
             counts[key] = counts.get(key, 0) + 1
 
-    async def _handle_ws_raw(self, raw, ws, client, received, P, L):
+    async def _handle_ws_raw(self, raw, ws, client, received, P, L, *, gen=None):
         try:
             frame = P.Frame()
             frame.ParseFromString(raw)
@@ -1549,9 +1608,9 @@ class RealBackend:
             if cmd == 6:
                 await self._handle_push_messages(payload, client, received, L)
             elif cmd == 6000:
-                await self._handle_push_sid(payload, client, received, L)
+                await self._handle_push_sid(payload, client, received, L, gen=gen)
             elif cmd == 134:
-                await self._handle_batch_copy(payload, client, received, L)
+                await self._handle_batch_copy(payload, client, received, L, gen=gen)
         except Exception as error:
             if self._auth_expired(error):
                 raise
@@ -1587,7 +1646,7 @@ class RealBackend:
                     raise
                 self._warn_ws("message", error)
 
-    async def _handle_push_sid(self, payload, client, received, L):
+    async def _handle_push_sid(self, payload, client, received, L, *, gen=None):
         inner = L.improto.Packet()
         inner.ParseFromString(payload)
         sids = _unique_ids([getattr(inner, "sid", "")] + list(getattr(inner, "compactedSids", []) or []))
@@ -1597,14 +1656,14 @@ class RealBackend:
             response = await asyncio.to_thread(client.api, "improto.PullPacketsBySidsRequest", {"sids": sids})
         except Exception as error:
             if self._auth_expired(error):
-                self._note_auth_expired()
+                self._note_auth_expired(gen=gen)
                 raise
             retry_ms = _extract_rate_limit_ms(error)
             if retry_ms > 0:
-                self._record_rate_limit(retry_ms, scope="api:improto.PullPacketsBySidsRequest")
+                self._record_rate_limit(retry_ms, scope="api:improto.PullPacketsBySidsRequest", gen=gen)
             self._warn_ws("push_sid_pull", error)
             return
-        self._clear_rate_limit(scope="api:improto.PullPacketsBySidsRequest")
+        self._clear_rate_limit(scope="api:improto.PullPacketsBySidsRequest", gen=gen)
         packets = _packets_by_sid(response)
         ordered, seen = [], set()
         for sid in sids:
@@ -1626,7 +1685,7 @@ class RealBackend:
                     raise
                 self._warn_ws("push_sid_packet", error)
 
-    async def _handle_batch_copy(self, payload, client, received, L):
+    async def _handle_batch_copy(self, payload, client, received, L, *, gen=None):
         batch = L.messages.PushBatchCopyMessages()
         batch.ParseFromString(payload)
         ids = _unique_ids(list(getattr(batch, "messageIds", []) or []))
@@ -1652,15 +1711,15 @@ class RealBackend:
                     client.api, "messages.PullMessagesByIdsRequest", {"messageIds": missing})
             except Exception as error:
                 if self._auth_expired(error):
-                    self._note_auth_expired()
+                    self._note_auth_expired(gen=gen)
                     raise
                 retry_ms = _extract_rate_limit_ms(error)
                 if retry_ms > 0:
-                    self._record_rate_limit(retry_ms, scope="api:messages.PullMessagesByIdsRequest")
+                    self._record_rate_limit(retry_ms, scope="api:messages.PullMessagesByIdsRequest", gen=gen)
                 self._warn_ws("batch_copy_pull", error)
                 response = None
             else:
-                self._clear_rate_limit(scope="api:messages.PullMessagesByIdsRequest")
+                self._clear_rate_limit(scope="api:messages.PullMessagesByIdsRequest", gen=gen)
             pulled = _pulled_messages(response)
         raw_items = ([last] if last is not None else []) + pulled
         decoded, seen_ids = [], set()
@@ -1970,17 +2029,20 @@ class RealBackend:
 
     def _api_call(self, req_name, payload):
         scope = "api:%s" % str(req_name or "unknown")
+        with self._health_lock:
+            gen = self._session_gen
+            client = self._client
         try:
-            resp = self._client.api(req_name, payload)
-            self._clear_rate_limit(scope=scope)
+            resp = client.api(req_name, payload)
+            self._clear_rate_limit(scope=scope, gen=gen)
             return resp
         except Exception as e:
             if self._lark and isinstance(e, self._lark.AuthExpired):
-                self._note_auth_expired()
+                self._note_auth_expired(gen=gen)
                 raise Expired("session expired") from e
             retry_ms = _extract_rate_limit_ms(e)
             if retry_ms > 0:
-                self._record_rate_limit(retry_ms, scope=scope)
+                self._record_rate_limit(retry_ms, scope=scope, gen=gen)
                 raise RateLimitedError("upstream rate limited", retry_ms) from e
             raise
 

@@ -471,6 +471,218 @@ class LarkXWSHealthAlertsTest(unittest.TestCase):
         for sensitive in ("SecretDisplayName", "u_secret_9999", "cookie", "session"):
             self.assertNotIn(sensitive, raw_status)
 
+    def test_transient_throttling_does_not_mask_sustained_ws_disconnect_or_stall(self):
+        """LXH-R1-01: non-sustained 429 history (e.g. 2 hits at 0s & 1s) must never mask a sustained
+        WebSocket disconnect (135s-183s) or silent WS stall."""
+        backend = _backend()
+        backend._now = self.clock.time
+        c, _ = self._new_connector()
+        c.backend = backend
+
+        # 0s & 1s: two WS connect attempts receive HTTP 429 with 5s retry windows and disconnect.
+        backend._record_rate_limit(5000, scope="ws:listen")
+        backend._note_ws_disconnected(duration=0.0, clean_stop=False)
+        self.clock.advance(1)
+        backend._record_rate_limit(5000, scope="ws:listen")
+        backend._note_ws_disconnected(duration=0.0, clean_stop=False)
+
+        # Ordinary connection errors continue through 135s and 165s (past 120s disconnect grace).
+        for step in (2, 4, 8, 16, 32, 60):
+            self.clock.advance(step)
+            backend._note_ws_disconnected(duration=0.0, clean_stop=False)
+
+        self.clock.advance(12)  # t=135s
+        h135 = backend.connection_health()
+        self.assertEqual(h135["state"], "disconnected")
+        self.assertEqual(h135["code"], "failed")
+        self.assertTrue(h135["sustained"])
+
+        sh135 = c.status({})["sync_health"][0]
+        self.assertEqual(sh135["state"], "partial_failure")
+        self.assertEqual(sh135["code"], "failed")
+        self.assertTrue(sh135.get("sustained"))
+
+        # Even if connector itself also holds a non-sustained rate-limit, sustained disconnect still wins.
+        c.record_rate_limit(5000, scope="reactions")
+        sh_still = c.status({})["sync_health"][0]
+        self.assertEqual(sh_still["code"], "failed")
+        self.assertTrue(sh_still.get("sustained"))
+
+        # Also verify non-sustained rate-limit does not mask a sustained silent WS stall.
+        backend._note_ws_connected()
+        backend._note_ws_frame()
+        backend._ws_stall_seconds = 180
+        self.clock.advance(10)
+        backend._record_rate_limit(5000, scope="api:improto.PullPacketsBySidsRequest")
+        self.clock.advance(1)
+        backend._record_rate_limit(5000, scope="api:improto.PullPacketsBySidsRequest")
+        self.clock.advance(175)  # 186s since last frame -> live stall!
+        h_stall = backend.connection_health()
+        self.assertEqual(h_stall["state"], "stalled")
+        self.assertEqual(h_stall["code"], "timeout")
+        self.assertTrue(h_stall["sustained"])
+        self.assertEqual(c.status({})["sync_health"][0]["code"], "timeout")
+
+    def test_feed_and_sync_gap_recovery_via_history_chats_and_archive_clears_all_tracking(self):
+        """LXH-R1-03: RealBackend is the single authoritative tracker for feed_cards and history RPCs;
+        recovery via history_chats() or archive_history() must clear feed/sync_gap throttling cleanly."""
+        backend = _backend()
+        backend._now = self.clock.time
+        backend._note_ws_connected()
+        backend._note_ws_frame()
+
+        class _RateLimit5s(Exception):
+            def __init__(self):
+                super().__init__("HTTP 429 rate limit")
+                self.response = types.SimpleNamespace(status_code=429, headers={"Retry-After": "5"})
+
+        fail_op = {"feed": True, "history": False}
+
+        class _Client:
+            def api(self, req_name, payload):
+                if req_name == "feed.PullFeedCardsRequest":
+                    if fail_op["feed"]:
+                        raise _RateLimit5s()
+                    return {"entity": {"feedCards": [], "chats": {}, "messages": {}}}
+                if req_name == "messages.PullMessagesByPositionsRequest":
+                    if fail_op["history"]:
+                        raise _RateLimit5s()
+                    return {"messages": {}}
+                return {}
+
+            def is_thread_chat(self, chat):
+                return False
+
+            def get_chat_info(self, chat):
+                return {"id": chat, "name": "Group", "type": 2, "lastMessagePosition": 5}
+
+        backend._client = _Client()
+        backend._auth = types.SimpleNamespace(user_id="me", region=types.SimpleNamespace(name="feishu", label="飞书"))
+        c, _ = self._new_connector()
+        c.backend = backend
+
+        # Part 1: feed_cards 429 at 0s -> history_chats recovers at 30s -> 429 at 125s -> history_chats recovers at 131s.
+        with mock.patch("larkx_persona.connector.time.time", side_effect=self.clock.time):
+            c._sync_feed_on_connect()
+            self.clock.advance(30)
+            fail_op["feed"] = False
+            c._history_chats_synced_at = 0.0
+            c.history_chats({})
+            self.assertEqual(c.status({})["sync_health"][0]["state"], "healthy")
+
+            self.clock.advance(95)  # t=125s
+            fail_op["feed"] = True
+            c._sync_feed_on_connect()
+            self.clock.advance(6)  # t=131s
+            fail_op["feed"] = False
+            c._history_chats_synced_at = 0.0
+            c.history_chats({})
+            self.clock.advance(4)  # t=135s
+            sh_feed = c.status({})["sync_health"][0]
+            self.assertEqual(sh_feed["state"], "healthy", "history_chats recovery must leave feed throttling healthy")
+            self.assertFalse(sh_feed.get("sustained", False))
+
+            # Part 2: sync_gap 429 at 0s -> archive_history recovers at 30s -> 429 at 125s -> archive_history recovers at 131s.
+            fail_op["history"] = True
+            try:
+                c._pull_sync_range("g_sync", 1, 2)
+            except RateLimitedError:
+                pass
+            self.clock.advance(30)
+            fail_op["history"] = False
+            c.archive_history({"chat": "g_sync", "limit": 2})
+            self.assertEqual(c.status({})["sync_health"][0]["state"], "healthy")
+
+            self.clock.advance(95)  # +125s
+            fail_op["history"] = True
+            c._fetch_unpushed("g_sync", {"last_position": 5})
+            self.clock.advance(6)  # +131s
+            fail_op["history"] = False
+            c.archive_history({"chat": "g_sync", "limit": 2})
+            self.clock.advance(4)  # +135s
+            sh_hist = c.status({})["sync_health"][0]
+            self.assertEqual(sh_hist["state"], "healthy", "archive_history recovery must leave sync_gap throttling healthy")
+            self.assertFalse(sh_hist.get("sustained", False))
+
+    def test_stale_account_auth_expired_does_not_invalidate_new_signin(self):
+        """LXH-R1-05: an in-flight AuthExpired from Account A completing after Account B signs in
+        must NOT mark Account B signed out or auth_expired."""
+        class _AuthExpired(Exception):
+            pass
+
+        in_flight_started = threading.Event()
+        release_in_flight = threading.Event()
+        stale_on_link = []
+        listener_ready = threading.Event()
+
+        class _ClientA:
+            def api(self, req_name, payload):
+                if req_name == "feed.PullFeedCardsRequest":
+                    in_flight_started.set()
+                    release_in_flight.wait(timeout=5)
+                    raise _AuthExpired("account A session expired")
+                return {}
+
+        class _ClientB:
+            def api(self, req_name, payload):
+                return {"entity": {"feedCards": [], "chats": {}, "messages": {}}}
+
+        clients = [_ClientA(), _ClientB()]
+        backend = _backend()
+        backend._now = self.clock.time
+        backend._lark = types.SimpleNamespace(
+            AuthExpired=_AuthExpired,
+            LarkClient=lambda auth: clients.pop(0),
+        )
+
+        def fake_listen(on_message, on_link, stop):
+            stale_on_link.append(on_link)
+            on_link("up")
+            listener_ready.set()
+            stop.wait(timeout=5)
+
+        backend.listen = fake_listen
+        backend._auth = types.SimpleNamespace(user_id="acct_A", region=types.SimpleNamespace(name="feishu", label="飞书"))
+        acct_a = backend._open()
+
+        hub = Hub()
+        store = Store(os.path.join(self.dir.name, "acct_switch.db"))
+        c = Connector(backend, store, hub)
+        c._now = self.clock.time
+        c._ready.set()
+        c._begin(acct_a)
+        self.assertTrue(listener_ready.wait(timeout=5))
+        old_on_link = stale_on_link[0]
+        self.addCleanup(c.close)
+
+        # Start Account A's feed sync in a background thread so it blocks mid-_api_call.
+        t = threading.Thread(target=c._sync_feed_on_connect, daemon=True)
+        t.start()
+        self.assertTrue(in_flight_started.wait(timeout=5))
+
+        # Before Account A's call finishes, Account B signs in cleanly.
+        backend._auth = types.SimpleNamespace(user_id="acct_B", region=types.SimpleNamespace(name="feishu", label="飞书"))
+        acct_b = backend._open()
+        c._begin(acct_b)
+        backend._note_ws_connected()
+        backend._note_ws_frame()
+
+        # Now Account A's stale in-flight request completes with AuthExpired.
+        release_in_flight.set()
+        t.join(timeout=5)
+        self.assertFalse(t.is_alive())
+
+        # Also simulate Account A's old WS listener invoking its captured on_link("expired") callback.
+        old_on_link("expired")
+
+        self.assertEqual(backend.connection_health()["state"], "healthy")
+        self.assertTrue(c._signed_in)
+        self.assertFalse(c._expired)
+        self.assertEqual(c._account_id, "acct_B")
+        st = c.status({})
+        self.assertEqual(st["state"], "ok")
+        self.assertEqual(st["sync_health"][0]["state"], "healthy")
+
 
 if __name__ == "__main__":
     unittest.main()

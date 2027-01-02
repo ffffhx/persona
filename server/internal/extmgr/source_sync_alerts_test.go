@@ -678,3 +678,210 @@ func TestSourceSyncConnectorInterleaved30sPollsSustained429EmitsSingleAlert(t *t
 		t.Fatalf("future sustained 429 episode after recovery must alert normally, got %+v", gotNext)
 	}
 }
+
+// Regression test for LXH-R1-02: a stale cached non-sustained disconnect observation (105s < 120s grace)
+// must NOT be promoted to sustained by wall-clock sweep time (121s) after the socket already recovered at 110s,
+// and must NOT burn the 12-hour alert cooldown.
+func TestSourceSyncConnectorStaleCachedDisconnectNotPromotedAfterRecovery(t *testing.T) {
+	ctx := t.Context()
+	st := &memPushStore{memStore: newMemStore()}
+	t0 := time.Date(2027, 1, 2, 14, 0, 0, 0, time.UTC)
+	now := t0
+
+	reg := connector.NewRegistry(nil)
+	larkx := &statusHealthTestConnector{id: "larkx"}
+	if err := reg.Add(larkx); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.SetFeed("larkx", connector.FeedInbox, true); err != nil {
+		t.Fatal(err)
+	}
+	h := &Manager{
+		connectors:    reg,
+		store:         st,
+		started:       make(chan struct{}),
+		sourceSyncNow: func() time.Time { return now },
+	}
+	close(h.started)
+
+	queue := func() []assistantwire.Notification {
+		t.Helper()
+		if err := h.QueueSourceSyncNotices(ctx, now, func(n connectorwire.SyncNotice) assistantwire.Notification {
+			return assistantwire.Notification{ID: n.ID(), Kind: assistantwire.NotifyPush, Level: string(n.Level)}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return st.takePushes()
+	}
+
+	// 105s poll caches non-sustained disconnect (LastAttemptAt=105s, FailureSince=0s).
+	larkx.setStatus(connector.Status{
+		State: connector.StateOK,
+		SyncHealth: []connectorwire.SyncHealth{{
+			Channel:       "im",
+			Stage:         connectorwire.SyncInboxAccount,
+			State:         connectorwire.SyncPartial,
+			Code:          connectorwire.SyncReadFailed,
+			FailureSince:  t0,
+			Failures:      3,
+			Sustained:     false,
+			LastAttemptAt: t0.Add(105 * time.Second),
+		}},
+	})
+	// Socket recovers at 110s; independent assistant sweep at 121s still reads stale 105s cached status.
+	now = t0.Add(121 * time.Second)
+	if got := queue(); len(got) != 0 {
+		t.Fatalf("stale 105s cached disconnect must not be promoted at 121s sweep, got %+v", got)
+	}
+
+	// 135s poll refreshes to healthy.
+	now = t0.Add(135 * time.Second)
+	larkx.setStatus(connector.Status{
+		State: connector.StateOK,
+		SyncHealth: []connectorwire.SyncHealth{{
+			Channel:       "im",
+			Stage:         connectorwire.SyncInboxAccount,
+			State:         connectorwire.SyncHealthy,
+			LastAttemptAt: now,
+			LastSuccessAt: now,
+		}},
+	})
+	if got := queue(); len(got) != 0 {
+		t.Fatalf("unexpected alert on healthy poll: %+v", got)
+	}
+
+	// 180s genuine auth expiry must alert immediately (12h cooldown must NOT have been burned).
+	now = t0.Add(180 * time.Second)
+	larkx.setStatus(connector.Status{
+		State: connector.StateNotSignedIn,
+		SyncHealth: []connectorwire.SyncHealth{{
+			Channel:       "im",
+			Stage:         connectorwire.SyncInboxAccount,
+			State:         connectorwire.SyncReconnect,
+			Code:          connectorwire.SyncReadLoginRefused,
+			FailureSince:  now,
+			Failures:      1,
+			Sustained:     true,
+			LastAttemptAt: now,
+		}},
+	})
+	gotAuth := queue()
+	if len(gotAuth) != 1 || gotAuth[0].Level != string(connectorwire.SyncNoticeUrgent) {
+		t.Fatalf("genuine auth expiry at 180s was suppressed by burned cooldown: %+v", gotAuth)
+	}
+}
+
+// Regression test for LXH-R1-04: when a connector's status RPC fails (StateError with empty SyncHealth)
+// while an undelivered alert is pending in the outbox, SourceSyncIncidents must preserve the active
+// notice so outbox reconciliation does NOT discard it; only authoritative healthy recovery clears it.
+func TestSourceSyncConnectorMissingStatusPreservesPendingAlertUntilRecovery(t *testing.T) {
+	ctx := t.Context()
+	st := &memPushStore{memStore: newMemStore()}
+	t0 := time.Date(2027, 1, 2, 15, 0, 0, 0, time.UTC)
+	now := t0
+
+	reg := connector.NewRegistry(nil)
+	larkx := &statusHealthTestConnector{id: "larkx"}
+	if err := reg.Add(larkx); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.SetFeed("larkx", connector.FeedInbox, true); err != nil {
+		t.Fatal(err)
+	}
+	h := &Manager{
+		connectors:    reg,
+		store:         st,
+		started:       make(chan struct{}),
+		sourceSyncNow: func() time.Time { return now },
+	}
+	close(h.started)
+
+	queue := func() []assistantwire.Notification {
+		t.Helper()
+		if err := h.QueueSourceSyncNotices(ctx, now, func(n connectorwire.SyncNotice) assistantwire.Notification {
+			return assistantwire.Notification{ID: n.ID(), Kind: assistantwire.NotifyPush, Level: string(n.Level)}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return st.takePushes()
+	}
+
+	// 151s: sustained outage reserves P1 notice (receipt + pending outbox row).
+	now = t0.Add(151 * time.Second)
+	larkx.setStatus(connector.Status{
+		State: connector.StateOK,
+		SyncHealth: []connectorwire.SyncHealth{{
+			Channel:       "im",
+			Stage:         connectorwire.SyncInboxAccount,
+			State:         connectorwire.SyncPartial,
+			Code:          connectorwire.SyncReadFailed,
+			FailureSince:  t0,
+			Failures:      5,
+			Sustained:     true,
+			LastAttemptAt: now,
+		}},
+	})
+	issued := queue()
+	if len(issued) != 1 {
+		t.Fatalf("expected 1 P1 alert at 151s, got %+v", issued)
+	}
+	alertID := issued[0].ID
+
+	// 181s: status RPC fails -> cached status becomes StateError with empty SyncHealth.
+	now = t0.Add(181 * time.Second)
+	larkx.setStatus(connector.Status{
+		State: connector.StateError,
+		Error: "larkx 没有回应：rpc timeout",
+	})
+	incidents, err := h.SourceSyncIncidents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := connectorwire.SyncNotices(incidents, now, false)
+	if len(active) != 1 || active[0].ID() != alertID {
+		t.Fatalf("transient status RPC error must preserve pending alert [%s] for outbox reconciliation, got %+v", alertID, active)
+	}
+	// Queue sweep during missing status must NOT emit duplicate or wipe persisted outage state.
+	if dup := queue(); len(dup) != 0 {
+		t.Fatalf("unexpected alert during status RPC error: %+v", dup)
+	}
+
+	// 211s: status polling recovers reporting the same uninterrupted outage -> notice stays active, 0 duplicates.
+	now = t0.Add(211 * time.Second)
+	larkx.setStatus(connector.Status{
+		State: connector.StateOK,
+		SyncHealth: []connectorwire.SyncHealth{{
+			Channel:       "im",
+			Stage:         connectorwire.SyncInboxAccount,
+			State:         connectorwire.SyncPartial,
+			Code:          connectorwire.SyncReadFailed,
+			FailureSince:  t0,
+			Failures:      6,
+			Sustained:     true,
+			LastAttemptAt: now,
+		}},
+	})
+	if dup := queue(); len(dup) != 0 {
+		t.Fatalf("unexpected duplicate alert when status polling resumed: %+v", dup)
+	}
+
+	// 240s: authoritative healthy recovery clears active notices so any undelivered alert can be cancelled.
+	now = t0.Add(240 * time.Second)
+	larkx.setStatus(connector.Status{
+		State: connector.StateOK,
+		SyncHealth: []connectorwire.SyncHealth{{
+			Channel:       "im",
+			Stage:         connectorwire.SyncInboxAccount,
+			State:         connectorwire.SyncHealthy,
+			LastAttemptAt: now,
+			LastSuccessAt: now,
+		}},
+	})
+	incidentsRec, err := h.SourceSyncIncidents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if activeRec := connectorwire.SyncNotices(incidentsRec, now, false); len(activeRec) != 0 {
+		t.Fatalf("authoritative healthy recovery must clear active notices, got %+v", activeRec)
+	}
+}

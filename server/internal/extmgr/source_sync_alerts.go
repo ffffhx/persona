@@ -107,6 +107,10 @@ func (h *Manager) statusHealthConnectors() []connector.Connector {
 	return out
 }
 
+func statusUnavailable(st string) bool {
+	return st == "" || st == connector.StateError || st == connector.StateStarting
+}
+
 func (h *Manager) connectorSyncIncidents(ctx context.Context, state *connectorSyncState, now time.Time, mutate bool) []connectorwire.SyncIncident {
 	conns := h.statusHealthConnectors()
 	if len(conns) == 0 {
@@ -116,13 +120,36 @@ func (h *Manager) connectorSyncIncidents(ctx context.Context, state *connectorSy
 	for _, c := range conns {
 		id := c.ID()
 		status := connector.StatusOf(ctx, c)
-		if len(status.SyncHealth) == 0 {
-			continue
-		}
 		inbox := h.connectors.Feeds(id, connector.FeedInbox)
 		var prevRec connectorSyncRecord
 		if state != nil && state.Connectors != nil {
 			prevRec = state.Connectors[id]
+		}
+		if len(status.SyncHealth) == 0 {
+			// Distinguish transient unavailable/error status from confirmed healthy recovery (LXH-R1-04):
+			// during read-only reconciliation (mutate == false), carry forward persisted active incidents
+			// so pending outbox notifications are not discarded while a status RPC fails; during mutate == true,
+			// leave persisted state untouched and never reserve new notices from missing status.
+			if !mutate && statusUnavailable(status.State) {
+				for _, prevHealth := range prevRec.Stages {
+					if !prevHealth.ActiveFailure() {
+						continue
+					}
+					inc := connectorwire.SyncIncident{
+						Source:       id,
+						Health:       prevHealth,
+						BlocksInbox:  inbox,
+						OutageSince:  prevRec.OutageSince,
+						P1After:      connectorOutageGrace,
+						SingleNotice: true,
+					}
+					if inbox {
+						inc.InboxSince = prevHealth.FailureSince
+					}
+					out = append(out, inc)
+				}
+			}
+			continue
 		}
 		var beforeIncidents []connectorwire.SyncIncident
 		for _, prevHealth := range prevRec.Stages {
@@ -149,9 +176,13 @@ func (h *Manager) connectorSyncIncidents(ctx context.Context, state *connectorSy
 			if sanitized.LastP1At.IsZero() {
 				sanitized.LastP1At = prev.LastP1At
 			}
+			// Only promote an unflagged non-rate-limit partial failure when the connector's own
+			// observation timestamp (LastAttemptAt) proves the failure actually persisted through grace.
+			// Never promote a stale cached snapshot using wall-clock now - FailureSince (LXH-R1-02).
 			if sanitized.State == connectorwire.SyncPartial && !sanitized.Sustained &&
 				sanitized.Code != connectorwire.SyncReadRateLimited &&
-				!sanitized.FailureSince.IsZero() && now.Sub(sanitized.FailureSince) >= connectorOutageGrace {
+				!sanitized.FailureSince.IsZero() && !sanitized.LastAttemptAt.IsZero() &&
+				sanitized.LastAttemptAt.Sub(sanitized.FailureSince) >= connectorOutageGrace {
 				sanitized.Sustained = true
 			}
 			if sanitized.State == connectorwire.SyncHealthy {
