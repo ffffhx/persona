@@ -59,6 +59,7 @@ func SyncNotices(incidents []SyncIncident, now time.Time, reserve bool) []SyncNo
 	var notices []SyncNotice
 	for _, indexes := range bySource {
 		var first, p0, p1 time.Time
+		singleNotice := false
 		for _, i := range indexes {
 			incident := incidents[i]
 			h := incident.Health
@@ -69,6 +70,64 @@ func SyncNotices(incidents []SyncIncident, now time.Time, reserve bool) []SyncNo
 			if h.LastP1At.After(p1) {
 				p1 = h.LastP1At
 			}
+			if incident.SingleNotice {
+				singleNotice = true
+			}
+		}
+		if singleNotice {
+			latest := p0
+			if p1.After(latest) {
+				latest = p1
+			}
+			already := !latest.IsZero() && (first.IsZero() || !latest.Before(first))
+			if reserve {
+				if already || now.Sub(latest) < syncNoticeCooldown {
+					continue
+				}
+				var chosenLevel SyncNoticeLevel
+				var candidate *SyncIncident
+				for _, level := range []SyncNoticeLevel{SyncNoticeUrgent, SyncNoticeImportant} {
+					for _, i := range indexes {
+						incident := &incidents[i]
+						if incident.noticeDue(now, level) && (candidate == nil || incident.Health.State == SyncReconnect) {
+							candidate = incident
+							chosenLevel = level
+						}
+					}
+					if candidate != nil {
+						break
+					}
+				}
+				if candidate == nil {
+					continue
+				}
+				for _, j := range indexes {
+					if chosenLevel == SyncNoticeImportant {
+						incidents[j].Health.LastP1At = now
+					} else {
+						incidents[j].Health.LastP0At = now
+					}
+				}
+				notices = append(notices, SyncNotice{Incident: *candidate, Level: chosenLevel, At: now})
+			} else if already && now.Sub(latest) <= SyncNoticeLifetime {
+				level := SyncNoticeImportant
+				if !p0.IsZero() && !p0.Before(p1) {
+					level = SyncNoticeUrgent
+				}
+				var candidate *SyncIncident
+				for _, i := range indexes {
+					incident := &incidents[i]
+					if incident.Health.ActiveFailure() && !incident.Health.FailureSince.After(now) {
+						if candidate == nil || incident.Health.State == SyncReconnect {
+							candidate = incident
+						}
+					}
+				}
+				if candidate != nil {
+					notices = append(notices, SyncNotice{Incident: *candidate, Level: level, At: latest})
+				}
+			}
+			continue
 		}
 		for _, level := range []SyncNoticeLevel{SyncNoticeImportant, SyncNoticeUrgent} {
 			last := p1
@@ -118,7 +177,11 @@ func (i SyncIncident) noticeDue(now time.Time, level SyncNoticeLevel) bool {
 		return false
 	}
 	if level == SyncNoticeImportant {
-		return i.SustainedFor(now, time.Hour)
+		after := i.P1After
+		if after <= 0 {
+			after = time.Hour
+		}
+		return i.SustainedFor(now, after)
 	}
 	return i.BlocksInbox && (h.State == SyncReconnect || !i.InboxSince.IsZero() && now.Sub(i.InboxSince) >= 24*time.Hour)
 }
